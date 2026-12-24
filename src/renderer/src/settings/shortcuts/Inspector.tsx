@@ -30,7 +30,8 @@ interface Props {
 /**
  * SSMS's Keyboard page below the table, with its labels: the selected command's shortcuts (each with Remove, or Restore
  * for a removed default), "Use new shortcut in", "Press shortcut keys" with Assign, and "Shortcut currently used by".
- * The verdict under them is `validateShortcut`'s, checked as keys are pressed; Assign stages the shortcut.
+ * The verdict under them is `validateShortcut`'s, checked as keys are pressed; Assign stages the shortcut. One message
+ * line of a fixed height holds the verdict, why a command is locked or the hint, so nothing here resizes the table above.
  */
 export default function Inspector({ row, draft, platform, onChange, capture }: Props) {
   const [scope, setScope] = useState<ScopeId>('global')
@@ -47,11 +48,12 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
   }
   const used = verdict ? [...verdict.conflicts, ...verdict.shadows.map(shadow => shadow.rule)] : []
   const describedBy = 'shortcuts-capture-hint'
+  const hint = `Tab leaves the box; every other key is recorded, Escape and Enter included. ${platform === 'darwin' ? '⌘K' : 'Ctrl+K'} starts a two-part shortcut.`
+  const usedNames = used.map(rule => `${commandDescriptor(rule.command).title} (${scopeTitle(ruleScope(rule))})`).join(', ')
   return <section className="shortcuts-inspector" aria-label={`Shortcuts for ${row.title}`}>
     <div className="shortcuts-inspector-head"><strong>{row.title}</strong><span className="shortcuts-muted">{row.id}</span></div>
-    {row.lock && <Message kind="info"><strong>{row.lock.source === 'editor' ? 'Editor key.' : row.lock.source === 'dialog' ? 'Dialog key.' : 'System key.'}</strong> {row.lock.reason}</Message>}
     <div className="shortcuts-inspector-columns">
-      <div className="shortcuts-field">
+      <div className="shortcuts-field shortcuts-current">
         <span id="shortcuts-list-label">Shortcuts for selected command:</span>
         <ul className="shortcuts-list" aria-labelledby="shortcuts-list-label">
           {row.bindings.length ? row.bindings.map((binding, index) => <li key={index}>
@@ -78,20 +80,19 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
             <CaptureField id={captureFieldId} platform={platform} value={chords} onChange={setChords} capture={capture} label="Press shortcut keys" describedBy={describedBy} />
             <button type="button" className={verdict && verdict.verdict !== 'refused' ? 'ui-button primary' : 'ui-button'} disabled={!verdict || verdict.verdict === 'refused'} onClick={assign}>Assign</button>
           </div>
-          <span id={describedBy} className="shortcuts-muted">Tab leaves the box; every other key is recorded, Escape and Enter included. {platform === 'darwin' ? '⌘K' : 'Ctrl+K'} starts a two-part shortcut.</span>
+          <span id={describedBy} className="visually-hidden">{hint}</span>
         </div>
-        <div className="shortcuts-field">
-          <div className="shortcuts-used-row">
-            <span id="shortcuts-used-label">Shortcut currently used by:</span>
-            {!used.length && <span className="shortcuts-muted">{verdict ? 'none' : '—'}</span>}
-          </div>
-          {used.length > 0 && <ul className="shortcuts-used" aria-labelledby="shortcuts-used-label">
-            {used.map((rule, index) => <li key={index}>{commandDescriptor(rule.command).title} <span className="shortcuts-muted">({scopeTitle(ruleScope(rule))})</span></li>)}
-          </ul>}
+        <div className="shortcuts-used-row">
+          <span>Shortcut currently used by:</span>
+          <span className={used.length ? 'shortcuts-used' : 'shortcuts-muted'} title={usedNames || undefined}>{usedNames || (verdict ? 'none' : '—')}</span>
         </div>
       </fieldset>
     </div>
-    {verdict && <Message kind={verdict.verdict}>{verdict.message}{verdict.warnings.filter(warning => warning !== verdict.message).map(warning => <span key={warning} className="shortcuts-message-more">{warning}</span>)}</Message>}
+    <div className="shortcuts-inspector-message">
+      {row.lock ? <Message kind="info"><strong>{row.lock.source === 'editor' ? 'Editor key.' : row.lock.source === 'dialog' ? 'Dialog key.' : 'System key.'}</strong> {row.lock.reason}</Message>
+        : verdict ? <Message kind={verdict.verdict}>{verdict.message}{verdict.warnings.filter(warning => warning !== verdict.message).map(warning => <span key={warning} className="shortcuts-message-more">{warning}</span>)}</Message>
+          : <p className="shortcuts-muted" aria-hidden="true">{hint}</p>}
+    </div>
     {sheet && label && <ConflictSheet label={label} commandTitle={row.title} scope={scope} verdict={sheet}
       onReassign={() => commit(assignShortcut(draft, row.id, chords, scope, platform, sheet.conflicts))}
       onNarrower={narrower => { setScope(narrower); commit(assignShortcut(draft, row.id, chords, narrower, platform)) }}

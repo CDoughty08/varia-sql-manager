@@ -175,6 +175,15 @@ export function themePatchFrom(stored: ThemePreference, draft: ThemePreference):
 }
 
 export interface DraftError { readonly key: SettingKey; readonly page: string; readonly message: string }
+const count = (value: number) => value.toLocaleString('en-US')
+const sentence = (text: string) => text[0].toUpperCase() + text.slice(1) + '.'
+/** Why `value` cannot be saved, or undefined: one row's part of `validateDraft`. It shows on the row, so it does not repeat the label. */
+export function valueProblem(def: SettingDef, value: boolean | number | string): string | undefined {
+  if (valueSchema(def).safeParse(value).success) return undefined
+  if (def.type === 'integer') return `Enter a whole number from ${count(def.min)} to ${count(def.max)}.`
+  if (def.type === 'text') return sentence(typeof value === 'string' && value.length > def.maxLength ? `must be at most ${count(def.maxLength)} characters` : def.patternHint ?? 'this value is not supported')
+  return 'This value is not supported.'
+}
 /**
  * What OK may save: every value valid. Otherwise the problems in tree order, so the dialog can show the first one's
  * page and focus its field; an integer that is empty, not whole or out of range says its bounds.
@@ -182,11 +191,8 @@ export interface DraftError { readonly key: SettingKey; readonly page: string; r
 export function validateDraft(draft: OptionsDraft, defs: readonly SettingDef[] = settingDefs): { readonly ok: true; readonly values: SettingsValues } | { readonly ok: false; readonly errors: readonly DraftError[] } {
   const pageOrder = (def: SettingDef) => settingPages.findIndex(page => page.id === def.page)
   const errors = [...defs].sort((a, b) => pageOrder(a) - pageOrder(b)).flatMap((def): DraftError[] => {
-    if (valueSchema(def).safeParse(draft[def.key as SettingKey]).success) return []
-    const message = def.type === 'integer' ? `${def.label} must be a whole number from ${def.min.toLocaleString('en-US')} to ${def.max.toLocaleString('en-US')}.`
-      : def.type === 'text' ? `${def.label} ${typeof draft[def.key as SettingKey] === 'string' && (draft[def.key as SettingKey] as string).length > def.maxLength ? `must be at most ${def.maxLength.toLocaleString('en-US')} characters` : def.patternHint ?? 'has a value that is not supported'}.`
-        : `${def.label} has a value that is not supported.`
-    return [{ key: def.key as SettingKey, page: def.page, message }]
+    const message = valueProblem(def, draft[def.key as SettingKey])
+    return message === undefined ? [] : [{ key: def.key as SettingKey, page: def.page, message }]
   })
   return errors.length ? { ok: false, errors } : { ok: true, values: draft as SettingsValues }
 }
@@ -196,9 +202,10 @@ export function patchFrom(stored: SettingsValues, draft: SettingsValues): Settin
   for (const key of Object.keys(stored) as SettingKey[]) if (draft[key] !== stored[key]) patch[key] = draft[key]
   return patch as SettingsPatch
 }
-/** The description pane's notes for a row: when a change applies. */
+/** The description pane's notes for a row: the numbers it takes, and when a change applies. */
 export function rowNotes(def: SettingDef): string[] {
-  return [def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : ''].filter(Boolean)
+  return [def.type === 'integer' ? `Allowed: ${count(def.min)} to ${count(def.max)}${def.unit ? ' ' + def.unit : ''}.` : '',
+    def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : ''].filter(Boolean)
 }
 export const draftFrom = (values: SettingsValues): OptionsDraft => ({ ...defaultSettings, ...values })
 /**

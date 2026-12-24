@@ -310,10 +310,11 @@ describe('Shortcuts page', () => {
     service = createFakeShortcutsService()
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
-  function Harness({ initial, capture }: { initial: ShortcutFile; capture?: CaptureSource }) {
+  let status = ''
+  function Harness({ initial, capture, salvaged }: { initial: ShortcutFile; capture?: CaptureSource; salvaged?: string }) {
     const [draft, setDraft] = useState(initial)
     latest = draft
-    return createElement(ShortcutsPage, { draft, stored: emptyShortcutFile, onChange: setDraft, platform: 'win32', files: service, capture })
+    return createElement(ShortcutsPage, { draft, stored: emptyShortcutFile, onChange: setDraft, platform: 'win32', files: service, capture, salvaged, onStatus: text => { status = text } })
   }
   const render = (initial: ShortcutFile = emptyShortcutFile, capture?: CaptureSource) => act(() => root.render(createElement(Harness, { initial, capture })))
   const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector)
@@ -464,7 +465,15 @@ describe('Shortcuts page', () => {
     await click(button('Export…'))
     await act(async () => {})
     expect(service.exports).toEqual([latest])
-    expect(host.textContent).toContain('Exported 2 shortcuts and 0 gestures')
+    // The dialog's footer says so; nothing is inserted above the table.
+    expect(status).toBe('Exported 2 shortcuts and 0 gestures, without the defaults')
+    expect(host.textContent).not.toContain('Exported')
+    vi.spyOn(service, 'exportFile').mockResolvedValueOnce({ ok: false, error: 'The disk is full.' })
+    await click(button('Export…'))
+    await act(async () => {})
+    expect(status).toBe('')
+    expect(q('.shortcuts-sheet')?.textContent).toContain('The shortcuts could not be exportedThe disk is full.')
+    await click(button('OK'))
     await click(button('Reset All…'))
     expect(q('[role="alertdialog"]')?.textContent).toContain('1 entry for other platforms stay in the file')
     await click([...q('[role="alertdialog"]')!.querySelectorAll('button')].find(item => item.textContent === 'Reset All'))
@@ -547,10 +556,37 @@ describe('Shortcuts page', () => {
     expect(addCursor()).toContain('Ctrl+Click')
   })
   it('lists entries that no longer apply, and removes them', async () => {
-    await render(file([{ command: 'file.saveAs', key: 'mod+u' }]))
-    expect(host.textContent).toContain('1 shortcut no longer applies.')
-    await click(button('Remove'))
+    // A chip in the heading's row holds what lasts, so the table keeps its place.
+    await act(() => root.render(createElement(Harness, { initial: file([{ command: 'file.saveAs', key: 'mod+u' }]), salvaged: '' })))
+    const chip = () => q<HTMLButtonElement>('.shortcuts-head .shortcuts-notice-chip')
+    expect(chip()?.textContent).toBe('1 no longer applies, some not read')
+    const popover = () => document.querySelector('.shortcuts-notices')
+    const inPopover = (name: string) => [...popover()!.querySelectorAll('button')].find(item => item.textContent === name)
+    await click(chip())
+    expect(popover()?.textContent).toContain('1 shortcut no longer applies.')
+    expect(popover()?.textContent).toContain('Some shortcuts could not be read.')
+    await click(inPopover('Remove'))
     expect(latest.bindings).toEqual([])
+    expect(chip()?.textContent).toBe('Some not read')
+    // The last notice takes the chip away and leaves the focus on the page.
+    await click(inPopover('Dismiss'))
+    expect(chip()).toBeNull()
+    expect(document.activeElement?.id).toBe('shortcuts-scheme')
+  })
+  it('keeps one message slot of a fixed height for the hint, the lock and the verdict', async () => {
+    await render()
+    const slot = () => q('.shortcuts-inspector-message')!
+    expect(slot().textContent).toContain('Tab leaves the box')
+    await press(q('#shortcuts-capture')!, { key: 'o', code: 'KeyO', ctrlKey: true })
+    expect(slot().textContent).toContain('Ctrl+O is already used by')
+    expect(q('.shortcuts-used')?.textContent).toBe('Open File… (Global)')
+    await search('edit.addCursorsToLineEnds')
+    expect(slot().textContent).toContain('Editor key.')
+    // Every message of the inspector is in it, and neither it nor the command's own list sets the pane's height.
+    expect(host.querySelectorAll('.shortcuts-inspector .shortcuts-message')).toHaveLength(1)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.shortcuts-inspector-message \{ flex: none; height: calc\(2lh [^}]*overflow-y: auto; \}/)
+    expect(css).toMatch(/\.shortcuts-current \{ contain: size; \}/)
   })
   it('shows gesture rows for @modified, @conflicts, @unbound, @source:, @scope:, @command: in All view and reflects gestures in chip counts', async () => {
     // On Linux, Alt+Drag for Insert Server Name produces a conflict warning; Off for Peek on Hover makes it unbound.

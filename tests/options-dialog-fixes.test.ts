@@ -17,6 +17,7 @@ import type { SettingsPatch } from '../src/shared/settings/schema'
 import { defaultThemePreference } from '../src/shared/theme/format'
 import type { ThemePreference, ThemeSummary } from '../src/shared/theme/types'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -319,6 +320,75 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     })
     expect(host.querySelectorAll('.options-row-reset-slot')).toHaveLength(0)
     expect(host.querySelectorAll('button.options-row-reset')).toHaveLength(0)
+  })
+
+  const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
+  const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
+
+  it('opens a newly selected page, and each search, at its top, before a refused Apply scrolls to its field', async () => {
+    await mountOptions('environment.autoRecover')
+    const page = host.querySelector<HTMLElement>('.options-page')!
+    page.scrollTop = 400
+    await act(async () => { treeItem('environment.network').click() })
+    expect(page.scrollTop).toBe(0)
+    page.scrollTop = 400
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'time-out') })
+    expect(page.scrollTop).toBe(0)
+
+    await act(async () => { treeItem('queryExecution.sqlServer.general').click() })
+    const timeout = () => host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(timeout(), '') })
+    await act(async () => { treeItem('queryExecution.sqlServer').click() })
+    let atFocus: number | undefined
+    page.scrollTop = 400
+    host.addEventListener('focusin', event => { if (event.target === timeout()) atFocus = page.scrollTop })
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, '') })
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(document.activeElement).toBe(timeout())
+    expect(atFocus).toBe(0)
+  })
+
+  it('checks a number when its field loses the focus, in the hint\'s place on a form and beside the label in a grid', async () => {
+    await mountOptions('environment.autoRecover')
+    const keep = host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    await act(async () => { keep.focus(); setInputValue(keep, '9999') })
+    // Not while typing: the first digits of a valid number may be out of range.
+    expect(keep.getAttribute('aria-invalid')).toBeNull()
+    expect(host.querySelector('.options-description')?.textContent).toContain('Allowed: 1 to 90 days.')
+    await act(async () => { keep.blur() })
+    expect(keep.getAttribute('aria-invalid')).toBe('true')
+    const message = document.getElementById(keep.getAttribute('aria-errormessage')!)!
+    expect(message.textContent).toBe('Enter a whole number from 1 to 90.')
+    expect(message.parentElement).toBe(keep.parentElement)
+    expect(message.parentElement!.querySelector('.options-hint')).toBeNull()
+    await act(async () => { setInputValue(keep, '30') })
+    expect(keep.getAttribute('aria-invalid')).toBeNull()
+    expect(keep.parentElement!.querySelector('.options-hint')?.textContent).toBe('days')
+
+    await act(async () => { treeItem('objectExplorer').click() })
+    const top = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.selectTopRows"]')!
+    await act(async () => { top.focus(); setInputValue(top, ''); top.blur() })
+    const beside = document.getElementById(top.getAttribute('aria-errormessage')!)!
+    expect(beside.textContent).toBe('Enter a whole number from 1 to 2,147,483,647.')
+    expect(beside.parentElement!.className).toBe('options-row-name')
+  })
+
+  it('names what the footer reset covers on SQL Formatting, whose rules are saved profiles', async () => {
+    await mountOptions('textEditor.sqlFormatting')
+    expect(footerButton('Reset Engine Settings')).toBeDefined()
+    expect(footerButton('Reset Page')).toBeUndefined()
+    await act(async () => { treeItem('environment').click() })
+    expect(footerButton('Reset Page')).toBeDefined()
+  })
+
+  it('wraps the Remote Execution Host cards and gives its path the whole row', () => {
+    const rules = stylesheetRules()
+    const has = (selector: string, property: string, value: string) => rules.some(rule => rule.selector === selector && rule.declarations.some(item => item.property === property && item.value === value))
+    expect(has('.ssis-rhost-mode-card', 'white-space', 'normal')).toBe(true)
+    expect(has('.ssis-rhost-mode-card', 'min-width', '0')).toBe(true)
+    expect(has('.ssis-rhost-mode-head', 'flex-wrap', 'wrap')).toBe(true)
+    expect(has('.ssis-rhost-opts .options-form-row:has(.ssis-rhost-path-input)', 'flex-direction', 'column')).toBe(true)
+    expect(has('.ssis-rhost-path-input', 'min-width', '0')).toBe(true)
   })
 
   it('memoizes pageForm and pendingSettingsCount so focus moves do not recompute the form (P13b)', async () => {

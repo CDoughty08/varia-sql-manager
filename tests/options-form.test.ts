@@ -152,9 +152,9 @@ describe('Options OK', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.errors).toEqual([
-      { key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', message: 'Tab size must be a whole number from 1 to 60.' },
-      { key: 'queryExecution.executionTimeout', page: 'queryExecution.sqlServer.general', message: 'Execution time-out must be a whole number from 0 to 86,400.' },
-      { key: 'objectExplorer.selectTopRows', page: 'objectExplorer.commands', message: 'Value for Select Top <n> Rows command must be a whole number from 1 to 2,147,483,647.' }
+      { key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', message: 'Enter a whole number from 1 to 60.' },
+      { key: 'queryExecution.executionTimeout', page: 'queryExecution.sqlServer.general', message: 'Enter a whole number from 0 to 86,400.' },
+      { key: 'objectExplorer.selectTopRows', page: 'objectExplorer.commands', message: 'Enter a whole number from 1 to 2,147,483,647.' }
     ])
     expect(validateDraft(set(draft, 'textEditor.sql.indentSize', '1.5')).ok).toBe(false)
     expect(validateDraft(draft)).toEqual({ ok: true, values: draft })
@@ -183,12 +183,13 @@ describe('Options OK', () => {
     // Nothing changed outside: the same draft comes back.
     expect(followValues(draft, after, after)).toBe(draft)
   })
-  it('notes when a change applies', () => {
-    expect(rowNotes(settingDef('queryExecution.executionTimeout'))).toEqual(['Applies to the next execution.'])
+  it('notes the numbers a setting takes, with their unit, and when a change applies', () => {
+    expect(rowNotes(settingDef('environment.autoRecover.keepDays'))).toEqual(['Allowed: 1 to 90 days.'])
+    expect(rowNotes(settingDef('queryExecution.executionTimeout'))).toEqual(['Allowed: 0 to 86,400 seconds.', 'Applies to the next execution.'])
     expect(rowNotes(settingDef('queryExecution.stopOnError'))).toEqual(['Applies to the next execution.'])
     expect(rowNotes(settingDef('textEditor.sql.wordWrap'))).toEqual([])
-    expect(rowNotes(settingDef('queryResults.grid.memoryLimitGiB'))).toEqual([])
-    expect(rowNotes(settingDef('queryResults.grid.maxRows'))).toEqual(['Applies to the next execution.'])
+    expect(rowNotes(settingDef('queryResults.grid.memoryLimitGiB'))).toEqual(['Allowed: 0 to 1,024 GiB.'])
+    expect(rowNotes(settingDef('queryResults.grid.maxRows'))).toEqual(['Allowed: 0 to 2,147,483,647.', 'Applies to the next execution.'])
   })
 })
 

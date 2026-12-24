@@ -1538,6 +1538,8 @@ export const formattingRule = (dialog, name) => dialog.locator(part.formattingRu
 export const formattingInfo = rule => rule.locator(part.formattingInfo)
 export const formattingControls = rule => rule.locator(part.formattingControls)
 export const optionsNotes = dialog => dialog.locator(part.optionsNote)
+/** The scrolling side of Options beside the page tree. */
+export const optionsPage = dialog => dialog.locator(part.optionsPage)
 export const optionsForm = dialog => dialog.locator(part.optionsForm)
 export const optionsDescription = dialog => dialog.locator(part.optionsDescription)
 /** Options › Environment › Shortcuts: the table of commands' shortcuts, a command's first row, its inspector, and the page's sheets. */

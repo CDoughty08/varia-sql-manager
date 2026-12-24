@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { pageById, pagePath, settingPages, visibleSettings, type SettingDef, type SettingKey } from '../../../shared/settings/catalog'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { pageById, pagePath, settingDef, settingPages, visibleSettings, type SettingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { defaultThemePreference } from '../../../shared/theme/format'
 import { builtinThemes } from '../../../shared/theme/palette'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
@@ -17,7 +17,7 @@ import { trapFocus } from '../trap-focus'
 import {
   ancestorIds, commitOptions, firstPage, loadOptionsRailWidth,
   optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
-  settingGridRow, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type RowGroup, type SettingRow
+  settingGridRow, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
 import { effectiveModeSummary, HintActions, HintPresets, OptionsConflict } from './QueryHintOptions'
@@ -43,6 +43,8 @@ import ShortcutsPage from './shortcuts/ShortcutsPage'
 import { followStored, gestureClash, sameShortcuts, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
 
 const shortcutsPage = 'environment.shortcuts'
+/** Its rules are saved profiles, which the footer's reset does not touch. */
+const formattingPage = 'textEditor.sqlFormatting'
 const noopSubscribe = () => () => {}
 const darkSwatchTheme = resolveBuiltin('dark')
 const lightSwatchTheme = resolveBuiltin('light')
@@ -94,6 +96,8 @@ interface RowProps {
   onFocusKey(key: SettingKey): void
   onHoverKey(key: SettingKey): void
   onLeaveKey(key: SettingKey): void
+  /** A typed field lost the focus, so its value can be checked. */
+  onBlurKey(key: SettingKey): void
   onChangeKey(key: SettingKey, text: string): void
   onResetKey(key: SettingKey): void
   onRevertKey?(key: SettingKey): void
@@ -106,25 +110,28 @@ export const rowHint = (row: SettingRow): string => [row.def.type === 'integer' 
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
  * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
  */
-const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, canRevert, onFocusKey, onHoverKey, onLeaveKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
+const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, canRevert, onFocusKey, onHoverKey, onLeaveKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
   const { def, key } = row, id = controlId(key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
   const onFocus = () => onFocusKey(key)
+  const onBlur = () => onBlurKey(key)
   const onChange = (text: string) => onChangeKey(key, text)
   const label = highlightText(def.label, searchQuery)
   const descriptionSnippet = showDescriptionSnippet ? descriptionSnippetFor(def, searchQuery) : undefined
   const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint, effective].filter(Boolean).join(' ') || undefined, onFocus }
+  // A number's problem takes its hint's place and a text's sits beside its label, so the row keeps its height.
+  const problem = error && <span className="options-field-error" id={id + '-error'} title={error}>{error}</span>
   let control: ReactNode
   if (def.type === 'boolean') {
     control = <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} data-setting={key} aria-description={[def.description, hint].filter(Boolean).join(' ') || undefined} onFocus={onFocus} onChange={checked => onChange(String(checked))} />
   } else if (def.type === 'integer') {
     control = <div className="options-number-wrap">
       <input {...common} className="ui-field options-control options-number" type="number" step={1} min={def.min} max={def.max} value={row.value} aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined}
-        onChange={event => onChange(event.target.value)} />
-      {hint && <span className="options-hint">{hint}</span>}
+        onBlur={onBlur} onChange={event => onChange(event.target.value)} />
+      {problem || hint && <span className="options-hint">{hint}</span>}
     </div>
   } else if (def.type === 'text') {
     control = <input {...common} className="ui-field options-control options-text" type="text" spellCheck={false} autoComplete="off" maxLength={def.maxLength} placeholder={def.placeholder} value={row.value}
-      aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined} onChange={event => onChange(event.target.value)} />
+      aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined} onBlur={onBlur} onChange={event => onChange(event.target.value)} />
   } else if (isSegmented) {
     control = <Segmented id={id} labelledBy={id + '-label'} segments={def.values} value={row.value} disabled={row.disabled} changed={row.changed} onFocus={onFocus} dataSetting={key} onChange={onChange} />
   } else {
@@ -146,10 +153,10 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
           ? <span className="options-label" id={id + '-label'}>{label}</span>
           : <label className="options-label" htmlFor={id}>{label}</label>}
         {appliesBadge && <span className="options-badge" data-tone="warning">{appliesBadge}</span>}
+        {def.type !== 'integer' && problem}
       </div>
       {descriptionSnippet && <p className="options-row-desc">{descriptionSnippet}</p>}
       {effective && <span className="options-hint-effective">{effective}</span>}
-      {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
     </div>
     <div className="options-row-controls">
       {control}
@@ -171,6 +178,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   && prev.onFocusKey === next.onFocusKey
   && prev.onHoverKey === next.onHoverKey
   && prev.onLeaveKey === next.onLeaveKey
+  && prev.onBlurKey === next.onBlurKey
   && prev.onChangeKey === next.onChangeKey
   && prev.onResetKey === next.onResetKey
   && prev.onRevertKey === next.onRevertKey
@@ -287,10 +295,11 @@ function createHoverStore(): HoverStore {
   }
 }
 
-function OptionsDescriptionBar({ hover, focused, rows, fallbackTitle, fallbackText }: {
+function OptionsDescriptionBar({ hover, focused, rows, errors, fallbackTitle, fallbackText }: {
   readonly hover: HoverStore
   readonly focused: string | undefined
   readonly rows: readonly SettingRow[]
+  readonly errors: ReadonlyMap<string, string>
   readonly fallbackTitle: string
   readonly fallbackText: string
 }) {
@@ -300,8 +309,10 @@ function OptionsDescriptionBar({ hover, focused, rows, fallbackTitle, fallbackTe
   const described = describedRow
     ? { title: describedRow.def.label, text: describedRow.def.description, notes: rowNotes(describedRow.def) }
     : { title: fallbackTitle, text: fallbackText, notes: [] }
+  const problem = describedRow && errors.get(describedRow.key)
   return <div className="options-description">
     <div className="options-description-head"><strong>{described.title}</strong>{described.notes.length > 0 && <span className="options-description-notes">{described.notes.join(' ')}</span>}</div>
+    {problem && <p className="options-field-error">{problem}</p>}
     {described.text && <p>{described.text}</p>}
   </div>
 }
@@ -374,7 +385,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [error, setError] = useState('')
   const [conflicts, setConflicts] = useState<readonly SettingKey[]>([])
   const [saving, setSaving] = useState(false)
-  const [appliedNotice, setAppliedNotice] = useState(false)
+  /** What last succeeded here (Apply, an export), in the footer until the next edit. */
+  const [notice, setNotice] = useState('')
   const [confirmClose, setConfirmClose] = useState(false)
   const [railWidth, setRailWidth] = useState(() => loadOptionsRailWidth(960))
   const [returnFocus] = useState(focusToReturn)
@@ -503,6 +515,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
 
   useEffect(() => { settings.showedPage(page) }, [settings, page])
+  // Every page, and every search, starts at its top. A layout effect, so a field focused below still scrolls into view.
+  const content = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const scroller = content.current?.closest('.options-page')
+    if (scroller) scroller.scrollTop = 0
+  }, [page, browseScope, query, modifiedOnly])
   useEffect(() => { if (focusId && tree.current?.contains(tree.current.ownerDocument.activeElement)) tree.current.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus() }, [focusId])
   useEffect(() => {
     const key = focusSetting.current
@@ -584,7 +602,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   }
   const previewThemePreference = (next: ThemePreference) => {
     setThemeDraft(next)
-    setAppliedNotice(false)
+    setNotice('')
     setConfirmClose(false)
     showThemePreview(next, storedTheme)
   }
@@ -604,6 +622,13 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   }
   const storedRef = useRef(stored)
   storedRef.current = stored
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const checkRow = useCallback((key: SettingKey) => {
+    const problem = valueProblem(settingDef(key), draftRef.current[key])
+    if (problem) setErrors(current => current.get(key) === problem ? current : new Map(current).set(key, problem))
+  }, [])
+  const checkGridRow = useCallback((key: string) => checkRow(key as SettingKey), [checkRow])
   const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
   const leaveRow = useCallback((key: SettingKey) => hoverStore.clear(key), [hoverStore])
   const focusGridRow = useCallback((key: string) => setFocused(key), [])
@@ -611,26 +636,26 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const change = useCallback((key: SettingKey, text: string) => {
     setDraft(current => setDraftValue(current, key, text))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
-    setError(''); setAppliedNotice(false); setConfirmClose(false)
+    setError(''); setNotice(''); setConfirmClose(false)
   }, [])
   const revertOneSetting = useCallback((key: SettingKey) => {
     const savedValue = storedRef.current[key]
     setDraft(current => current[key] === savedValue ? current : { ...current, [key]: savedValue })
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setFocused(current => current === key ? undefined : current)
-    setError(''); setAppliedNotice(false); setConfirmClose(false)
+    setError(''); setNotice(''); setConfirmClose(false)
   }, [])
   const resetOneSetting = useCallback((key: SettingKey) => {
     setDraft(current => resetSetting(current, key))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
-    setError(''); setAppliedNotice(false); setConfirmClose(false)
+    setError(''); setNotice(''); setConfirmClose(false)
   }, [])
   const changeGridRow = useCallback((key: string, text: string) => change(key as SettingKey, text), [change])
   const resetGridRow = useCallback((key: string) => resetOneSetting(key as SettingKey), [resetOneSetting])
 
   const changeHints = (update: (next: QueryHintDraft) => void) => {
     setEdit(current => editHints(current, update))
-    setErrors(new Map()); setError(''); setAppliedNotice(false); setConfirmClose(false)
+    setErrors(new Map()); setError(''); setNotice(''); setConfirmClose(false)
   }
 
   const selectAppearance = (id: LabelId) => {
@@ -712,7 +737,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         }))
       }
       setSaving(false)
-      setAppliedNotice(true)
+      setNotice('Changes applied')
       return
     }
     if (settings.dialog.getSnapshot() !== asking) { setSaving(false); return }
@@ -772,7 +797,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     </div>}
     <div className="options-grid">
       {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} effective={effectiveModeSummary(hints, row.key)}
-        onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
+        onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
 
@@ -783,7 +808,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   // closed, the toast is all there is and stays. Only an error this execution published counts: one already in the
   // snapshot belongs to some other command.
   const runThemeCommand = commands ? (id: 'preferences.createTheme' | 'preferences.openThemesFolder') => {
-    setError(''); setAppliedNotice(false); setConfirmClose(false)
+    setError(''); setNotice(''); setConfirmClose(false)
     const before = commands.getSnapshot()
     void commands.execute(id, undefined, 'api').then(ran => {
       if (ran || !mounted.current) return
@@ -797,7 +822,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   if (pendingSettings) pendingParts.push(`${pendingSettings} ${pendingSettings === 1 ? 'setting' : 'settings'}`)
   if (themePatch) pendingParts.push('1 theme preference')
   if (stagedShortcuts) pendingParts.push(`${stagedShortcuts} ${stagedShortcuts === 1 ? 'shortcut' : 'shortcuts'}`)
-  const pendingSummary = pendingParts.length ? `${pendingParts.join(', ')} pending` : appliedNotice ? 'Changes applied' : ''
+  const pendingSummary = pendingParts.length ? `${pendingParts.join(', ')} pending` : ''
 
   return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-busy={saving || undefined} aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
@@ -842,7 +867,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           </ul>}
       </>}
     >
-      <div style={{ display: 'contents' }} inert={saving}>
+      <div ref={content} style={{ display: 'contents' }} inert={saving}>
         {showingUnified ? <>
           <h3 className="options-heading">
             <span className="options-title">{searchResult ? 'Search Results' : 'Modified Settings'}</span>
@@ -856,7 +881,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
                 {entry.settings.length > 0 && <div className="options-grid">
                   {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult} effective={effectiveModeSummary(hints, row.key)}
-                    onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting}
+                    onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting}
                     canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertOneSetting} />)}
                 </div>}
                 {entry.hidden?.map(def => <div key={def.key} className="options-hint-toolbar">
@@ -879,7 +904,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           {form.page.id === 'objectExplorer.commands' && indexStorageText && <p className="options-note" data-tone="warning" role="note"><Icon name="warning" /><span>{indexStorageText}</span></p>}
           {form.page.layout === 'shortcuts'
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={showPage}
-              salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onChange={next => { setShortcutDraft(next); setError(''); setAppliedNotice(false); setConfirmClose(false) }} />
+              salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
             : form.page.layout === 'propertyGrid'
               ? <>
                 {form.page.id === 'textEditor.editorTabAndStatusBar' && (
@@ -894,7 +919,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   />
                 )}
                 <PropertyGrid label={form.page.title} groups={propertyGridGroups} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
-                  onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
+                  onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onBlurRow={checkGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
               </>
               : <div className="options-form">
                 {form.provider === 'theme' && (themeState
@@ -910,7 +935,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   </div>
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
-                {form.page.id === 'textEditor.sqlFormatting' && <SqlFormattingStudio draft={draft} theme={themeState?.active} />}
+                {form.page.id === formattingPage && <SqlFormattingStudio draft={draft} theme={themeState?.active} />}
                 {form.page.id === hintAppearancePage ? <>
                   {groups([{ label: 'Label defaults', rows: visibleRows.filter(defaultHintText) }])}
                   <QueryHintAppearance id={appearanceId} hints={hints} draft={draft} errors={errors} onChange={change}
@@ -928,21 +953,24 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         </>}
       </div>
     </ResizableSplit>
-    {showDescription && <OptionsDescriptionBar hover={hoverStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows}
+    {showDescription && <OptionsDescriptionBar hover={hoverStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
       fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
       fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
     {error && <p className="connect-error options-error" role="alert">{error}</p>}
     {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
       setEdit(current => resolveOptionsConflict(current, conflicts, keep))
-      setConflicts([]); setError(''); setAppliedNotice(false)
+      setConflicts([]); setError(''); setNotice('')
     }} />}
     <DialogFooter
       leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={() => {
         setDraft(current => resetPage(current, page, platform))
         if (page === 'environment.general' && themeState) previewThemePreference(defaultThemePreference)
-        setErrors(new Map()); setError(''); setAppliedNotice(false); setConfirmClose(false)
-      }}>Reset Page</button> : undefined}
-      status={<span className={'options-staged' + (appliedNotice && !totalPending ? ' is-saved' : '')}>{pendingSummary && <>{totalPending > 0 && <span className="shortcuts-dot" aria-hidden="true" />}{pendingSummary}</>}</span>}
+        setErrors(new Map()); setError(''); setNotice(''); setConfirmClose(false)
+      }}>{page === formattingPage ? 'Reset Engine Settings' : 'Reset Page'}</button> : undefined}
+      status={<span className="options-staged">
+        {pendingSummary && <><span className="shortcuts-dot" aria-hidden="true" />{pendingSummary}</>}
+        <span className="options-outcome" role="status" title={notice || undefined}>{notice}</span>
+      </span>}
       trailing={<>
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving || totalPending === 0} onClick={() => void commit(true)}>Apply</button>
         <button className="ui-button primary" type="submit" disabled={saving}>OK</button>

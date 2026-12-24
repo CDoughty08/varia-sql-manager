@@ -776,6 +776,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-row-reset:hover { color: var(--varia-foreground); }
 .options-control { width: 100%; }
 .options-hint { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); text-align: left; overflow-wrap: anywhere; }
+/* A row's problem sits where its height does not change: a number's in its hint's place, two half-height lines, any other beside the label. */
+.options-number-wrap > .options-field-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; line-height: calc(var(--varia-control) / 2); }
+.options-row-title > .options-field-error, .options-row-name > .options-field-error { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.options-description > .options-field-error { color: var(--varia-inputValidation-errorForeground); }
 .options-field-error { font-size: var(--varia-size-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
 /* Theme mode swatch cards and active palette selector in Environment › General. */
 .options-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
@@ -934,8 +938,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-description-notes { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .options-description p { margin: 2px 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .options-dialog .options-error { margin: 0 var(--varia-space-4) 8px; flex-shrink: 0; }
-.options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.options-staged.is-saved { color: var(--varia-statusPill-successForeground); font-weight: 600; }
+.options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.options-outcome { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-statusPill-successForeground); font-weight: 600; }
 @media (forced-colors: active) {
   .options-row[data-focused], .options-form-row[data-focused] { outline: 1px solid CanvasText; outline-offset: -1px; }
   .options-row-dot, .options-pages [role="treeitem"][data-modified]::before { background: CanvasText; forced-color-adjust: none; }
@@ -947,7 +951,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Tools › Options › Environment › Shortcuts: a table of the shortcuts of every command above SSMS's inspector. */
 .shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px 10px; }
 .shortcuts-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-.shortcuts-head-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+/* The basis leaves room for the notice chip, which shrinks rather than wrapping the row when it appears. */
+.shortcuts-head-main { flex: 1 1 540px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.shortcuts-head-main > .state-chip-trigger { flex: 0 1 auto; min-width: 28px; }
+.shortcuts-notice-chip > .chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.shortcuts-notice { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); overflow-wrap: anywhere; }
+.shortcuts-notice > ul { margin: 0; padding-left: 16px; }
 .shortcuts-title { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .shortcuts-muted { color: var(--varia-descriptionForeground); }
 .shortcuts-scheme, .shortcuts-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -994,11 +1003,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-new { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .shortcuts-new:disabled { opacity: .45; }
 .shortcuts-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.shortcuts-field > .shortcuts-muted { font-size: var(--varia-size-xs); }
-.shortcuts-used-row { display: flex; align-items: baseline; gap: 6px; min-height: var(--varia-line-xs); }
-.shortcuts-list, .shortcuts-used { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.shortcuts-list { min-height: 22px; }
-.shortcuts-list > li { display: flex; align-items: center; gap: 6px; }
+/* The new-shortcut side sets the height; a long list of the command's shortcuts scrolls beside it. */
+.shortcuts-current { contain: size; }
+.shortcuts-inspector-message { flex: none; height: calc(2lh + 2 * var(--varia-space-1)); overflow-y: auto; }
+.shortcuts-inspector-message > p { min-height: 100%; }
+.shortcuts-inspector-message > .shortcuts-message > span { gap: 0; }
+.shortcuts-inspector-message > .shortcuts-muted { margin: 0; font-size: var(--varia-size-xs); }
+.shortcuts-used-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.shortcuts-used-row > :first-child { flex: none; }
+.shortcuts-used { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.shortcuts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-height: 22px; overflow-y: auto; }
+.shortcuts-list > li { flex: none; display: flex; align-items: center; gap: 6px; }
 .shortcuts-list > li > button { margin-inline-start: auto; }
 .shortcuts-lock { margin-left: auto; color: var(--varia-descriptionForeground); }
 .shortcuts-capture-row { display: flex; gap: 6px; }
@@ -1014,8 +1029,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-banner ul { margin: 3px 0 0; padding-left: 16px; }
 .shortcuts-banner > button { color: inherit; }
 .shortcuts-banner[data-kind="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.shortcuts-banner[data-kind="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
-.shortcuts-banner[data-kind="info"] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .shortcuts-mouse { flex: 1; overflow: auto; list-style: none; margin: 0; padding: 0; }
 .shortcuts-mouse > li { display: flex; justify-content: space-between; gap: 12px; min-height: var(--varia-row); align-items: center; padding: 0 6px; }
 .shortcuts-scrim { position: fixed; inset: 0; z-index: 20010; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); }
@@ -7079,8 +7092,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* === QOL-19: Fleet Job Activity Monitor & Maintenance Suspend === */
-.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.document-kept-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
-.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"], .state-chip-trigger.document-kept-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
+.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.document-kept-chip, .state-chip-trigger.shortcuts-notice-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
+.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"], .state-chip-trigger.document-kept-chip[aria-expanded="true"], .state-chip-trigger.shortcuts-notice-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
 .state-chip-trigger.fleet-config-chip { border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); }
 .state-chip-trigger.fleet-config-chip[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 .state-chip-popover.agent-suspend-popover, .state-chip-popover.fleet-cap-popover, .state-chip-popover.fleet-config-popover { min-width: 300px; max-width: min(440px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -7136,7 +7149,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .rg-cell-badge[data-tone="critical"] { border-color: var(--varia-notificationsError-border); color: var(--varia-errorForeground); }
 .rg-cell-badge[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); color: var(--varia-notificationsInfoIcon-foreground); }
 @media (forced-colors: active) {
-  .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
+  .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.shortcuts-notice-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
 }
 
 /* In a narrow document the two ways to another server show as their icons, their words kept in the tooltip and for assistive
@@ -12719,6 +12732,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   background: var(--varia-editorWidget-background);
   border-color: var(--varia-panel-border);
 }
+.ssis-rhost-opts .options-row-desc {
+  -webkit-line-clamp: none;
+}
 .ssis-rhost-pill {
   display: inline-flex;
   align-items: center;
@@ -12757,7 +12773,10 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   align-items: flex-start;
   gap: 6px;
   padding: 10px 12px;
+  min-width: 0;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-radius: var(--varia-radius-sm);
   border: 1px solid var(--varia-panel-border);
   background: var(--varia-editor-background);
@@ -12769,6 +12788,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 .ssis-rhost-mode-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: var(--varia-size-sm);
@@ -12799,14 +12819,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 20px;
 }
+/* A path needs the row's whole width: its label and help above, the field and Browse below. */
+.ssis-rhost-opts .options-form-row:has(.ssis-rhost-path-input) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--varia-space-1);
+}
 .ssis-rhost-opts .options-row-controls:has(.ssis-rhost-path-input) {
-  flex: 1 1 420px;
-  max-width: 560px;
-  justify-content: flex-end;
+  flex: none;
 }
 .ssis-rhost-path-input {
-  width: min(520px, 100%);
-  min-width: 360px;
+  flex: 1;
+  min-width: 0;
 }
 .ssis-rhost-roots {
   display: flex;

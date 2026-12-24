@@ -25,6 +25,7 @@ import {
   toggleRuleDialectSplit,
   type DialectValue,
   type FolderFormatResolution,
+  formatProfileLimits,
   type FormatRuleMetadata,
   type SplitValueCache,
   type SqlFormatDialect,
@@ -74,6 +75,15 @@ function slugifyProfileId(name: string, existingIds: ReadonlySet<string>): strin
     candidate = `${base.slice(0, 56)}-${suffix++}`
   }
   return candidate
+}
+
+/** The first of `suffix(1)`, `suffix(2)`… after `base` that no profile in `taken` is called, cut to the longest name a profile may have. */
+function uniqueProfileName(base: string, taken: readonly SqlFormatProfile[], suffix: (count: number) => string = count => count > 1 ? ` (${count})` : ''): string {
+  const names = new Set(taken.map(profile => profile.name.toLowerCase()))
+  for (let count = 1; ; count++) {
+    const end = suffix(count), name = base.trim().slice(0, formatProfileLimits.maxProfileNameLength - end.length).trimEnd() + end
+    if (!names.has(name.toLowerCase())) return name
+  }
 }
 
 const commaContextKeys = ['select', 'inList', 'ddl', 'fnArgs', 'values', 'set', 'procParams', 'struct', 'options', 'except'] as const
@@ -678,6 +688,16 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }
   }, [previewDialect, folderResolution, activeConnectionKey, profilesState])
 
+  /** Some scope (or the active file's trusted folder) formats with the selected profile, directly or through one that extends it. */
+  const inUse = useMemo(() => {
+    const { global, dialect, connections } = profilesState.defaults
+    const chosen = [global ?? 'varia-calm', dialect.tsql, dialect.bigquery, ...Object.values(connections), folderResolution?.found && folderResolution.trusted ? folderResolution.profileId : null]
+    return [...new Set(chosen)].some(id => {
+      if (!id) return false
+      try { return resolveProfile(id, allProfiles).inheritanceChain.includes(selectedProfile.id) } catch { return false }
+    })
+  }, [profilesState.defaults, folderResolution, allProfiles, selectedProfile.id])
+
   const behavior = useMemo(() => sqlFormatBehaviorFromSettings(draft), [draft])
   const editorRulerColumn = useMemo(() => {
     const raw = Number(draft['textEditor.monaco.rulerColumn'])
@@ -731,7 +751,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       }
       const cloned: SqlFormatProfile = {
         id: cloneId,
-        name: `${selectedProfile.name} (Custom)`,
+        name: uniqueProfileName(selectedProfile.name, allProfiles, count => count > 1 ? ` (Custom ${count})` : ' (Custom)'),
         description: `Custom profile extending ${selectedProfile.name}.`,
         baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
         extends: selectedProfile.id,
@@ -794,8 +814,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }, [])
 
   const handleCreateProfile = async (dismiss: () => void) => {
-    const name = newProfileName.trim()
-    if (!name) return
+    if (!newProfileName.trim()) return
+    const name = uniqueProfileName(newProfileName, allProfiles)
     const existingIds = new Set(allProfiles.map(p => p.id))
     const profile: SqlFormatProfile = {
       id: slugifyProfileId(name, existingIds),
@@ -812,7 +832,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
   const handleDuplicateProfile = async () => {
     const existingIds = new Set(allProfiles.map(p => p.id))
-    const copyName = `${selectedProfile.name} Copy`
+    const copyName = uniqueProfileName(selectedProfile.name, allProfiles, count => count > 1 ? ` Copy ${count}` : ' Copy')
     const profile: SqlFormatProfile = {
       id: slugifyProfileId(copyName, existingIds),
       name: copyName,
@@ -826,8 +846,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }
 
   const handleRenameProfile = async (dismiss: () => void) => {
-    const name = renameText.trim()
-    if (!name || isBuiltIn) return
+    if (!renameText.trim() || isBuiltIn) return
+    const name = uniqueProfileName(renameText, allProfiles.filter(profile => profile.id !== selectedProfile.id))
     dismiss()
     await persistProfile({ ...selectedProfile, name }, `Renamed profile to "${name}".`)
   }
@@ -872,13 +892,14 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     const safeId = isBuiltInProfileId(imported.id) || existingIds.has(imported.id)
       ? slugifyProfileId(imported.name, existingIds)
       : imported.id
+    const name = uniqueProfileName(imported.name, allProfiles)
     let safeExtends = imported.extends
-    let notice = `Imported profile "${imported.name}".`
+    let notice = `Imported profile "${name}".`
     if (safeExtends && !existingIds.has(safeExtends)) {
-      notice = `Imported profile "${imported.name}" (missing base "${safeExtends}" replaced with Calm Pro).`
+      notice = `Imported profile "${name}" (missing base "${safeExtends}" replaced with Calm Pro).`
       safeExtends = 'varia-calm'
     }
-    await persistProfile({ ...imported, id: safeId, extends: safeExtends, builtIn: undefined }, notice)
+    await persistProfile({ ...imported, id: safeId, name, extends: safeExtends, builtIn: undefined }, notice)
   }
 
   const handleExportProfile = async () => {
@@ -1109,6 +1130,11 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             {isBuiltIn && (
               <span className="sql-fmt-meta-pill" title="Editing any rule creates a custom profile extending this built-in">
                 Built-in
+              </span>
+            )}
+            {!inUse && (
+              <span className="sql-fmt-meta-pill" title="No default below uses this profile yet, so formatting does not follow it">
+                Not in use
               </span>
             )}
             <span className="sql-fmt-meta-pill" title={`Inheritance chain: ${resolvedProfile.inheritanceChain.join(' → ')}`}>

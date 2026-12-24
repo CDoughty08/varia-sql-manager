@@ -1124,6 +1124,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(imported).toBeDefined()
       expect(imported.id).not.toBe('split-anchor-test')
       expect(imported.extends).toBe('varia-calm')
+      expect(imported.name).toBe('Split Anchor Test (2)')
       expect(customProfiles.some(p => p.id === 'split-anchor-test')).toBe(true)
 
       // 3. Auto-cloning built-in profile migrates T|BQ split cache (M5.2)
@@ -1153,6 +1154,27 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => { await Promise.resolve() })
       const reExpanded = savedProfiles[savedProfiles.length - 1]
       expect(reExpanded.overrides.indentSize).toEqual({ tsql: 3, bq: 2 })
+
+      // 4. Editing the same built-in again makes a second copy with a name of its own, and says no scope uses it yet.
+      const pills = () => [...host.querySelectorAll('.sql-fmt-meta-pill')].map(pill => pill.textContent)
+      const pick = (id: string) => act(async () => {
+        profileSelect.value = id
+        profileSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(pills()).toContain('Not in use')
+      await pick('bigquery-standard')
+      await act(async () => { (host.querySelector('[data-rule="indentSize"] .sql-fmt-split-btn') as HTMLButtonElement).click() })
+      expect(savedProfiles.at(-1)!.name).toBe(reExpanded.name.replace('(Custom)', '(Custom 2)'))
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Duplicate') as HTMLButtonElement).click() })
+      await pick(reExpanded.id)
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Duplicate') as HTMLButtonElement).click() })
+      await pick(reExpanded.id)
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Duplicate') as HTMLButtonElement).click() })
+      expect(savedProfiles.at(-1)!.name).toBe(reExpanded.name + ' Copy 2')
+      const names = customProfiles.map(profile => profile.name)
+      expect(new Set(names).size).toBe(names.length)
+      await pick('varia-calm')
+      expect(pills()).not.toContain('Not in use')
     } finally {
       await act(async () => { root.unmount() })
       host.remove()

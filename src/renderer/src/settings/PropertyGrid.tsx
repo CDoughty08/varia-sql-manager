@@ -41,6 +41,8 @@ export interface PropertyGridProps {
   readonly errors?: ReadonlyMap<string, string>
   onFocusRow(key: string): void
   onHoverRow?(key: string | undefined): void
+  /** A typed field lost the focus: the owner may check its value. */
+  onBlurRow?(key: string): void
   onChange(key: string, text: string): void
   /** Resets one row back to its default. */
   onResetRow?(key: string): void
@@ -55,20 +57,20 @@ export interface PropertyGridProps {
 /** A control's id: the prefix and the key, dots as dashes (Tools › Options uses 'setting-'). */
 export const controlId = (key: string, idPrefix = 'setting-') => idPrefix + key.replaceAll('.', '-')
 
-function Control({ row, id, error, onFocus, onChange, autoFocus, fieldSize }: { row: GridRow; id: string; error?: string; onFocus(): void; onChange(text: string): void; autoFocus?: boolean; fieldSize?: PropertyGridProps['fieldSize'] }) {
+function Control({ row, id, error, onFocus, onBlur, onChange, autoFocus, fieldSize }: { row: GridRow; id: string; error?: string; onFocus(): void; onBlur(): void; onChange(text: string): void; autoFocus?: boolean; fieldSize?: PropertyGridProps['fieldSize'] }) {
   const common = { id, disabled: row.disabled, className: fieldSize ? 'ui-field' : undefined, 'data-control-size': fieldSize, 'data-changed': row.changed || undefined, 'data-setting': row.key, 'aria-description': row.description, onFocus, autoFocus }
-  const invalid = { 'aria-invalid': error ? true : undefined, 'aria-errormessage': error ? id + '-error' : undefined }
+  const typed = { 'aria-invalid': error ? true : undefined, 'aria-errormessage': error ? id + '-error' : undefined, onBlur }
   if (row.control === 'boolean') {
     return <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} states={{ on: 'True', off: 'False' }} data-setting={row.key} aria-description={row.description} onFocus={onFocus} autoFocus={autoFocus} onChange={checked => onChange(String(checked))} />
   }
   if (row.control === 'integer') {
-    return <input {...common} type="number" step={1} min={row.min} max={row.max} value={row.value} {...invalid} onChange={event => onChange(event.target.value)} />
+    return <input {...common} type="number" step={1} min={row.min} max={row.max} value={row.value} {...typed} onChange={event => onChange(event.target.value)} />
   }
   if (row.control === 'combo') {
-    return <><input {...common} type="text" list={id + '-list'} value={row.value} {...invalid} onChange={event => onChange(event.target.value)} />
+    return <><input {...common} type="text" list={id + '-list'} value={row.value} {...typed} onChange={event => onChange(event.target.value)} />
       <datalist id={id + '-list'}>{row.choices?.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</datalist></>
   }
-  if (row.control === 'text') return <input {...common} type="text" value={row.value} {...invalid} onChange={event => onChange(event.target.value)} />
+  if (row.control === 'text') return <input {...common} type="text" value={row.value} {...typed} onChange={event => onChange(event.target.value)} />
   if (row.control === 'readonly') return <input {...common} type="text" readOnly value={row.choices?.find(choice => choice.value === row.value)?.label ?? row.value} />
   return <select {...common} value={row.value} onChange={event => onChange(event.target.value)}>
     {row.choices?.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
@@ -79,7 +81,7 @@ function Control({ row, id, error, onFocus, onChange, autoFocus, fieldSize }: { 
  * SSMS's property grid: categories, then one row per property with its name and value. A changed value is marked, and a
  * greyed row cannot change. Stateless: the dialog owns the draft, the focused row and which rows are expanded.
  */
-const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'categorized', idPrefix, fieldSize, focused, errors, onFocusRow, onHoverRow, onChange, onResetRow, onToggle, renderLabel = text => text, autoFocus }: PropertyGridProps) {
+const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'categorized', idPrefix, fieldSize, focused, errors, onFocusRow, onHoverRow, onBlurRow, onChange, onResetRow, onToggle, renderLabel = text => text, autoFocus }: PropertyGridProps) {
   const shown = visibleGridRows(groups, order)
   const first = shown[0]?.rows[0]?.key
   return <div className="options-list" role="group" aria-label={label} {...{ [propertyGridAttribute]: '' }} onPointerLeave={() => onHoverRow?.(undefined)}>
@@ -95,14 +97,14 @@ const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'catego
             {row.expanded === undefined ? name : <span className="property-parent">
               <button type="button" className="property-twisty" aria-expanded={row.expanded} aria-label={(row.expanded ? 'Collapse ' : 'Expand ') + row.label} onClick={() => onToggle?.(row.key)}>
                 <Icon name={row.expanded ? 'chevron-down' : 'chevron-right'} /></button>{name}</span>}
+            {error && <span className="options-field-error" id={id + '-error'} title={error}>{error}</span>}
           </span>
           <div className="options-row-control">
-            <Control row={row} id={id} error={error} onFocus={() => onFocusRow(row.key)} onChange={text => onChange(row.key, text)} autoFocus={autoFocus && row.key === first} fieldSize={fieldSize} />
+            <Control row={row} id={id} error={error} onFocus={() => onFocusRow(row.key)} onBlur={() => onBlurRow?.(row.key)} onChange={text => onChange(row.key, text)} autoFocus={autoFocus && row.key === first} fieldSize={fieldSize} />
             {onResetRow && (row.changed
               ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${row.label}`} title={`Reset ${row.label} to default`} onClick={event => { event.stopPropagation(); onResetRow(row.key) }}><Icon name="discard" /></button>
               : <span className="options-row-reset-slot" aria-hidden="true" />)}
           </div>
-          {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
         </div>
       })}
     </div>)}

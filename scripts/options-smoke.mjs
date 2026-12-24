@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
+  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsPage, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
   shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox, searchFieldOf
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
@@ -191,6 +191,28 @@ try {
   await expect(optionsDescription(dialog())).toHaveCount(0)
   await dialog().getByRole('radio', { name: 'Mouse', exact: true }).click()
   expect(await controlShape(dialog().getByRole('combobox', { name: /: modifier$/ }).first())).toEqual(denseControl)
+  // The inspector keeps its height: neither a locked command nor a recorded key (free or taken) resizes the table.
+  await dialog().getByRole('radio', { name: 'All', exact: true }).click()
+  const tableHeight = () => shortcutsTable(dialog()).evaluate(element => element.parentElement.getBoundingClientRect().height)
+  const resting = await tableHeight()
+  await shortcutsRow(dialog(), 'Add Cursors to Line Ends').click()
+  await expect(shortcutsInspector(dialog(), 'Add Cursors to Line Ends')).toContainText('Editor key.')
+  expect(await tableHeight()).toBe(resting)
+  await shortcutsRow(dialog(), 'New Query').click()
+  const captureTop = () => dialog().getByLabel('Press shortcut keys', { exact: true }).evaluate(element => element.getBoundingClientRect().top)
+  const captureAt = await captureTop()
+  await dialog().getByLabel('Press shortcut keys', { exact: true }).focus()
+  await options.keyboard.press(mac ? 'Meta+o' : 'Control+o')
+  await expect(shortcutsInspector(dialog(), 'New Query')).toContainText('is already used by')
+  expect([await tableHeight(), await captureTop()]).toEqual([resting, captureAt])
+  // A page opens at its top, wherever the page before it was scrolled.
+  await showPage('Text Editor', 'Query Hints', 'Inline')
+  await optionsPage(dialog()).evaluate(element => { element.scrollTop = element.scrollHeight })
+  expect(await optionsPage(dialog()).evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await node('Statements').click()
+  await expect(heading()).toHaveText('Text Editor › Query Hints › Statements')
+  expect(await optionsPage(dialog()).evaluate(element => element.scrollTop)).toBe(0)
+  await showPage('Environment')
   // Fonts and Colors says where colors are set, shows the focused Size row in the bottom description pane, and previews Size live.
   await node('Fonts and Colors').click()
   await field('Size').focus()
@@ -380,7 +402,15 @@ try {
   await openOptions()
   await showPage('Query Execution', 'SQL Server')
   const validBorder = await field('Execution time-out').evaluate(element => getComputedStyle(element).borderTopColor)
+  // The bounds show beforehand, and leaving the field checks it: the reason takes the unit's place, so no row moves.
+  await expect(optionsDescription(dialog())).toContainText('Allowed: 0 to 86,400 seconds.')
+  const timeoutTop = () => field('Execution time-out').evaluate(element => element.getBoundingClientRect().top)
+  const pageHeight = () => optionsPage(dialog()).evaluate(element => element.scrollHeight)
+  const nextRow = [await timeoutTop(), await pageHeight()]
   await field('Execution time-out').fill('99999')
+  await options.keyboard.press('Tab')
+  await expect(field('Execution time-out')).toHaveAttribute('aria-invalid', 'true')
+  expect([await timeoutTop(), await pageHeight()]).toEqual(nextRow)
   await showPage('Text Editor', 'Transact-SQL', 'Tabs')
   await expect(heading()).toHaveText('Text Editor › Transact-SQL › Tabs')
   await field('Tab size').fill('3')
@@ -389,7 +419,7 @@ try {
   await field('Automatically reconnect on startup').check()
   await dialog().getByRole('button', { name: 'OK', exact: true }).click()
   await expect(heading()).toHaveText('Query Execution › SQL Server › General')
-  await expect(dialog().getByText('Execution time-out must be a whole number from 0 to 86,400.', { exact: true })).toBeVisible()
+  await expect(dialog().getByText('Enter a whole number from 0 to 86,400.', { exact: true }).first()).toBeVisible()
   await expect(field('Execution time-out')).toBeFocused()
   await expect(field('Execution time-out')).toHaveAttribute('aria-invalid', 'true')
   await expect(field('Execution time-out')).not.toHaveCSS('border-top-color', validBorder)

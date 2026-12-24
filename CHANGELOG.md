@@ -283,7 +283,11 @@
 
 #### Options, palette and help
 
-<!-- ui-fixes:options -->
+- **Options pages open at their top:** Selecting another page, or typing a search, always starts at the title instead of where the last page was scrolled.
+- **Wrong numbers show at once:** A number or text that cannot be saved is marked as soon as you leave its field, with a short reason beside it and without moving the rows. The panel at the bottom says which numbers are allowed, such as **Allowed: 1 to 90 days**.
+- **A steady Shortcuts page:** Selecting a locked command or recording a key no longer resizes the table or hides the row you clicked. The result of **Export…** appears at the bottom of Options, a failed export says why in a message of its own, and shortcuts that no longer apply or could not be read are behind a small warning beside the heading.
+- **Clearer SQL formatting profiles:** Profiles you make by editing a built-in one, duplicating, importing, creating or renaming always get names of their own, such as **Varia Calm Pro (Custom 2)**, and a profile no default uses says **Not in use**. The button at the bottom of that page is now **Reset Engine Settings**, because it does not touch the rules.
+- **Remote Execution Host fits its page:** The descriptions wrap inside their cards, the page no longer scrolls sideways, and the program's path has a row of its own.
 
 <!-- ui-fixes:help -->
 
