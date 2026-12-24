@@ -59,6 +59,7 @@ import { NotificationService } from '../src/renderer/src/core/notifications'
 import type { editor } from 'monaco-editor'
 import * as monacoApi from 'monaco-editor/editor/editor.api.js'
 import { stylesheetRules } from './fixtures/css-rules'
+import { cpuNow } from './fixtures/cpu-clock'
 
 describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret Picker', () => {
   it('exposes exactly 12 Essentials rules and UI metadata + Before/After snippets for every rule', () => {
@@ -3402,13 +3403,13 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     const largeTimes: number[] = []
     let lastLargeDiff: ReturnType<typeof buildAttributedDiff> = []
     for (let i = 0; i < 5; i++) {
-      const tSmall = performance.now()
+      const tSmall = cpuNow()
       buildAttributedDiff(small.source, small.formatted, opts, 'tsql', undefined, allClasses)
-      smallTimes.push(performance.now() - tSmall)
+      smallTimes.push(cpuNow() - tSmall)
 
-      const tLarge = performance.now()
+      const tLarge = cpuNow()
       lastLargeDiff = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses)
-      largeTimes.push(performance.now() - tLarge)
+      largeTimes.push(cpuNow() - tLarge)
     }
     smallTimes.sort((a, b) => a - b)
     largeTimes.sort((a, b) => a - b)

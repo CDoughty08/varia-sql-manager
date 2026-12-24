@@ -16,6 +16,7 @@ import {
   type TextRange,
   type TextSelection
 } from '../src/renderer/src/editor/text-ops'
+import { cpuNow } from './fixtures/cpu-clock'
 
 /**
  * A model over Monaco's own text buffer, so edits apply as the editor applies them: touching ranges keep their reverse
@@ -244,9 +245,9 @@ describe('computeMinimalTextEdits & O(n + C log L) selection mapping (SF1, SF8)'
       return selection(ln, 5, ln, 12)
     })
 
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const mapped = mapSelectionsThroughTextEdits(before, after, [change], cursors)
-    const elapsedMs = performance.now() - t0
+    const elapsedMs = cpuNow() - t0
 
     expect(mapped).toHaveLength(1000)
     expect(mapped[0]).toEqual(selection(cursors[0]!.selectionStartLineNumber + 1, 5, cursors[0]!.positionLineNumber + 1, 12))

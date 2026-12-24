@@ -90,6 +90,12 @@ public sealed class SsisExecutionOptions
     /// <summary>Optional callback invoked whenever a sensitive Data Viewer serialization buffer is zeroed.</summary>
     public Action<byte[]>? DataViewerSensitiveBufferZeroHook { get; init; }
 
+    /// <summary>
+    /// Optional callback given each Script Component's name and a weak reference to its collectible load context once
+    /// that context is told to unload. It belongs to the run, so runs side by side never see each other's contexts.
+    /// </summary>
+    internal Action<string, WeakReference>? ScriptComponentUnloadHook { get; init; }
+
     /// <summary>Optional max per-run encrypted spill disk quota in bytes (default 256 MiB).</summary>
     public long? SpillDiskQuotaBytes { get; init; }
 

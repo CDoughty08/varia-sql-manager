@@ -115,6 +115,7 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             DataViewerSpecs = parentOpts.DataViewerSpecs,
             DataViewerController = parentOpts.DataViewerController,
             DataViewerSensitiveBufferZeroHook = parentOpts.DataViewerSensitiveBufferZeroHook,
+            ScriptComponentUnloadHook = parentOpts.ScriptComponentUnloadHook,
             SpillDiskQuotaBytes = parentOpts.SpillDiskQuotaBytes,
             SpillMemoryBudgetBytes = parentOpts.SpillMemoryBudgetBytes,
             WorkspaceTrusted = parentOpts.WorkspaceTrusted,

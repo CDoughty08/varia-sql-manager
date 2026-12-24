@@ -245,6 +245,14 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
   }
   return { grid, live, view, emit, frame, api, copies, ticks, timers, setStatus, statusListeners }
 }
+/** Holds a table's next reads until the test lets them finish, or fails them as a released result does. */
+function holdReads(of: LiveTable) {
+  const handle = of.handle as { getWindow: ResultHandle['getWindow'] }, read = handle.getWindow
+  let open!: () => void, fail!: (error: Error) => void
+  const gate = new Promise<void>((resolve, reject) => { open = resolve; fail = reject })
+  handle.getWindow = async (...args) => { const window = read(...args); await gate; return window }
+  return { finish: open, release: () => fail(new Error('released')) }
+}
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
 
 describe('LiveGrid', () => {
@@ -687,6 +695,49 @@ describe('LiveGrid', () => {
     await settle()
     expect(grid.getSnapshot().activeKey).toBe('11')
     expect(await grid.activeRow(['id'])).toBeUndefined()
+  })
+
+  it('answers a row action whose read a new revision overtook, with the row the user chose', async () => {
+    const { grid, emit, frame } = harness()
+    const first = table({ ids: ['10', '11', '12'] })
+    emit(first)
+    frame({ selection: selection({ active: cell(1, 1) }), viewport: { firstRow: 0, lastRow: 2, rows: 3, atEnd: true } })
+    await settle()
+    // The next sample moves 11 to row 0 while the action reads row 1: what it read is still the row chosen.
+    const held = holdReads(first)
+    const read = grid.activeRow(['id'])
+    emit(table({ ids: ['11', '10', '12'], tracked: { seq: 1, rows: [0, 2, 1], keys: ['11', '12', '10'] } }))
+    await settle()
+    held.finish()
+    expect(await read).toEqual({ id: '11' })
+  })
+
+  it('reads a row action again when a new revision released the one it was reading, only for the same row\'s key', async () => {
+    const { grid, emit, frame } = harness()
+    const start = async (ids: string[]) => {
+      const shown = table({ ids, tracked: { seq: 1, rows: [0, 1, 2], keys: ids } })
+      emit(shown)
+      await settle()
+      frame({ selection: selection({ active: cell(1, 1) }), viewport: { firstRow: 0, lastRow: 2, rows: 3, atEnd: true } })
+      await settle()
+      return { held: holdReads(shown), read: grid.activeRow(['id']) }
+    }
+    const moved = await start(['10', '11', '12'])
+    emit(table({ ids: ['11', '10', '12'], tracked: { seq: 1, rows: [0, 2, 1], keys: ['11', '12', '10'] } }))
+    await settle()
+    moved.held.release()
+    expect(await moved.read).toEqual({ id: '11' })
+    // 11 left the sample: the selection moved to its neighbour, which the user did not choose.
+    const left = await start(['10', '11', '12'])
+    emit(table({ ids: ['10', '12'], tracked: { seq: 2, rows: [0, -1, 1], keys: ['10', '11', '12'] } }))
+    await settle()
+    expect(grid.getSnapshot().activeKey).toBe('12')
+    left.held.release()
+    expect(await left.read).toBeUndefined()
+    // Released with no newer revision shown: nothing to read.
+    const gone = await start(['10', '11', '12'])
+    gone.held.release()
+    expect(await gone.read).toBeUndefined()
   })
 
   it('moves a selection whose row and tracked neighbours all left to its old index, not to a row it only guessed', async () => {

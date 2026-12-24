@@ -197,15 +197,18 @@ describe('idle waits', () => {
       expect(gated(linuxLayout, 'Release build (SSIS remote host)').sort(), `linux ${cpus}`).toEqual(['Offline SSIS remote host checks'])
       expect(order(plan({ cpus, skip: ['typecheck'], platform: 'linux' }) as Node).sort(), `linux ${cpus}`).toEqual(everyNonWindows.filter(step => step !== 'Type check').sort())
 
+      // Without the .NET checks the backend is still built, for the vitest files that start it.
+      expect(order(plan({ cpus, skip: ['dotnet'], platform: 'win32' }) as Node).sort(), `win32 ${cpus}`).toEqual(['Release build (.NET)', 'Type check', 'electron-vite build', 'vitest', 'vitest (Release backend)'])
+
       const winLayout = plan({ cpus, platform: 'win32' }) as Node
       expect(order(winLayout).sort(), `win32 ${cpus}`).toEqual([...everyWindows].sort())
       expect(gated(winLayout, 'Release build (.NET)').sort(), `win32 ${cpus}`).toEqual(['Offline .NET checks', 'vitest (Release backend)'])
       expect(gated(winLayout, 'Release build (SSIS remote host)').sort(), `win32 ${cpus}`).toEqual(['Offline SSIS remote host checks'])
       expect(gated(winLayout, 'Release build (SSIS host)').sort(), `win32 ${cpus}`).toEqual(['Offline SSIS host checks'])
     }
-    // Two chains: the build moved behind the .NET lanes balances them (vitest is the longest lane).
-    expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, 'electron-vite build'] }] })
-    expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'electron-vite build'] }] })
+    // Two lanes: the type check and the build run behind the .NET lanes, as vitest is the longest lane.
+    expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: ['vitest', { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, 'Type check', 'electron-vite build'] }] })
+    expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: ['vitest', { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'Type check', 'electron-vite build'] }] })
     expect(order(plan({ cpus: 4, build: true, platform: 'linux' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
     expect(order(plan({ cpus: 4, build: true, platform: 'win32' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS host', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
     // Varia.Backend, Varia.Ssis.ScriptSdk, and Varia.Ssis.Runner share Varia.Ssis.Core / ScriptSdk and must stay sequenced inside build:smoke.
@@ -231,6 +234,7 @@ describe('idle waits', () => {
     expect(parseSkip('')).toEqual([])
     expect(parseSkip(undefined)).toEqual([])
     expect(parseSkip(' typecheck , build ')).toEqual(['typecheck', 'build'])
+    expect(parseSkip(',dotnet')).toEqual(['dotnet'])
     expect(() => parseSkip('tsc')).toThrow(/unknown name 'tsc'.*typecheck/)
     expect(() => parseSkip('typecheck,vitest')).toThrow(/'vitest'/)
     expect(parseScope('')).toBe('full')

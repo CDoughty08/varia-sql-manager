@@ -5,6 +5,7 @@ import { isColorText, parseThemeValue, themePatterns } from '../src/shared/theme
 import { builtinPalettes } from '../src/shared/theme/palette'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import type { ThemeType } from '../src/shared/theme/types'
+import { cpuNow } from './fixtures/cpu-clock'
 
 const types: ThemeType[] = ['dark', 'light']
 
@@ -70,10 +71,10 @@ describe('theme value grammar', () => {
     expect(parseThemeValue({ dark: '#fff' }, 'dark')).toMatchObject({ ok: false, code: 'W_VARIANT_NOT_DUAL' })
   })
   it('rejects a long input before running any pattern', () => {
-    const started = performance.now()
+    const started = cpuNow()
     expect(isColorText('#'.repeat(1_000_000))).toBe(false)
     expect(isColorText('$' + 'a'.repeat(1_000_000))).toBe(false)
-    expect(performance.now() - started).toBeLessThan(50)
+    expect(cpuNow() - started).toBeLessThan(50)
     expect(themePatterns.hex.startsWith('^') && themePatterns.hex.endsWith('$')).toBe(true)
   })
 })
