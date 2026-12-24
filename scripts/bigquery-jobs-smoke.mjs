@@ -12,9 +12,9 @@ import { gunzipSync } from 'node:zlib'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
-  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, resultGrid,
-  resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
+  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -101,6 +101,11 @@ const querySchema = {
 const queryRows = Array.from({ length: 200 }, (_, i) => ({
   f: [{ v: String(i + 1) }, { v: i % 2 === 0 ? 'APAC' : 'US' }]
 }))
+/** What a job says of a transaction statement: its type, and the session it runs in. */
+const transactionOf = sql => {
+  const type = /^(BEGIN|ROLLBACK) TRANSACTION/.exec(sql)?.[1]
+  return type && { statistics: { creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1), sessionInfo: { sessionId: 'smoke_session_1' }, query: { statementType: `${type}_TRANSACTION`, totalBytesProcessed: '0', totalBytesBilled: '0' } } }
+}
 const futureExpiry = String(Date.now() + 12 * 60 * 60 * 1000)
 
 const server = createServer((request, response) => {
@@ -166,7 +171,8 @@ const server = createServer((request, response) => {
           creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1),
           totalBytesProcessed: '8192',
           query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
-        }
+        },
+        ...transactionOf(sql)
       })
     }
     if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
@@ -250,7 +256,8 @@ const server = createServer((request, response) => {
             statistics: {
               totalBytesProcessed: '8192',
               query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
-            }
+            },
+            ...transactionOf(dyn.sql)
           })
         }
       }
@@ -483,6 +490,68 @@ try {
   await toolbarButton(page, 'New query').click()
   await editorTextbox(page).focus()
   await page.keyboard.insertText('SELECT order_id, region FROM sales.orders')
+  // At minimum size the scope label's room gives way before the estimate beside it does.
+  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect.poll(() => queryEstimateWhole(page)).toBe(true)
+  // An open transaction's chip keeps its width there, and in the narrower bar beside a wider Object Explorer: the estimate gives way.
+  const setQuery = async sql => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press('Control+A')
+    await page.keyboard.insertText(sql)
+  }
+  // The emulator's own estimate. A number is what the last run processed, which leaves by itself once the text changes.
+  const estimated = () => expect(queryBar(page).getByRole('status', { name: 'Estimate: No estimate', exact: true })).toBeVisible({ timeout: 20000 })
+  await setQuery('BEGIN TRANSACTION')
+  await page.keyboard.press('F5')
+  await expect(queryTransactionChip(page)).toBeVisible({ timeout: 20000 })
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  expect(await queryTransactionChipGap(page)).toBeGreaterThan(0)
+  for (const wider of [20, 60]) {
+    const divider = await dockPanelSash(page).boundingBox(), y = divider.y + divider.height / 2
+    await page.mouse.move(divider.x + divider.width / 2, y)
+    await page.mouse.down()
+    await page.mouse.move(divider.x + wider, y, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(async () => (await dockPanelSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
+    await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
+  }
+  // Beside the Parameters button a bar over 860px has the label's room, a narrower one none: neither moves the button as a transaction starts.
+  const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
+  const wideStarts = async () => {
+    await setQuery(parameterQuery)
+    await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
+    await expect(queryBar(page).getByRole('status', { name: /^Estimate: Set parameters/ })).toBeVisible({ timeout: 20000 })
+    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [760, 1200])).toEqual([])
+    const starts = []
+    for (const width of [1120, 1240]) {
+      await resizeContent(app, page, width, 700)
+      const bar = (await queryBar(page).boundingBox()).width
+      expect(bar).toBeGreaterThan(700)
+      expect(bar).toBeLessThan(900)
+      starts.push(await queryBarButtonStarts(page))
+    }
+    await resizeContent(app, page, 1024, 700)
+    return starts
+  }
+  const roomyStarts = await wideStarts()
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  // This bar is too narrow for the scope label, so the chip and the estimate come after the buttons: none moves as the transaction ends.
+  expect((await queryBar(page).boundingBox()).width).toBeLessThanOrEqual(700)
+  const buttonStarts = await queryBarButtonStarts(page)
+  await setQuery('ROLLBACK TRANSACTION')
+  await page.keyboard.press('F5')
+  await expect(queryTransactionChip(page)).toHaveCount(0, { timeout: 20000 })
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  await expect.poll(() => queryBarButtonStarts(page)).toEqual(buttonStarts)
+  expect(await wideStarts()).toEqual(roomyStarts)
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  await resizeContent(app, page, ...initialSize)
+  await editorTextbox(page).focus()
   await page.keyboard.press('F5')
   await expect(outputStatus(page)).toContainText(/^Completed · /, { timeout: 30000 })
   const result = resultGrid(page, 'Result 1')
@@ -496,7 +565,6 @@ try {
   await expect(timeline).toContainText('Last sample: 200 ms')
   await expect(timelineToggle).toHaveAttribute('aria-expanded', 'false')
   // At minimum size the plan toolbar wraps. The full toggle must remain above the status bar.
-  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(app, page, 1024, 700)
   await expect(timelineToggle).toBeInViewport({ ratio: 1 })
   await timelineToggle.click()

@@ -1,4 +1,4 @@
-// The SQL Server Agent proxy document (AG-8b, docs/agent-ui-rethink.md › rx-proxy): one screen with Proxy (name, the credential, picked or
+// The SQL Server Agent proxy document (docs/sql-server-agent.md › Proxies and credentials): one screen with Proxy (name, the credential, picked or
 // created in place with its password, description, enabled), Subsystems, Principals and References. ProxyDocumentService keeps every state;
 // this only draws it. The password fields are uncontrolled and remount empty whenever the service empties the secret slot.
 import { useState } from 'react'

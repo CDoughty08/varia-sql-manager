@@ -458,7 +458,8 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
     }
     const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(QueryBar) }))
     expect(html).toContain('data-statement-preview=""')
-    expect(html).toContain('<span class="query-scope-text">Statement · Lines 18–29 (+2 DECLARE)</span>')
+    // The words a short room leaves out are apart from the lines, which it keeps.
+    expect(html).toContain('<span class="query-scope-text"><span class="query-scope-more">Statement · </span>Lines 18–29<span class="query-scope-more"> (+2 DECLARE)</span></span>')
     editorStatus.dispose()
     value.dispose()
   })

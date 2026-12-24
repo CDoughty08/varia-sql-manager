@@ -1,6 +1,5 @@
-// agent.profile: what this login may do with SQL Server Agent, read once per connection (docs/agent-plan.md › Permissions
-// and how the UI degrades), and the Agent role the documents say what a login may not do from. Object Explorer does not read it, so the
-// context keys `agentRole` and `explorerSelectionAgentRole` stay '' and no menu may depend on them. The backend reads it in one constant batch run in msdb, and the server facts at server scope when msdb refuses the login (Agent/AgentProfile.cs).
+// agent.profile: what this login may do with SQL Server Agent, read once per connection (docs/sql-server-agent.md ›
+// Permissions), and the login's Agent role the Agent documents degrade by. The backend reads it in one constant batch run in msdb, and the server facts at server scope when msdb refuses the login (Agent/AgentProfile.cs).
 import { z } from 'zod'
 import { explorerErrorCodes, type ExplorerError } from '../contracts'
 import { agentPlatforms, type AgentPlatform } from './catalog.ts'
@@ -56,9 +55,9 @@ export const agentProfileResultSchema = z.object({
 }).strict() satisfies z.ZodType<AgentProfileResult>
 
 /**
- * The login's Agent role for menus and the tree, highest first. `unknown` until the profile is read (Properties and the
+ * The login's Agent role, highest first. `unknown` until the profile is read (Properties and the
  * service verbs wait, with "Reading this login's Agent role…"), `profileFailed` when the read failed (Refresh retries it),
- * and `none` for a login with no Agent role, msdb refusing it included. '' in the context keys means "not an Agent node".
+ * and `none` for a login with no Agent role, msdb refusing it included.
  */
 export const agentRoleValues = ['sysadmin', 'operator', 'reader', 'user', 'none', 'unknown', 'profileFailed'] as const
 export type AgentRole = typeof agentRoleValues[number]

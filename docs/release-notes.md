@@ -64,9 +64,11 @@ Release builds package and smoke-test every push to main, and pull requests that
    ([testing.md](testing.md#version-matrix)).
 2. Update `package.json` and `package-lock.json` to the new version together, with the release record and changelog
    prepared as above, and merge.
-3. Push the matching tag, `v<version>` (for example `v0.7.0` for `0.7.0`). The publishing step refuses a tag that differs
+3. Wait for CI on that merge to pass, `Check (macos-latest)` included: PRs skip macOS, so this is its check before the
+   release. If GitHub had no macOS runner and cancelled it, re-run it with `gh run rerun <run id> --failed`.
+4. Push the matching tag, `v<version>` (for example `v0.7.0` for `0.7.0`). The publishing step refuses a tag that differs
    from `package.json`'s version or has no release record.
-4. The tag builds every platform. Once all three platform builds and their packaged-app smoke checks pass, the release
+5. The tag builds every platform. Once all three platform builds and their packaged-app smoke checks pass, the release
    job fails closed unless the tagged commit has a completed successful `CI result` check run (excluding `Manual CI
    result`) and—for stable tags without a prerelease suffix—is an ancestor of `main` (`scripts/release-gate.mjs`).
    Once that gate passes, the workflow publishes a GitHub Release with the installers, the update manifests

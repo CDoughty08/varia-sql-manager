@@ -16,6 +16,7 @@ import type { QueryEditorInstance } from '../src/renderer/src/editor/create-edit
 import { keepsTypedWord, unclosed, valueEndBefore, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 // @ts-expect-error Monaco ships its internals without declarations; the suggest widget scores with this function.
 import { fuzzyScore } from 'monaco-editor/base/common/filters.js'
+import { cpuNow } from './fixtures/cpu-clock'
 
 type Scorer = (pattern: string, patternLow: string, patternStart: number, word: string, wordLow: string, wordStart: number) => [number] | undefined
 const labelText = (label: string | Monaco.languages.CompletionItemLabel): string => typeof label === 'string' ? label : label.label
@@ -636,9 +637,9 @@ describe('SQL language editor integration', () => {
   it('reads the text before a word in one pass, however long a token in it', () => {
     const names = { complete: new Set(['WHERE']), types: new Set<string>(), reserved: new Set(['WHERE']) }
     for (const token of ['0x' + 'ab'.repeat(100_000), 'A'.repeat(200_000), '9'.repeat(200_000)]) {
-      const started = performance.now()
+      const started = cpuNow()
       expect(valueEndBefore(`DECLARE @b VARBINARY(MAX) = ${token}\nSELECT a FROM t WHERE x = 1 `, names)).toBe('value')
-      expect(performance.now() - started).toBeLessThan(1000)
+      expect(cpuNow() - started).toBeLessThan(1000)
     }
   })
 

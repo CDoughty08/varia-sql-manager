@@ -540,6 +540,15 @@ internal static class SsisExpressionChecks
             check(rootEvalShadowed.Valid && rootEvalShadowed.ResultValue == "pkgVal",
                 "Omitted scopeId resolves package-root variable value without sibling shadowing");
 
+            async Task<SsisStudioEvaluateExpressionResult> EvaluateAssignment(bool allow) => (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::Shadowed] = \"next\"", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, AllowAssignment: allow), json),
+                json, CancellationToken.None);
+            var assigned = await EvaluateAssignment(allow: true);
+            check(assigned.Valid && assigned.ResultValue == "next" && assigned.ReferencedVariables.Single().ResolvedValue == "pkgVal" && !(await EvaluateAssignment(allow: false)).Valid,
+                "An assignment evaluates only where the expression may assign a variable");
+
             var rootEvalSiblingLeak = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
                 "ssisStudio.evaluateExpression",
                 JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
@@ -563,6 +572,26 @@ internal static class SsisExpressionChecks
                 JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
                     sessionId, "@[User::OnlyB]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, null), json),
                 json, CancellationToken.None);
+            // The Data Flow moved into another container that is still where the saved package has it.
+            var savedB = ((SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.getPackageVariables", getVarsArgs, json, CancellationToken.None)).Scopes.Single(s => s.Name == "SiblingContainerB");
+            check(savedB.DtsId == "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}", "A scope has the DTSID of its item");
+            async Task<SsisStudioEvaluateExpressionResult> EvaluateMoved(string expression, List<string> parents) => (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, expression, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, ParentScopeIds: parents), json),
+                json, CancellationToken.None);
+            check((await EvaluateMoved("@[User::Shadowed] + @[User::OnlyB]", [savedB.Id, pkgScope.Id])).ResultValue == "bValfromB"
+                && (await EvaluateMoved("@[User::Shadowed]", [])).ResultValue == "pkgVal"
+                && !(await EvaluateMoved("@[User::OnlyA]", [savedB.Id, pkgScope.Id])).Valid,
+                "Stated parent scopes replace those of the saved package");
+            var badParents = 0;
+            foreach (var parents in new List<string>[] { ["Package\\NoSuchScope"], [.. Enumerable.Repeat(pkgScope.Id, 129)] })
+            {
+                try { await EvaluateMoved("1", parents); }
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badParents++; }
+            }
+            check(badParents == 2, "Unknown and too many parent scopes are rejected with INVALID_PARAMS");
+
             check(!dfEvalSiblingBlocked.Valid && dfEvalSiblingBlocked.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference),
                 "Sibling container variable is isolated from other containers/data flows");
 

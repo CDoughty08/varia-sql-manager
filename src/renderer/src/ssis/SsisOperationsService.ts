@@ -25,10 +25,11 @@ import {
 import type { SsisPlacesService, SsisRunState } from './SsisPlacesService'
 import type { SsisOperationsContextState, SsisOperationsKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { PaneService } from '../services/panes'
@@ -82,15 +83,33 @@ export interface SelectedOperation {
   readonly pending?: true
   readonly expectedExecution?: { readonly folder: string; readonly project: string; readonly package: string }
 }
+/** The row a gesture chose, as opposed to one the grid moved to by itself. */
+interface Intent {
+  /** The revision the gesture was made on, while it is the one shown. */
+  table?: object
+  /** The chosen operation, once known. */
+  key?: string
+  /** The row whose operation is read from that revision, until `done`. */
+  naming?: { readonly row: number; done: boolean }
+  /** A preview that waits for the row's key: only that row, while `table` still shows. */
+  pending?: { readonly table?: object; readonly row?: number; readonly delay: number }
+}
 interface StopTarget extends SelectedOperation {
   readonly connectionId: string
   readonly generation: number
   readonly placeKey: string
 }
+/** The most a verb asked for on a row waits for the row to be read again, before it says nothing rather than act late. */
+const choiceReadMs = 2000
 const samePath = (left: SelectedOperation['expectedExecution'], right: SelectedOperation['expectedExecution']) =>
   left?.folder === right?.folder && left?.project === right?.project && left?.package === right?.package
 const sameOperation = (left: SelectedOperation | undefined, right: SelectedOperation) =>
   left?.id === right.id && left.type === right.type && left.name === right.name && samePath(left.expectedExecution, right.expectedExecution)
+/** What a step left from, so the page it leads to takes the focus there: the same arrow, the run's own bar, or its rows. */
+export type SsisStepFrom = 'older' | 'newer' | 'history' | 'rows'
+/** A step that led here from another document, whose page went with the focus or still has it in another group. `source` is
+ *  that document until this one has the focus: a focus in it after that is the user's, gone back there. */
+export interface SsisArrival { readonly from: SsisStepFrom; readonly source?: string }
 export interface SsisOperationsNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 export interface SsisOperationsState {
   readonly id: string
@@ -114,7 +133,6 @@ export interface SsisOperationsState {
   readonly stopping: readonly number[]
   /** Stop Operation waits for the user's answer about this operation (Tools › Options › Ask before Stop Operation). */
   readonly confirm?: StopTarget
-  readonly notice?: SsisOperationsNotice
   /** The tiles' counts from the last sample, in the catalogue's tile order (null where the source has none yet). */
   readonly counts?: readonly (number | null)[]
   /** The places visited and the one shown: the list, a package's runs or a run's page. */
@@ -123,6 +141,8 @@ export interface SsisOperationsState {
   readonly liveExecution?: LiveExecutionOverlay
   /** Current polling interval (ms) for the active live execution run page. */
   readonly executionIntervalMs: number
+  /** Set by a step from another document until the page has taken its focus (`arrived`). */
+  readonly arrival?: SsisArrival
 }
 /** How a document's view ended by failing: the catalog is missing (nothing to retry until one exists), or another failure
  *  that Refresh may get past, such as access granted since. */
@@ -148,8 +168,19 @@ export interface SsisOperationsServiceOptions extends CustomDocumentTargetOption
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly settings: ExternalStore<{ readonly values: SettingsValues }>
   /** Focuses a document's grid (the app's DOM); tests leave it out. */
-  readonly focus?: (id: string) => void
+  readonly focus?: (id: string, options?: FocusOptions) => void
   readonly newId?: () => string
+}
+
+/** Focuses a document's rows, or in a narrow tab whose list is hidden the way back to it. A page without either has its
+ *  first control, unless one has the focus already; a page still being read takes it once it is (StepFocus). */
+export function focusOperations(id: string, options?: FocusOptions): void {
+  const document = `[data-ssis-operations="${CSS.escape(id)}"]`, grid = findInWindows(`${document} [role="grid"]`)
+  if (grid?.getClientRects().length) return grid.focus(options)
+  const picker = findInWindows(`.ssis-monitor:has(${document}) .ssis-preview-picker`)
+  if (picker) return picker.focus(options)
+  const page = findInWindows(`${document}:not([data-ssis-reading], :has(.skeleton))`), active = page?.ownerDocument.activeElement
+  if (!active || !page.contains(active) || active.matches(':disabled')) page?.querySelector<HTMLElement>('.document-actions button:not(:disabled)')?.focus(options)
 }
 
 export const operationsText = {
@@ -161,6 +192,7 @@ export const operationsText = {
   notStoppable: (id: number) => `Operation ${id} cannot be stopped: only an execution or validation that is running or pending can be.`,
   noCatalog: 'This server has no SSIS Catalog. Create it on the Integration Services Catalogs node, or connect to a server that has one, then open Operations again.',
   failed: 'Operations stopped reading the catalog.',
+  disconnected: (server: string) => `${server} is not connected. Connect to it again to refresh these operations.`,
   noRuns: (name: string) => `The catalog has no runs of ${name} that this login may read.`,
   copyFailed: (message: string) => `Could not copy the rows: ${message}`,
   permissions: 'The catalog shows each login only the operations it has permission to read.',
@@ -215,9 +247,11 @@ export function withText(filters: SsisOperationsFilters, field: TextFilter, valu
   const text = value.slice(0, filterBounds[field])
   return text.length > 0 ? { ...rest, [field]: text } : rest
 }
-/** Whether the filters narrow anything beyond the window and limit, so Clear filters has something to do. */
-export const filtered = (filters: SsisOperationsFilters): boolean =>
-  !!(filters.kinds?.length || filters.statuses?.length || filters.folder || filters.project || filters.package || filters.caller)
+/** How many of the filters narrow anything beyond the window and limit. */
+export const filterCount = (filters: SsisOperationsFilters): number =>
+  [filters.kinds?.length, filters.statuses?.length, filters.folder, filters.project, filters.package, filters.caller].filter(Boolean).length
+/** Whether any does, so Clear filters has something to do. */
+export const filtered = (filters: SsisOperationsFilters): boolean => filterCount(filters) > 0
 
 const openOperationStatuses = new Set<number>(openStatuses)
 
@@ -302,7 +336,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly generations = new Map<string, number>()
   private readonly pausedPlaces = new Set<string>()
   private readonly previews = new Map<string, Map<number, SsisExecutionPlace>>()
-  private readonly intent = new Map<string, { table?: object; key?: string; pending?: { row: number; delay: number } }>()
+  private readonly intent = new Map<string, Intent>()
   private readonly choices = new Map<string, number>()
   private readonly selectionTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly savedGrids = new Map<string, SsisRunState['grids']>()
@@ -313,9 +347,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly fetchedFilters = new Map<string, SsisOperationsFilters>()
   private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; fetchedTypes?: readonly number[]; fetchedSource?: string; tickSeq: number; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
   private readonly pendingLastRuns = new Map<string, () => void>()
+  /** The live view of a run its document stepped from, kept until the next run is read: the page shows its rows meanwhile. */
+  private readonly leftViews = new Map<string, { readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string } }>()
   // A stop outlives its initiating tab. Request IDs remain unique even across a reconnect.
   private readonly stopRequests = new Map<string, { connectionId: string; generation: number; targetId?: string; operationId: number }>()
   private readonly watches = new Map<string, () => void>()
@@ -377,6 +413,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.detailPlace(id)
     const view = this.execViews.get(id)
     return place?.kind === 'execution' && view && view.placeKey === place.key && view.executionId === place.executionId ? view.handle : undefined
+  }
+  /** The live view of the run at `placeKey`, which the document has just stepped from, while the next run is read. */
+  leftHandle(id: string, placeKey: string): LiveHandle | undefined {
+    const view = this.leftViews.get(id)
+    return view?.placeKey === placeKey ? view.handle : undefined
   }
   /** The live messages grid's state for a run page, kept across tab switches. */
   executionGridState(id: string, placeKey: string): LiveGridState {
@@ -464,14 +505,16 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   async openSelectedTab(id: string, beside = false): Promise<void> {
     if (!this.canOpenTab(id)) return
     const state = this.get(id)!, place = this.actionPlace(id)!
-    const target = place.kind === 'execution' ? place.executionId : state.selected?.id
-    if (!state.connectionId || !target) return
+    let target = place.kind === 'execution' ? place.executionId : undefined
+    if (!state.connectionId) return
     if (place.kind === 'list') {
       const selected = await this.selectedExecution(id)
-      if (!selected || selected.connectionId !== state.connectionId || selected.executionId !== target
+      if (!selected || selected.connectionId !== state.connectionId || (state.selected && selected.executionId !== state.selected.id)
         || this.actionPlace(id)?.key !== place.key || this.options.documents.getSnapshot().activeId !== id) return
+      target = selected.executionId
     }
-    this.openRunTab(state.connectionId, target, beside ? id : undefined)
+    if (!target) return
+    this.lead(id, this.openRunTab(state.connectionId, target, beside ? id : undefined), 'rows')
   }
 
   /** One transient tab per execution on an authenticated connection. Never repurpose another run's tab. */
@@ -526,6 +569,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         const grid = this.execGridStates.get(gridKey)
         if (grid) this.execGridStates.set(`${document.id}:${place.key}`, { ...grid })
         this.options.places.transferRun(original.key, place.key)
+        this.sizeAgain(document.id, place.key)
       }
       if (previous) {
         const stale = previous.trail.places.filter(item => item.kind === 'execution' && item.executionId === executionId)
@@ -546,15 +590,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.documents.activate(id)
     return id
   }
-  /** Side-by-side comparison of two executions in its connection's document. */
-  openCompare(connectionId: string, leftExecutionId: number, rightExecutionId: number): string {
+  /** Side-by-side comparison of two executions in its connection's document; `source` is the document that asked, if one did. */
+  openCompare(connectionId: string, leftExecutionId: number, rightExecutionId: number, source?: string): string {
     if (!isExecutionId(leftExecutionId) || !isExecutionId(rightExecutionId)) {
       throw new Error('SSIS execution ids must be positive integers.')
     }
     const id = this.ensure(connectionId)
     this.go(id, { kind: 'compare', leftExecutionId, rightExecutionId })
     this.options.documents.activate(id)
-    return id
+    return source ? this.lead(source, id, 'rows') : id
   }
   /** Swaps baseline (left) and target (right) executions in memory on the currently shown compare place. */
   swapCompare(id: string): void {
@@ -585,7 +629,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.place(id)
     if (!state?.connectionId || place?.kind !== 'package') return id
     if (this.live(id) && !this.options.places.package(place.key)?.loading) {
-      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { forceRefresh: true })
+      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { generation: this.generations.get(id), forceRefresh: true })
     }
     const generation = this.generations.get(id)
     let active = true
@@ -608,7 +652,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         || read.connectionId !== connectionId || this.generations.get(id) !== generation) return true
       const newest = read.model?.runs[0]
       if (newest) this.go(id, { kind: 'execution', executionId: newest.id })
-      else if (read.model) this.patch(id, { notice: { tone: 'info', text: operationsText.noRuns(name) } })
+      else if (read.model) this.tell(id, 'info', operationsText.noRuns(name))
       return true
     }
     unsubscribe = this.options.places.subscribe(() => { try { settle() } catch (failure) { onUnexpectedError(failure) } })
@@ -685,15 +729,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.choices.set(id, serial)
     this.intent.set(id, { table })
     clearTimeout(this.selectionTimers.get(id))
-    // A gesture belongs only to this revision. Never read a new active row after the debounce.
+    // The gesture chose the operation the grid had active once it handled it, and no other: a refresh in the meantime keeps
+    // the choice only while that operation is still the active one (selectionChanged cancels it otherwise).
     this.selectionTimers.set(id, setTimeout(() => {
       this.selectionTimers.delete(id)
-      if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || entry.grid.getSnapshot().table !== table) return
       const guard = this.intent.get(id)
-      if (!guard || guard.table !== table) return
-      const row = entry.grid.getSnapshot().selection?.active.row
+      if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || !guard) return
+      const now = entry.grid.getSnapshot(), row = now.selection?.active.row
       if (row !== undefined && gesture !== 'context' && this.get(id)?.preset === 'executions')
-        guard.pending = { row, delay: gesture === 'click' ? 90 : 350 }
+        guard.pending = { table: now.table, row, delay: gesture === 'click' ? 90 : 350 }
       this.selectionChanged(id)
     }, 0))
   }
@@ -706,9 +750,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.selectionTimers.set(id, setTimeout(() => {
       this.selectionTimers.delete(id)
       if (this.grids.get(id) !== entry || entry.grid.getSnapshot().activeKey !== expected || this.choices.get(id) !== serial) return
-      void this.selectedExecution(id).then(target => {
+      void this.selectedExecution(id, true).then(target => {
         if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
           this.preview(id, target.executionId)
+        // A refresh can retire the rows before the row is read: the next revision reads it again for the same choice.
+        const guard = this.intent.get(id)
+        if (!target && !this.get(id)?.selected && guard?.key === expected && this.choices.get(id) === serial && this.grids.get(id) === entry)
+          guard.pending = { delay: 0 }
       }).catch(onUnexpectedError)
     }, delay))
   }
@@ -732,6 +780,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.pausedPlaces.delete(oldest.key)
     }
     this.closeLiveExecution(id)
+    this.sizeAgain(id, place.key)
     const old = state.preview
     this.patch(id, { preview: place, missingPreview: false, liveExecution: undefined, failedStreamKey: undefined })
     this.syncStops()
@@ -833,26 +882,40 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return !!state && (!state.fixedExecutionId || this.live(id))
   }
 
-  /** Go to a place: a new step after the shown one (the steps ahead are dropped); the place shown already stays as it is. */
-  go(id: string, target: SsisPlaceTarget): void {
+  /** The document a step of `source` led to takes over its focus, unless it is the same one. */
+  private lead(source: string, id: string, from: SsisStepFrom): string {
+    if (id !== source) this.patch(id, { arrival: { from, source } })
+    return id
+  }
+  /** The document holds the focus a step from another brought, until its page has something to take it. */
+  held(id: string): void {
+    const arrival = this.get(id)?.arrival
+    if (arrival?.source !== undefined) this.patch(id, { arrival: { from: arrival.from } })
+  }
+  /** The page has taken the focus a step from another document brought, or the user has gone elsewhere. */
+  arrived(id: string): void {
+    if (this.get(id)?.arrival) this.patch(id, { arrival: undefined })
+  }
+
+  /** Go to a place: a new step after the shown one (the steps ahead are dropped); the place shown already stays as it is.
+   *  Returns the document that shows it: a run's own tab leads to others, and so does a run that has one. */
+  go(id: string, target: SsisPlaceTarget, from: SsisStepFrom = 'rows'): string {
     const state = this.get(id)
-    if (!state) return
+    if (!state) return id
     if (state.fixedExecutionId) {
-      if (!state.connectionId || !this.canNavigate(id)) return
-      if (target.kind === 'execution') this.openRunTab(state.connectionId, target.executionId)
-      else if (target.kind === 'package') this.openPackage(state.connectionId, target.folder, target.project, target.package)
-      else if (target.kind === 'compare') this.openCompare(state.connectionId, target.leftExecutionId, target.rightExecutionId)
-      else {
-        const list = this.ensure(state.connectionId)
-        this.go(list, target)
-        this.options.documents.activate(list)
-      }
-      return
+      if (!state.connectionId || !this.canNavigate(id)) return id
+      if (target.kind === 'execution') return this.lead(id, this.openRunTab(state.connectionId, target.executionId), from)
+      if (target.kind === 'package') return this.lead(id, this.openPackage(state.connectionId, target.folder, target.project, target.package), from)
+      if (target.kind === 'compare') return this.openCompare(state.connectionId, target.leftExecutionId, target.rightExecutionId, id)
+      const list = this.ensure(state.connectionId)
+      this.go(list, target)
+      this.options.documents.activate(list)
+      return this.lead(id, list, from)
     }
     let preview: SsisExecutionPlace | undefined
     if (target.kind === 'execution' && state.connectionId && this.live(id)) {
       const owner = this.fixedOwner(state.connectionId, target.executionId)
-      if (owner) { this.options.documents.activate(owner.id); return }
+      if (owner) { this.options.documents.activate(owner.id); return this.lead(id, owner.id, from) }
       // A new history entry can take ownership of the preview itself, including its in-flight read,
       // grid state, filters and live stream. Back and Forward keep their own places.
       if (state.preview?.executionId === target.executionId) {
@@ -863,8 +926,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       }
     }
     const { trail } = pushPlace(state.trail, preview ?? target, preview?.key ?? this.newId())
-    if (trail === state.trail) { this.show(id); return }
-    this.moved(id, trail)
+    if (trail === state.trail) this.show(id)
+    else this.moved(id, trail)
+    return id
   }
   /** Back (-1) or Forward (1) one step. */
   step(id: string, delta: -1 | 1): void {
@@ -935,12 +999,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.cancelPreviewChoice(id)
       if (openingPreview) this.previews.get(id)?.delete(state.preview.executionId)
     }
-    if (!openingPreview) this.closeLiveExecution(id)
+    if (openingPreview) this.sizeAgain(id, state.preview!.key)
+    else this.closeLiveExecution(id, currentPlace(trail).kind === 'execution')
     const before = state.trail.places.map(place => place.key)
     this.patch(id, {
-      trail, notice: undefined, confirm: undefined, preview: undefined, previewFocused: false, missingPreview: false,
+      trail, confirm: undefined, preview: undefined, previewFocused: false, missingPreview: false,
       ...openingPreview ? {} : { liveExecution: undefined, failedStreamKey: undefined }
     })
+    // A run open in its own tab is not read here.
+    if (this.shadowed(id)) this.closeLiveExecution(id)
     this.syncStops()
     // Places far from the shown one, or no longer in the history, give up what they read.
     this.options.places.keepOnly(keptKeys(trail), before)
@@ -964,7 +1031,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.savedGrids.delete(place.key)
       this.syncLiveExecution(id)
     } else if (place.kind === 'package') {
-      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package)
+      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { generation: this.generations.get(id) })
     } else if (place.kind === 'compare') {
       this.options.places.showCompare(place.key, state.connectionId, place.leftExecutionId, place.rightExecutionId, this.generations.get(id))
     }
@@ -1071,7 +1138,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.namePeers(state)
     }
     if (!runModel || runRead?.connectionId !== state.connectionId || runModel.overview.id !== place.executionId || !executionRunning(runModel.overview.status)) {
-      this.closeLiveExecution(id)
+      // A run still being read leaves the one stepped from on the page.
+      this.closeLiveExecution(id, !page?.model && !page?.error && !page?.gone)
       if (state.liveExecution || state.failedStreamKey) this.patch(id, { liveExecution: undefined, failedStreamKey: undefined })
       return
     }
@@ -1252,11 +1320,25 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.publishContext()
   }
 
-  private closeLiveExecution(id: string): void {
-    const view = this.execViews.get(id)
-    if (!view) return
+  /** A run's messages measure their columns again where it is opened with other room than it had (a preview's page, its own
+   *  tab, the preview again after the window changed); those the user sized stay. */
+  private sizeAgain(id: string, placeKey: string): void {
+    const live = this.execGridStates.get(`${id}:${placeKey}`), read = (this.options.places.run(placeKey)?.grids ?? this.savedGrids.get(placeKey))?.messages
+    if (live) live.sized = false
+    if (read) read.sized = false
+  }
+
+  /** Ends the document's live run view. `stepping`: to a run still to be read, so the view stays until it is (`leftHandle`). */
+  private closeLiveExecution(id: string, stepping = false): void {
+    const view = this.execViews.get(id), left = this.leftViews.get(id)
     this.execViews.delete(id)
-    view.stop()
+    if (left && (view || !stepping)) {
+      this.leftViews.delete(id)
+      left.stop()
+    }
+    if (view && stepping) this.leftViews.set(id, view)
+    else view?.stop()
+    if (!view) return
     this.publishContext()
   }
 
@@ -1338,6 +1420,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const handle = this.handles.get(id)
     if (!handle || !this.live(id)) {
       this.fetchedFilters.set(id, filters)
+      // A Reconnect resumes the view with the args it has, so they follow the filters shown.
+      handle?.setArgs(operationsArgs(filters))
       return
     }
     const status = handle.getSnapshot().status
@@ -1384,7 +1468,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const key = snapshot.activeKey, row = snapshot.selection?.active.row, table = snapshot.table
     const state = this.get(id)
     const current = state?.selected
-    const read = ++entry.read
+    const read = ++entry.read, last = entry.shown
+    entry.shown = { table, key }
     if (table && state?.preview) {
       const expected = String(state.preview.executionId)
       const at = table.tracked?.keys?.indexOf(expected) ?? -1
@@ -1395,18 +1480,29 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     }
     // The grid moves a vanished row's highlight to its neighbour. A highlight alone is not permission to act.
     if (table?.mode === 'snapshot') {
-      const guard = this.intent.get(id)
-      if ((guard && guard.key !== key && guard.table !== table) || (row !== undefined && table.departed?.includes(row))) {
-        if (guard) guard.table = undefined
+      let guard = this.intent.get(id)
+      // A gesture on the row already active changes no selection: it chose what its revision last showed.
+      if (guard?.table && guard.table !== table && guard.table === last?.table) guard.key ??= last.key
+      if (guard?.table === table && !key && row !== undefined) this.nameChoice(id, guard, table, row)
+      const departed = row !== undefined && !!table.departed?.includes(row)
+      if (!departed && row !== undefined && guard?.table && guard.table !== table && (guard.key === undefined ? guard.naming?.done === false : !key)) {
+        // The rows changed before the chosen one, or the one now in its place, has a name: nothing to act on until both have.
         if (current) this.patch(id, { selected: undefined })
         return
       }
-      if (key && guard?.table !== table) this.intent.set(id, { key })
-      if (guard?.table === table && key) {
+      if ((guard && guard.key !== key && guard.table !== table) || departed) {
+        if (guard) guard.table = undefined
+        this.cancelPreviewChoice(id)
+        if (current) this.patch(id, { selected: undefined })
+        return
+      }
+      if (key && guard?.table !== table) this.intent.set(id, guard = { key, ...guard?.pending ? { pending: guard.pending } : {} })
+      if (guard && key) {
         guard.key = key
-        if (guard.pending && guard.pending.row === row) {
-          this.schedulePreview(id, key, guard.pending.delay)
+        const pending = guard.pending
+        if (pending && (pending.table !== table || pending.row === row)) {
           guard.pending = undefined
+          this.schedulePreview(id, key, pending.delay)
         }
       }
     }
@@ -1436,9 +1532,26 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (before?.pending || before?.status !== selected.status || !sameOperation(before, selected))
         this.patch(id, { selected })
     }, error => {
-      if (currentRead()) this.patch(id, { selected: undefined })
-      onUnexpectedError(error)
+      if (!currentRead()) return
+      this.patch(id, { selected: undefined })
+      if (!isTransientResultError(error)) onUnexpectedError(error)
     })
+  }
+
+  /** Reads which operation a gesture chose from the revision it was made on, for a refresh that comes before the grid knows. */
+  private nameChoice(id: string, guard: Intent, table: LiveTable, row: number): void {
+    if (guard.naming?.row === row) return
+    const naming: NonNullable<Intent['naming']> = { row, done: false }
+    guard.naming = naming
+    guard.key = undefined
+    const named = (key?: string) => {
+      naming.done = true
+      if (this.intent.get(id) !== guard || guard.naming !== naming) return
+      guard.key ??= key
+      // The grid names the row itself while its revision still shows.
+      if (this.grids.get(id)?.grid.getSnapshot().table !== table) this.selectionChanged(id)
+    }
+    table.handle.getWindow(row, 1, { colStart: 0, colEnd: 1, display: false }).then(window => named(window.count < 1 ? undefined : window.text[0]), () => named())
   }
 
   // --- Verbs -------------------------------------------------------------------------------------------------------------
@@ -1480,28 +1593,63 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return handle?.getSnapshot().pausedBy === 'user'
   }
 
+  /**
+   * Whether the row the user chose is one whose operation is not known for a moment: a refresh replaced the rows under it, or
+   * retired them, before it was read. Not one that left the list, nor one another row has taken the place of.
+   */
+  private choiceUnread(id: string): boolean {
+    const guard = this.intent.get(id), snapshot = this.grids.get(id)?.grid.getSnapshot()
+    const table = snapshot?.table, row = snapshot?.selection?.active.row, key = snapshot?.activeKey
+    if (!guard || this.get(id)?.selected || table?.mode !== 'snapshot' || row === undefined || table.departed?.includes(row)) return false
+    return key === undefined ? !!guard.table : key === guard.key
+  }
+  /** Waits for that row's operation: whether the same choice, and no later one, has it. */
+  private choiceRead(id: string): Promise<boolean> {
+    const entry = this.grids.get(id)!, serial = this.choices.get(id)
+    return new Promise(resolve => {
+      const check = () => {
+        const same = this.grids.get(id) === entry && this.choices.get(id) === serial
+        if (same && this.choiceUnread(id)) return
+        finish(same && !!this.get(id)?.selected)
+      }
+      const finish = (read: boolean) => { clearTimeout(timer); stopState(); stopGrid(); resolve(read) }
+      const timer = setTimeout(() => finish(false), choiceReadMs)
+      const stopState = this.subscribe(check), stopGrid = entry.grid.subscribe(check)
+    })
+  }
+
   /** Whether Open can act on the selected operation: an execution (or a row whose cells are still being read), on a live view. */
   executionSelected(id: string): boolean {
     const state = this.get(id), selected = state?.selected
-    return !!selected && !!state.connectionId && (selected.pending || selected.type === executionOperationType) && this.live(id) && this.actionPlace(id)?.kind === 'list'
+    return !!state?.connectionId && (selected ? selected.pending || selected.type === executionOperationType : this.choiceUnread(id)) && this.live(id) && this.actionPlace(id)?.kind === 'list'
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
-   *  in the document's notice instead. */
-  async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
+   *  in a toast instead, unless `quiet` (the preview that follows the selection, which nobody asked for). A verb asked for
+   *  while a refresh has the row unread waits for it, so a double-click never falls between two samples; another row chosen
+   *  meanwhile is another question, and this one then has no answer. */
+  async selectedExecution(id: string, quiet = false): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     const grid = this.grids.get(id)
-    const before = this.get(id), place = this.actionPlace(id)
-    if (!before?.connectionId || !before.selected || place?.kind !== 'list' || !this.live(id)) return
+    let before = this.get(id)?.selected
+    const place = this.actionPlace(id), connectionId = this.get(id)?.connectionId
+    if (!connectionId || place?.kind !== 'list' || !this.live(id)) return
     const generation = this.generations.get(id)
-    // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
-    let reading
-    do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === before.selected.id)
+    for (;;) {
+      if (!quiet && this.choiceUnread(id) && !await this.choiceRead(id)) return
+      const chosen = this.get(id)?.selected
+      if (!chosen || (before && chosen.id !== before.id)) return
+      before = chosen
+      // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
+      let reading
+      do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === chosen.id)
+      if (quiet || !this.choiceUnread(id)) break
+    }
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)
       || this.grids.get(id) !== grid || this.actionPlace(id)?.key !== place.key
-      || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
-      || (!before.selected.pending && !sameOperation(selected, before.selected))
-      || this.generations.get(id) !== generation || state.connectionId !== before.connectionId) return
-    if (selected.type !== executionOperationType) { this.patch(id, { notice: { tone: 'info', text: executionText.notExecution(selected.id) } }); return }
+      || selected.id !== before.id || this.options.documents.getSnapshot().activeId !== id
+      || (!before.pending && !sameOperation(selected, before))
+      || this.generations.get(id) !== generation || state.connectionId !== connectionId) return
+    if (selected.type !== executionOperationType) { if (!quiet) this.tell(id, 'info', executionText.notExecution(selected.id)); return }
     return { connectionId: state.connectionId, executionId: selected.id, ...selected.expectedExecution }
   }
 
@@ -1532,21 +1680,26 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         this.options.notify?.({ severity: 'info', message: `${state.label} · ${operationsText.notStoppable(operation)}` })
       return
     }
-    if (this.values['integrationServices.confirmStop']) this.patch(id, { confirm: target, notice: undefined })
+    if (this.values['integrationServices.confirmStop']) this.patch(id, { confirm: target })
     else void this.stop(id, target)
   }
 
+  /** The question, going, gives the focus it had back to the page. */
   answerStop(id: string, stop: boolean, question = this.get(id)?.confirm): void {
     if (!question || question !== this.get(id)?.confirm) return
     this.patch(id, { confirm: undefined })
     if (stop) void this.stop(id, question)
-    this.options.focus?.(id)
+  }
+
+  /** An outcome in a toast named for the document's server: the page keeps its layout, whatever happens on it. */
+  private tell(id: string, severity: 'info' | 'error', text: string): void {
+    if (this.disposed) return
+    const label = this.get(id)?.label
+    this.options.notify?.({ severity, message: (label ? `${label} · ` : '') + text })
   }
 
   private stopSkipped(id: string, operationId: number): void {
-    if (this.disposed) return
-    const label = this.get(id)?.label
-    this.options.notify?.({ severity: 'info', message: (label ? `${label} · ` : '') + operationsText.stopSkipped(operationId) })
+    this.tell(id, 'info', operationsText.stopSkipped(operationId))
   }
 
   private sameStopTarget(id: string, target: StopTarget, reserved = false): boolean {
@@ -1625,7 +1778,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const requestId = this.newId()
     const release = this.reserveStop(connectionId, generation, operation.id, requestId)
     if (!release) { this.stopSkipped(id, operation.id); return }
-    this.patch(id, { notice: undefined })
     if (this.disposed || !this.sameStopTarget(id, operation, true) || targetId !== this.options.targetIdOf?.(connectionId)) {
       release()
       this.stopSkipped(id, operation.id)
@@ -1671,13 +1823,12 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       handle.setUserPaused(pause)
     }
   }
-  dismissNotice(id: string): void { if (this.get(id)?.notice) this.patch(id, { notice: undefined }) }
   /** Copy (with headers): the rows selected in the grid, as the results grid copies them. */
   listFocused(id: string): boolean { return this.actionPlace(id)?.kind === 'list' }
   async copy(id: string, headers: boolean): Promise<void> {
     if (!this.listFocused(id)) return
     const result = await this.grids.get(id)?.grid.copy(headers)
-    if (result && !result.ok && result.code !== 'CANCELLED') this.patch(id, { notice: { tone: 'error', text: operationsText.copyFailed(result.error), code: result.code } })
+    if (result && !result.ok && result.code !== 'CANCELLED') this.tell(id, 'error', operationsText.copyFailed(result.error))
   }
 
   /** Whether the document's server is connected, so its pages can read. */
@@ -1695,7 +1846,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   save(): Promise<boolean> { return Promise.resolve(true) }
   canClose(): string | undefined { return undefined }
   revision(): number { return 0 }
-  focus(id: string): void { this.options.focus?.(id) }
+  focus(id: string, options?: FocusOptions): void { this.options.focus?.(id, options) }
   /** Legacy server-name reassociation is refused; reconnect callers must supply durable identity. */
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
@@ -1763,7 +1914,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private patch(id: string, patch: Partial<SsisOperationsState>): void {
     const state = this.get(id)
     if (!state || this.disposed) return
-    // The confirmation is inline. A row or place can change while the question is visible.
+    // The confirmation does not hold the page. A row or place can change while the question is visible.
     const question = state.confirm
     const next = { ...state, ...patch }
     const fields: Record<string, unknown> = next

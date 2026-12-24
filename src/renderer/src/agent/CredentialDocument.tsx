@@ -1,4 +1,4 @@
-// The Credential document (AG-8b, docs/agent-ui-rethink.md › rx-credential): the credential (name, identity, password behind "Change
+// The Credential document (docs/sql-server-agent.md › Proxies and credentials): the credential (name, identity, password behind "Change
 // identity and password", the provider for New Credential) and Used by (proxies, then their job steps). CredentialDocumentService keeps every
 // state; this only draws it. The password fields are uncontrolled and remount empty whenever the service empties the secret slot.
 import { credentialText, subsystemLabel, type CredentialDocumentModel, type CredentialDraft, type CredentialField, type CredentialProblem } from '../../../shared/actions/agent-proxy.ts'

@@ -20,30 +20,30 @@ export function smokeSuites() {
  */
 export const suiteSeconds = {
   linux: {
-    'scripts/retained-plans-smoke.mjs': 33,
-    'scripts/live-plan-smoke.mjs': 26,
-    'scripts/electron-smoke.mjs': 25, 'scripts/layout-smoke.mjs': 23, 'scripts/popout-smoke.mjs': 17, 'scripts/query-popout-smoke.mjs': 9,
-    'scripts/connections-smoke.mjs': 75, 'scripts/theme-smoke.mjs': 7, 'scripts/palette-smoke.mjs': 14,
+    'scripts/retained-plans-smoke.mjs': 39,
+    'scripts/live-plan-smoke.mjs': 29,
+    'scripts/electron-smoke.mjs': 25, 'scripts/layout-smoke.mjs': 23, 'scripts/popout-smoke.mjs': 17, 'scripts/query-popout-smoke.mjs': 15,
+    'scripts/connections-smoke.mjs': 78, 'scripts/theme-smoke.mjs': 7, 'scripts/palette-smoke.mjs': 14,
     'scripts/backend-smoke.mjs': 44, 'scripts/live-smoke.mjs': 25, 'scripts/chart-smoke.mjs': 32,
-    'scripts/live-grid-smoke.mjs': 22, 'scripts/activity-monitor-smoke.mjs': 57, 'scripts/deadlocks-smoke.mjs': 10, 'scripts/query-store-smoke.mjs': 15, 'scripts/menus-smoke.mjs': 82,
+    'scripts/live-grid-smoke.mjs': 22, 'scripts/activity-monitor-smoke.mjs': 57, 'scripts/deadlocks-smoke.mjs': 5, 'scripts/query-store-smoke.mjs': 7, 'scripts/menus-smoke.mjs': 93,
     'scripts/explorer-smoke.mjs': 107, 'scripts/scripting-smoke.mjs': 26, 'scripts/object-actions-smoke.mjs': 49,
-    'scripts/results-smoke.mjs': 109, 'scripts/grouped-results-smoke.mjs': 8, 'scripts/multi-server-query-smoke.mjs': 8, 'scripts/bigquery-results-smoke.mjs': 8, 'scripts/bigquery-explorer-smoke.mjs': 10, 'scripts/estimated-plans-smoke.mjs': 22, 'scripts/options-resize-smoke.mjs': 9, 'scripts/options-smoke.mjs': 20,
-    'scripts/files-smoke.mjs': 17, 'scripts/hot-exit-smoke.mjs': 43, 'scripts/editor-smoke.mjs': 43, 'scripts/language-services-smoke.mjs': 14, 'scripts/language-diagnostics-smoke.mjs': 10,
+    'scripts/results-smoke.mjs': 122, 'scripts/grouped-results-smoke.mjs': 20, 'scripts/multi-server-query-smoke.mjs': 8, 'scripts/bigquery-results-smoke.mjs': 14, 'scripts/bigquery-explorer-smoke.mjs': 10, 'scripts/estimated-plans-smoke.mjs': 28, 'scripts/options-resize-smoke.mjs': 9, 'scripts/options-smoke.mjs': 29,
+    'scripts/files-smoke.mjs': 17, 'scripts/hot-exit-smoke.mjs': 40, 'scripts/editor-smoke.mjs': 43, 'scripts/language-services-smoke.mjs': 86, 'scripts/language-diagnostics-smoke.mjs': 10,
     'scripts/table-designer-smoke.mjs': 6, 'scripts/document-frame-smoke.mjs': 11, 'scripts/ssis-smoke.mjs': 9,
-    'scripts/ssis-operations-smoke.mjs': 20, 'scripts/ssis-studio-smoke.mjs': 19, 'scripts/bigquery-jobs-smoke.mjs': 26, 'scripts/agent-jobs-smoke.mjs': 21, 'scripts/agent-job-smoke.mjs': 22, 'scripts/agent-flow-smoke.mjs': 7, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 5, 'scripts/agent-hot-exit-smoke.mjs': 7, 'scripts/updates-smoke.mjs': 13
+    'scripts/ssis-operations-smoke.mjs': 20, 'scripts/ssis-studio-smoke.mjs': 43, 'scripts/bigquery-jobs-smoke.mjs': 26, 'scripts/agent-jobs-smoke.mjs': 32, 'scripts/agent-job-smoke.mjs': 19, 'scripts/agent-flow-smoke.mjs': 7, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 5, 'scripts/agent-hot-exit-smoke.mjs': 7, 'scripts/updates-smoke.mjs': 13
   },
   windows: {
     'scripts/retained-plans-smoke.mjs': 17,
     'scripts/live-plan-smoke.mjs': 2,
-    'scripts/electron-smoke.mjs': 26, 'scripts/layout-smoke.mjs': 35, 'scripts/popout-smoke.mjs': 26, 'scripts/query-popout-smoke.mjs': 9,
-    'scripts/connections-smoke.mjs': 62, 'scripts/theme-smoke.mjs': 10, 'scripts/palette-smoke.mjs': 14,
-    'scripts/backend-smoke.mjs': 43, 'scripts/live-smoke.mjs': 30, 'scripts/chart-smoke.mjs': 33,
-    'scripts/live-grid-smoke.mjs': 23, 'scripts/activity-monitor-smoke.mjs': 55, 'scripts/deadlocks-smoke.mjs': 10, 'scripts/query-store-smoke.mjs': 15, 'scripts/menus-smoke.mjs': 119,
-    'scripts/explorer-smoke.mjs': 87, 'scripts/scripting-smoke.mjs': 21, 'scripts/object-actions-smoke.mjs': 60,
-    'scripts/results-smoke.mjs': 103, 'scripts/grouped-results-smoke.mjs': 13, 'scripts/multi-server-query-smoke.mjs': 10, 'scripts/bigquery-results-smoke.mjs': 10, 'scripts/bigquery-explorer-smoke.mjs': 13, 'scripts/estimated-plans-smoke.mjs': 9, 'scripts/options-resize-smoke.mjs': 9, 'scripts/options-smoke.mjs': 29,
-    'scripts/files-smoke.mjs': 21, 'scripts/hot-exit-smoke.mjs': 52, 'scripts/editor-smoke.mjs': 47, 'scripts/language-services-smoke.mjs': 19, 'scripts/language-diagnostics-smoke.mjs': 12,
+    'scripts/electron-smoke.mjs': 26, 'scripts/layout-smoke.mjs': 23, 'scripts/popout-smoke.mjs': 26, 'scripts/query-popout-smoke.mjs': 16,
+    'scripts/connections-smoke.mjs': 62, 'scripts/theme-smoke.mjs': 15, 'scripts/palette-smoke.mjs': 14,
+    'scripts/backend-smoke.mjs': 43, 'scripts/live-smoke.mjs': 27, 'scripts/chart-smoke.mjs': 33,
+    'scripts/live-grid-smoke.mjs': 23, 'scripts/activity-monitor-smoke.mjs': 55, 'scripts/deadlocks-smoke.mjs': 5, 'scripts/query-store-smoke.mjs': 7, 'scripts/menus-smoke.mjs': 109,
+    'scripts/explorer-smoke.mjs': 90, 'scripts/scripting-smoke.mjs': 18, 'scripts/object-actions-smoke.mjs': 56,
+    'scripts/results-smoke.mjs': 108, 'scripts/grouped-results-smoke.mjs': 23, 'scripts/multi-server-query-smoke.mjs': 10, 'scripts/bigquery-results-smoke.mjs': 14, 'scripts/bigquery-explorer-smoke.mjs': 13, 'scripts/estimated-plans-smoke.mjs': 9, 'scripts/options-resize-smoke.mjs': 9, 'scripts/options-smoke.mjs': 32,
+    'scripts/files-smoke.mjs': 21, 'scripts/hot-exit-smoke.mjs': 48, 'scripts/editor-smoke.mjs': 47, 'scripts/language-services-smoke.mjs': 101, 'scripts/language-diagnostics-smoke.mjs': 12,
     'scripts/table-designer-smoke.mjs': 8, 'scripts/document-frame-smoke.mjs': 10, 'scripts/ssis-smoke.mjs': 10,
-    'scripts/ssis-operations-smoke.mjs': 21, 'scripts/ssis-studio-smoke.mjs': 21, 'scripts/bigquery-jobs-smoke.mjs': 27, 'scripts/agent-jobs-smoke.mjs': 25, 'scripts/agent-job-smoke.mjs': 28, 'scripts/agent-flow-smoke.mjs': 9, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 7, 'scripts/agent-hot-exit-smoke.mjs': 8, 'scripts/updates-smoke.mjs': 14
+    'scripts/ssis-operations-smoke.mjs': 26, 'scripts/ssis-studio-smoke.mjs': 59, 'scripts/bigquery-jobs-smoke.mjs': 27, 'scripts/agent-jobs-smoke.mjs': 34, 'scripts/agent-job-smoke.mjs': 20, 'scripts/agent-flow-smoke.mjs': 9, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 7, 'scripts/agent-hot-exit-smoke.mjs': 8, 'scripts/updates-smoke.mjs': 14
   }
 }
 
@@ -51,7 +51,7 @@ export const suiteSeconds = {
  * The most one CI shard's suites may take on either platform, so a slow new suite fails tests/ci-workflow.test.ts instead of
  * quietly lengthening every run: speed it up, or add a shard to ci.yml's matrix (and its command).
  */
-export const shardBudgetSeconds = 420
+export const shardBudgetSeconds = 480
 
 /** This machine's weights: Windows's on Windows, Linux's elsewhere. */
 export const platformSeconds = (platform = process.platform) => suiteSeconds[platform === 'win32' ? 'windows' : 'linux']

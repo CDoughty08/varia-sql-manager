@@ -1,5 +1,5 @@
-// SQL Server Agent schedules as the documents edit them (AG-6c, docs/agent-plan.md › Schedules, docs/agent-ui-rethink.md › rx-job-schedules,
-// rx-schedule-pick, rx-schedule-remove, rx-schedules-doc): what the `agentSchedules` describe reads, the job document's schedule entries
+// SQL Server Agent schedules as the documents edit them (docs/sql-server-agent.md › Schedules section and
+// Schedules document): what the `agentSchedules` describe reads, the job document's schedule entries
 // (in place: new, edited, picked from the shared ones, or removed with detach or delete), what the job's Save sends for them, and the
 // standalone schedule save the Schedules document and New › Schedule… run (action `agentSchedule`). Bounds are zod here and C# in
 // ActionService.ValidateSchedule*. The encoding, sentences and runs are in ../agent/schedule.ts. No React here.

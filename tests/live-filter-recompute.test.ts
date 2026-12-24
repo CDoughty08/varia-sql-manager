@@ -145,7 +145,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
 
     const folder = document.getElementById(`${id}-filter-folder`) as HTMLInputElement
     const clearBtn = host.querySelector<HTMLButtonElement>('button.ssis-filter-clear')!
-    expect(clearBtn.disabled).toBe(true)
+    expect(clearBtn.getAttribute('aria-disabled')).toBe('true')
 
     // Uncommitted Folder draft enables Clear filters; clicking Clear prevents blur-commit and never sends the draft folder.
     const handle = fixture.live.handles.at(-1) as FakeLiveHandle
@@ -154,7 +154,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
       folder.focus()
       setInputValue(folder, 'Finance')
     })
-    expect(clearBtn.disabled).toBe(false)
+    expect(clearBtn.hasAttribute('aria-disabled')).toBe(false)
     const clearMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     await act(async () => {
       clearBtn.dispatchEvent(clearMouseDown)

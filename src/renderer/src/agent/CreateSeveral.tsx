@@ -1,4 +1,4 @@
-// Create several (AG-6f, docs/agent-ui-rethink.md › Create several, mocks rx-create-several and rx-create-several-review): the copy's tab as
+// Create several (docs/sql-server-agent.md › Create several): the copy's tab as
 // a table, one row per new job. A toolbar (Add row, Duplicate row, Paste rows, Fill names, Columns, then Review and create), the rows with
 // grey inherited cells and accent-edged typed ones, Other changes and Check, and the selected row's details (every field it differs in, with
 // Reset, Open full editor and Remove row). Review lists what each row sends; the results list each row's own outcome, with Open, Back to the

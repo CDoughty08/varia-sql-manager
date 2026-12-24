@@ -72,8 +72,8 @@ export function chooseFocusedTabs(root: HTMLElement, choose: (id: string) => voi
   } }
 }
 
-/** Binds workspace-scoped HTML5 drag-and-drop listeners on a pane root for OS editor popout header drags (Wayland-safe). */
-export function bindPopoutHeaderDrag(options: {
+/** Binds workspace-scoped HTML5 drag-and-drop listeners on a pane root for an editor window dragged by its Move window back button (Wayland-safe). */
+export function bindPopoutWindowDrag(options: {
   readonly root: HTMLElement
   readonly windowId: string | undefined
   readonly workspace: WorkspaceId

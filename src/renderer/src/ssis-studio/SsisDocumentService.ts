@@ -548,8 +548,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         }
       }
       this.properties.prune({ projectIds: propertiesProjectIds, packageIds: validPackageIds })
-      const lineagePkg = this.columnLineage.binding?.packageId
-      if (lineagePkg && !validPackageIds.has(lineagePkg)) this.columnLineage.clearPackage(lineagePkg)
+      this.columnLineage.prune(validPackageIds)
     }
 
     const snap = this.getSnapshot()

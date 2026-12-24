@@ -84,6 +84,7 @@ export default function ConditionalSplitEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: component.refId,
       targetLabel: config.name || component.name,
       propertyName: branch.outputName || 'Condition',
       initialExpression: branch.condition,

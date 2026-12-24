@@ -92,7 +92,7 @@ describe('SSIS catalog fixtures', () => {
 
   // The facts docs/integration-services.md records as verified from SQL Server 2025's catalog; a manifest that stops
   // proving one fails here, so the page is corrected with it.
-  it('proves what the Verified on section says', () => {
+  it('proves what the Verified catalog facts section says', () => {
     const keys = new Map(newest.foreignKeys.map((key) => [key.name, key]))
     expect(keys.get('FK_EventMessages_OperationMessageId_OperationMessage')).toMatchObject({ child: 'internal.event_messages', parent: 'internal.operation_messages', columns: ['event_message_id -> operation_message_id'] })
     expect(keys.get('FK_Executions_ExecutionId_Operations')).toMatchObject({ child: 'internal.executions', parent: 'internal.operations', onDelete: 'CASCADE', columns: ['execution_id -> operation_id'] })
@@ -118,12 +118,19 @@ describe('SSIS catalog fixtures', () => {
     expect(newest.errors['27123']).toMatch(/SQL Server Authentication/)
   })
 
-  it('documents every unverified item of D-ssis 14 in the Verified on section', () => {
+  it('states the facts the manifest proves in the Verified catalog facts section', () => {
     const docs = read('../docs/integration-services.md')
-    const section = docs.slice(docs.indexOf('## Verified on'))
-    expect(section.length).toBeGreaterThan(0)
-    for (let item = 1; item <= 12; item++) expect(section, `14.${item}`).toMatch(new RegExp(`\\| 14\\.${item} \\|`))
-    expect(docs).toContain(`schema version ${newest.schemaVersion}`)
-    expect(docs).toContain(newest.productVersion)
+    const start = docs.indexOf('## Verified catalog facts'), end = docs.indexOf('<!-- Generated below', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const section = docs.slice(start, end).replace(/\s+/g, ' ')
+    expect(section).toContain(`schema version ${newest.schemaVersion}`)
+    expect(section).toContain(newest.productVersion)
+    expect(section).toContain(`Compatibility level ${newest.database.compatibilityLevel}`)
+    expect(section).toContain(newest.database.collation)
+    expect(section).toContain(`error 27123 by ${newest.sqlAuthRefused.length} of the ${Object.keys(newest.procedures).length} catalog procedures`)
+    for (const name of ['RETENTION_WINDOW', 'MAX_PROJECT_VERSIONS', 'SERVER_LOGGING_LEVEL', 'SCHEMA_VERSION']) expect(section, name).toContain(`\`${name}\` ${newest.properties[name]}`)
+    // What nobody has checked on a real catalog stays listed.
+    expect(section).toContain('Not verified: - ')
   })
 })

@@ -1,4 +1,4 @@
-// The schedule editor (AG-6c, docs/agent-ui-rethink.md › rx-job-schedules) that the job document's Schedules section and the Schedules
+// The schedule editor (docs/sql-server-agent.md › Schedules section) that the job document's Schedules section and the Schedules
 // document share: SSMS's own fields (Frequency, Daily frequency, Duration) with presets that only fill them, SSMS's sentence, the next five
 // runs in server time and, where the caller has one, the free-slot check. Pure drawing: every change goes back through onChange as whole
 // fields, and problems come from scheduleProblems.
@@ -80,7 +80,7 @@ function FrequencyRow({ fields, set, disabled, room, children }: RowProps & { re
           onChange={event => set({ freqRecurrenceFactor: number(event.target.value, 1, 99) })} /><span>week(s) on</span>
       </span>
       <ChipGroup label={room ? '' : 'Days of the week'}>
-        {weekDays.map((day, index) => <Chip key={day.code} label={shortDays[index]} title={day.label} steady pressed={(fields.freqInterval & day.code) !== 0} disabled={disabled}
+        {weekDays.map((day, index) => <Chip key={day.code} label={shortDays[index]} title={day.label} pressed={(fields.freqInterval & day.code) !== 0} disabled={disabled}
           onToggle={() => set({ freqInterval: fields.freqInterval ^ day.code })} />)}
       </ChipGroup>
     </>}
@@ -194,7 +194,7 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
         <span className="agent-schedule-presets">
           <ChipGroup label="Presets">
             {presets.filter(preset => !preset.more).map(preset =>
-              <Chip key={preset.id} label={preset.label} steady pressed={chosen === preset.id} disabled={disabled} onToggle={() => onChange(preset.apply(fields, now.date))} />)}
+              <Chip key={preset.id} label={preset.label} pressed={chosen === preset.id} disabled={disabled} onToggle={() => onChange(preset.apply(fields, now.date))} />)}
           </ChipGroup>
           <select className="property-input" aria-label="More presets" value="" disabled={disabled}
             onChange={event => { const preset = presets.find(item => item.id === event.target.value); if (preset) onChange(preset.apply(fields, now.date)) }}>

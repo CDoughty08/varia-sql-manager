@@ -1,4 +1,4 @@
-// The Schedules document's Timeline (AG-14, docs/agent-ui-rethink.md › rx-timeline): Next 24 hours or Next 7 days, a row per job (per
+// The Schedules document's Timeline (docs/sql-server-agent.md › Schedules Timeline): Next 24 hours or Next 7 days, a row per job (per
 // schedule below sysadmin) with its runs drawn for its usual duration by TimelineView, overlaps flagged and explained under it. Zoom and
 // scroll move a viewport through the window (buttons, a scroll slider, Ctrl+wheel and the wheel); the keyboard walks runs (Left and Right,
 // Home and End), rows (Up and Down) and opens the job (Enter) or the schedule (Shift+Enter). React renders the rows only.

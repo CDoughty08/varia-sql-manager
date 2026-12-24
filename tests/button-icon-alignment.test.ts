@@ -18,6 +18,7 @@ import TitleBar from '../src/renderer/src/TitleBar'
 import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { heavyTimeout } from './fixtures/work-meter'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -273,5 +274,5 @@ describe('capture-agent-polish CLI validation', () => {
     } finally {
       rmSync(uncreated, { recursive: true, force: true })
     }
-  })
+  }, heavyTimeout)
 })

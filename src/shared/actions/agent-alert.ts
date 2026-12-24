@@ -1,4 +1,4 @@
-// The SQL Server Agent alert document (AG-7, docs/agent-plan.md › Alerts, docs/agent-ui-rethink.md › rx-alert, rx-alert-perf): what its
+// The SQL Server Agent alert document (docs/sql-server-agent.md › Alerts): what its
 // describe reads, the draft the document edits on one screen (When / Then / Options, history in the header), what Save sends (one
 // `agentAlert` action: New Alert's sp_add_alert, or an existing alert's sp_update_alert with only the changed arguments, each new inline
 // operator's sp_add_operator first and each notification change's sp_add_, sp_update_ or sp_delete_notification after, in one transaction),
@@ -397,7 +397,7 @@ export const alertKindsOffered = (platform: AgentPlatform): AgentAlertKind[] =>
 
 // --- Add recommended alerts --------------------------------------------------------------------------------------------
 
-/** The community-standard set (docs/agent-ui-rethink.md › rx-alerts-recommended): severity 17 and 19 to 25, and errors 823 to 825. */
+/** The community-standard set (docs/sql-server-agent.md › Alerts): severity 17 and 19 to 25, and errors 823 to 825. */
 export const recommendedAlerts: readonly { readonly name: string; readonly messageId: number; readonly severity: number }[] = [
   { name: 'Severity 017 - Insufficient resources', messageId: 0, severity: 17 },
   { name: 'Severity 019 - Fatal error in resource', messageId: 0, severity: 19 },
@@ -479,7 +479,7 @@ export interface AgentObjectCommandEntry {
 }
 const connected = 'backendReady && hasConnection'
 const connectFirst = 'Connect to a SQL Server whose SQL Server Agent you can see first.'
-/** Alerts are SQL Server on Windows only (agentPlatformGates.alerts). The documents say when the login may not create one: menus do not know its role. */
+/** Alerts are SQL Server on Windows only (agentPlatformGates.alerts). Only sysadmin creates them; the document says so, so the menus do not wait for the login's role. */
 export const alertsMenuWhen = "explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost"
 /**
  * The alert document's commands: New Alert… (the Agent node's New › Alert…, the Alerts folder and an alert's menus,

@@ -1,4 +1,4 @@
-// The SSIS package step's command (AG-6b, docs/agent-plan.md › SSIS steps, docs/agent-ui-rethink.md › rx-step-ssis): the dtexec command line
+// The SSIS package step's command (docs/sql-server-agent.md › SSIS package steps): the dtexec command line
 // SSMS writes for a package in the SSIS Catalog, read into fields and written back in SSMS's order, and the step's parameter rows with
 // where each value comes from. A command Varia cannot read field by field (another package source, a switch it does not know) is kept as
 // text. Pure; no React.

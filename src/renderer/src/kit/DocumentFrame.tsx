@@ -36,6 +36,11 @@ export interface Verb {
   readonly reserve?: string
   /** Why the verb cannot run now (what a Create still needs): added to its tooltip while it is unavailable. */
   readonly reason?: string
+  /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
+   *  whether the verb can run there, whether it is on, and what runs it. The command's own by default. */
+  readonly disabled?: boolean
+  readonly pressed?: boolean
+  readonly run?: () => void
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
@@ -372,9 +377,10 @@ export interface VerbState {
 export function headerVerbs(verbs: readonly Verb[], { platform, settings, enabled, toggled, keyOf, execute }: VerbState): HeaderVerb[] {
   return verbs.map((verb, index) => {
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
+    const disabled = verb.disabled ?? !enabled[index]
     return {
-      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), enabled[index] ? undefined : verb.reason), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
-      disabled: !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: () => execute(verb.command, verb.args)
+      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
+      disabled, ...(descriptor.toggled === undefined ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

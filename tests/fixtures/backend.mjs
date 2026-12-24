@@ -28,6 +28,7 @@
 //                       deployment elsewhere
 //   crash-next          the next query.execute crashes the backend (GOAWAY BACKEND_CRASH, exit 70); the file is removed
 //   fail-commit         query.session.close with transaction commit fails as SQL Server's would, and the session stays
+//   report-transactions a plain script's summary says whether its session has a transaction open, as SqlService's does
 //   wide-session-ids    session IDs start at 10000, exercising five-digit SQL session badges
 //   ssis/missing        ssis.describe answers NOT_FOUND, as for an object deleted elsewhere
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
@@ -340,6 +341,8 @@ function runInSession({ sessionId, connectionId, sql }) {
 }
 /** The session's SPID and login, which SqlService adds to every summary while the session is open. */
 const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: 'fake' } : {} }
+/** What the backend's transaction probe adds to a summary. */
+const transactionsOf = sessionId => { const { transactions } = sessions.get(sessionId); return transactions ? { tranCount: transactions, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } : { tranCount: 0, tranState: 'none', xactState: 'none' } }
 const workbenchDatabases = [
   { name: 'master', isSystem: true, isSnapshot: false }, { name: 'model', isSystem: true, isSnapshot: false }, { name: 'msdb', isSystem: true, isSnapshot: false },
   { name: 'tempdb', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }, { name: 'AppData_Snapshot', isSystem: false, isSnapshot: true }
@@ -2948,12 +2951,14 @@ async function ssisExecution(id, { executionId, types, source, summaryOnly, veri
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
+  // ssis/running in the control directory: a run the package's history does not hold is still going.
+  const running = !run && await controlled(join('ssis', 'running'))
+  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: running ? 2 : 4, started: '2026-11-15T02:31:00.000Z', ...running ? {} : { ended: '2026-11-15T02:31:05.000Z' } }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   const failed = (run?.status ?? 4) === 4
   const overview = {
-    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
+    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? (running ? 2 : 4),
+    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ...running ? {} : { ended: run?.ended ?? '2026-11-15T02:31:05.000Z' }, server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
   }
   if (verifyStart) return respond(id, { verification: overview, elapsedMs: 1 })
   return respond(id, {
@@ -3751,6 +3756,9 @@ async function workbench(id, method, params, credit) {
       return respond(id, { firstRow: params.firstRow, bytes: Array.from({ length: Math.max(0, end - params.firstRow) }, (_, k) => rowBytesOf(source, params.firstRow + k)), rowsAvailable: rows, estimated: [] })
     }
     case 'results.profile': {
+      // Profiling blocks this one thread. Send what is already written first, so a page read before it is not held back
+      // (the real backend profiles off its frame loop).
+      await new Promise(done => process.stdout.write('', done))
       const source = sourceOf(id, params.resultId, params.viewId)
       if (!source) return
       if (params.columns.some(column => isHidden(source.columns[column]))) return fail(id, 'INVALID_PARAMS', "The column is not one of the result's.")
@@ -4011,7 +4019,7 @@ GO
       if (params.sql.includes('WAIT_FOR_CANCEL')) { waitingScripts.set(params.queryId, { id, database: params.database, sessionId: params.sessionId }); return }
       const fixture = Object.keys(fixtures).find(name => params.sql.includes(name))
       if (fixture) return respond(id, { ...await fixtures[fixture](id, params), ...probe(params.sessionId) })
-      return respond(id, summary(id, params.database, [{ columns: [column('server', 'nvarchar'), column('generation', 'int'), column('database', 'nvarchar')], rows: [[connection.server, String(generation), params.database]] }], probe(params.sessionId)))
+      return respond(id, summary(id, params.database, [{ columns: [column('server', 'nvarchar'), column('generation', 'int'), column('database', 'nvarchar')], rows: [[connection.server, String(generation), params.database]] }], { ...probe(params.sessionId), ...await controlled('report-transactions') ? transactionsOf(params.sessionId) : {} }))
     }
   }
   return fail(id, 'METHOD_NOT_FOUND', 'The fake backend does not know ' + method + '.')

@@ -10,10 +10,14 @@ export interface SsisExpressionVariableRef {
 export interface SsisExpressionEditorRequest {
   readonly projectId: string
   readonly packageId?: string
+  /** The RefId of the item the expression belongs to. Without one, or before the item is saved, the closest scope around it counts. */
   readonly scopeId?: string
   readonly targetLabel: string
   readonly propertyName: string
   readonly initialExpression: string
+  /** The expression may assign a variable (`@[User::X] = ...`): an Expression Task or a For Loop's init and assign. */
+  readonly allowAssignment?: boolean
+  /** What the caller knows better than the saved package: the columns of a Data Flow or, with any other scope among them, the whole list. */
   readonly variables?: readonly SsisExpressionVariableRef[]
 }
 

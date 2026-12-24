@@ -27,6 +27,7 @@ import SaveToTableDialog from './bigquery/SaveToTableDialog'
 import TimeTravelDialog from './bigquery/TimeTravelDialog'
 import GoToLineDialog from './editor/GoToLineDialog'
 import RecoveryDialog from './RecoveryDialog'
+import UnsavedDocumentsDialog from './UnsavedDocumentsDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
@@ -61,6 +62,7 @@ import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
 import { statusBarAppearance } from './status-bar-appearance'
+import { useUnsentRunWaiting } from './query-prompts'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
@@ -158,11 +160,13 @@ function AppServiceDialogs() {
   const optionsDialog = useServiceSnapshot(workbench.settings.dialog)
   const editorDialogs = useServiceSnapshot(workbench.editorDialogs)
   const recoveryOpen = useServiceSelector(workbench.recovery, snapshot => snapshot.open)
+  const unsaved = useServiceSnapshot(workbench.unsavedReview)
   return <>
     {filterFolder !== undefined && <FilterDialog key={filterFolder} folderId={filterFolder} />}
     {optionsDialog.open && <OptionsDialog page={optionsDialog.page} setting={optionsDialog.setting} />}
     {editorDialogs.goToLine && <GoToLineDialog key={editorDialogs.goToLineSeq ?? editorDialogs.goToLine.tabId} request={editorDialogs.goToLine} />}
     {recoveryOpen && <RecoveryDialog />}
+    {unsaved && <UnsavedDocumentsDialog documents={unsaved} />}
   </>
 }
 
@@ -296,6 +300,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
   const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
+  const activeWaiting = !!useUnsentRunWaiting(active.id)
   const queryStatusBar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.queryStatusBar)
   const activeKind = documentKind(active), isQuery = activeKind === 'sql', isCustom = isCustomKind(activeKind)
   const connection = connections.find(value => value.id === active.connectionId)
@@ -327,17 +332,18 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const statusEnvironmentTag = environmentTag(statusAppearance.environment)
     ? <span className="status-environment"><span className="visually-hidden">Active connection environment: </span><EnvironmentTag environment={statusAppearance.environment} place="status" about={statusAppearance.environmentAbout} /></span>
     : null
-  const compactConnection = backendState.status === 'ready' && !backendNotice && activeConnected && isQuery && !queryStatusBar
+  // With the active query's own state beside it, a ready backend needs no word, and no green light while that state is disconnected.
+  const compactConnection = backendState.status === 'ready' && !backendNotice && !!active.id && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
-  const sqlDataState = backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
+  const sqlDataState = backendDown ? 'error' : activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (backendDown ? 'error' : 'ready') : sqlDataState}
     data-ssis-accent={activeWorkspace === 'ssis' && ssisAccent ? '' : undefined}
     style={effectiveAccent ? { borderTop: `2px solid ${effectiveAccent}` } : undefined}>
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
-    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
+    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
     {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />

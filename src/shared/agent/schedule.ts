@@ -1,4 +1,4 @@
-// SQL Server Agent schedules (AG-6c, docs/agent-plan.md › Schedules, docs/agent-ui-rethink.md › rx-job-schedules): the sysschedules
+// SQL Server Agent schedules (docs/sql-server-agent.md › Schedules section): the sysschedules
 // encoding the editor reads and writes, SSMS's Description sentence and a short "when" for lists, the presets that only fill the fields,
 // the problems msdb's sp_verify_schedule would refuse, the next runs in server time, and the free-slot check against other jobs' usual
 // durations. Pure and erasable TypeScript: no React, no I/O. Times are the server's local wall clock, as msdb stores them; nothing
@@ -132,8 +132,8 @@ function frequencyPart(timing: AgentScheduleTiming): string {
 }
 
 /**
- * SSMS's Description sentence for a schedule (the New Job Schedule dialog's Summary), in Varia's formats: 24-hour times and ISO dates, as
- * docs/mockups/sql-server-agent.html shows them. "Occurs every week on Sunday at 03:00. Schedule will be used starting on 2025-02-02."
+ * SSMS's Description sentence for a schedule (the New Job Schedule dialog's Summary), in Varia's formats: 24-hour times and ISO dates.
+ * "Occurs every week on Sunday at 03:00. Schedule will be used starting on 2025-02-02."
  */
 export function scheduleSentence(timing: AgentScheduleTiming): string {
   switch (timing.freqType) {

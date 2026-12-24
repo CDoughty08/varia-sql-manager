@@ -333,7 +333,7 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
     expect(onScanExtensions).toHaveBeenCalledWith(true)
   })
 
-  it('renders Installed Extensions with Source/Dest badges in Data Flow Toolbox and inserts on click', () => {
+  it('renders Installed Extensions with Source/Dest badges in Data Flow Toolbox and inserts on double-click', () => {
     const onInsert = vi.fn()
     const onInsertExtension = vi.fn()
     const onScanExtensions = vi.fn()
@@ -353,11 +353,45 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
 
     const items = host.querySelectorAll('[data-ssis-df-toolbox-ext]')
     expect(items.length).toBe(2)
-    act(() => {
-      (items[0] as HTMLElement).click()
-    })
+    act(() => { (items[0] as HTMLElement).click() })
+    expect(onInsertExtension).not.toHaveBeenCalled()
+    act(() => { items[0]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(onInsertExtension).toHaveBeenCalledTimes(1)
     expect(onInsertExtension).toHaveBeenCalledWith(sampleComponentExtensions[0])
+  })
+
+  it('finds extensions by the names they show, not by hidden type names, and clearing the filter keeps the keyboard in it', () => {
+    const stock = [{ name: 'Audit', description: 'Adds audit columns' }, { name: 'Plain' }].map(item => ({ ...item, id: item.name, creationName: `Microsoft.SqlServer.${item.name}`, isThirdParty: false, vendor: 'SQL Server SSIS' }))
+    const extensions = { ...sampleCatalog, tasks: [...sampleCatalog.tasks, ...stock], components: [...sampleCatalog.components, ...stock.map(item => ({ ...item, role: 'transform' as const }))] }
+    const props = { onInsert: vi.fn(), onInsertExtension: vi.fn(), extensions, onScanExtensions: vi.fn() }
+    for (const [toolbox, row, label] of [
+      [createElement(Toolbox, props), '[data-ssis-toolbox-ext-task]', 'Filter SSIS Toolbox'],
+      [createElement(DataFlowToolbox, props), '[data-ssis-df-toolbox-ext]', 'Filter Data Flow components']
+    ] as const) {
+      const host = mount(toolbox)
+      const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+      const type = (text: string) => act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      const all = host.querySelectorAll(row).length
+      expect(all).toBeGreaterThan(0)
+      type('Flexible File')
+      expect(host.querySelectorAll(row).length).toBe(1)
+      type('Microsoft.SqlServer')
+      expect(host.querySelectorAll(row).length).toBe(0)
+      // Stock items do not show their vendor, 'SQL Server SSIS', unless they have no description. Others name it.
+      type('sql')
+      expect([...host.querySelectorAll(row)].map(item => item.querySelector('.ssis-toolbox-name')!.textContent)).toEqual(['Plain'])
+      type('azure')
+      expect(host.querySelectorAll(row).length).toBe(all - 2)
+      for (const item of host.querySelectorAll<HTMLElement>(row)) expect(`${item.textContent} ${item.title}`).toContain('Azure')
+      const clear = host.querySelector<HTMLButtonElement>('.search-field-clear')!
+      act(() => { clear.focus(); clear.click() })
+      expect(input.value).toBe('')
+      expect(document.activeElement).toBe(input)
+      expect(host.querySelectorAll(row).length).toBe(all)
+    }
   })
 
   it('prevents clearCache() race with in-flight scan from repopulating stale cache entries', async () => {

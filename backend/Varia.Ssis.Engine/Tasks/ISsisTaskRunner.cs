@@ -67,14 +67,11 @@ internal static class TaskXmlHelper
         IReadOnlyDictionary<string, SsisValue> overrides,
         System.Xml.Linq.XElement? element,
         string propertyName,
-        string? attrName = null)
-    {
-        if (overrides.TryGetValue(propertyName, out var ov) && !ov.IsNull)
-        {
-            return ov.FormatDisplay();
-        }
-        return GetAttr(element, attrName ?? propertyName);
-    }
+        string? attrName = null) =>
+        GetOverride(overrides, propertyName) ?? GetAttr(element, attrName ?? propertyName);
+
+    public static string? GetOverride(IReadOnlyDictionary<string, SsisValue> overrides, string propertyName) =>
+        overrides.TryGetValue(propertyName, out var ov) && !ov.IsNull ? ov.FormatDisplay() : null;
 
     public static bool ParseBool(string? value, bool defaultValue = false)
     {

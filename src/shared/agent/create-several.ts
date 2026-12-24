@@ -1,4 +1,4 @@
-// Create several (AG-6f, docs/agent-ui-rethink.md › Create several, mocks rx-create-several and rx-create-several-review): Create Job Like
+// Create several (docs/sql-server-agent.md › Create several): Create Job Like
 // This turned into a table, one row per new job. The copy as Changes from source left it is the template: an empty cell uses the template's
 // value (shown grey) and a typed one overrides that field for that row only. Columns offers every field a row can change: the job's own
 // fields, each template step's fields and each source schedule's Share, Copy or Leave out. A row opened in the full editor comes back as

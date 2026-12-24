@@ -42,6 +42,14 @@ describe('server disconnect coordinator', () => {
     expect(f.state.docs).toEqual([expect.objectContaining({ id: 'designer', targetId: id(1), database: 'Sales', dirty: true, connectionId: undefined })])
     expect(f.targets.get(id(1))).toMatchObject({ inExplorer: true, resumeWanted: false, lifecycle: { state: 'disconnected' } })
   })
+  it('names a query whose run was not sent yet as such, never as running', async () => {
+    const f = fixture()
+    f.state.docs = f.state.docs.map(doc => doc.id === 'query-1' ? { ...doc, running: true, unsent: true } : doc.id === 'query-2' ? { ...doc, running: true, unsent: false } : doc)
+    await f.coordinator.disconnect(id(1))
+    expect(f.host.confirm.mock.calls[0][0].tabs).toEqual([
+      { id: 'query-1', name: 'dirty.sql', dirty: true, running: false, unsent: true }, { id: 'query-2', name: 'results.sql', dirty: false, running: true }
+    ])
+  })
   it('shows each BigQuery close note after the disconnect, naming its query, even once the tabs closed', async () => {
     const f = fixture(), sessionNote = vi.fn<NonNullable<DisconnectHost['sessionNote']>>()
     Object.assign(f.host, { sessionNote })

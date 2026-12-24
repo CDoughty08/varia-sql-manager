@@ -2,7 +2,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
 export type DisconnectChoice = 'keep-tabs' | 'close-query-tabs' | 'cancel'
-export interface DisconnectPromptTab { readonly id: string; readonly name: string; readonly dirty: boolean; readonly running: boolean }
+export interface DisconnectPromptTab { readonly id: string; readonly name: string; readonly dirty: boolean; readonly running: boolean; /** Waiting in its checks or prompts, with nothing sent. */ readonly unsent?: true }
 export interface DisconnectPromptRequest { readonly targetId: string; readonly name: string; readonly tabs: readonly DisconnectPromptTab[] }
 export interface DisconnectPrompt extends DisconnectPromptRequest { readonly promptId: number }
 interface PendingPrompt { readonly prompt: DisconnectPrompt; readonly resolve: (choice: DisconnectChoice) => void }

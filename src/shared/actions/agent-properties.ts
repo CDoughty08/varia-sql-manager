@@ -1,4 +1,4 @@
-// SQL Server Agent Properties (AG-8a, docs/agent-plan.md › Alerts, operators… › SQL Server Agent Properties): what the dialog reads, what
+// SQL Server Agent Properties (docs/sql-server-agent.md › SQL Server Agent Properties): what the dialog reads, what
 // its OK and its "Delete old history now" send, their bounds (zod here, C# in ActionService.ValidateAgentProperties), and the pure
 // arithmetic behind "What this keeps" and the purge's cut-off. One action, `agentProperties`, carries either the changed settings
 // (msdb.dbo.sp_set_sqlagent_properties, sysadmin) or the server-wide purge (msdb.dbo.sp_purge_jobhistory @oldest_date), never both: the

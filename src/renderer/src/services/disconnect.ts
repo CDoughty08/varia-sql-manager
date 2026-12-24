@@ -25,6 +25,8 @@ export interface DisconnectDocument {
   readonly dirty: boolean
   readonly query: boolean
   readonly running: boolean
+  /** Its run is still in its checks or prompts: nothing of it was sent. */
+  readonly unsent?: boolean
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly DisconnectMultiTarget[]
   readonly runningConnectionIds?: readonly string[]
@@ -162,7 +164,7 @@ export class DisconnectCoordinator {
             ? document.runningConnectionIds.includes(handle.id)
             : (document.multiTargets?.some(item => item.connectionId === handle.id && (item.targetId === undefined || item.targetId === targetId)) ?? false)
         ))
-        const choice = queries.length ? await host.confirm({ targetId, name: target.details.displayName ?? targetServerName(target.options), tabs: queries.map(({ id, name, dirty, running }) => ({ id, name, dirty, running })) }) : 'keep-tabs'
+        const choice = queries.length ? await host.confirm({ targetId, name: target.details.displayName ?? targetServerName(target.options), tabs: queries.map(({ id, name, dirty, running, unsent }) => ({ id, name, dirty, running: running && !unsent, ...unsent ? { unsent: true as const } : {} })) }) : 'keep-tabs'
         if (choice === 'cancel') { result = { status: 'cancelled' }; return }
         validate()
         let close: PreparedQueryClose | undefined

@@ -52,6 +52,8 @@
     "icon.foreground": "#4d5461",
     "widget.shadow": "#10182824",
     "widget.border": "#d4d8df",
+    "textLink.foreground": "#4453d0",
+    "textLink.activeForeground": "#4453d0",
     "textPreformat.foreground": "#3a404b",
     "sash.hoverBorder": "#4453d0",
     "scrollbarSlider.background": "#5c637066",

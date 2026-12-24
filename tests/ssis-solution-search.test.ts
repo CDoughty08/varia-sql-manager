@@ -370,9 +370,24 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       expect(bar).not.toContain('<select')
       expect(below.startsWith(`<div class="ssis-search-categories" role="group" aria-label="${filters}">`)).toBe(true)
     }
-    expect(refsHtml.split('</form>')[1]).toContain('aria-label="Reference symbol kind"')
+    expect(refsHtml.split('</form>')[1]).toContain('aria-label="Reference symbol kind" title="Variable"')
     expect(refsHtml).toMatch(/data-value="references"[^>]* aria-checked="true"[^>]*>Find All References</)
     expect(refsHtml).toContain('User::BatchId')
     expect(refsHtml).toContain('Expression')
+  })
+
+  it('names the chosen solution and project in full in the tooltips of their lists', () => {
+    const projects = [{ id: 'p1', name: 'Regional Sales Warehouse Nightly Load', state: 'loaded' }, { id: 'p2', name: 'Finance', state: 'loaded' }]
+    const workspaces = [{ solutionId: 's1', name: 'Warehouse', alias: 'Enterprise Data Warehouse', projects }, { solutionId: 's2', name: 'Ops', projects: [] }]
+    const titles = (solutionId: string | null, projectId: string | null) => {
+      const html = renderToStaticMarkup(createElement(SsisSearchDock, {
+        mode: 'search', query: '', categories: [], solutionId, projectId, workspaces, projects,
+        caseSensitive: false, wholeWord: false, useRegex: false, symbolKind: 'auto', loading: false, error: '', result: null, focusToken: 1,
+        onOptionsChange: () => {}, onRunSearch: () => {}, onNavigate: () => {}, onFindReferencesForSymbol: () => {}
+      } as never))
+      return ['solution', 'project'].map(kind => new RegExp(`aria-label="Filter by ${kind}" title="([^"]*)"`).exec(html)?.[1])
+    }
+    expect(titles(null, null)).toEqual(['All Solutions (2)', 'All Projects (2)'])
+    expect(titles('s1', 'p1')).toEqual(['Enterprise Data Warehouse', 'Regional Sales Warehouse Nightly Load'])
   })
 })

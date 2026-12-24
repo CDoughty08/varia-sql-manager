@@ -90,6 +90,13 @@ export interface SsisConnectionManagerView {
   readonly fileSha256?: string
 }
 
+/** The connection a task refers to by id, name or reference path; null for none, or one that is not in the list. */
+export function connectionByReference<T extends Pick<SsisConnectionManagerView, 'id' | 'dtsId' | 'name'>>(reference: string, connections: readonly T[]): T | null {
+  const wanted = reference.trim().toLowerCase().replace(/:external$/, '')
+  if (!wanted) return null
+  return connections.find(c => [c.dtsId, c.name, c.id, `Package.ConnectionManagers[${c.name}]`, `Project.ConnectionManagers[${c.name}]`].some(name => name.toLowerCase() === wanted)) ?? null
+}
+
 export interface SsisSaveConnectionManagerInput {
   readonly projectId: string
   readonly scope: SsisConnectionScope

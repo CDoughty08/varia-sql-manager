@@ -1,4 +1,4 @@
-// The SQL Server Agent job document (AG-6a, docs/agent-plan.md › Jobs, docs/agent-ui-rethink.md › rx-job-*): what its describe reads,
+// The SQL Server Agent job document (docs/sql-server-agent.md › Job document): what its describe reads,
 // the draft the document edits, what Save sends (one `agentJob` action: New Job's sp_add_job and sp_add_jobserver, or an existing job's
 // sp_update_job with only the changed arguments and a sp_update_alert per removed alert, in one transaction under the STALE guard), the
 // warnings it shows (never blocking), and the field-by-field compare a STALE refusal opens. Bounds are zod here and C# in
@@ -63,7 +63,7 @@ export interface AgentJobRecord {
   /** sp_help_job's last_run_outcome: 0 failed, 1 succeeded, 3 canceled, 5 unknown. */
   readonly lastOutcome?: number
 }
-/** Whether SQL Server Agent can send e-mail (docs/agent-plan.md › Database Mail). `checked` is false where the login may not read
+/** Whether SQL Server Agent can send e-mail (docs/sql-server-agent.md › Job document). `checked` is false where the login may not read
  *  Database Mail (below sysadmin and DatabaseMailUserRole): then nothing is said. `agentProfile` is read for sysadmin only. */
 export interface AgentJobMail {
   readonly checked: boolean

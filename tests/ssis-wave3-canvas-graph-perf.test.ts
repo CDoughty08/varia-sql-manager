@@ -644,7 +644,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     act(() => root.unmount())
   })
 
-  it('M-14: Toolbox matches category/creationName, allows collapse while searching, hides Solution Library when disabled; DataFlowToolbox stops Enter/Space bubbling on script ... button', () => {
+  it('M-14: Toolbox matches category, allows collapse while searching, hides Solution Library when disabled; DataFlowToolbox stops Enter/Space bubbling on script ... button', () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
@@ -701,11 +701,13 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     const dfContainer = document.createElement('div')
     document.body.appendChild(dfContainer)
     const dfRoot = createRoot(dfContainer)
-    const onInsertSharedScript = vi.fn()
+    const onInsertSharedScript = vi.fn(), onDataFlowInsert = vi.fn(), onInsertBlueprint = vi.fn()
     act(() => {
       dfRoot.render(createElement(DataFlowToolbox, {
-        onInsert: vi.fn(),
+        onInsert: onDataFlowInsert,
         onInsertSharedScript,
+        onInsertBlueprint,
+        blueprints: [{ name: 'Cleanse', relativePath: 'blueprints/Cleanse', kind: 'dataFlow', version: '1.0', description: '', nodeCount: 1, edgeCount: 0, slots: { connections: [], parameters: [], variables: [], inputColumns: [] }, scripts: [] }],
         sharedScripts: [{
           name: 'CleanPhone',
           kind: 'scriptComponent',
@@ -727,7 +729,34 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
       moreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
     })
     expect(onInsertSharedScript).not.toHaveBeenCalled()
+
+    // A click only selects a row; a double-click inserts it, but not from the row's own button.
+    const twice = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const scriptRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-shared-script]')!
+    const componentRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-kind="OleDbSource"]')!
+    const blueprintRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-blueprint]')!
+    expect(dfContainer.querySelector('.ssis-toolbox-hint')!.textContent).toBe('Drag or double-click')
+    act(() => { scriptRow.click(); componentRow.click(); blueprintRow.click() })
+    twice(moreBtn)
+    expect(onInsertSharedScript).not.toHaveBeenCalled()
+    expect(onDataFlowInsert).not.toHaveBeenCalled()
+    expect(onInsertBlueprint).not.toHaveBeenCalled()
+    twice(scriptRow)
+    twice(componentRow)
+    twice(blueprintRow)
+    expect(onInsertBlueprint).toHaveBeenCalledTimes(1)
+    expect(onInsertSharedScript).toHaveBeenCalledTimes(1)
+    expect(onDataFlowInsert).toHaveBeenCalledExactlyOnceWith('OleDbSource')
     act(() => dfRoot.unmount())
+
+    // The same button in the SSIS Toolbox.
+    const cfRoot = createRoot(dfContainer), onInsertTask = vi.fn()
+    act(() => { cfRoot.render(createElement(Toolbox, { onInsert: vi.fn(), onInsertSharedScript: onInsertTask, sharedScripts: [{ name: 'Util', kind: 'scriptTask', sourcePath: 'scripts/Util', tier: 'tierA', manifestIsShared: true, packageCount: 0, projectCount: 0, usageSummary: '', usages: [], contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] } }] })) })
+    twice(dfContainer.querySelector('button[aria-label="Insert mode for Util"]')!)
+    expect(onInsertTask).not.toHaveBeenCalled()
+    twice(dfContainer.querySelector('[data-ssis-toolbox-shared-script]')!)
+    expect(onInsertTask).toHaveBeenCalledTimes(1)
+    act(() => cfRoot.unmount())
   })
 
   it('M-01 & M-05: Minimap subscribes via cameraSource with zero React re-renders on camera ticks and redraws immediately on endDrag', () => {
@@ -1074,7 +1103,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
   })
 
   it('FE-5 (M-03 / M-07 / L-01): SsisCanvasEngine caches measure(), scales dot grid smoothly, and appends ellipsis when drawAnnotationNote overflows', () => {
-    const measureSpy = vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7 } as ReturnType<typeof CanvasTextMetrics.measureText>))
+    const measureSpy = vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7, fontProperties: { ascent: 11 } } as ReturnType<typeof CanvasTextMetrics.measureText>))
     try {
       const fakeGraphics = {
         clear() { return this },

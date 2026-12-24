@@ -204,7 +204,7 @@ export const commandCatalog = {
   },
   // The document tab menu's commands act on the tab it was opened for (`tabId`), otherwise on the active document.
   'file.closeOthers': {
-    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
+    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: 'First open a second query that is not pinned.', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 2, mnemonic: 'b' }]
   },
   'file.closeToRight': {
@@ -212,7 +212,7 @@ export const commandCatalog = {
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 3, mnemonic: 'g' }]
   },
   'file.closeAll': {
-    title: 'Close All', category: 'File', icon: 'close-all', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    title: 'Close All', category: 'File', icon: 'close-all', keywords: ['documents'], precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'window', group: '2_documents', order: 3, title: 'Close All Documents', mnemonic: 'l' }, { menu: 'documentTab.context', group: '2_close', order: 4, mnemonic: 'l' }]
   },
   'file.reopenClosed': {
@@ -311,16 +311,16 @@ export const commandCatalog = {
     keybindings: [{ key: 'f6', when: '!activityMonitorFocus' }, { key: 'shift+f6', when: '!activityMonitorFocus' }]
   },
   'layout.save': {
-    title: 'Save Layout…', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'view', group: '1_layout', order: 1, mnemonic: 's' }, { menu: 'window', group: '3_layout', order: 1, title: 'Save Window Layout…', mnemonic: 's' }]
+    title: 'Save Window Layout…', category: 'View', providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '1_layout', order: 1, mnemonic: 's' }, { menu: 'window', group: '3_layout', order: 1, mnemonic: 's' }]
   },
   'layout.load': {
-    title: 'Load Layout…', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'view', group: '1_layout', order: 2, mnemonic: 'l' }, { menu: 'window', group: '3_layout', order: 2, title: 'Load Window Layout…', mnemonic: 'a' }]
+    title: 'Load Window Layout…', category: 'View', providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '1_layout', order: 2, mnemonic: 'l' }, { menu: 'window', group: '3_layout', order: 2, mnemonic: 'a' }]
   },
   'layout.reset': {
-    title: 'Reset Layout', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'view', group: '1_layout', order: 3, mnemonic: 'r' }, { menu: 'window', group: '3_layout', order: 3, title: 'Reset Window Layout', mnemonic: 'r' }]
+    title: 'Reset Window Layout', category: 'View', providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '1_layout', order: 3, mnemonic: 'r' }, { menu: 'window', group: '3_layout', order: 3, mnemonic: 'r' }]
   },
   'query.execute': {
     title: 'Execute', category: 'Query', icon: 'play', keywords: ['run', 'go'], methods: ['query.execute'], providers: both,
@@ -1004,7 +1004,7 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '2_groups', order: 1, mnemonic: 'i' }, { menu: 'documentTab.context', group: '5_groups', order: 1, title: 'Split Right', mnemonic: 'i' }]
   },
   'editor.splitDown': {
-    title: 'Split Editor Down', category: 'View', keywords: ['group', 'below', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
+    title: 'Split Editor Down', category: 'View', icon: 'split-vertical', keywords: ['group', 'below', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+k mod+\\', native: true, bridge: true }],
     menus: [{ menu: 'window', group: '2_groups', order: 2, mnemonic: 'w' }, { menu: 'documentTab.context', group: '5_groups', order: 2, title: 'Split Down', mnemonic: 'w' }]
   },
@@ -1043,7 +1043,7 @@ export const commandCatalog = {
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 5, title: 'Move into New Window', mnemonic: 'm' }]
   },
   'editor.moveToMainWindow': {
-    title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    title: 'Move Editor Back into Main Window', category: 'View', icon: 'window-return', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
   'editor.activateQueryHint': {
@@ -1137,11 +1137,11 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsText', unavailableHint: openFirst, keybindings: [{ win: 'insert', linux: 'insert', when: 'editorTextFocus' }]
   },
   'edit.find': {
-    title: 'Find', category: 'Edit', icon: 'search', precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    title: 'Find', category: 'Edit', icon: 'search', keywords: ['quick'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'mod+f', native: true }], menus: [{ menu: 'edit.findReplace', group: '1_find', order: 1, title: 'Quick Find', mnemonic: 'q' }]
   },
   'edit.replace': {
-    title: 'Replace', category: 'Edit', icon: 'replace', precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    title: 'Replace', category: 'Edit', icon: 'replace', keywords: ['quick'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
     keybindings: [{ win: 'ctrl+h', linux: 'ctrl+h', mac: 'alt+mod+f', native: true }], menus: [{ menu: 'edit.findReplace', group: '1_find', order: 2, title: 'Quick Replace', mnemonic: 'r' }]
   },
   'edit.toggleLineComment': {
@@ -2121,8 +2121,11 @@ export const commandCatalog = {
   // editor stays in the main window. Dragging a panel's tab out of the window does the same; dragging the popout's tab
   // onto the main window, or closing the popout, docks it back.
   'pane.moveToNewWindow': { title: 'Move into New Window', category: 'View', icon: 'window', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 3, mnemonic: 'w', when: "pane != 'editor' && !panePopout" }, { menu: 'explorer.tools', group: '4_dock', order: 3, mnemonic: 'w', when: '!explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
-  'pane.moveToMainWindow': { title: 'Move Back into Main Window', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 4, mnemonic: 'a', when: 'panePopout' }, { menu: 'explorer.tools', group: '4_dock', order: 4, mnemonic: 'w', when: 'explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
-  'pane.close': { title: 'Close', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c' }, { menu: 'explorer.tools', group: '5_close', order: 1, mnemonic: 'c' }], providers: both, workspaces: bothWorkspaces },
+  'pane.moveToMainWindow': { title: 'Move Back into Main Window', category: 'View', icon: 'window-return', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 4, mnemonic: 'a', when: 'panePopout' }, { menu: 'explorer.tools', group: '4_dock', order: 4, mnemonic: 'w', when: 'explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
+  'pane.close': { title: 'Close', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c', when: "pane != 'editor'" }, { menu: 'explorer.tools', group: '5_close', order: 1, mnemonic: 'c' }], providers: both, workspaces: bothWorkspaces },
+  // Closing the editor's panel puts away every open document, so it says so: Close on a document's own tab closes one.
+  'pane.closeEditor': { title: 'Close Query Editor Panel', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c', when: "pane == 'editor'" }], providers: both },
+  'pane.closeSsisEditor': { title: 'Close SSIS Editor Panel', category: 'View', icon: 'close', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c', when: "pane == 'editor'" }] },
   // A panel alone in its dock group hides its tab, as VS Code's single views do; this shows those tabs again for dragging.
   'window.togglePanelTabs': {
     title: 'Toggle Panel Tabs', category: 'View', icon: 'layout', keywords: ['panel', 'tab', 'header', 'dock', 'drag'], toggled: 'panelTabsVisible', providers: both, workspaces: bothWorkspaces,
@@ -2142,7 +2145,7 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Find in Solution', mnemonic: 'f' }]
   },
   'ssisWindow.properties': {
-    title: 'Show Properties', category: 'View', icon: 'settings-gear', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Properties', category: 'View', icon: 'list-flat', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     keybindings: [{ key: 'f4' }, { key: 'alt+enter', when: '!editorFocus && !textInputFocus' }],
     menus: [{ menu: 'window', group: '1_panes', order: 4, title: 'Properties', mnemonic: 'e' }]
   },
@@ -2233,7 +2236,7 @@ export const commandCatalog = {
     title: 'Copy Plan Property Values', category: 'Query', palette: false,
     menus: [{ menu: 'plan.properties.context', group: '1_copy', order: 2, title: 'Copy Value', mnemonic: 'v' }]
   },
-  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio-plan.md, PR 2A).
+  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio.md).
   'ssisStudio.openSolution': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Open SSIS Solution / Project…', category: 'Integration Services', icon: 'ssis-solution',
@@ -2353,7 +2356,7 @@ export const commandCatalog = {
   },
   'ssisStudio.setStartupProject': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Set as Startup Project', category: 'Integration Services', icon: 'star-full', palette: false,
+    title: 'Set as Startup Project', category: 'Integration Services', icon: 'target', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
     menus: [{ menu: 'ssisExplorer.context', group: '2_startup', order: 1, title: 'Set as Startup Project', mnemonic: 's', when: "ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'" }]
   },
@@ -2435,7 +2438,7 @@ export const commandCatalog = {
   },
   'ssisStudio.renamePackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Rename SSIS Package…', category: 'Integration Services', icon: 'edit', palette: false,
+    title: 'Rename SSIS Package…', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '2_edit', order: 1, title: 'Rename…', mnemonic: 'r', when: "ssisNodeKind == 'package' && ssisPackageHasProject" }]
   },
@@ -2453,7 +2456,7 @@ export const commandCatalog = {
   },
   'ssisStudio.setEntryPointPackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'star-full', palette: false,
+    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'target', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '3_entry', order: 1, title: 'Set as Entry Point', mnemonic: 'e', when: "ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint" }]
   },
@@ -2507,11 +2510,11 @@ export const commandCatalog = {
   },
   'ssisStudio.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Properties', category: 'Integration Services', icon: 'list-flat', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 'p', when: "ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'connection'" }]
   },
-  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
+  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio.md).
   'ssisCanvas.undo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Undo Canvas Change', category: 'Integration Services', icon: 'discard',
@@ -2642,7 +2645,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.rename': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Rename SSIS Executable', category: 'Integration Services', icon: 'edit', palette: false,
+    title: 'Rename SSIS Executable', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'f2', when: ssisCanvasKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 1, title: 'Rename', mnemonic: 'r', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
@@ -2725,7 +2728,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.edit': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'edit', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'enter', when: ssisCanvasSurfaceKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
@@ -2738,11 +2741,11 @@ export const commandCatalog = {
   },
   'ssisCanvas.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Properties', category: 'Integration Services', icon: 'list-flat', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 't', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
   },
-  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
+  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio.md).
   // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
   // and window.close on Linux; dedicated SSIS search shortcuts are mod+shift+f and shift+f12 on ssisOnlyWorkspace.
   'ssis.findInSolution': {
@@ -2765,7 +2768,7 @@ export const commandCatalog = {
       { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection' || (ssisNodeKind == 'script' && ssisProjectState != '')" }
     ]
   },
-  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).
+  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio.md).
   'ssisCanvas.saveAsBlueprint': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Save Selection as SSIS Blueprint…', category: 'Integration Services', icon: 'layers',
@@ -2800,7 +2803,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 5, title: 'Promote to Shared Script…', mnemonic: 'm', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
   },
-  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio-phase6-7-plan.md, PR 7B).
+  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio.md).
   'ssisCanvas.attachDataViewer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Attach Data Viewer to Path', category: 'Integration Services', icon: 'eye',
@@ -2817,7 +2820,7 @@ export const commandCatalog = {
     unavailableHint: 'Focus a live Data Viewer grid to search buffered rows.',
     keybindings: [{ key: 'mod+f', when: 'outputGridFocus' }]
   },
-  // SSIS Studio Semantic Git Diff (docs/ssis-studio-phase6-7-plan.md, PR 7E).
+  // SSIS Studio Semantic Git Diff (docs/ssis-studio.md).
   'ssisStudio.compareGitDiff': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Compare with Git HEAD / Branch / PR…', category: 'Integration Services', icon: 'git-compare',

@@ -1,5 +1,5 @@
-// The job document's Steps section (AG-6b, docs/agent-plan.md › Job document sections › Steps, docs/agent-ui-rethink.md › rx-job-steps,
-// rx-step-*): a step as the describe reads it (sp_help_jobstep), the draft the section edits (go-to targets name steps by key, so they
+// The job document's Steps section (docs/sql-server-agent.md › Steps):
+// a step as the describe reads it (sp_help_jobstep), the draft the section edits (go-to targets name steps by key, so they
 // follow a move), the draft's operations (add, move, delete with what it changed for Undo's banner), the problems it shows, the
 // More options sentence, and the save planner, pure and table-tested: msdb renumbers as it goes, so step numbers are never sent as they
 // stand. No React here.
@@ -205,7 +205,7 @@ export function withSubsystem(step: AgentStepDraft, subsystem: string): AgentSte
     outputFileName: tableLogSubsystems.has(subsystem) ? step.outputFileName : '', server: serverSubsystems.has(subsystem) ? step.server : '' }
 }
 
-// --- Flags (docs/agent-plan.md › Step dialog Advanced) ----------------------------------------------------------------------
+// --- Flags (docs/sql-server-agent.md › Steps) ----------------------------------------------------------------------
 
 /** "Include step output in history" outside T-SQL: msdb takes 4 only for T-SQL steps, and SSMS sets 32 (all output) for the others. */
 const includeAllOutput = 32
@@ -362,13 +362,13 @@ export function agentStepProblems(draft: AgentStepsDraft, context: AgentStepCont
     for (const message of context.ssis?.get(step.key) ?? []) push('package', 'warning', message)
   }
   if (saved && draft.steps.length > agentLimits.stepsPerJob) problems.push({ key: draft.steps[agentLimits.stepsPerJob]!.key, field: 'name', severity: 'error', message: stepText.tooMany })
-  // The flow checks (docs/agent-ui-rethink.md › Flow view): warnings in List and Flow alike, never a block on Save.
+  // The flow checks (docs/sql-server-agent.md › Steps › Flow): warnings in List and Flow alike, never a block on Save.
   for (const check of flowChecks(draft)) problems.push({ key: check.key, field: check.field, severity: 'warning', message: `${check.title}. ${check.detail}` })
   if (saved && commandChars > agentLimits.stepCommandTotalChars) problems.push({ key: draft.steps[0]?.key ?? '', field: 'command', severity: 'error', message: `The steps' commands hold at most ${agentLimits.stepCommandTotalChars.toLocaleString('en-US')} characters together.` })
   return problems
 }
 
-// --- The save planner (docs/agent-plan.md › Steps › Save order) ---------------------------------------------------------------
+// --- The save planner (docs/sql-server-agent.md › Saving a job) ---------------------------------------------------------------
 
 /** The prefix of the names Save gives every surviving step while it renumbers (then a GUID's 32 hex digits): under 128 characters. */
 export const temporaryStepPrefix = '__varia_step_'
