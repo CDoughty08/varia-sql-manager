@@ -1,10 +1,11 @@
 # Popout windows
 
-A dock panel can move into an OS window of its own, as VS Code's **Move Editor into New Window**: its tab's menu
-(**Move into New Window**), or dragging its tab past the edge of the main window. **Move Back into Main Window** (the tab
-menu, the window's header button, or dragging its tab onto the main window, where the docking compass shows) docks it
-where it was, or where it is dropped. Closing a popout docks its panels back; closing or reloading the main window closes
-every popout.
+A dock panel can move into an OS window of its own, as VS Code's **Move Editor into New Window**: its tab's menu (**Move
+into New Window**), or dragging its tab past the edge of the main window. **Move Back into Main Window** (the tab menu,
+the window's header button, or dragging its tab onto the main window, where the docking compass shows) docks it where it
+was, or where it is dropped. A panel that is closed and reopened, moved from its menu, or docked back keeps its size,
+and the other panels keep theirs: the largest one gives or takes the room. Closing a popout docks its panels back;
+closing or reloading the main window closes every popout.
 
 Object Explorer is the SQL Workbench panel that can pop out. In SSIS Studio you can move Solution Explorer,
 Variables, Find in Solution, Properties and Column Lineage to a separate window. The two workspaces share a

@@ -89,6 +89,24 @@ describe('file commands', () => {
     await commands.run('file.new', { editorGroup: 'gone' })
     expect(documents.getSnapshot().documents).toHaveLength(before)
   })
+  it('puts the keyboard in a new query at once, or once the palette or menu it was chosen in lets go of it', async () => {
+    const { documents, commands } = fixture(), frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focused: (string | undefined)[] = []
+    vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.name) })
+    await commands.run('file.new')
+    expect(focused).toEqual([documents.active!.name])
+    // Focus still held, as by the palette: closing it gives focus back first.
+    let held = true
+    vi.stubGlobal('document', { querySelector: () => held ? {} : null, activeElement: null })
+    await commands.run('file.new')
+    expect(focused).toHaveLength(1)
+    held = false
+    while (frames.length) frames.shift()!()
+    expect(focused.at(-1)).toBe(documents.active!.name)
+    expect(focused).toHaveLength(2)
+  })
   it('opens the SSMS query-shortcut commands with their call wherever New Query would open', async () => {
     const { documents, commands, groups, explorer, model } = fixture()
     const shown = documents.create('group.sql', 'SELECT 1', 'Orders', 'server-b')

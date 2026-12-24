@@ -251,6 +251,17 @@ describe('context menu commands', () => {
     expect(commands.isEnabled('file.closeOthers')).toBe(false)
     expect(documents.get(two.id)).toBeUndefined()
   })
+  it('keep pinned queries when closing every query but one, and have nothing to close when only they are left', async () => {
+    const { commands, documents } = setup()
+    const one = documents.create('one.sql', '', 'master'), pinned = documents.create('pinned.sql', '', 'master'), three = documents.create('three.sql', '', 'master')
+    documents.setPinned(pinned.id, true)
+    const open = () => documents.getSnapshot().documents.map(document => document.id).sort()
+    expect(await commands.execute('file.closeOthers', { tabId: one.id }, 'menu')).toBe(true)
+    expect(open()).toEqual([one.id, pinned.id].sort())
+    expect(documents.get(three.id)).toBeUndefined()
+    expect(commands.isEnabled('file.closeOthers', { tabId: one.id })).toBe(false)
+    expect(commands.isEnabled('file.closeOthers', { tabId: pinned.id })).toBe(true)
+  })
   it('copy a saved query\'s path and show it in its folder through main, and stay disabled for an unsaved one', async () => {
     const { commands, documents, api } = setup()
     const saved = documents.create('saved.sql', '', 'master', undefined, false, { id: '6f0c9a77-0d3b-4c39-9a2e-36c4a1f5e6a1', name: 'saved.sql', path: '/queries/saved.sql', encoding: 'utf8', readOnly: false })

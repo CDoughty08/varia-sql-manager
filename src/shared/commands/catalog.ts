@@ -204,7 +204,7 @@ export const commandCatalog = {
   },
   // The document tab menu's commands act on the tab it was opened for (`tabId`), otherwise on the active document.
   'file.closeOthers': {
-    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
+    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: 'Open a second query that is not pinned first.', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 2, mnemonic: 'b' }]
   },
   'file.closeToRight': {

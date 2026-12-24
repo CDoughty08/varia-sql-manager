@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -293,11 +293,12 @@ try {
     await expect(page.locator('.dv-drop-target-dropzone').filter({ visible: true })).toHaveCount(0)
   }
   /** Drags with the pointer (Dockview's pointer strategy), in steps so its drag starts and its targets follow. */
-  const drag = async (from, to) => {
+  const drag = async (from, to, held = async () => {}) => {
     const start = await from.boundingBox(), x = start.x + start.width / 2, y = start.y + start.height / 2
     await page.mouse.move(x, y)
     await page.mouse.down()
     for (let step = 1; step <= 10; step++) await page.mouse.move(x + (to.x - x) * step / 10, y + (to.y - y) * step / 10)
+    await held()
     await releaseTab()
   }
   const targetBox = await documentTab(page, secondTab).boundingBox()
@@ -331,6 +332,15 @@ try {
   await expect.poll(() => tabShown(moving)).toBe(true)
   await expect.poll(() => tabShown(firstTab)).toBe(false)
   await expect.poll(() => tabShelfRows(shelfGroup)).toBe('1')
+  // The strip counts the tabs it scrolled away and lists them; choosing one shows it.
+  await tabsOutOfViewButton(shelfGroup).click()
+  await tabsOutOfViewList(shelfGroup).getByRole('button', { name: firstTab, exact: true }).click()
+  await expect.poll(() => activeDocumentName(page)).toBe(firstTab)
+  await expect.poll(() => tabShown(firstTab)).toBe(true)
+  await expect(tabsOutOfViewList(shelfGroup)).toBeHidden()
+  await selectOpenDocument(page, moving)
+  await expect.poll(() => tabShown(moving)).toBe(true)
+  await page.mouse.move(oneRowBox.x + 24, oneRowBox.y + 12)
   // A pointer press freezes native drag targets; releasing a clipped tab must still reveal its pin and close actions.
   await page.mouse.wheel(-20000, 0)
   await expect.poll(() => tabShown(firstTab)).toBe(true)
@@ -743,11 +753,28 @@ try {
   await selectOpenDocument(page, firstTab)
   await page.keyboard.press('Control+Shift+PageUp')
   await expect.poll(pair).toEqual([firstTab, secondTab])
-  await selectOpenDocument(page, secondTab)
-  // Closing a group's shown query shows the next one in that group (the one before, at the strip's end), not the next in
-  // order, which is in another group.
+  // The empty part of a strip takes a drop too, after its last tab: in the tab's own strip and in another group's.
+  const dropOnSpace = async (name, group) => {
+    const space = await emptyQueryStripPoint(group)
+    expect(space, 'a blank tab-strip target').not.toBeNull()
+    await drag(documentTab(page, name), space, () => expect(tabDropCaret(group)).toHaveCount(1))
+    await expect(tabDropCaret(page)).toHaveCount(0)
+  }
+  await dropOnSpace(firstTab, editorGroups(page).first())
+  await expect.poll(pair).toEqual([secondTab, firstTab])
+  await expect.poll(() => activeDocumentName(page)).toBe(firstTab)
   await textbox().focus()
+  await page.keyboard.press('Control+\\')
+  await expect(editorGroups(page)).toHaveCount(2)
+  await dropOnSpace(secondTab, editorGroups(page).nth(1))
+  await expect(editorGroups(page)).toHaveCount(1)
+  await expect.poll(pair).toEqual([firstTab, secondTab])
+  // Closing a group's shown query shows the next one in that group (the one before, at the strip's end), not the next in
+  // order, which is in another group. New Query takes the keyboard from the tab it was pressed on.
+  await documentTab(page, secondTab).click()
+  await expect(documentTab(page, secondTab)).toBeFocused()
   await page.keyboard.press('Control+N')
+  await expect(textbox()).toBeFocused()
   await expect.poll(async () => (await order()).length).toBe(3)
   const third = await activeDocumentName(page)
   await page.keyboard.press('Control+N')

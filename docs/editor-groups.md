@@ -78,7 +78,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## Moving documents
 
-Drag a tab along a strip to reorder, onto another strip to move, onto the docking compass (the workspace's SSMS-style
+Drag a tab along a strip to reorder, onto another strip to move (on a strip's empty part it lands last in that row), onto the docking compass (the workspace's SSMS-style
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
@@ -105,11 +105,12 @@ Last Query, or results while focus is in the results pane):
 - **Shelves.** Pinned text tabs sit on a dedicated shelf above the unpinned ones, distinguished by layout and accent pin
   buttons, not labels. Document tabs use the refined 2-line height (`40 px` Compact / `44 px` Comfortable) with a
   `196 px` default cell width target, omit the session chip when a query has no live SPID or remembered disconnected
-  server, and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
+  server (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
-  rows (its entries have no tab context menu). Row counts and scroll positions are independent per shelf and group.
+  rows (its entries have no tab context menu). A count beside **+** gives the number of tabs scrolled out of the strip and
+  opens a list of them; its slot is there with or without a count, so tabs never move for it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
 - **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
@@ -120,11 +121,13 @@ Last Query, or results while focus is in the results pane):
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
+- **Close All But This** and **Close to the Right** leave pinned tabs open.
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
-  document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works.
+  document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
+  takes the keyboard from a focused tab or Object Explorer.
 - **Reopen Closed Query** (File or a tab's menu; Ctrl+Shift+T, Cmd+Shift+T on macOS) reopens the last successfully closed
   SQL query as an **unsaved, disconnected copy** with its name, text, first caret, line ending and database, but no saved
   file, SQL session, transaction or results (Save asks for a file). Reconnecting to its remembered server keeps the

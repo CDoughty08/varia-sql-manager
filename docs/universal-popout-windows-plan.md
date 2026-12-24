@@ -60,15 +60,8 @@ Eliminate the native OS title bar and redundant `.popout-header` row across all 
 
 ### B. Tactile Tear-Off & Cross-Window Tab Bar Drag-and-Drop Feedback
 
-#### 1. Fix broken split-pane empty tab-strip drop (Root Cause Verified)
-- **Exact root cause in Dockview 8.9.0 + `TabShelves`:**
-  1. `TabShelves` (`src/renderer/src/editor-groups/TabShelves.tsx:70`) adds `.query-shelves` and `OVERFLOW_WRAP_TABS_CLASS` (`dv-tabs-container--wrap`) to `.dv-tabs-container`. `styles.css:1006-1007` expands `.dv-tabs-container` (`flex: 1 1 0`) across the entire header width and collapses `.dv-void-container` to `width: 0; flex: none;`.
-  2. During a cross-group pointer drag (`dndStrategy="pointer"`), hovering over empty space in target group B's `.dv-tabs-container` runs `Tabs._reorder.handlePointerDragMove` -> `processDragOver` -> `_initAnimStateForExternalDrag()` -> `_makeTabDragAnimState()`, setting `this._animState.sourceIndex = -1` and painting Dockview's vertical blue insertion bar (`currentInsertionIndex` = end of strip).
-  3. On pointer release, `Tabs._reorder.handlePointerDragEnd(e)` (`dockview-core/dist/package/main.esm.mjs:8539-8550`) gates commit on `this._animState.sourceIndex !== -1`! Because cross-group drags have `sourceIndex === -1`, `handlePointerDragEnd` silently discards the drop and calls `this.resetDragAnimation()`. Drops directly on an existing `.dv-tab` only worked because each tab has its own `tab.pointerDropTarget` (`tab.onDrop`, line 9858), whereas `.dv-void-container` was collapsed to `0 px`.
-- **Fix:**
-  - Extend `patchDockviewMultiWindow` in `electron.vite.config.ts` (and its fail-closed `generateBundle` marker assertion) so `handlePointerDragEnd(e)` commits when `this._animState && this._animState.currentInsertionIndex !== null && this.isPointInsideTabsList(e.clientX, e.clientY)` for **both** intra-group (`sourceIndex !== -1`) and cross-group (`sourceIndex === -1`) pointer drags—skipping only when the release target is directly inside a `.dv-tab` whose own `tab.pointerDropTarget` already handled the drop (guard via a per-drag `handledByTab` flag or `el.closest('.dv-tab')` check).
-  - Verify `resolveTabDrop` handles `sourceIndex === -1` cleanly (at line 8566 `insertionIndex - 0` returns `insertionIndex`, and `index !== -1` never triggers the same-slot early return), and ensure `EditorAreaController.keepPinsFirst` (`EditorArea.tsx:1041-1055`) still enforces pinned-before-unpinned ordering after append.
-  - Add a companion regression check in `tests/` (unit test on `patchDockviewMultiWindow`) and `scripts/editor-smoke.mjs` (split two groups, drag a tab into the empty space to the right of tabs in group 2, assert the tab appends to group 2).
+#### 1. Drops on empty tab-strip space
+Shipped: `patchDockviewMultiWindow` commits them, in a tab's own strip and across groups ([editor groups](editor-groups.md#moving-documents)).
 
 #### 2. Cross-window tab-bar drop feedback & exact index insertion
 - Currently `DockingGuides.refresh()` (`src/renderer/src/docking-guides.ts:306-350`) only draws the 9-cell body compass over `this.target.element` and `EditorAreaController.crossWindow.dropOnWindow` (`EditorArea.tsx:747-766`) drops at `position: 'center'` with no `index` when no compass cell is hit.

@@ -895,6 +895,43 @@ describe('editor group tab shelves', () => {
     }
   })
 
+  it('counts the tabs scrolled out of a one-row strip beside it, in a slot that is there either way, and lists them', async () => {
+    const view = fixture(0, 3)
+    const show = vi.fn()
+    view.group.panels.forEach(panel => Object.assign(panel, { api: { setActive: () => show(panel.id) } }))
+    const workbench = {
+      editorGroups: view.editorGroups, documents: { get: (id: string) => view.documents.getSnapshot().find(tab => tab.id === id), subscribe: view.documents.subscribe },
+      tabRename: view.tabRename, theme: view.theme, keybindings: view.keybindings, gestures: new GestureService('win32')
+    } as unknown as Workbench
+    const host = document.createElement('div'), root = createRoot(host), hidePopover = HTMLElement.prototype.hidePopover
+    document.body.append(host)
+    HTMLElement.prototype.hidePopover = vi.fn()
+    try {
+      const render = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TabShelves, { group: view.group as unknown as DockviewGroupPanel }) })) })
+      await render()
+      act(() => { view.resize(588, 864) })
+      expect(host.querySelectorAll('.tab-strip-more')).toHaveLength(1)
+      expect(host.querySelector('.tab-strip-more > button')).toBeNull()
+      // Two of the three fit; the one shown is the first.
+      act(() => { view.resize(392, 864) })
+      const more = host.querySelector<HTMLButtonElement>('.tab-strip-more > button')!, list = host.querySelector('.tab-strip-more [popover]')!
+      expect([more.textContent, more.getAttribute('aria-label'), more.getAttribute('popovertarget')]).toEqual(['1', 'Show 1 tab out of view', list.id])
+      const listed = [...list.querySelectorAll('button')]
+      expect(listed.map(button => button.textContent)).toEqual(['Query 3'])
+      act(() => { listed[0]!.click() })
+      expect(show).toHaveBeenCalledExactlyOnceWith('q3')
+      // The last tab shown puts the first out of view; a second row shows them all but its own "N more".
+      act(() => { view.activate('q3'); flushFrames() })
+      expect([...list.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Query 1'])
+      act(() => { view.wheel(5, 100); flushFrames() })
+      expect(host.querySelector('.tab-strip-more > button')).toBeNull()
+    } finally {
+      HTMLElement.prototype.hidePopover = hidePopover
+      act(() => { root.unmount() })
+      host.remove()
+    }
+  })
+
   it('batches geometric reads before style writes in refresh() and ignores inner tab mutations (dirty dots / spinners)', () => {
     const view = fixture(4, 6)
     view.resize(338, 288)

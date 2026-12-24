@@ -144,6 +144,13 @@ describe('multi-window Vite patches', () => {
       ['allTagsNamesInclusiveOfShadowDoms', 'rootNode instanceof Document ? rootNode.documentElement'],
       ['disableTextSelection', 'rootNode instanceof Document ? rootNode : rootNode.ownerDocument'],
       ['Tabs.PointerDragController', 'this._reorder.handlePointerDragEnd(e);'],
+      ['PointerDragController.dropped', 'onEnd(dragEvent, dropped);'],
+      ['TabReorderController.handlePointerDragMove', 'this._pointerInsideTabsList = true;'],
+      ['TabReorderController.handlePointerDragEnd', 'this._animState.sourceIndex !== -1 && this._animState.currentInsertionIndex !== null'],
+      ['TabReorderController.handleWrappedDragOver', 'const index = this.computeWrappedInsertionIndex(clientX, clientY);'],
+      ['TabReorderController.computeWrappedInsertionIndex', 'const entries = this._wrappedDragEntries();'],
+      ['TabReorderController.rowEnd', 'return items[items.length - 1].index + 1;'],
+      ['TabReorderController.updateWrapDropIndicator', 'el.classList.add("dv-tab--reorder-before");'],
       ['PopupService.constructor', 'constructor(root, win = globalThis.window)'],
       ['PopupService.updateRoot', 'updateRoot(newRoot) {'],
       ['DockviewComponent.popupService', 'this.popupService = new PopupService(this.element);'],
@@ -245,6 +252,7 @@ describe('multi-window Vite patches', () => {
       expect(code).toMatch(/\.ownerDocument\?\.defaultView\?\?window/)
       expect(code).toMatch(/!\(["'`]pointerId["'`]\s*in\s+[\w$]+\)/)
       expect(code).toMatch(/\.pointerEvent\?\.view&&[\w$]+\.pointerEvent\.view!==this\._tabsList\.ownerDocument\?\.defaultView/)
+      expect(code).toMatch(/this\._wrapMode\?[\w$]+\.dropped&&/)
       expect(code).toMatch(/getWindow\(\)\{return\(this\.location\.type===["'`]popout["'`]/)
     }, 120_000)
 

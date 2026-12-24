@@ -32,6 +32,18 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('draws a document tab\'s ring on the tab itself, where the active tab\'s fill cannot cover it', () => {
+    const tab = '.editor-groups .dv-tab:focus-visible'
+    expect([value(`${tab} .query-tab`, 'outline'), value(`${tab} .query-tab`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+    expect(value(`${tab}, .editor-groups .dv-tab[data-menu-target]`, 'outline')).toBe('none')
+  })
+
+  it('keeps a query tab\'s name on its first line before there is a second, and centers the names of tabs that never get one', () => {
+    const centered = base.filter(({ selector }) => selector.includes('.tab-title:only-child')).map(({ selector }) => selector)
+    expect(centered).toHaveLength(2)
+    for (const selector of centered) expect(selector).toMatch(/^\.query-tab:not\(\[data-query\]\) /)
+  })
+
   it('draws one focus ring in the accent, inside every control but those with no room for it or an accent fill', () => {
     const ring = '2px solid var(--varia-focusBorder)', controls = 'button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible'
     // The zero-weight rule replaces the browser's ring wherever no rule of ours applies, and hides none that is set.

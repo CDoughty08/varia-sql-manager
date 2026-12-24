@@ -179,8 +179,8 @@ export function computeReturnLocation<TPaneId extends string>(
   const other = reference?.group.element.getBoundingClientRect()
   const position = sibling ? 'center' : other ? (box.right <= other.x + 2 ? 'left' : box.x >= other.right - 2 ? 'right' : box.bottom <= other.y + 2 ? 'top' : 'bottom') : 'right'
   const rect = root.getBoundingClientRect()
-  const edge = position !== 'center' && (position === 'left' || position === 'right'
-    ? Math.abs(box.y - rect.y) < 2 && Math.abs(box.bottom - rect.bottom) < 2
-    : Math.abs(box.x - rect.x) < 2 && Math.abs(box.right - rect.right) < 2)
+  // Along the whole of the workspace's side it is on: a full-height pane between two others goes back beside its neighbor.
+  const on = { left: Math.abs(box.x - rect.x) < 2, right: Math.abs(box.right - rect.right) < 2, top: Math.abs(box.y - rect.y) < 2, bottom: Math.abs(box.bottom - rect.bottom) < 2 }
+  const edge = position !== 'center' && on[position] && (position === 'left' || position === 'right' ? on.top && on.bottom : on.left && on.right)
   return { reference: reference?.id as TPaneId | undefined, position, ...sibling ? { index: panel.group.panels.indexOf(panel) } : {}, edge, width: box.width, height: box.height }
 }

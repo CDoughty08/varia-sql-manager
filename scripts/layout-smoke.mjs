@@ -235,6 +235,19 @@ try {
   await menu('window.togglePanelTabs')
   await expect(paneTab(page, 'explorer')).toBeVisible()
   await expect.poll(() => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('window.togglePanelTabs').checked)).toBe(true)
+  // A panel closed and opened again, or docked elsewhere and back, keeps its width and leaves the rest to the editor.
+  const explorerWidth = async () => (await pane('explorer').boundingBox())?.width
+  await closePaneButton(page, 'explorer').click()
+  await expect(pane('explorer')).toBeHidden()
+  await windowPane('explorer')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  for (const side of ['right', 'bottom', 'left']) {
+    await movePane(page, 'explorer', side)
+    if (side === 'bottom') await expect.poll(explorerWidth).toBeGreaterThan(resizedWidth * 2)
+    else await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  }
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  console.log('Layout checks: a panel keeps its width when it closes and opens or docks elsewhere and back.')
   // Real pointer docking, followed by a keyboard-accessible move action.
   await aimGuide(paneTab(page, 'explorer'), 'editor', 'right')
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })

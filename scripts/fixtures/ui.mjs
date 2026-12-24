@@ -588,6 +588,11 @@ export const emptyQueryStripPoint = group => group.getByRole('tablist', { name: 
   }
   return null
 })
+/** The count of tabs a strip has scrolled out of view, and the list it opens. */
+export const tabsOutOfViewButton = group => group.getByRole('button', { name: /^Show [1-9]\d* tabs? out of view$/ })
+export const tabsOutOfViewList = group => group.getByRole('group', { name: 'Tabs out of view', exact: true })
+/** The line in a strip that shows where a dragged tab would land. */
+export const tabDropCaret = group => group.locator('.dv-tab--reorder-before, .dv-tab--reorder-after')
 /** One editor group's independent pinned or unpinned shelf and its row count. */
 export const tabShelf = (scope, pinned = false) => scope.locator(`[data-shelf-controls="${pinned ? 'pinned' : 'unpinned'}"]`)
 export const tabShelfRows = (scope, pinned = false) => tabShelf(scope, pinned).getAttribute('data-rows')

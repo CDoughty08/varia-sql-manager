@@ -58,7 +58,12 @@
   Describe Output Schema keeps its question about sending the document in view while you type. Insert Snippet shows
   each category beside the snippet, without a line above every row.
 
-<!-- ui-fixes:tabs -->
+- **New queries are ready to type in:** New Query puts the keyboard in the new query even when a tab, not the editor, had it. Before, what you typed next went nowhere.
+- **Panels keep their size:** Closing and reopening a side panel, docking it elsewhere from its menu, or moving it to its own window and back keeps its width or height and leaves the other panels as they were. Before, all of them were made equally wide.
+- **Close All But This keeps pinned tabs:** Pinned queries stay open, as they do with Close to the Right and in SSIS Studio.
+- **Hidden tabs are counted:** When a tab strip has more tabs than it can show, a count beside the New Query button says how many are out of view and lists them. Choose one to go to it.
+- **Drop a tab anywhere on a strip:** A tab dropped on the empty part of a tab strip, its own or another group's, now lands last, where the line shows.
+- **Clearer, steadier tabs:** The tab with the keyboard has a visible outline in every tab style, and a query's name no longer jumps up when the query first runs.
 
 <!-- ui-fixes:shell -->
 
