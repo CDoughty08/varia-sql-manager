@@ -407,6 +407,8 @@ from start to exit:
 - Every behaviour change or bug fix comes with a check that would have caught it.
 - **vitest:** `tests/*.test.ts`, fixtures in `tests/fixtures/`. A live vitest file is named `*-live.test.ts`, so CI's live
   job runs it.
+  `electron` loads the stand-in `tests/fixtures/electron.ts`, never the npm package, which downloads the application when
+  its binary is missing; a test that needs more of it mocks `electron` itself.
 - **.NET:** `backend/Varia.Backend.Tests/Program.cs`, a console program of `Check(condition, name)` calls.
   - Offline checks come first, in concurrent lanes (`OfflineSuites.cs`: six by default, `VARIA_TEST_OFFLINE_LANES=<n>`;
     one when `VARIA_TEST_SLOW_MS` is set; a suite still running after 3 minutes is named and the run exits,

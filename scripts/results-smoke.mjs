@@ -172,7 +172,33 @@ async function measured(name, segment, over = () => '') {
   }
 }
 /** `over` for `measured`: the frames' p95 when it is over `limit` ms on Linux, where the limits apply. */
-const framesOver = (frames, limit) => linux && p95(frames) > limit ? `frames p95 ${p95(frames).toFixed(2)} ms (limit ${limit} ms)` : ''
+const framesOver = (frames, limit) => linux && p95(frames) > limit ? `frames p95 ${p95(frames).toFixed(2)} ms (limit ${+limit.toFixed(2)} ms)` : ''
+/**
+ * The median ms this page takes to build and lay out a plain block of 800 cells: the browser's own share of drawing a wide
+ * grid, on this runner and as busy as it is now. Runners differ in speed, and a wide segment has a dozen frames, so
+ * its p95 is its slowest one: a limit in ms failed on slow runners, one in plain blocks is the same on all of them.
+ */
+const plainBlock = () => page.evaluate(() => {
+  const times = []
+  for (let round = 0; round < 15; round++) {
+    const started = performance.now(), block = document.createElement('div')
+    block.style.cssText = 'position: fixed; left: -5000px; top: 0; width: 2000px; height: 800px'
+    for (let row = 0; row < 40; row++) {
+      const line = block.appendChild(document.createElement('div'))
+      line.style.cssText = `position: absolute; top: ${row * 20}px; width: 2000px; height: 20px`
+      for (let column = 0; column < 20; column++) {
+        const item = line.appendChild(document.createElement('div'))
+        item.style.cssText = `position: absolute; left: ${column * 100}px; width: 100px; height: 20px; overflow: hidden`
+        item.textContent = `${round} ${row} ${column}`
+      }
+    }
+    document.body.append(block)
+    block.getBoundingClientRect()
+    times.push(performance.now() - started)
+    block.remove()
+  }
+  return times.sort((a, b) => a - b)[7]
+})
 /** A theme token's color as computed styles report it, for comparison with an element's computed color. */
 const tokenColor = name => page.evaluate(value => {
   const probe = document.createElement('div')
@@ -338,7 +364,10 @@ try {
   // A sticky element inside a pooled row makes every row slot a composited layer, which made scroll bar jumps long tasks.
   const stickyInRows = () => grid().evaluate((root, row) => [...root.querySelectorAll(`${row}, ${row} *`)].filter(item => getComputedStyle(item).position === 'sticky').length, gridPart.row)
   const last = shapes.X1.row(0)[299]
-  for (const cap of [undefined, 50_000]) {
+  // The slowest frame, End's first redraw, takes 0.5 to 1.1 plain blocks with native scrolling. With virtual scrolling the
+  // frame also waits for the layout of the rows just drawn: 1.3 to 2.2. The CPU throttled up to four times changes neither.
+  for (const [cap, blocks] of [[undefined, 3], [50_000, 4]]) {
+    let plain
     await page.evaluate(value => window.__variaGrid.setScrollCap(value), cap)
     await measured(`300 columns (${cap ? 'virtual' : 'native'})`, async () => {
       await run('-- varia-fake: sets=X1*5000')
@@ -360,9 +389,9 @@ try {
       await expect.poll(loadingInView).toBe(0)
       expect(await rowHeaderAtLeft()).toBe(true)
       expect(await stickyInRows()).toBe(0)
-    }, async () => framesOver((await stats()).frames, 16))
+    }, async () => { plain = await plainBlock(); return framesOver((await stats()).frames, blocks * plain) })
     const wide = await stats()
-    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}.`)
+    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}, a plain block ${plain.toFixed(2)} ms.`)
     expect(wide.nodes).toBeLessThanOrEqual(4000)
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
