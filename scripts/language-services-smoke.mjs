@@ -328,7 +328,7 @@ try {
   const card = peekCard(page, 'dbo.Orders'), queryText = page.getByRole('textbox', { name: 'Editor content', exact: true })
   await expect.poll(() => text(page)).toBe('SELECT * FROM dbo.Orders')
   const orders = await editorWordPoint(page, 'Orders')
-  const definitions = (await languageCalls('language.definition')).length, plainHover = editorHover(page, '(fake language service)')
+  const definitions = (await languageCalls('language.definition')).length, plainHover = editorHover(page, 'fake language service')
   await page.mouse.move(orders.x, orders.y)
   await expect(plainHover).toBeVisible()
   await page.keyboard.down(mod)
