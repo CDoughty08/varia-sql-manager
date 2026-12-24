@@ -1,3 +1,4 @@
+import { defaultInactiveTabOpacity } from '../theme/tab-emphasis'
 import type { SettingDef } from './types'
 
 /**
@@ -95,7 +96,7 @@ export const statusBarSettings = [
   },
   {
     key: 'textEditor.editorTab.inactiveTabOpacity', page: 'textEditor.editorTabAndStatusBar', group: 'Editor Tab Emphasis', label: 'Inactive tab opacity', type: 'integer',
-    min: 45, max: 100, default: 74, unit: '%',
+    min: 45, max: 100, default: defaultInactiveTabOpacity, unit: '%',
     keywords: ['tab', 'inactive', 'dim', 'opacity'],
     description: 'Opacity of inactive editor tabs relative to the active tab.'
   },

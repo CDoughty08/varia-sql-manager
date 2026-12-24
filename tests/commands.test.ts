@@ -180,7 +180,7 @@ describe('command execution', () => {
     commands.register('file.new', { run: async () => { throw new Error('No space left.') } })
     await expect(commands.execute('layout.reset', undefined, 'api')).resolves.toBe(false)
     expect([...commands.getSnapshot().error]).toHaveLength(300)
-    expect(commands.getSnapshot().error.startsWith('Could not run “View: Reset Layout”: xxx')).toBe(true)
+    expect(commands.getSnapshot().error.startsWith('Could not run “View: Reset Window Layout”: xxx')).toBe(true)
     await expect(commands.execute('file.new', undefined, 'api')).resolves.toBe(false)
     expect(commands.getSnapshot().error).toBe('Could not run “File: New Query”: No space left.')
     // The modal check itself throws: the command does not run and nothing rejects.

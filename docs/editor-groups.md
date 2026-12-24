@@ -95,11 +95,12 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## Moving documents
 
-Drag a tab along a strip to reorder, onto another strip to move, onto the docking compass (the workspace's SSMS-style
+Drag a tab along a strip to reorder, onto another strip to move (on a strip's empty part, or the count and buttons after it, it lands last in its own row there, the pinned or the unpinned one, wherever the pointer is), onto the docking compass (the workspace's SSMS-style
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
-an ordinary drag. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
+an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
+(`DockingGuides.abandon` also ends Dockview's own drag). The dragged tab is see-through while the compass shows. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
@@ -121,27 +122,51 @@ Last Query, or results while focus is in the results pane):
   so.
 - **Shelves.** Pinned text tabs sit on a dedicated shelf above the unpinned ones, distinguished by layout and accent pin
   buttons, not labels. Document tabs use the refined 2-line height (`40 px` Compact / `44 px` Comfortable) with a
-  `196 px` default cell width target, omit the session chip when a query has no live SPID or remembered disconnected
-  server, and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
+  `196 px` default cell width target, omit the session chip when a query has no live SPID (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
-  rows (its entries have no tab context menu). Row counts and scroll positions are independent per shelf and group.
+  rows. A count beside **+** gives the number of tabs scrolled out of the strip and
+  opens a list of them; its slot is there with or without a count, so tabs never move for it (only a lone tab in a group
+  under 280 px has the slot for its name). An entry in either list shows
+  the tab's icon, read-only, running and unsaved marks and its environment (its entries have no tab context menu); Down and Up on the
+  button go to the list's first and last tab, and the arrows, Home and End move through it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
+- **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
+  unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
+  such as PROD is never cut short there: a long name gives way.
+- **Least width.** A group is at least 240 px wide, so its tab still shows a new query's name and number. In a pane too
+  narrow for that it is four fifths of an equal share, so the dividers can always move (`EditorAreaController.fitGroups`).
+  A tab under 140 px hides Pin (its menu still pins) and the environment.
 - **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
   `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
-  and Status Bar**.
+  and Status Bar**. The style applies in both workspaces and in their separate windows.
+- **Closing the panel.** The editor's panel menu (the **⋯** button at the right end of the top tab strip, or its panel tab
+  when Panel Tabs are shown) says **Close Query Editor Panel** (**Close SSIS Editor Panel** in SSIS Studio): it hides the panel with every open document in it, while **Close** on a tab closes one.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
+- **Close All But This** and **Close to the Right** leave pinned tabs open.
+- **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
+  lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
+  Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
+  unsaved document has its own prompt, as when it is closed alone, also before anything closes (`UnsavedReviewService`,
+  `FileService.closeMany`).
+  SSIS Studio asks about each unsaved document in turn: Cancel stops there, and the documents before it stay closed.
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
+  A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, and closing the shown
+  document while typing in it passes it to the next one. When the last document closes that way, **New query** has it, or in
+  SSIS Studio **Solution Overview** (**Open Solution / Project** with no solution open).
+  A middle-click on a tab closes it the same way, unsaved prompt included; **Tools › Options › Environment › Shortcuts › Mouse** can ask
+  for a modifier with it (`documentTabs.close`).
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
-  document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works.
+  document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
+  takes the keyboard from a focused tab or Object Explorer.
 - **Reopen Closed Query** (File or a tab's menu; Ctrl+Shift+T, Cmd+Shift+T on macOS) reopens the last successfully closed
   SQL query as an **unsaved, disconnected copy** with its name, text, first caret, line ending and database, but no saved
   file, SQL session, transaction or results (Save asks for a file). Reconnecting to its remembered server keeps the
@@ -156,9 +181,11 @@ Last Query, or results while focus is in the results pane):
   `Overview`, and `Semantic Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
   tear-off drag past a window edge (docs/popout-windows.md), sharing the global 16-window editor popout cap; **Move Editor into Next/Previous Group** moves tabs across
   already-open groups and windows within the same workspace, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
-  returns a single tab, and the popout header's **Move window back into main window** button docks the entire window.
+  returns a single tab, and the **Move window back into main window** button at the right end of the window's top tab strip docks the entire window
+  (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
-  independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar.
+  independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar, which shows
+  the connection as the main window's does; under 620 px it leaves out the line endings and encoding.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
   Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.
 - **Closing.** Closing the last tab in a split group prefers a sibling split group in the same window (`EditorGroupService.successor`);
@@ -193,6 +220,9 @@ Last Query, or results while focus is in the results pane):
 - Custom documents are not kept by hot exit, so their places in the groups are not either.
 
 ## Workspace layouts
+
+**Save Window Layout** (Window menu) opens the dialog in Layout name, and **Load Window Layout** in Saved layouts; Enter there saves
+or loads. Saving under a name already in use replaces that layout, and the dialog says so.
 
 **Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences

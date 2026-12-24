@@ -319,16 +319,19 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .popout-tab .popout-tab-close { width: 20px; height: 20px; visibility: hidden; }
 .popout-tab.active .popout-tab-close, .popout-tab:hover .popout-tab-close { visibility: visible; }
 .popout-header .popout-dock { align-self: center; margin-right: var(--varia-space-1); }
+.popout-dock[draggable="true"] { cursor: grab; }
+.popout-dock[draggable="true"]:active { cursor: grabbing; }
 .popout-content { flex: 1; min-height: 0; position: relative; }
 .popout-slot[hidden] { display: none; }
-.query-popout-header { justify-content: space-between; align-items: center; padding: 0 0 0 var(--varia-space-3); gap: var(--varia-space-2); }
-.query-popout-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-tab-inactiveForeground); cursor: grab; user-select: none; }
-.query-popout-title:active { cursor: grabbing; }
 .query-popout-workspace { min-width: 0; display: flex; flex-direction: column; }
 .docking-guides[hidden], .docking-preview[hidden], .docking-compass[hidden] { display: none; }
 .docking-guide-cell { position: fixed; display: grid; place-items: center; background: var(--varia-dock-guideBackground); color: var(--varia-dock-guideForeground); border: 1px solid var(--varia-dock-guideBorder); box-shadow: var(--varia-shadow-menu) var(--varia-dock-guideShadow); }
 .docking-guide-cell.active { background: var(--varia-dock-guideActiveBackground); border-color: var(--varia-dock-guideActiveBorder); box-shadow: 0 0 0 2px var(--varia-dock-guideActiveRing); }
 .docking-guide-cell svg { width: 100%; height: 100%; }
+/* The dragged tab hangs below the pointer, over the compass's lower cells: they show through it. Dockview sets its opacity inline. */
+.docking-guides:not([hidden]):has(> .docking-compass:not([hidden])) ~ .dv-tab-ghost-drag { opacity: .4 !important; }
+/* A docked panel keeps its size, so only the preview shows where it lands. Dockview sets its highlight's visibility inline. */
+[data-dock-landing] :is(.dv-drop-target-selection, .dv-drop-target-anchor) { visibility: hidden !important; }
 .docking-preview { position: fixed; background: var(--varia-dock-previewBackground); border: 2px solid var(--varia-dock-previewBorder); box-shadow: inset 0 0 0 1px var(--varia-dock-previewInnerBorder); }
 .explorer { width: 100%; height: 100%; min-height: 0; background: var(--varia-sideBar-background); display: flex; flex-direction: column; container: explorer / inline-size; }
 /* A panel alone in its dock group has no dock tab, so its own header names it and holds its ⋯ menu. Height matches Document Tabs so Row 1 aligns flush across the splitter. */
@@ -380,10 +383,24 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * disappears on long listing names while the freshness scope ellipsizes. Height stays fixed to the stale badge's 20 px
  * pill so a failed refresh never moves the tree's bottom edge.
  */
-.explorer-footer { flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
+.explorer-footer { container-type: inline-size; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-freshness { display: flex; align-items: center; gap: var(--varia-space-1); flex: 1 1 0; height: 20px; min-width: 0; overflow: hidden; }
-.explorer-freshness-scope { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
-.explorer-freshness .stale-badge { flex-shrink: 0; }
+.explorer-freshness-scope { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
+/* All of the badge, or what the pane has: shrinking it beside the name would cost it a fraction of a pixel, and so its last letters. */
+.explorer-freshness .stale-badge { flex: none; max-width: calc(100% - var(--varia-space-3)); min-width: 0; }
+/* The age is the badge's own text, which only a block can end in an ellipsis. */
+.explorer-freshness .stale-badge:not([data-stale]), .explorer-freshness .stale-badge > span:not(.codicon) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A narrow pane drops whole words, first the count's "servers", then the listing's name (each still in a tooltip), so the age and
+   the count stay readable. The tree also lists servers that are not connected, so the count keeps saying what it counts: last by
+   the connected servers' dot. The first width is the least that fits a common name beside them. */
+.explorer-servers > .oe-dot { display: none; }
+@container (width < 270px) { .explorer-freshness ~ .explorer-servers .explorer-servers-noun { display: none; } }
+@container (width < 216px) {
+  .explorer-freshness-scope, .explorer-freshness-separator { display: none; }
+  .explorer-freshness .stale-badge { max-width: 100%; }
+  .explorer-freshness ~ .explorer-servers > .oe-dot { display: inline-block; }
+  .explorer-freshness ~ .explorer-servers .explorer-servers-state { position: absolute; clip-path: inset(50%); }
+}
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
@@ -672,9 +689,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .recovery-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 0 8px 6px 0; }
 .recovery-grid td { padding: 5px 8px 5px 0; border-top: 1px solid var(--varia-dialog-separatorBackground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .recovery-grid th:first-child { width: 28px; }
+/* The check boxes stand at the cell's edge, which would cut the left of their focus ring. */
+.recovery-grid td:first-child { overflow: visible; }
 .recovery-grid th:nth-child(2) { width: 22%; }
 .recovery-grid th:nth-child(4) { width: 22%; }
 .recovery-grid th:last-child { width: 96px; }
+/* Save Changes, over the documents a command closes: a name and where it is kept. */
+.connection-modal.unsaved-dialog { width: min(620px, calc(100vw - 40px)); }
+.unsaved-dialog .recovery-grid th:nth-child(2) { width: 45%; }
+.unsaved-dialog .recovery-grid th:last-child { width: auto; }
 .recovery-grid input { width: 16px; height: 16px; margin: 0; vertical-align: middle; }
 .recovery-dialog .connect-error { margin: 12px 0 0; }
 /* Tools › Options: resizable navigation rail, unified cross-page search & modified filter, spacious form rows,
@@ -1129,18 +1152,45 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .dock-shell.dock-dragging .ssis-inner-dock { pointer-events: none; }
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
-.editor-groups .dv-tab { padding: 0; background: none; }
-.editor-groups .query-shelves-header { align-items: flex-start; }
+.editor-groups .dv-tab { padding: 0; }
+/* The line under each shelf runs under its tabs, the count and the group's buttons to the group's edge: the pinned shelf's at the height
+   TabShelves gives. They are borders, since forced colors drop shadows and gradients, of a box before the tabs, whose bars and rings paint
+   over it. Dockview fills every tab from these variables, which would hide the line; the strip has the same color, and an active tab its own fill. */
+.varia-dock.editor-groups {
+  --dv-activegroup-visiblepanel-tab-background-color: transparent;
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+}
+.editor-groups .query-shelves-header { position: relative; align-items: flex-start; }
+.editor-groups .query-shelves-header::before { content: ''; position: absolute; inset: 0; border-bottom: 1px solid var(--varia-documentTabs-border); pointer-events: none; }
+.editor-groups .query-shelves-header[data-shelf-line]::before { top: var(--tab-shelf-line); border-top: 1px solid var(--varia-documentTabs-border); }
 .editor-groups .dv-tabs-container.query-shelves.dv-tabs-container--wrap { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; scrollbar-width: none; container-type: inline-size; }
 .editor-groups .query-shelves-header > .dv-void-container { flex: none; width: 0; }
 .editor-groups .query-shelves > .dv-tab { position: absolute; min-width: 0; box-sizing: border-box; }
 .editor-groups .query-shelves > .dv-tab[data-tab-overflow] { opacity: 0; pointer-events: none; }
-.query-shelf { position: absolute; left: 0; right: 0; pointer-events: none; border-bottom: 1px solid var(--varia-documentTabs-border); }
-.query-shelf-more { position: absolute; height: var(--varia-documentTab); box-sizing: border-box; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; color: var(--varia-documentTabs-inactiveForeground); background: var(--varia-documentTabs-background); border: 1px solid var(--varia-documentTabs-border); pointer-events: auto; }
+/* The tab under a dragging pointer copies the tab's style, inline, and would let what it passes show through. */
+.dv-tab-ghost-drag:has(.query-tab) { background: var(--varia-documentTabs-background) !important; }
+/* In a shelf's last row the fill of a pinned tab, or of one under the pointer, ends above the line. The border around a tab a
+   server is dragged over stays whole, and so does the color rule a drop draws 2 px above its tab. */
+.editor-groups .dv-tab[data-shelf-foot]:not([data-server-drop]) .query-tab:not(.active) { clip-path: inset(-2px 0 1px); }
+.query-shelf { position: absolute; left: 0; right: 0; pointer-events: none; }
+.query-shelf-more { position: absolute; height: var(--varia-documentTab); box-sizing: border-box; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; color: var(--varia-documentTabs-inactiveForeground); background: var(--varia-documentTabs-background); border: 0 solid var(--varia-documentTabs-border); border-width: 0 1px 1px 0; border-radius: 0; pointer-events: auto; }
 .query-shelf-more:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
 .query-shelf-overflow { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline; margin: 0; min-width: 220px; max-width: min(480px, 90vw); max-height: 50vh; overflow: auto; padding: 3px; pointer-events: auto; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
-.query-shelf-overflow > button { display: block; width: 100%; padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.query-shelf-overflow > button { display: flex; align-items: center; gap: 6px; width: 100%; height: var(--varia-control); padding: 0 8px; white-space: nowrap; text-align: start; }
+.query-shelf-overflow > button > .tab-name { flex: 1; }
+.query-shelf-overflow > button > .environment-tag { flex: none; margin-left: 0; }
+/* The unsaved dot's place is always there, so the marks before it line up. */
+.query-shelf-overflow-dirty { display: flex; flex: 0 0 6px; }
 .query-shelf-overflow > button:hover { background: var(--varia-list-hoverBackground); }
+/* Beside the strip, at its size whether or not a tab is out of view, so its button never moves the tabs. TabShelves gives
+   it less in a narrow group with one tab. */
+.dv-react-part:has(> .tab-strip-more) { display: flex; }
+.tab-strip-more { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: flex-end; width: var(--tab-count-width, 40px); }
+.tab-strip-more > button { display: flex; align-items: center; justify-content: center; height: var(--varia-control); min-width: 32px; padding: 0 2px 0 4px; color: var(--varia-documentTabs-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+.tab-strip-more > button:hover { color: var(--varia-foreground); }
+.tab-strip-more .codicon { font-size: var(--varia-glyph-sm); }
 .query-shelf-feedback { position: absolute; right: 8px; z-index: 4; max-width: calc(100% - 16px); padding: 6px 10px; border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-xs); pointer-events: none; }
 /* Decoration yields in narrow splits; the environment and SID still have their own row. */
 @container (width < 176px) {
@@ -1150,23 +1200,28 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* Narrow split groups reserve the second line for the complete SID; the environment remains in the tab's description. */
 @container (width < 140px) {
-  .query-tab .tab-select { padding-inline: 0; }
+  .query-tab .tab-select { padding-inline: 6px var(--varia-space-0); }
+  /* The name needs Pin's room; the tab's menu still pins it. A pinned tab keeps its mark. */
+  .query-tab:not([data-pinned]) .tab-pin { display: none; }
   .query-tab .environment-tag[data-place="tab"] { display: none; }
   .query-tab .tab-swatch-stack { display: none; }
-  /* Keep both action targets intact; their outer gutter gives wider platform fonts room for the whole SID. */
+  /* Keep Close's target intact; its outer gutter gives wider platform fonts room for the whole SID. */
   .query-tab .tab-close { margin-right: 0; }
   .query-tab[data-dirty] .dirty-dot { right: 7px; }
 }
-/* A document tab's keyboard ring is a 1px inset outline, as the single strip drew it: the strip would clip the default ring,
-   and forced colours drop box shadows. */
-.editor-groups .dv-tab:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; box-shadow: none; }
-.editor-groups .dv-tab:focus-visible::after { display: none; }
-.editor-groups .dv-tab[data-menu-target] { outline-offset: -3px; }
+/* A document tab's keyboard ring (and the mark of the tab a menu is for) is inset, so the strip cannot clip it, and drawn over
+   the tab, whose fill would cover a ring behind it. The 4 px dividers between groups and panels paint over the outer 2 px of the
+   tabs beside and under them, so TabShelves starts the ring after them there. */
+.editor-groups .dv-tab:focus-visible, .editor-groups .dv-tab[data-menu-target] { outline: none; box-shadow: none; }
+.editor-groups .dv-tab:is(:focus-visible, [data-menu-target])::after { content: ''; position: absolute; inset: var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px); z-index: 5; width: auto; height: auto; pointer-events: none; }
+.editor-groups .dv-tab[data-menu-target]::after { outline: 1px solid var(--varia-focusBorder) !important; outline-offset: -1px; }
+.editor-groups .dv-tab:focus-visible::after { outline: 2px solid var(--varia-focusBorder) !important; outline-offset: -2px; }
+.editor-groups[data-tab-style] .dv-tabs-container .dv-tab:focus-visible .query-tab { opacity: 1; }
 .editor-group-actions { display: flex; align-items: center; height: 100%; padding: 0 var(--varia-space-1); }
 .editor-groups .editor-container, .editor-host, .document-view { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .document-view { display: flex; flex-direction: column; overflow: hidden; }
 .editor-groups .document-view > .editor-container { flex: 1; height: auto; }
-.editor-empty { position: relative; height: 100%; }
+.editor-empty { position: relative; display: flex; flex-direction: column; height: 100%; }
 .editor-empty > .editor-group-actions { position: absolute; top: 0; right: 0; height: var(--varia-bar); }
 .query-tab { position: relative; isolation: isolate; display: flex; align-items: center; flex-shrink: 0; height: 100%; container-type: inline-size; border-right: 1px solid var(--varia-documentTabs-border); border-top: 2px solid transparent; color: var(--varia-documentTabs-inactiveForeground); }
 .tab-select, .tab-pin, .tab-close { z-index: 1; }
@@ -1176,13 +1231,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The selected tab of a group that is not the active one keeps its fill but not its top border. */
 .editor-groups .dv-groupview:not(.dv-active-group) .query-tab.active:not([data-tab-accent]) { border-top-color: transparent; }
 /* Active tab emphasis treatments (QOL-05b), parameterized from Tools › Options › Text Editor › Editor Tab and Status Bar. */
-.editor-groups { --tab-focus-color: var(--varia-tab-activeBorderTop); --tab-bar-h: 2.5px; --tab-wash-opacity: 0.13; --tab-frame-opacity: 0.36; --tab-inactive-opacity: 0.74; --tab-stripe-opacity: 0.32; }
+.editor-groups { --tab-focus-color: var(--varia-tab-activeBorderTop); --tab-bar-h: 2.5px; --tab-wash-opacity: 0.13; --tab-frame-opacity: 0.36; --tab-inactive-opacity: 0.9; --tab-stripe-opacity: 0.32; }
 .editor-groups[data-focus-mode="connectionColor"] .query-tab { --tab-focus-color: var(--tab-accent, var(--varia-tab-activeBorderTop)); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-top: 0; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active) { opacity: var(--tab-inactive-opacity); }
-.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { opacity: 0.94; transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
+.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); opacity: max(0.94, var(--tab-inactive-opacity)); transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
+.query-tab:not(.active):is([data-pinned], :hover) :is(.tab-sid, .tab-multi-summary) { color: inherit; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: var(--tab-stripe-opacity); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { opacity: 1; color: var(--varia-tab-activeForeground); transition: none; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-sid,
@@ -1197,11 +1253,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style="accentWash"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="accentWash"] .dv-tabs-container .query-tab.active::after { box-shadow: inset 1px 0 0 var(--tab-focus-color), inset -1px 0 0 var(--tab-focus-color); opacity: var(--tab-frame-opacity); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab { padding: 2px; }
+.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab:is(:focus-visible, [data-menu-target])::after { inset: 2px; border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab { border-right: 0; border-radius: var(--varia-radius-sm); }
+.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab { clip-path: none; }
+.editor-groups[data-tab-style="floatingPill"] .query-shelf-more { border-right-width: 0; }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::after { border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: none; opacity: 0; }
-.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab:not(.active):hover { background: var(--varia-list-hoverBackground); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-elevatedBackground); box-shadow: inset 0 2px 0 var(--tab-accent, transparent), var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab.active::after { box-shadow: inset 0 0 0 1px var(--tab-focus-color); opacity: var(--tab-frame-opacity); }
@@ -1209,6 +1267,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style="leftBar"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="leftBar"] .dv-tabs-container .query-tab.active::after { box-shadow: none; opacity: 0; }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: inset 0 -2px 0 var(--tab-accent, transparent); opacity: var(--tab-stripe-opacity); }
+.editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab:not(.active)::after { bottom: 1px; }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-elevatedBackground); box-shadow: inset 0 var(--tab-bar-h) 0 var(--tab-focus-color), inset 0 -2px 0 var(--tab-accent, transparent); }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab.active::after { box-shadow: none; opacity: 0; }
@@ -1255,18 +1314,27 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-select { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: center; gap: 6px; height: 100%; border: 0; border-radius: 0; padding: 0 var(--varia-space-1) 0 10px; color: inherit; }
 .tab-select:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .tab-content { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%; padding-top: var(--varia-space-0); box-sizing: border-box; }
-.tab-content:has(.tab-title:only-child) { padding-top: 0; }
+/* A query's name keeps the first line before its session has a second one to show; other tabs never get one, so theirs is centered. */
+.query-tab:not([data-query]) .tab-content:has(.tab-title:only-child) { padding-top: 0; }
 .tab-title { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; min-height: var(--varia-line-sm); line-height: var(--varia-line-sm); }
-.tab-title:only-child { margin-block: auto; }
+.query-tab:not([data-query]) .tab-title:only-child { margin-block: auto; }
 /* The automatic margins split the space below the title equally above and below the chips. */
 .tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-renaming { padding-right: 6px; }
 .tab-rename { flex: 1; min-width: 0; width: 180px; height: var(--varia-line-sm); padding: 0 4px; border-color: var(--varia-focusBorder); }
+/* One frame: its border has the ring's color, and a ring around it, or Dockview's around the tab, would be cut off by the strip. */
+.tab-rename:focus-visible { outline: none; }
+.editor-groups .dv-tab:has(.tab-rename)::after { display: none; }
+@media (forced-colors: active) { .tab-rename:focus-visible { outline: 1px solid Highlight; outline-offset: -1px; } }
 .tab-select .tab-readonly { font-size: var(--varia-glyph-sm); }
-/* A query's live SQL session (or Disconnected), below its name beside the environment; omitted when idle without one. */
+.query-shelf-overflow .tab-readonly { font-size: var(--varia-glyph-sm); }
+/* A query's live SQL session, below its name beside the environment; omitted when idle without one. */
 .tab-sid { flex: none; color: var(--varia-documentTabs-inactiveForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A query whose server is gone: the unplugged mark after the server's name. The tab's tooltip and description say Disconnected. */
+.tab-disconnected { display: flex; flex: none; }
+.tab-disconnected .codicon { font-size: var(--varia-glyph-sm); }
 /* Fixed 20 px action slots prevent Pin and Close from shifting horizontally on hover. */
 .tab-pin, .tab-close { display: flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; color: var(--varia-documentTabs-closeForeground); }
 .tab-close { margin-right: 6px; }
@@ -1280,22 +1348,24 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab[data-pinned]:not(.active) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .query-tab[data-pinned] .tab-pin { opacity: 1; color: var(--varia-tab-activeBorderTop); }
 .tab-icon { color: var(--varia-documentTabs-iconForeground); }
-.query-tab[data-dialect="tsql"] .tab-icon, .tab-studio-legend-item[data-dialect="tsql"] .tab-icon { color: var(--varia-documentTabs-tsqlIconForeground); }
-.query-tab[data-dialect="bigquery"] .tab-icon, .tab-studio-legend-item[data-dialect="bigquery"] .tab-icon { color: var(--varia-documentTabs-bigqueryIconForeground); }
-.query-tab[data-dialect="cross"] .tab-icon, .tab-studio-legend-item[data-dialect="cross"] .tab-icon { color: var(--varia-documentTabs-crossEngineIconForeground); }
-.editor-groups[data-icon-tint="monochrome"] .query-tab[data-dialect] .tab-icon { color: var(--varia-documentTabs-iconForeground); }
+.query-tab[data-dialect="tsql"] .tab-icon, .query-shelf-overflow > [data-dialect="tsql"] .tab-icon, .tab-studio-legend-item[data-dialect="tsql"] .tab-icon { color: var(--varia-documentTabs-tsqlIconForeground); }
+.query-tab[data-dialect="bigquery"] .tab-icon, .query-shelf-overflow > [data-dialect="bigquery"] .tab-icon, .tab-studio-legend-item[data-dialect="bigquery"] .tab-icon { color: var(--varia-documentTabs-bigqueryIconForeground); }
+.query-tab[data-dialect="cross"] .tab-icon, .query-shelf-overflow > [data-dialect="cross"] .tab-icon, .tab-studio-legend-item[data-dialect="cross"] .tab-icon { color: var(--varia-documentTabs-crossEngineIconForeground); }
+.editor-groups[data-icon-tint="monochrome"] :is(.query-tab, .query-shelf-overflow > button)[data-dialect] .tab-icon { color: var(--varia-documentTabs-iconForeground); }
 .editor-groups[data-icon-tint="monochrome"] .query-tab.active[data-dialect] .tab-icon { color: var(--varia-tab-activeForeground); }
-.editor-groups[data-dialect-icons="false"] .query-tab[data-query] .tab-icon { display: none; }
+.editor-groups[data-dialect-icons="false"] :is(.query-tab[data-query], .query-shelf-overflow > [data-dialect]) .tab-icon { display: none; }
 @media (forced-colors: active) {
   .editor-groups[data-icon-tint] .query-tab.active[data-dialect] .tab-icon,
   .editor-groups[data-icon-tint] .query-tab[data-dialect] .tab-icon,
   .query-tab[data-dialect] .tab-icon,
+  .editor-groups .query-shelf-overflow > [data-dialect] .tab-icon,
   .tab-studio-legend-item[data-dialect] .tab-icon { color: inherit; forced-color-adjust: auto; }
 }
 /* Running turns a spinner after the name; unsaved changes are a dot in the close button's place, which the pointer or
    keyboard focus on Close turns back into the X. */
 .tab-select .tab-running { font-size: var(--varia-glyph-sm); }
-.tab-select .tab-prompt-waiting { color: var(--varia-warningForeground); }
+.query-shelf-overflow .tab-running { font-size: var(--varia-glyph-sm); }
+:is(.tab-select, .query-shelf-overflow) .tab-prompt-waiting { color: var(--varia-warningForeground); }
 .query-tab .dirty-dot { position: absolute; top: calc(50% - 3px); right: 13px; pointer-events: none; }
 .query-tab[data-dirty] .tab-close .codicon { visibility: hidden; }
 /* Transparent rather than hidden, so screen readers still hear that the query has unsaved changes. */
@@ -2895,7 +2965,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .layout-row, .layout-file-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
 .layout-row .ui-field { flex: 1 1 160px; }
 .layout-file-actions { margin-top: var(--varia-space-4); }
-.layout-notice { color: var(--varia-successForeground); font-size: var(--varia-size-sm); }
+/* Both notes keep their place while empty, so the dialog never grows or moves under the pointer. */
+.layout-line { min-height: calc(var(--varia-size-xs) * 1.6); }
+.layout-line + label { margin-top: var(--varia-space-2); }
+.layout-outcome { display: flex; align-items: safe center; height: calc(var(--varia-line-xs) * 2); overflow-y: auto; overflow-wrap: anywhere; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.layout-error { color: var(--varia-errorForeground); }
+.layout-notice { color: var(--varia-successForeground); }
+.layout-dialog .ui-button[aria-disabled="true"] { opacity: .5; cursor: default; }
+@media (forced-colors: active) { .layout-dialog .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 
 /* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
@@ -2931,6 +3008,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
+/* A query window can be far narrower than the main one: the login gives way before the server's name there, and the line
+   endings and encoding before both. */
+.query-popout-footer .query-status-login { flex-shrink: 1000000; }
+.query-popout-footer .query-status-server { flex-shrink: 1000; }
+@media (max-width: 620px) {
+  .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > :not(.editor-status-readonly) { display: none; }
+  .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+}
 .editor-status-size-warning { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); font-weight: 500; }
 .editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
 .editor-status-sql { anchor-name: --status-intellisense; }
@@ -3292,7 +3377,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .explorer-rename { min-width: 120px; flex: 1 1 auto; height: 20px; padding: 0 4px; font-size: var(--varia-size-sm); line-height: 16px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
 .explorer-rename:focus-visible { outline: none; }
 .connection-modal.object-dialog { width: min(820px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); max-height: none; }
-.connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus { outline: none; }
+.connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus, .connection-modal.layout-dialog:focus { outline: none; }
 .object-dialog-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); }
 .object-dialog-side { flex: 0 0 clamp(170px, 26%, 220px); display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--varia-dialog-separatorBackground); }
 .object-dialog-caption { padding: 6px var(--varia-space-2) 6px var(--varia-space-4); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
@@ -3777,6 +3862,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .environment-tag[data-place="tab"] { max-width: 10em; }
 /* Metadata has its own row: a long environment yields only to the live session badge, never to the filename. */
 .query-tab .environment-tag[data-place="tab"] { flex: 0 1 auto; margin-left: 0; }
+/* With no session beside it, a preset's word stays whole and the disconnected server's name gives way. */
+.query-tab .environment-tag[data-place="tab"]:not([data-custom], :has(~ .tab-sid)) { flex-shrink: 0; }
 @container (width >= 220px) {
   .query-tab .environment-tag[data-place="tab"][data-custom] { min-width: 3em; }
 }

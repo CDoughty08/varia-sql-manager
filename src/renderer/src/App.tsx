@@ -27,6 +27,7 @@ import SaveToTableDialog from './bigquery/SaveToTableDialog'
 import TimeTravelDialog from './bigquery/TimeTravelDialog'
 import GoToLineDialog from './editor/GoToLineDialog'
 import RecoveryDialog from './RecoveryDialog'
+import UnsavedDocumentsDialog from './UnsavedDocumentsDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
@@ -159,11 +160,13 @@ function AppServiceDialogs() {
   const optionsDialog = useServiceSnapshot(workbench.settings.dialog)
   const editorDialogs = useServiceSnapshot(workbench.editorDialogs)
   const recoveryOpen = useServiceSelector(workbench.recovery, snapshot => snapshot.open)
+  const unsaved = useServiceSnapshot(workbench.unsavedReview)
   return <>
     {filterFolder !== undefined && <FilterDialog key={filterFolder} folderId={filterFolder} />}
     {optionsDialog.open && <OptionsDialog page={optionsDialog.page} setting={optionsDialog.setting} />}
     {editorDialogs.goToLine && <GoToLineDialog key={editorDialogs.goToLineSeq ?? editorDialogs.goToLine.tabId} request={editorDialogs.goToLine} />}
     {recoveryOpen && <RecoveryDialog />}
+    {unsaved && <UnsavedDocumentsDialog documents={unsaved} />}
   </>
 }
 

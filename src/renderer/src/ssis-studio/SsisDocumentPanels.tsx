@@ -510,7 +510,7 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
         <span className="ssis-watermark-solution-hint">No tabs open</span>
       </div>
       <div className="ssis-watermark-solution-actions">
-        <button type="button" className="ui-button primary" onClick={() => shell.openOverview(workspace.solutionId)}>
+        <button type="button" className="ui-button primary" data-empty-focus onClick={() => shell.openOverview(workspace.solutionId)}>
           <Icon name="ssis-solution" />
           <span>Solution Overview</span>
         </button>

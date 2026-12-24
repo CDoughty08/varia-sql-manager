@@ -145,16 +145,16 @@ function ExplorerFooter({ servers, live }: { readonly servers: number; readonly 
   const footer = useRef<HTMLDivElement>(null)
   const words = health ? explorerLiveWords(health, root?.label, (footer.current?.clientWidth ?? 400) < 300) : undefined
   return <div className="explorer-footer" ref={footer}>
-    {fresh && <span className="explorer-freshness">
+    {fresh && <span className="explorer-freshness" title={displayText(fresh.label)}>
       <bdi className="explorer-freshness-scope">{displayText(fresh.label)}</bdi>
-      <span aria-hidden="true">·</span>
+      <span className="explorer-freshness-separator" aria-hidden="true">·</span>
       <StaleBadge updatedAt={fresh.updatedAt} {...(fresh.staleSince !== undefined ? { stale: { since: fresh.staleSince } } : {})} />
     </span>}
     {words
       ? <span className="explorer-live live-pill" data-state={health?.state === 'waiting' ? 'waiting' : 'slowed'} title={words.title} role="status">
         {health?.state === 'waiting' ? <span className="stale-badge" data-stale=""><Icon name="warning" /><span>{words.label}</span></span> : <><span className="live-dot" aria-hidden="true" /><span>{words.label}</span></>}
       </span>
-      : <span className="explorer-servers">{live ? `${live} connected server${live === 1 ? '' : 's'}` : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
+      : <span className="explorer-servers" title={live ? `${live} connected ${live === 1 ? 'server' : 'servers'}` : undefined}>{live ? <><span className="oe-dot" data-state="online" aria-hidden="true" />{live}<span className="explorer-servers-state"> connected<span className="explorer-servers-noun"> {live === 1 ? 'server' : 'servers'}</span></span></> : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
   </div>
 }
 

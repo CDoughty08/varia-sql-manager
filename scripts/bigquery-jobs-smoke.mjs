@@ -12,7 +12,7 @@ import { gunzipSync } from 'node:zlib'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
-  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, explorerSash, gridCell, gridPart,
+  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
   gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
@@ -509,12 +509,12 @@ try {
   await estimated()
   expect(await queryTransactionChipGap(page)).toBeGreaterThan(0)
   for (const wider of [20, 60]) {
-    const divider = await explorerSash(page).boundingBox(), y = divider.y + divider.height / 2
+    const divider = await dockPanelSash(page).boundingBox(), y = divider.y + divider.height / 2
     await page.mouse.move(divider.x + divider.width / 2, y)
     await page.mouse.down()
     await page.mouse.move(divider.x + wider, y, { steps: 4 })
     await page.mouse.up()
-    await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
+    await expect.poll(async () => (await dockPanelSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
     await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
   }
   // Beside the Parameters button a bar over 860px has the label's room, a narrower one none: neither moves the button as a transaction starts.

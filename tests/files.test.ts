@@ -4,7 +4,7 @@ import type { editor } from 'monaco-editor'
 import { createFormatOnSaveGate, SqlFormattingService } from '../src/renderer/src/services/sql-formatting'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import type { ApiResult, OpenedFiles, OpenSqlFile, VariaApi } from '../src/shared/contracts'
-import { FileService } from '../src/renderer/src/services/files'
+import { FileService, type FileServiceOptions } from '../src/renderer/src/services/files'
 import type { QueryService } from '../src/renderer/src/services/queries'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { filesContribution, watchExternalChanges } from '../src/renderer/src/contributions/files'
@@ -17,7 +17,7 @@ import { gridLimits } from '../src/renderer/src/grid/constants'
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const openedFile = (id = 'opened', path = 'C:/opened.sql'): OpenSqlFile => ({ id, path, name: path.split('/').at(-1)!, content: 'SELECT 1', encoding: 'utf8', readOnly: false, eol: 'lf', mixedEol: false })
-function fixture(extraOptions: { readonly beforeSave?: (id: string) => Promise<(() => void) | void> | undefined } = {}) {
+function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUnsaved'> = {}) {
   const doc = documentFixture()
   const api = {
     ...doc.api,
@@ -36,7 +36,7 @@ function fixture(extraOptions: { readonly beforeSave?: (id: string) => Promise<(
   const options = { autoReload: false }
   // Nothing to ask about unless a test says otherwise: every session ends plainly.
   const queries = { isRunning: vi.fn<(id: string) => boolean>(() => false), mayHaveTransaction: vi.fn<(id: string) => Promise<boolean>>(async () => false), confirmSessions: vi.fn<QueryService['confirmSessions']>(async () => new Map()), sessionNote: vi.fn<QueryService['sessionNote']>() }
-  const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload, ...extraOptions.beforeSave ? { beforeSave: extraOptions.beforeSave } : {} }), commands = new CommandService()
+  const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload, ...extraOptions }), commands = new CommandService()
   // Focus is in Object Explorer when `explorer.panel` says so; its selection is `explorer.target`.
   const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string } } = { panel: '' }
   const context = { get: () => contextRecord('win32', { activePanel: explorer.panel }) }
@@ -88,6 +88,28 @@ describe('file commands', () => {
     const before = documents.getSnapshot().documents.length
     await commands.run('file.new', { editorGroup: 'gone' })
     expect(documents.getSnapshot().documents).toHaveLength(before)
+  })
+  it('puts the keyboard in a new query at once, or once it is drawn or the palette or menu it was chosen in lets go of it', async () => {
+    const { documents, commands } = fixture(), frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focused: (string | undefined)[] = []
+    vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.name) })
+    await commands.run('file.new')
+    expect(focused).toEqual([documents.active!.name])
+    // The Query Editor panel was closed: there was no editor to focus until the new query was drawn.
+    frames.shift()!()
+    expect(focused).toEqual([documents.active!.name, documents.active!.name])
+    expect(frames).toEqual([])
+    focused.length = 0
+    // Focus still held, as by the palette: closing it gives focus back first.
+    let held = true
+    vi.stubGlobal('document', { querySelector: () => held ? {} : null, activeElement: null })
+    await commands.run('file.new')
+    expect(focused).toEqual([])
+    held = false
+    while (frames.length) frames.shift()!()
+    expect(focused).toEqual([documents.active!.name])
   })
   it('opens the SSMS query-shortcut commands with their call wherever New Query would open', async () => {
     const { documents, commands, groups, explorer, model } = fixture()
@@ -257,6 +279,55 @@ describe('file commands', () => {
     expect(api.releaseSqlFile.mock.calls).toEqual([['saved-file']])
     expect(api.closeQuerySession.mock.calls.map(call => call[0])).toEqual([first.id, saved.id, dirty.id])
     expect(files.getSnapshot().error).toBe('')
+  })
+  it('lists the unsaved queries once when closing several: saves the chosen ones, closes the rest, and Cancel closes none', async () => {
+    const reviewUnsaved = vi.fn<NonNullable<FileServiceOptions['reviewUnsaved']>>(async () => undefined)
+    const { documents, model, api, commands, files } = fixture({ reviewUnsaved })
+    const path = 'C:/saved.sql', saved = documents.create('saved.sql', 'SELECT 1', 'master', undefined, false, { id: 'saved-file', name: 'saved.sql', path, encoding: 'utf8', readOnly: false })
+    const dirty = documents.create('dirty.sql', '', 'master')
+    documents.create('clean.sql', '', 'master')
+    for (const tab of [saved, dirty]) model(tab.id).edit(`SELECT '${tab.name}'`)
+    const names = () => documents.getSnapshot().documents.map(document => document.name)
+    const all = names()
+    await commands.run('file.closeAll')
+    expect(reviewUnsaved).toHaveBeenCalledExactlyOnceWith([{ id: saved.id, name: 'saved.sql', place: path }, { id: dirty.id, name: 'dirty.sql', place: 'Not saved to a file' }])
+    expect(names()).toEqual(all)
+    reviewUnsaved.mockResolvedValueOnce(new Set([saved.id]))
+    await commands.run('file.closeAll')
+    expect(api.saveSqlFile).toHaveBeenCalledOnce()
+    expect(api.confirmClose).not.toHaveBeenCalled()
+    expect(names()).toEqual([])
+    expect(files.getSnapshot().error).toBe('')
+  })
+  it('stops at a save that is canceled, and keeps a query edited after it was reviewed', async () => {
+    let review: (ids: readonly string[]) => ReadonlySet<string> | undefined = () => undefined
+    const { documents, model, api, commands, files } = fixture({ reviewUnsaved: async list => review(list.map(item => item.id)) })
+    const first = documents.create('first.sql', '', 'master'), second = documents.create('second.sql', '', 'master')
+    for (const tab of [first, second]) model(tab.id).edit(`SELECT '${tab.name}'`)
+    api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: null })
+    review = ids => new Set(ids)
+    await commands.run('file.closeAll')
+    expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([first.id, second.id])
+    review = () => { model(second.id).edit('SELECT later'); return new Set() }
+    await commands.run('file.closeAll')
+    expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([second.id])
+    expect(files.getSnapshot().error).toContain('changed while confirming close')
+  })
+  it('asks about a single unsaved query by its own prompt, not the list, before any query closes', async () => {
+    const reviewUnsaved = vi.fn(async () => new Set<string>())
+    const { documents, model, api, commands } = fixture({ reviewUnsaved })
+    documents.create('clean.sql', '', 'master')
+    model(documents.create('dirty.sql', '', 'master').id).edit('SELECT dirty')
+    documents.create('last.sql', '', 'master')
+    const names = () => documents.getSnapshot().documents.map(document => document.name), all = names()
+    api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'cancel' })
+    await commands.run('file.closeAll')
+    expect(names()).toEqual(all)
+    expect(api.confirmClose).toHaveBeenCalledExactlyOnceWith('dirty.sql')
+    await commands.run('file.closeAll')
+    expect(names()).toEqual([])
+    expect(api.confirmClose).toHaveBeenCalledTimes(2)
+    expect(reviewUnsaved).not.toHaveBeenCalled()
   })
   it('asks once about open transactions when closing many, ends each as its query closes, and closes nothing on Cancel', async () => {
     const { documents, queries, api, commands } = fixture()

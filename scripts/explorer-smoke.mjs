@@ -1751,27 +1751,43 @@ try {
   await select('server-a', 'Databases', 'AppData')
   await press('ArrowLeft', 'AppData')
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData')).toHaveAttribute('aria-expanded', 'false')
-  // The footer never shows a fragment: the server count shows whole beside a long listing name, or not at all, at the
-  // default width and in a 200 px pane, where only the listing's name may give way.
+  // The footer never shows a fragment: the server count and the listing's age show whole beside a long listing name, or not
+  // at all, at the default width and in a 200 px pane, which drops whole words and cuts none. The tree lists disconnected servers
+  // too, so the count always says it counts connected ones: in words, or by the dot their rows have.
   const serverObjects = await explorerRow(page, 'server-a', 'Server Objects'), wasExpanded = await serverObjects.getAttribute('aria-expanded')
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
-  const footerFit = () => page.evaluate(part => {
+  // The default width fits a short server name whole. A long one gives way, and nothing else does. scrollWidth is whole
+  // pixels, but a fraction of one is enough to end the age in an ellipsis, so its text is measured.
+  const footerFit = name => page.evaluate(({ part, name }) => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
     const count = footer.querySelector(part.explorerServers), servers = count.getBoundingClientRect(), clipped = element => element.scrollWidth > element.clientWidth
-    return {
+    const scope = footer.querySelector(part.explorerFreshnessScope), badge = footer.querySelector(part.staleBadge), text = badge.firstChild
+    const before = [scope.firstChild.nodeValue, text.nodeValue]
+    scope.firstChild.nodeValue = name; text.nodeValue = 'Updated 23 min ago'
+    const range = document.createRange()
+    range.selectNodeContents(badge)
+    const fit = {
       servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
-      clipped: [...footer.querySelectorAll(`${part.explorerFreshnessScope}, ${part.staleBadge}`)].filter(clipped).map(element => element.className)
+      says: count.querySelector(part.explorerDot).checkVisibility() ? 'dot' : count.innerText,
+      clipped: [...clipped(scope) ? ['name'] : [], ...range.getBoundingClientRect().width > badge.getBoundingClientRect().width + 0.01 ? ['age'] : []]
     }
-  }, part)
+    scope.firstChild.nodeValue = before[0]; text.nodeValue = before[1]
+    return fit
+  }, { part, name })
   const pane = explorerFooter(page).locator('..')
   for (const width of [undefined, 200]) {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
-    const fit = await footerFit()
-    expect(fit.servers).not.toBe('fragment')
-    if (!width) expect(fit.clipped).toEqual([])
+    const says = width ? 'dot' : '2 connected'
+    expect(await footerFit('server-a')).toEqual({ servers: 'whole', says, clipped: [] })
+    // The narrow pane shows no name at all.
+    expect(await footerFit('sql-reporting-production-01.warehouse.example.com')).toEqual({ servers: 'whole', says, clipped: width ? [] : ['name'] })
   }
+  // What the narrow pane leaves out is in the tooltips.
+  await expect(explorerFreshnessScope(page)).toBeHidden()
+  await expect(explorerFreshness(page)).toHaveAttribute('title', 'Server Objects')
+  await expect(explorerServerCount(page)).toHaveAttribute('title', '2 connected servers')
   await pane.evaluate(element => { element.style.width = '' })
   // RowEnd's slot holds E2's environment tag and E3's live chips (none here: the stub's connections have no live status):
   // with the tag's own markup and rules, a custom label shows whole within its cap, and in a 200 px pane gives way

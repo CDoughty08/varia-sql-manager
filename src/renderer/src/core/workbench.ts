@@ -39,6 +39,7 @@ import { DisconnectPromptService } from '../disconnect/DisconnectPromptService'
 import { FileService } from '../services/files'
 import { RecentFilesService } from '../services/recent-files'
 import { RecoveryService } from '../services/recovery'
+import { UnsavedReviewService } from '../services/unsaved-review'
 import { keptSession, reloadSession, restoreSession } from '../services/session'
 import { restoreSsisSession } from '../ssis-studio/services/session-restore'
 import { TabRenameService } from '../services/tab-rename'
@@ -307,6 +308,7 @@ export interface Workbench extends Disposable {
   readonly recentFiles: RecentFilesService
   /** AutoRecover: copies of unsaved queries, and the Recover dialog for those an earlier run or page left. */
   readonly recovery: RecoveryService
+  readonly unsavedReview: UnsavedReviewService
   readonly reloadPins: () => ReloadPins | undefined
   readonly targets: TargetService
   readonly editorOptions: EditorOptionsService
@@ -764,7 +766,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }
     if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
   })
+  const unsavedReview = new UnsavedReviewService()
   const files = new FileService(documents, queries, api, {
+    reviewUnsaved: unsavedReview.ask,
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,
     onSsisLaunchFiles: launched => ssisStudio.openLaunchFiles(launched),
@@ -1495,6 +1499,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queryHints,
     sqlFormatting,
     editorDialogs,
+    unsavedReview,
     sampleDialog,
     editorStatus,
     editorSelections,
@@ -1605,6 +1610,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       disconnectPrompts.dispose()
       // Before the documents close: a page that unloads leaves its AutoRecover copies to be offered.
       recovery.dispose()
+      unsavedReview.dispose()
       reattachSubscriptions.forEach(unsubscribe => unsubscribe())
       failedAbortsSubscription?.()
       txnWarningSettingsSub()

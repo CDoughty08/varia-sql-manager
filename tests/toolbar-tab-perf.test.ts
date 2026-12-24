@@ -240,36 +240,21 @@ describe('P1/P12: ClassicToolbar removal and 60 Hz toolbar/tab re-render elimina
     expect(tabRenders).toBe(0)
   })
 
-  it('snaps .tab-sid width when a tab transitions to Disconnected with rememberedServer (even without a prior SPID)', async () => {
+  it('marks a tab whose server was lost with the unplugged icon beside the server, not with a word in the SID\'s place', async () => {
     const fx = perfFixture()
     const conn = { ...connectionInfo('conn-lost'), server: 'prod.sql', database: 'master' }
     fx.connections.add(conn, connectionOptions)
     const tab = fx.documents.create('Query1.sql', 'SELECT 1', 'master', conn.id)
-
-    const origRange = document.createRange.bind(document)
-    vi.spyOn(document, 'createRange').mockImplementation(() => {
-      const range = origRange()
-      range.getBoundingClientRect = () => ({ width: 72, height: 14, top: 0, left: 0, right: 72, bottom: 14, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
-      return range
-    })
-    const origClientRects = HTMLElement.prototype.getClientRects
-    HTMLElement.prototype.getClientRects = function () { return [{ width: 72, height: 14 }] as unknown as DOMRectList }
-    cleanups.push(() => { HTMLElement.prototype.getClientRects = origClientRects })
-
     const props = {
       api: { id: tab.id, isVisible: true, location: { type: 'grid' }, onDidVisibilityChange: () => ({ dispose: () => {} }) },
       containerApi: { onDidLayoutChange: () => ({ dispose: () => {} }) }
     } as unknown as IDockviewPanelHeaderProps
 
     const view = await fx.mount(createElement(DocumentTab, props))
+    expect(view.host.querySelector('.tab-sid, .tab-disconnected')).toBeNull()
+    act(() => { fx.connections.markLostBefore(conn.generation + 1) })
     expect(view.host.querySelector('.tab-sid')).toBeNull()
-
-    // Simulate backend loss: connection becomes lost with no prior SPID, rendering "Disconnected" in .tab-sid.
-    act(() => {
-      fx.connections.markLostBefore(conn.generation + 1)
-    })
-    const sid = view.host.querySelector<HTMLElement>('.tab-sid')
-    expect(sid?.textContent).toBe('Disconnected')
-    expect(sid?.style.width).toBe('72px')
+    expect(view.host.querySelector('.tab-remembered-server')?.textContent).toBe('prod.sql')
+    expect(view.host.querySelector('.tab-disconnected .codicon-debug-disconnect')).not.toBeNull()
   })
 })

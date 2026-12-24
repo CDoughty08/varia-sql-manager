@@ -164,7 +164,7 @@ try {
     // Keep the pointer stationary: a mouse leave could hide the hover and conceal a leaked external host.
     await paneMenuButton(page, 'editor').focus()
     await page.keyboard.press('Space')
-    await expect(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Close Query Editor Panel', exact: true })).toBeVisible()
     await page.keyboard.press('c')
     await expect(editorSurface(page)).toBeHidden()
     await expect(widget).toBeHidden()

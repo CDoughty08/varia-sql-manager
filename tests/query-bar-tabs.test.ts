@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactElement } from 'react'
+import { act, createElement, Fragment, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
@@ -11,6 +11,7 @@ import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
 import { windows } from '../src/renderer/src/core/windows'
 import QuerySplit from '../src/renderer/src/results/QuerySplit'
 import { DocumentTab } from '../src/renderer/src/editor-groups/EditorArea'
+import { useSqlTabMarks } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { TargetService } from '../src/renderer/src/services/targets'
@@ -548,7 +549,7 @@ describe('refined 2-line DocumentTab', () => {
     await view.rerender(createElement(DocumentTab, tabProps(connectedId)))
     expect(view.host.querySelector('.tab-sid')?.textContent).toBe('SID 54')
 
-    // 4. Remembered disconnected query: renders remembered server and Disconnected status.
+    // 4. Remembered disconnected query: renders the connection's name, as the query bar does, and the unplugged mark; the words stay in the description.
     const targetId = '00000000-0000-4000-8000-000000000002'
     let restoredId = ''
     await act(async () => {
@@ -557,8 +558,21 @@ describe('refined 2-line DocumentTab', () => {
       documents.update(restoredId, { targetId, attachWanted: true })
     })
     await view.rerender(createElement(DocumentTab, tabProps(restoredId)))
-    expect(view.host.querySelector('.tab-remembered-server')?.textContent).toBe('server.example')
-    expect(view.host.querySelector('.tab-sid')?.textContent).toBe('Disconnected')
+    expect(view.host.querySelector('.tab-remembered-server')?.textContent).toBe('Reporting')
+    expect(view.host.querySelector('.tab-sid')).toBeNull()
+    expect(view.host.querySelector('.tab-disconnected')?.getAttribute('title')).toBe('Reporting (server.example) Disconnected')
+    expect(view.host.querySelector('.tab-disconnected')?.textContent).toBe('')
+    expect(view.host.getAttribute('aria-description')).toContain('Disconnected')
+  })
+
+  it('closes a query on a middle-click of its tab through File › Close', async () => {
+    const { documents, mount, workbench } = fixture()
+    const tab = documents.create('SQLQuery1.sql', '', 'AppData')
+    vi.spyOn(workbench.gestures, 'matches').mockImplementation(id => id === 'documentTabs.close')
+    const execute = vi.spyOn(workbench.commands, 'execute').mockResolvedValue(undefined as never)
+    const view = await mount(createElement(DocumentTab, tabProps(tab.id)))
+    await act(async () => { view.host.querySelector('.tab-name')!.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 })) })
+    expect(execute).toHaveBeenCalledWith('file.close', { tabId: tab.id }, 'toolbar')
   })
 
   it('marks a tab waiting at its BigQuery cost prompt, in place of Executing, in its icon, description and tooltip, multi-server tabs too', async () => {
@@ -589,16 +603,20 @@ describe('refined 2-line DocumentTab', () => {
     }
   })
 
-  it('says a run that is not sent yet is checked or waits, never that it executes, in its mark, description, tooltip and Close', async () => {
+  it('says a run that is not sent yet is checked or waits, never that it executes, in its mark, description, tooltip, Close and the overflow list', async () => {
     const { connections, documents, queries, mount, costPrompts } = fixture()
     connections.add(connectionInfo('prod'), connectionOptions)
     const tab = documents.create('Daily.sql', 'SELECT 1', 'master', 'prod'), run = { queryId: 'run-1', connectionId: 'prod', startedAt: 1 }
     const snapshot = vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { ...run, gated: true } } })
-    const view = await mount(createElement(DocumentTab, tabProps(tab.id)))
+    let listed: ReturnType<typeof useSqlTabMarks> = {}
+    const Listed = () => { listed = useSqlTabMarks(tab.id); return null }
+    const both = () => createElement(Fragment, null, createElement(DocumentTab, tabProps(tab.id)), createElement(Listed))
+    const view = await mount(both())
     /** What the tab says of its run, whether its mark is the prompt's, and Close's tooltip. */
     const said = () => {
       const mark = view.host.querySelector('.tab-running')!, label = mark.getAttribute('aria-label')!
       for (const text of [view.host.getAttribute('aria-description')!, view.host.title]) expect(text).toContain(label)
+      expect([listed.run, listed.waiting]).toEqual([label, mark.classList.contains('tab-prompt-waiting')])
       return [label, mark.classList.contains('tab-prompt-waiting'), view.host.querySelector<HTMLElement>('.tab-close')!.title]
     }
     expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
@@ -608,7 +626,7 @@ describe('refined 2-line DocumentTab', () => {
     await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }); await answer })
     expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
     snapshot.mockReturnValue({ [tab.id]: { running: run } })
-    await view.rerender(createElement(DocumentTab, tabProps(tab.id)))
+    await view.rerender(both())
     expect(said()).toEqual(['Executing', false, 'Close Daily.sql (its query is executing)'])
   })
 
