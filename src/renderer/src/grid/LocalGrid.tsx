@@ -77,6 +77,9 @@ export interface LocalGridProps {
   /** Header funnels over the table's own values (a results grid's popover), filtering the rows in memory; Copy and Save
    *  write the rows the filters keep. Off by default: most local tables are a handful of rows. */
   readonly filterable?: boolean
+  /** By column name, the most a column's first width takes (px): a long name leaves room for the column after it. Read when
+   *  the grid is built. */
+  readonly startMost?: Readonly<Record<string, number>>
   /** Called when the grid's active row changes (mapped to the table's own row index, or undefined). */
   readonly onActiveRow?: (row: number | undefined) => void
   /** Called when the user activates a row (Enter or double-click on a cell); returns true if handled. */
@@ -129,7 +132,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys }: LocalGridProps) {
   const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -220,6 +223,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     const view = create({
       handle: source, descriptor: localDescriptor(shown, shown.cutCells), state: own, entry: 'local', resultNumber: 1, resultCount: 1, label: latest.current.label,
       showTypes: false, clipboardKeys: false, sortable, outerScroll, onWide: setWide,
+      ...startMost ? { startMost: shown.columns.map(column => Object.hasOwn(startMost, column.name) ? startMost[column.name] : undefined) } : {},
       ...latest.current.toneLabel ? { toneLabel: tone => latest.current.toneLabel?.(tone) } : {},
       onSelection: selection => { reportActiveRow(sourceRef.current, selection); if (showSummary) setLocalSummary(computeLocalSummary(sourceRef.current, selection)) },
       // Edit › Copy's copy event: output.copy, as in a results grid.

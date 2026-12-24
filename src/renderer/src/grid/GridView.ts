@@ -191,6 +191,9 @@ export interface GridViewOptions {
   /** By column, a text its first width always has room for: the longest word of a fixed set, a whole time. The first rows may
    *  hold none of them, and they size the columns once. */
   readonly widest?: readonly (string | undefined)[]
+  /** By column, the most its first width takes, under the usual 400 px: a long name must not push the column that matters out
+   *  of view. Dragging or fitting the column widens it as any other. */
+  readonly startMost?: readonly (number | undefined)[]
   /** How cells show spaces, tabs and line breaks (queryResults.grid.whitespace); `none` by default. */
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
@@ -492,11 +495,11 @@ export class GridView {
     } else {
       // Widths belong to the grid's saved state; they are allocated on first mount, from the declared types.
       if (!o.state.widths || o.state.widths.length !== this.columns) {
-        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth))
+        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, o.startMost?.[index]))
         o.state.sized = false
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
-        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth) : width)
+        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, o.startMost?.[index]) : width)
       }
       this.offsets = o.state
       const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
@@ -2090,7 +2093,7 @@ export class GridView {
           if (state.userSized?.has(column)) continue
           const extra = this.decorationExtraChars(column, measured)
           const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, this.o.startMost?.[column])
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }

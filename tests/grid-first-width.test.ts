@@ -14,7 +14,7 @@ const cleanups: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); document.body.replaceChildren() })
 
 /** The width a column gets when the first rows' values are `chars` long. */
-async function firstWidth(chars: number, widest?: readonly (string | undefined)[]): Promise<number> {
+async function firstWidth(chars: number, widest?: readonly (string | undefined)[], startMost?: readonly (number | undefined)[]): Promise<number> {
   const root = document.body.appendChild(document.createElement('div')), scroller = root.appendChild(document.createElement('div'))
   for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300], ['offsetHeight', 300]] as const) Object.defineProperty(scroller, name, { configurable: true, value })
   const columns: ResultColumn[] = [{ name: 'Status', dataType: 'nvarchar' }, { name: 'End', dataType: 'datetimeoffset' }] as ResultColumn[]
@@ -26,7 +26,7 @@ async function firstWidth(chars: number, widest?: readonly (string | undefined)[
   }
   const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
   const view = new GridView({
-    root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {},
+    root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {}, ...startMost ? { startMost } : {},
     descriptor: { generation: 1, resultId: 1, batchNumber: 1, iteration: 1, index: 0, columns, kind: 'rows', ...snapshot } as ResultDescriptor,
     onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
   })
@@ -40,6 +40,14 @@ it('gives a column room for the owner\'s widest text when its first rows are sho
   expect(word).toBeGreaterThan(short)
   expect(word).toBe(await firstWidth('Ended unexpectedly'.length))
   expect(long).toBeGreaterThan(word)
+})
+
+it('starts a column no wider than its owner allows, so a long name leaves the next column in view', async () => {
+  const long = await firstWidth(120), short = await firstWidth(7)
+  expect(long).toBe(400)
+  expect(await firstWidth(120, undefined, [200])).toBe(200)
+  expect(await firstWidth(7, undefined, [200])).toBe(short)
+  expect(await firstWidth(120, undefined, [undefined, 200])).toBe(long)
 })
 
 it('measures a list again when a second read holds a longer value than its columns were sized for', async () => {

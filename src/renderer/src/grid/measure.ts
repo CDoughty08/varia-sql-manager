@@ -40,9 +40,9 @@ export function sqlTypeLabel(column: Pick<ResultColumn, 'dataType' | 'maxLength'
   return type
 }
 
-/** A column's width before the user sizes it: its header or its type hint, between 40 and 400 px. */
-export function initialWidth(headerTextWidth: number, chars: number, charWidth: number): number {
-  return clamp(Math.max(Math.ceil(headerTextWidth) + g.cellChrome, Math.ceil(chars * charWidth) + g.cellChrome), g.initialMinWidth, g.initialMaxWidth)
+/** A column's width before the user sizes it: its header or its type hint, between 40 and 400 px, or the owner's `most`. */
+export function initialWidth(headerTextWidth: number, chars: number, charWidth: number, most: number = g.initialMaxWidth): number {
+  return clamp(Math.max(Math.ceil(headerTextWidth) + g.cellChrome, Math.ceil(chars * charWidth) + g.cellChrome), g.initialMinWidth, most)
 }
 /** A double-click on a header border fits the header and the widest display text measured, between 32 and 3,000 px. */
 export function fitWidth(headerTextWidth: number, chars: number, charWidth: number): number {
