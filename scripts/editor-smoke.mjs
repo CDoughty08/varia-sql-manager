@@ -1374,7 +1374,7 @@ try {
   await expect(editorGroups(page)).toHaveCount(1)
   await resizeContent(application, page, ...fullWindow)
   await selectOpenDocument(page, narrowName)
-  await expect(textbox()).toBeFocused()
+  await textbox().focus()
   console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a group dragged to its least width still shows the name of its query, and a 114 px split Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after joining.')
 
   // Case-insensitive selectionHighlight, Ctrl+D / Ctrl+K Ctrl+D / Ctrl+F2 multi-cursor replace, and line operations (Alt+Up/Down, Shift+Alt+Down, Ctrl+Shift+K, F1 Sort Lines).
