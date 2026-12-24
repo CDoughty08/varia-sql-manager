@@ -44,7 +44,10 @@ describe('shared control styles', () => {
     expect(narrow.map(({ selector, at, declarations }) => [at.at(-1), selector, ...declarations.map(({ property, value: set }) => `${property}: ${set}`)])).toEqual([
       ['@container (width < 270px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-noun', 'display: none'],
       ['@container (width < 216px)', '.explorer-freshness-scope, .explorer-freshness-separator', 'display: none'],
-      ['@container (width < 216px)', '.explorer-freshness .stale-badge', 'max-width: 100%']
+      ['@container (width < 216px)', '.explorer-freshness .stale-badge', 'max-width: 100%'],
+      // The count still says that it counts connected servers, by the dot their rows have.
+      ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers > .oe-dot', 'display: inline-block'],
+      ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'position: absolute', 'clip-path: inset(50%)']
     ])
     // Beside a long name only the name gives way: a badge that shrank with it would lose its last letters to an ellipsis.
     expect(value('.explorer-freshness .stale-badge', 'flex')).toBe('none')

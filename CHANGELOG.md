@@ -72,7 +72,7 @@
 - **Middle-click closes a tab:** In SQL Workbench, SSIS Studio and query windows, a middle-click on a tab closes it, asking first when it has unsaved changes. To avoid closing one by accident, choose a modifier key for it under **Options › Environment › Shortcuts**, in the Mouse view.
 - **Query windows show the connection as the main window does:** A green dot and the server's name replace the plug and the word Connected at the left of the status bar, and the name stays readable in the smallest window.
 - **Quicker layout dialog:** Save Window Layout starts in the name and Load Window Layout in the list of saved layouts, and Enter saves or loads. The dialog no longer changes size, the button you pressed keeps the keyboard, and it says how to move panels. The command palette finds both, and Reset Window Layout, by the names in the Window menu, and Split Editor Down has an icon as Split Editor Right does.
-- **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words, such as **1 connected**. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
+- **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words such as **1 connected**, and in the narrowest pane to a green dot and the number of connected servers. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
 
 <!-- ui-fixes:shell -->
 

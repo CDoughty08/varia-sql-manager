@@ -154,7 +154,7 @@ function ExplorerFooter({ servers, live }: { readonly servers: number; readonly 
       ? <span className="explorer-live live-pill" data-state={health?.state === 'waiting' ? 'waiting' : 'slowed'} title={words.title} role="status">
         {health?.state === 'waiting' ? <span className="stale-badge" data-stale=""><Icon name="warning" /><span>{words.label}</span></span> : <><span className="live-dot" aria-hidden="true" /><span>{words.label}</span></>}
       </span>
-      : <span className="explorer-servers" title={live ? `${live} connected ${live === 1 ? 'server' : 'servers'}` : undefined}>{live ? <>{live} connected<span className="explorer-servers-noun"> {live === 1 ? 'server' : 'servers'}</span></> : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
+      : <span className="explorer-servers" title={live ? `${live} connected ${live === 1 ? 'server' : 'servers'}` : undefined}>{live ? <><span className="oe-dot" data-state="online" aria-hidden="true" />{live}<span className="explorer-servers-state"> connected<span className="explorer-servers-noun"> {live === 1 ? 'server' : 'servers'}</span></span></> : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
   </div>
 }
 

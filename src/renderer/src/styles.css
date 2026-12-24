@@ -391,12 +391,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The age is the badge's own text, which only a block can end in an ellipsis. */
 .explorer-freshness .stale-badge:not([data-stale]), .explorer-freshness .stale-badge > span:not(.codicon) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A narrow pane drops whole words, first the count's "servers", then the listing's name (each still in a tooltip), so the age and
-   the count stay readable. "connected" stays: the tree also lists servers that are not. The first width is the least that fits a
-   common name beside them. */
+   the count stay readable. The tree also lists servers that are not connected, so the count keeps saying what it counts: last by
+   the connected servers' dot. The first width is the least that fits a common name beside them. */
+.explorer-servers > .oe-dot { display: none; }
 @container (width < 270px) { .explorer-freshness ~ .explorer-servers .explorer-servers-noun { display: none; } }
 @container (width < 216px) {
   .explorer-freshness-scope, .explorer-freshness-separator { display: none; }
   .explorer-freshness .stale-badge { max-width: 100%; }
+  .explorer-freshness ~ .explorer-servers > .oe-dot { display: inline-block; }
+  .explorer-freshness ~ .explorer-servers .explorer-servers-state { position: absolute; clip-path: inset(50%); }
 }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */

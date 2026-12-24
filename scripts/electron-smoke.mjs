@@ -388,8 +388,11 @@ try {
     return { ring: [style.outlineStyle, style.outlineWidth, style.outlineOffset, getComputedStyle(tab).boxShadow], covered }
   })
   const wholeRing = { ring: ['solid', '2px', '-2px', 'none'], covered: [] }
+  const ringed = documentTab(page, await activeDocument(page).getAttribute('aria-label'))
   expect(await tabRing(documentTabs(page).locator(part.firstColumnTab).first())).toEqual(wholeRing)
-  expect(await tabRing(activeDocument(page))).toEqual(wholeRing)
+  // The focus selects a tab, so this one comes last.
+  expect(await tabRing(ringed)).toEqual(wholeRing)
+  await expect(ringed).toHaveAttribute('aria-selected', 'true')
   await menu('file.save')
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   const originalName = await activeDocument(page).getAttribute('aria-label')
