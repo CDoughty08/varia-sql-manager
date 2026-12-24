@@ -266,7 +266,7 @@ export function buildPortabilityBadge(
 ): SsisPortabilityBadgeModel {
   if (loading && !report) {
     return {
-      label: 'Checking...',
+      label: 'Checking…',
       tone: 'neutral',
       title: 'Analyzing package portability across execution targets'
     }

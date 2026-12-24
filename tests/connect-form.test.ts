@@ -105,7 +105,7 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-actions', 'grid-column', stacked)).toBe('1')
     // The rows draw their focus ring inside, which the scrolling list would clip, and Browse's Refresh stays beside the
     // source select rather than wrapping under it as a lone, borderless word.
-    expect(valueOf('.connect-sources-pane .connection-choice:focus-visible, .connect-sources-pane .discovered-server:focus-visible', 'outline-offset')).toBe('-2px')
+    expect(valueOf('.connect-sources-pane :is(.connection-choice, .discovered-server, summary):focus-visible', 'outline-offset')).toBe('-2px')
     expect(valueOf('.ui-field:focus-visible, .ui-button:focus-visible', 'outline-offset')).toBe('calc(-1 * var(--varia-space-0))')
     expect(valueOf('.connect-sources-pane .browse-toolbar', 'flex-wrap')).toBeUndefined()
     expect(valueOf('.connect-sources-pane .browse-toolbar select', 'min-width')).toBe('0')

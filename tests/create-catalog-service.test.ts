@@ -184,7 +184,7 @@ describe('CreateCatalogService', () => {
     await settle()
     const running = service.create(secret, secret)
     service.stop()
-    const message = 'Create Catalog was stopped at "Create the maintenance job"; SQL Server cancelled that statement. Removing what Create Catalog had created failed too (Lock request time out period exceeded.): delete the SSISDB database before you try again.'
+    const message = 'Create Catalog was stopped at "Create the maintenance job"; SQL Server canceled that statement. Removing what Create Catalog had created failed too (Lock request time out period exceeded.): delete the SSISDB database before you try again.'
     execute.resolve({ ok: true, value: { elapsedMs: 1, error: { code: 'CANCELLED', message, retryable: true }, steps: [
       { status: 'done', title: titles[1] }, { status: 'done', title: titles[2] }, { status: 'done', title: titles[3] }, { status: 'cancelled', title: titles[4] },
       { status: 'failed', title: 'Remove the incomplete catalog', message: 'Remove the incomplete catalog: Lock request time out period exceeded.', compensates: true }

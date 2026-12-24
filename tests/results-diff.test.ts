@@ -42,7 +42,7 @@ describe('result diffs', () => {
     const { results, compare, run, timers } = fixture()
     const [first] = run(2)
     let stopped: AbortSignal | undefined
-    vi.mocked(first.diff).mockImplementationOnce((_right, o) => { stopped = o?.signal; return new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Cancelled')))) })
+    vi.mocked(first.diff).mockImplementationOnce((_right, o) => { stopped = o?.signal; return new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Canceled')))) })
     const done = compare.compare('t1', keyAt(results, 't1', 1))
     await settle()
     const progress = vi.mocked(first.diff).mock.lastCall![1]!.onProgress!
@@ -55,13 +55,13 @@ describe('result diffs', () => {
     results.operations.cancel('t1')
     await done
     expect(stopped?.aborted).toBe(true)
-    expect(results.operations.getSnapshot().t1).toMatchObject({ items: [], notice: 'Comparison cancelled.' })
+    expect(results.operations.getSnapshot().t1).toMatchObject({ items: [], notice: 'Comparison canceled.' })
     expect(results.getSnapshot().t1.sets).toHaveLength(2)
   })
   it('names a comparison of two results of one name in the toolbar with their numbers', async () => {
     const { results, compare, run, timers } = fixture()
     const [first] = run(2, { names: { 0: 'Totals', 1: 'Totals' } })
-    vi.mocked(first.diff).mockImplementationOnce((_right, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Cancelled')))))
+    vi.mocked(first.diff).mockImplementationOnce((_right, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Canceled')))))
     const done = compare.compare('t1', keyAt(results, 't1', 1))
     await settle()
     timers.advance(300)

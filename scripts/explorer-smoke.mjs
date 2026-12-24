@@ -1050,7 +1050,7 @@ try {
   const listings = async () => (await stubCalls()).length
   const listed = await listings()
   await searchBox().click()
-  // The field shows the controls' 2 px ring inside the box, around the field rather than the input.
+  // The field shows the controls' 2 px ring inside its edge, around the field rather than the input.
   expect(await explorerSearchField(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset] })).toEqual(['solid', '2px', '-2px'])
   await page.keyboard.type('ORD')
   await expect(explorerSearchHits(page).first()).toHaveAttribute('title', 'Reveal in Object Explorer: dbo.Orders')

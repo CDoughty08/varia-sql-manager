@@ -251,7 +251,7 @@ describe('closing one result', () => {
     // Closing Result 2 cancels its copy, which ends without a word.
     results.removeEntry('t1', keys[1])
     expect(api.cancelResultsJob.mock.calls).toEqual([['job-2']])
-    copying.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    copying.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     expect(await copied).toBeUndefined()
     // The save ends and says so, though its result and every other are gone.
     saving.resolve({ ok: true, value: { rows: 2, bytes: 10, truncatedCells: 0, partial: false, capped: 0, fileName: 'out.csv', format: 'csv' } })
@@ -424,7 +424,7 @@ describe('closing one result', () => {
       expect(releases()).toEqual({ [first]: 1, [first + 1]: 1 })
       expect(list.close).toHaveBeenCalledOnce()
       expect(api.cancelResultsJob).toHaveBeenCalledOnce()
-      copying.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+      copying.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
       expect(await copied).toBeUndefined()
       const late = { ...view, viewId: 4, close: vi.fn(async () => {}) } as unknown as ResultView
       building.resolve(late)

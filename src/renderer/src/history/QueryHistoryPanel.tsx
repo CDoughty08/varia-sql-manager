@@ -253,7 +253,7 @@ const HistoryRow = memo(function HistoryRow({
           </span>
           <span className="qh-item-metrics">
             {entry.status === 'failed' && <span className="status-pill" data-tone="critical">Failed</span>}
-            {entry.status === 'cancelled' && <span className="status-pill" data-tone="warning">Cancelled</span>}
+            {entry.status === 'cancelled' && <span className="status-pill" data-tone="warning">Canceled</span>}
             {entry.status === 'detached' && <span className="status-pill" data-tone="info">Left running</span>}
             <span>{formatDuration(entry.durationMs)}</span>
             {entry.rowCount !== undefined && <span>· {entry.rowCount.toLocaleString()} {entry.rowCount === 1 ? 'row' : 'rows'}</span>}
@@ -530,14 +530,6 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         >
           <p className="qh-clear-copy">Remove recorded queries from local history? This cannot be undone.</p>
           <div className="qh-clear-buttons">
-            <button
-              type="button"
-              className="ui-button"
-              data-control-variant="secondary"
-              onClick={() => setClearConfirmOpen(false)}
-            >
-              Cancel
-            </button>
             {(statusInfo?.pinnedCount ?? 0) > 0 && (
               <button
                 type="button"
@@ -554,6 +546,15 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
               onClick={() => void handleClearHistory(false)}
             >
               Clear All
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              data-autofocus=""
+              onClick={() => setClearConfirmOpen(false)}
+            >
+              Cancel
             </button>
           </div>
         </StateChipPopover>
@@ -577,7 +578,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         <button type="button" className="chip" aria-pressed={!state.filters.status} onClick={() => toggleStatus(undefined)}>Any Status</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'succeeded'} onClick={() => toggleStatus('succeeded')}>Succeeded</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'failed'} onClick={() => toggleStatus('failed')}>Failed</button>
-        <button type="button" className="chip" aria-pressed={state.filters.status === 'cancelled'} onClick={() => toggleStatus('cancelled')}>Cancelled</button>
+        <button type="button" className="chip" aria-pressed={state.filters.status === 'cancelled'} onClick={() => toggleStatus('cancelled')}>Canceled</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'detached'} onClick={() => toggleStatus('detached')}>Left running</button>
       </div>
 

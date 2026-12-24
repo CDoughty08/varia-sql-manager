@@ -1,6 +1,8 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
+import Summary from '../kit/Summary'
+import { runStatusWords } from '../results/status'
 import { documentOwner } from '../live/LiveService'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
@@ -70,7 +72,7 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
     {history.notice && <div className="retained-plan-notice" role="status">{history.notice}</div>}
     {entry ? <>
       <details className="retained-plan-metadata" key={'metadata:' + entry.id}>
-        <summary>{types[entry.captureType]}{entry.context.estimateMode ? ` · ${entry.context.estimateMode === 'session' ? 'Query session' : 'Isolated'}` : ''} · {entry.outcome.status}{entry.partialExecution ? ' · Partial execution' : ''}{entry.incomplete ? ' · Incomplete document' : ''}{entry.xmlTruncated ? ' · Truncated XML' : ''} · {entry.context.server ?? 'Server unavailable'} / {entry.context.database}</summary>
+        <Summary>{types[entry.captureType]}{entry.context.estimateMode ? ` · ${entry.context.estimateMode === 'session' ? 'Query session' : 'Isolated'}` : ''} · {runStatusWords[entry.outcome.status]}{entry.partialExecution ? ' · Partial execution' : ''}{entry.incomplete ? ' · Incomplete document' : ''}{entry.xmlTruncated ? ' · Truncated XML' : ''} · {entry.context.server ?? 'Server unavailable'} / {entry.context.database}</Summary>
         <dl>
           <dt>Source</dt><dd>{entry.context.file ?? entry.context.name}</dd>
           <dt>Execution</dt><dd>{entry.context.executionId} · {new Date(entry.context.startedAt).toLocaleString()} → {new Date(entry.outcome.endedAt).toLocaleString()}{entry.outcome.elapsedMs !== undefined ? ` · ${entry.outcome.elapsedMs} ms` : ''}</dd>

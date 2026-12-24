@@ -544,7 +544,10 @@ try {
   await expect(owner).toHaveCount(0)
   await expect(properties()).toBeVisible()
   await properties().getByRole('button', { name: 'Browse for the owner', exact: true }).click()
-  await expect(owner.getByLabel('Logins:', { exact: true })).toHaveValue('sa')
+  // The chosen login has the theme's selection, not the browser's own list blue, while the list has the focus.
+  const chosenLogin = owner.getByRole('option', { selected: true })
+  await expect(chosenLogin).toHaveText('sa')
+  expect(await chosenLogin.evaluate(option => { const probe = option.ownerDocument.body.appendChild(option.ownerDocument.createElement('i')); probe.style.background = 'var(--varia-list-activeSelectionBackground)'; const theme = getComputedStyle(probe).backgroundColor; probe.remove(); return getComputedStyle(option).backgroundColor === theme })).toBe(true)
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Enter')
   await expect(owner).toHaveCount(0)
@@ -912,7 +915,7 @@ try {
   await expect(newVerb('Stop')).toBeVisible()
   await expect(newDatabase().getByRole('status').filter({ hasText: 'Creating the database…' })).toBeVisible()
   await newVerb('Stop').click()
-  await expect(newDatabase().getByRole('status').filter({ hasText: 'SQL Server cancelled that statement' })).toBeVisible()
+  await expect(newDatabase().getByRole('status').filter({ hasText: 'SQL Server canceled that statement' })).toBeVisible()
   await expect(newVerb('OK')).toBeEnabled()
   await newVerb('Cancel').click()
   await expect(newDatabase()).toHaveCount(0)
@@ -1407,7 +1410,7 @@ try {
   await mappingGrid.getByRole('button', { name: 'Select Schema for AppData', exact: true }).click()
   const selectSchema = page.getByRole('dialog', { name: 'Select Schema', exact: true })
   await expect(selectSchema.getByRole('listbox', { name: 'Schemas in AppData:', exact: true }).getByRole('option')).toHaveText(['dbo', 'sales'])
-  await selectSchema.getByRole('listbox', { name: 'Schemas in AppData:', exact: true }).selectOption('sales')
+  await selectSchema.getByRole('listbox', { name: 'Schemas in AppData:', exact: true }).getByRole('option', { name: 'sales', exact: true }).click()
   await selectSchema.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(selectSchema).toHaveCount(0)
   expect(await mappingCells('AppData')).toEqual(['', 'AppData', 'app_reader', 'sales'])
@@ -1490,7 +1493,7 @@ try {
   const selectObjects = page.getByRole('dialog', { name: 'Select Objects', exact: true })
   // Each name carries a title, so one wider than the list can still be read whole.
   await expect(selectObjects.getByRole('option', { name: 'Held', exact: true })).toHaveAttribute('title', 'Held')
-  await selectObjects.getByRole('listbox', { name: 'Matching objects:', exact: true }).selectOption('login:Held')
+  await selectObjects.getByRole('listbox', { name: 'Matching objects:', exact: true }).getByRole('option', { name: 'Held', exact: true }).click()
   await selectObjects.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(selectObjects).toHaveCount(0)
   await expect(securablesGrid.getByRole('gridcell')).toHaveText(['STUB-SQL', 'Server', 'Held', 'Login'])
@@ -2295,7 +2298,7 @@ try {
   await expect(okButton(detachDialog())).toBeEnabled()
   await expect(detachRow().nth(3)).toHaveText('Ready')
   // Enter on the closed Sessions list opens it, as a disclosure does, and never runs the detach.
-  const detachSessions = () => detachDialog().getByText(/^Sessions in AppData \(2\)$/)
+  const detachSessions = () => detachDialog().locator('summary').filter({ hasText: /^Sessions in AppData \(2\)$/ })
   const executesBefore = (await stubCalls('actions.execute')).length
   await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeHidden()
   await detachSessions().focus()

@@ -59,8 +59,8 @@ function StopAction({ item, target }: { readonly item: Item; readonly target: st
   }
   if (confirmation === 'asking') return <div className="watching-confirm" role="group" aria-label={`Stop ${target}?`}>
     <span>Stop #{executionId} after its current work?</span>
-    <button type="button" className="ui-button" data-control-variant="secondary" autoFocus onClick={() => setConfirmation('cancelled')}>Cancel</button>
     <button type="button" className="ui-button" data-control-variant="secondary" onClick={send} aria-label={`Confirm stop ${target}`}>Stop Operation</button>
+    <button type="button" className="ui-button" data-control-variant="secondary" autoFocus onClick={() => setConfirmation('cancelled')}>Cancel</button>
   </div>
   return <button type="button" className="ui-button" data-control-variant="secondary" autoFocus={confirmation === 'cancelled'} aria-label={`Stop ${target}`} onClick={() => {
     if (executionId !== undefined && settings.getSnapshot().values['integrationServices.confirmStop']) setConfirmation('asking')

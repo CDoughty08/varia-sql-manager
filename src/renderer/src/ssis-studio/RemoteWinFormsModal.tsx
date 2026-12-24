@@ -293,7 +293,7 @@ export function applyRemoteWinFormsEvent(
         status: event.error ? 'error' : 'completed',
         statusMessage: event.changed
           ? 'Changes saved from native WinForms editor.'
-          : event.message ?? (event.cancelled ? 'Native WinForms editor was cancelled.' : 'Native WinForms session finished.'),
+          : event.message ?? (event.cancelled ? 'Native WinForms editor was canceled.' : 'Native WinForms session finished.'),
         ...(event.error ? { errorMessage: event.error } : {})
       }
   }
@@ -871,7 +871,7 @@ export default function RemoteWinFormsModal({
             data-testid="ssis-rwf-cancel-btn"
             onClick={() => void handleCancelAndClose()}
           >
-            <span>{cancelling ? 'Cancelling…' : 'Cancel Session'}</span>
+            <span>{cancelling ? 'Canceling…' : 'Cancel Session'}</span>
           </button>}
           {!isActive && <button
             ref={doneBtnRef}

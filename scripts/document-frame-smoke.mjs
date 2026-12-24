@@ -240,7 +240,7 @@ try {
   await splitter.evaluate(element => element.dispatchEvent(new PointerEvent('pointercancel', { pointerId: window.__framePointer, bubbles: true })))
   await page.mouse.move(at.x, at.y - 60, { steps: 4 })
   await page.mouse.up()
-  expect(await splitterValue(), 'a cancelled drag stops following the pointer').toBe(held)
+  expect(await splitterValue(), 'a canceled drag stops following the pointer').toBe(held)
   // By touch: the splitter takes the drag rather than letting it start a pan, so the drawer follows the finger.
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })

@@ -191,8 +191,8 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
       </div>
       <div className="compare-foot">
         <span className="compare-gap" />
-        <button type="button" onClick={dismiss}>Cancel</button>
         <button type="submit" className="primary" disabled={columns && keys.length === 0} title={columns && keys.length === 0 ? 'Tick at least one key column' : undefined}>Apply</button>
+        <button type="button" onClick={dismiss}>Cancel</button>
       </div>
     </form>, host)}
   </>

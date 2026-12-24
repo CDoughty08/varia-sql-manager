@@ -466,3 +466,19 @@ it('tells apart open documents that share a name before either is acquired', asy
     expect(select.options[1].title).toBe('C:\\plans\\after\\query.sqlplan')
   } finally { docState.documents = original }
 })
+
+it('says in words how the run behind each retained snapshot ended', async () => {
+  for (const [status, startedAt] of [['cancelled', 1], ['completedWithErrors', 2]] as const) await history.capture(
+    { executionId: status, tabId: 'a', name: 'query', connectionId: 'connection', database: 'master', sql: 'SELECT 1', startLine: 1, sqlScope: 'document', startedAt, includeActualPlan: false, includeLivePlan: false, estimateMode: 'session' },
+    { status, endedAt: startedAt + 1 }, [{ key: status, label: 'Plan', captureType: 'actual', batchNumber: 1, iteration: 1, read: async () => ({ text: `<${status}/>`, truncated: false }) }])
+  await render()
+  for (const [side, status] of [['Left', 'cancelled'], ['Right', 'completedWithErrors']] as const) {
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${side} comparison input"]`)!
+    const entry = history.getSnapshot().entries.find(({ context }) => context.executionId === status)!
+    await act(async () => { select.value = [...select.options].find(option => option.value.includes(entry.id))!.value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  }
+  await click('Compare selected plans')
+  const sides = [...host.querySelectorAll('.comparison-provenance > details')]
+  expect(sides.map(side => side.querySelector('summary')!.textContent)).toEqual([expect.stringContaining(' · canceled'), expect.stringContaining(' · completed with errors')])
+  expect(sides.map(side => side.querySelector('dd')!.textContent)).toEqual(['cancelled · canceled', 'completedWithErrors · completed with errors'])
+})

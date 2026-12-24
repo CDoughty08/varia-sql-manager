@@ -245,15 +245,15 @@ describe('query.parse command, service, and QueryBar', () => {
 
     await queries.cancel(sqlTab.id)
     expect(api.cancel).toHaveBeenCalledWith(running!.queryId)
-    settle({ ok: false, error: 'Parse was cancelled. No submitted SQL was executed.', code: 'CANCELLED' })
+    settle({ ok: false, error: 'Parse was canceled. No submitted SQL was executed.', code: 'CANCELLED' })
     await pending
 
     vi.advanceTimersByTime(350)
     expect(queries.getSnapshot()[sqlTab.id]?.running).toBeUndefined()
     const cancelledTab = results.getSnapshot()[sqlTab.id]!
     expect(cancelledTab.status).toBe('cancelled')
-    expect(cancelledTab.announcement).toBe('Parse was cancelled.')
-    expect(cancelledTab.messages[0]?.text).toBe('Parse was cancelled. No submitted SQL was executed.')
+    expect(cancelledTab.announcement).toBe('Parse was canceled.')
+    expect(cancelledTab.messages[0]?.text).toBe('Parse was canceled. No submitted SQL was executed.')
 
     // Timeout maps to 'timedOut' with parse-specific announcement and status wording.
     api.parseQuery.mockResolvedValueOnce({ ok: false, error: 'Parse exceeded its 30-second limit. No submitted SQL was executed.', code: 'TIMEOUT' })

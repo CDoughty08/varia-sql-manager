@@ -490,10 +490,10 @@ internal sealed partial class SqlService
             {
                 StopJob();
                 status = running.UserCancelled ? "cancelled" : "timedOut";
-                var sentence = running.UserCancelled ? RemoteNoun(kind) + " was cancelled." : RemoteNoun(kind) + " exceeded the query's execution timeout.";
+                var sentence = running.UserCancelled ? RemoteNoun(kind) + " was canceled." : RemoteNoun(kind) + " exceeded the query's execution timeout.";
                 messages.Add(sentence, MessageKind.Error);
                 if (running.UserCancelled && sent && !complete)
-                    messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ". Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
+                    messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ". Canceling is best-effort: BigQuery may still bill work done before the job stopped.");
                 failure = new(running.UserCancelled ? "CANCELLED" : "TIMEOUT", sentence, 1, 1);
             }
             else

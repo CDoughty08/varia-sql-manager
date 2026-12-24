@@ -1001,9 +1001,6 @@ export default function ScriptTaskEditor({
         <span>Open Native WinForms…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
-        Cancel
-      </button>
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
         <Icon name="check" />
         <span>Apply</span>
@@ -1019,6 +1016,9 @@ export default function ScriptTaskEditor({
       >
         <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
         <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
+        Cancel
       </button>
     </div>
   </div>

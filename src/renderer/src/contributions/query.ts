@@ -186,8 +186,8 @@ export function queryContribution(
                     notifications?.notify({
                       severity: 'info',
                       message: bufferEditedDuringFormat || selectionCreatedDuringFormat
-                        ? 'Query execution was cancelled because the query or selection changed while formatting. Review the query and run it again.'
-                        : 'Query execution was cancelled because the connection or database changed while formatting. Review the query and run it again.'
+                        ? 'Query execution was canceled because the query or selection changed while formatting. Review the query and run it again.'
+                        : 'Query execution was canceled because the connection or database changed while formatting. Review the query and run it again.'
                     })
                   }
                   return
@@ -225,7 +225,7 @@ export function queryContribution(
         const status = choice.kind === 'statement' || choice.kind === 'selection' ? choice.status() : undefined
         if (status === 'superseded') return
         if (choice.kind === 'stale' || status === 'stale' || !executesAttached(tab.id)) {
-          notifications?.notify({ severity: 'info', message: 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.' })
+          notifications?.notify({ severity: 'info', message: 'Execute Current Statement was canceled because the query, target or statement settings changed. Review the query and run it again.' })
           return
         }
         if (choice.kind === 'selection') {
@@ -257,7 +257,7 @@ export function queryContribution(
           const model = documents.getModel(tab.id)
           const editor = documents.editorOf?.(tab.id)
           const r = resolved.primaryRange
-          const staleMessage = 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.'
+          const staleMessage = 'Execute Current Statement was canceled because the query, target or statement settings changed. Review the query and run it again.'
           const targetSnap = {
             connectionId: tab.connectionId,
             database: tab.database,
@@ -334,7 +334,7 @@ export function queryContribution(
             if (!nextResolved?.primaryRange || !isMonotonicStatementStart(nextResolved.primaryRange, r)) {
               notifications?.notify({
                 severity: 'warning',
-                message: 'Execute Current Statement was cancelled after formatting because the statement boundary could not be verified safely. Review the query and run it again.'
+                message: 'Execute Current Statement was canceled after formatting because the statement boundary could not be verified safely. Review the query and run it again.'
               })
               return
             }

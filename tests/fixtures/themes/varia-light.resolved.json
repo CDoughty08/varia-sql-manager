@@ -199,6 +199,12 @@
     "editorBracketHighlight.foreground5": "#8338b4",
     "editorBracketHighlight.foreground6": "#1d68ad",
     "editorBracketHighlight.unexpectedBracket.foreground": "#b42229",
+    "diffEditor.insertedLineBackground": "#2e7d4f0a",
+    "diffEditor.insertedTextBackground": "#2e7d4f0f",
+    "diffEditor.removedLineBackground": "#c42b3c0a",
+    "diffEditor.removedTextBackground": "#c42b3c0f",
+    "diffEditorOverview.insertedForeground": "#146f3b",
+    "diffEditorOverview.removedForeground": "#b42229",
     "editorWidget.background": "#ffffff",
     "editorWidget.foreground": "#1c1f26",
     "editorWidget.border": "#d4d8df",
@@ -362,6 +368,7 @@
     "charts.yellow": "#a87200",
     "charts.purple": "#6250d6",
     "charts.red": "#b42229",
+    "charts.succeeded": "#4453d0",
     "charts.gray": "#6b7280"
   },
   "syntax": {

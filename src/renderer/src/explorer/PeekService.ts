@@ -603,7 +603,7 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
     this.releaseBigQueryPreview()
     const open = this.getSnapshot().open
     if (open?.bigQuery?.preview?.status === 'loading') {
-      this.publish({ open: { ...open, bigQuery: { ...open.bigQuery, preview: { status: 'error', message: 'Preview cancelled.' } } } })
+      this.publish({ open: { ...open, bigQuery: { ...open.bigQuery, preview: { status: 'error', message: 'Preview canceled.' } } } })
     }
   }
 

@@ -325,10 +325,10 @@ export default function NewProjectModal({
       </div>
 
       <DialogFooter trailing={<>
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
         <button className="ui-button primary" type="submit" disabled={busy}>
           {busy ? 'Creating…' : 'Create Project'}
         </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
       </>} />
     </form>
   </DialogWindow>

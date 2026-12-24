@@ -155,7 +155,7 @@ export default function ProblemsPanel({
         onClick={onValidatePackage}
       >
         <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-        <span>{validating ? 'Validating...' : 'Validate'}</span>
+        <span>{validating ? 'Validating…' : 'Validate'}</span>
       </button>
 
       {(validationDiagnostics.length > 0 || !!validationSummary) && onClearValidation && <button
@@ -194,7 +194,7 @@ export default function ProblemsPanel({
     <div className="ssis-problems-list" role="list" aria-label="Package diagnostics">
       {filtered.length === 0 ? <div className="ssis-exec-output-empty">
         {linting
-          ? 'Running offline SSIS Best-Practices Linter...'
+          ? 'Running offline SSIS Best-Practices Linter…'
           : combined.length === 0
             ? 'No problems detected by the offline Best-Practices Linter. Click Validate Package to run live SSIS COM validation on demand.'
             : 'No problems match the active severity, source, or text filter.'}

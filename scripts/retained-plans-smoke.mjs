@@ -266,7 +266,7 @@ try {
       await queryBarButton(page, 'Cancel').click()
       await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 30_000 })
       await showHistory(); await snapshots().selectOption({ index: 0 })
-      await expect(history().locator('summary').first()).toContainText('cancelled · Partial execution')
+      await expect(history().locator('summary').first()).toContainText('canceled · Partial execution')
       await compareHistory()
     }
     await history().getByRole('button', { name: 'Clear unpinned', exact: true }).click()

@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ComparisonNavigation } from './PlanHistoryService'
 import { usePlanReservation } from './usePlanReservation'
 import EmptyState from '../kit/EmptyState'
+import Summary from '../kit/Summary'
 import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { comparisonChoices, documentInput, snapshotInput, type ComparisonInput } from './comparison-inputs'
@@ -9,6 +10,7 @@ import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
+import { runStatusWords } from '../results/status'
 import type { SourceStatement } from './sources'
 import './comparison.css'
 
@@ -290,13 +292,13 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {run && <div className="comparison-provenance">{run.inputs.map((input, side) => <details key={side} open={provenance[side]} onToggle={event => {
       const open = event.currentTarget.open
       if (open !== provenance[side]) configure({ provenance: side === 0 ? [open, provenance[1]] : [provenance[0], open] })
-    }}><summary title={input.provenance}>{sideNames[side]} · {input.snapshot
-      ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${input.snapshot.outcome.status}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
+    }}><Summary title={input.provenance}>{sideNames[side]} · {input.snapshot
+      ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${runStatusWords[input.snapshot.outcome.status]}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
       : input.document
         ? `${input.label} · revision ${input.document.revision} · Capture provenance unavailable`
-        : `${input.label} · ${input.provenance}`}</summary>
+        : `${input.label} · ${input.provenance}`}</Summary>
       <p>{input.provenance}</p>
-      {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {input.snapshot.outcome.status}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
+      {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {runStatusWords[input.snapshot.outcome.status]}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
         <dt>Session</dt><dd>{input.snapshot.outcome.spid ?? 'Unavailable'} · {input.snapshot.outcome.login ?? 'Login unavailable'}</dd>
         <dt>Ended</dt><dd>{new Date(input.snapshot.outcome.endedAt).toLocaleString()} · {input.snapshot.outcome.elapsedMs === undefined ? 'Elapsed unavailable' : `${input.snapshot.outcome.elapsedMs} ms`}</dd>
         <dt>SQL context</dt><dd>{input.snapshot.context.sqlScope}, line {input.snapshot.context.startLine} · requested database {input.snapshot.context.database} · final database {input.snapshot.outcome.database ?? 'Unavailable'}</dd>

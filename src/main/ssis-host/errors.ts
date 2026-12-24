@@ -17,13 +17,13 @@ export const ssisHostSentences = {
   crashLoop: 'The Windows SSIS host stopped repeatedly and was paused until restarted.',
   tooLarge: 'The request is too large to send to the Windows SSIS host.',
   tooMany: 'Too many pending requests for the Windows SSIS host.',
-  invalid: 'The Windows SSIS host sent an invalid response. The request was cancelled.',
+  invalid: 'The Windows SSIS host sent an invalid response. The request was canceled.',
   staleGeneration: 'The Windows SSIS host generation ended before this request could run.',
   spawnDevelopment: 'Could not start the Windows SSIS host. Build Varia.SsisHost.slnx (npm run backend:build on Windows).',
   spawnPackaged: 'Could not start the Windows SSIS host. Reinstall Varia SQL Manager.',
   incompatible: (detail: string, packaged: boolean) =>
     `The Windows SSIS host is from a different build (${detail}). ${packaged ? 'Reinstall Varia SQL Manager.' : 'Rebuild Varia.SsisHost.slnx and retry.'}`,
-  timeout: (seconds: number) => `The Windows SSIS host did not answer within ${seconds} seconds. The request was cancelled.`,
+  timeout: (seconds: number) => `The Windows SSIS host did not answer within ${seconds} seconds. The request was canceled.`,
   bandBusy: (activeBand: string | undefined, requestedBand: string) =>
     `Cannot switch the local Windows SSIS host from SQL band ${activeBand ?? 'default'} to ${requestedBand} while a local SSIS execution or native WinForms editor is active. Wait for it to finish or close it first.`
 } as const

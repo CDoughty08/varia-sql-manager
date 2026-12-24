@@ -205,7 +205,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Every control of a row is centred in it, whatever a name wraps to, and every checkbox is the shared one.
     expect(css).toMatch(/\.ssis-exec-table td > \.checkbox-label \{ display: flex; \}/)
     expect(css).toMatch(/\.ssis-exec-table td > input\[type="checkbox"\] \{ display: block; \}/)
-    expect(css).toMatch(/\n\.checkbox-label input, \.ssis-exec-table td > input\[type="checkbox"\] \{ flex: none; width: 16px; height: 16px; margin: 0; accent-color:/)
+    expect(css).toMatch(/\n\.checkbox-label input, \.ssis-exec-table td > input\[type="checkbox"\] \{ flex: none; width: 16px; height: 16px; margin: 0; \}/)
     expect(css).not.toMatch(/\.ssis-exec-(?:table|name)[^{\n]*\{[^}]*vertical-align/)
     // Rows cut by the table's height end at a line, not in the air.
     expect(css).toMatch(/\n\.ssis-exec-table-wrap::after \{[^}]*position: sticky; bottom: 0; left: 0; height: 0; margin-top: -1px; border-bottom: 1px solid var\(--varia-resultsGrid-gridlines\);/)

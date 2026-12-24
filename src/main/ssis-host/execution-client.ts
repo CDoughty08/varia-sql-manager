@@ -513,7 +513,7 @@ export class SsisHostExecutionClient {
             errorCount: 0,
             warningCount: 0,
             droppedEvents: 0,
-            message: 'Local SSIS execution was cancelled before starting.'
+            message: 'Local SSIS execution was canceled before starting.'
           })
           return
         }
@@ -545,7 +545,7 @@ export class SsisHostExecutionClient {
             errorCount: 0,
             warningCount: 0,
             droppedEvents: 0,
-            message: 'Local SSIS execution was cancelled before starting.'
+            message: 'Local SSIS execution was canceled before starting.'
           })
           return
         }
@@ -620,7 +620,7 @@ export class SsisHostExecutionClient {
         : undefined
       const cancelled = entry.stopping || code === 'CANCELLED'
       const message = cancelled
-        ? 'Local SSIS execution was cancelled.'
+        ? 'Local SSIS execution was canceled.'
         : error instanceof Error && error.message
           ? error.message
           : 'Local SSIS execution failed unexpectedly.'

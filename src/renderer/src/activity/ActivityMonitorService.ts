@@ -554,7 +554,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     if (!now) return
     const stopping = (now.stopping ?? []).filter(item => item !== job.jobId)
     const report: KillReport = failure === undefined
-      ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as cancelled.' }
+      ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as canceled.' }
       : unknown ? { tone: 'error', title: `Whether job ${name} stopped is unknown.`, detail: 'The connection or the SQL backend was lost while the stop ran. The job\'s History shows whether it stopped.' }
       : { tone: 'error', title: `Job ${name} was not stopped.`, detail: failure }
     this.put({ ...now, ...stopping.length ? { stopping } : { stopping: undefined }, killReport: { ...report, id: ++this.reports } })

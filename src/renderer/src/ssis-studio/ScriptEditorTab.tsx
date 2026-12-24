@@ -1651,7 +1651,7 @@ export default function ScriptEditorTab({
           onClick={() => { void handleDetachToLocal() }}
         >
           <Icon name="debug-disconnect" />
-          <span>{detaching ? 'Detaching...' : 'Detach to Local Copy'}</span>
+          <span>{detaching ? 'Detaching…' : 'Detach to Local Copy'}</span>
         </button>}
 
         <button
@@ -1669,7 +1669,7 @@ export default function ScriptEditorTab({
           <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
           <span>
             {diagnosticsLoading
-              ? 'Roslyn: analyzing...'
+              ? 'Roslyn: analyzing…'
               : errorCount > 0
                 ? `Roslyn: ${errorCount} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? `, ${warningCount} warn` : ''}`
                 : warningCount > 0
@@ -1709,7 +1709,7 @@ export default function ScriptEditorTab({
           onClick={() => { void handleSaveActive() }}
         >
           <Icon name="save" />
-          <span>{saving ? 'Saving...' : activeIsDirty ? 'Save*' : 'Save'}</span>
+          <span>{saving ? 'Saving…' : activeIsDirty ? 'Save*' : 'Save'}</span>
         </button>
 
         <button
@@ -1724,7 +1724,7 @@ export default function ScriptEditorTab({
           onClick={() => { void handleBuildScript() }}
         >
           <Icon name="tools" />
-          <span>{building ? 'Building...' : (session.tier === 'tierB' ? 'Build Proxy' : 'Build Script')}</span>
+          <span>{building ? 'Building…' : (session.tier === 'tierB' ? 'Build Proxy' : 'Build Script')}</span>
         </button>
 
         {onClose && <button
@@ -1789,6 +1789,9 @@ export default function ScriptEditorTab({
             />
             {addFileError && <div className="ssis-script-inline-err" role="alert">{addFileError}</div>}
             <div className="ssis-script-inline-actions">
+              <button type="submit" className="ui-button primary" disabled={creatingFile || !newFileName.trim()}>
+                {creatingFile ? 'Creating…' : 'Create'}
+              </button>
               <button
                 type="button"
                 className="ui-button"
@@ -1797,9 +1800,6 @@ export default function ScriptEditorTab({
                 onClick={() => { setAddFileOpen(false); setAddFileError('') }}
               >
                 Cancel
-              </button>
-              <button type="submit" className="ui-button primary" disabled={creatingFile || !newFileName.trim()}>
-                {creatingFile ? 'Creating…' : 'Create'}
               </button>
             </div>
           </form>}
@@ -1932,6 +1932,13 @@ export default function ScriptEditorTab({
                 {verifyingNuget ? 'Verifying…' : 'Verify'}
               </button>}
               <button
+                type="submit"
+                className="ui-button primary"
+                disabled={updatingRefs || !nugetId.trim() || !nugetVersion.trim()}
+              >
+                Add
+              </button>
+              <button
                 type="button"
                 className="ui-button"
                 data-control-variant="secondary"
@@ -1939,13 +1946,6 @@ export default function ScriptEditorTab({
                 onClick={() => { setAddNugetOpen(false); setNugetError(''); setVerifyResult(null) }}
               >
                 Cancel
-              </button>
-              <button
-                type="submit"
-                className="ui-button primary"
-                disabled={updatingRefs || !nugetId.trim() || !nugetVersion.trim()}
-              >
-                Add
               </button>
             </div>
           </form>}
@@ -1968,20 +1968,20 @@ export default function ScriptEditorTab({
             <div className="ssis-script-inline-actions">
               <button
                 type="button"
+                className="ui-button primary"
+                disabled={updatingRefs || loadingLibs || !selectedLibPath}
+                onClick={() => { void handleAddSharedLib() }}
+              >
+                Link
+              </button>
+              <button
+                type="button"
                 className="ui-button"
                 data-control-variant="secondary"
                 disabled={updatingRefs}
                 onClick={() => { setAddLibOpen(false); setLibError('') }}
               >
                 Cancel
-              </button>
-              <button
-                type="button"
-                className="ui-button primary"
-                disabled={updatingRefs || loadingLibs || !selectedLibPath}
-                onClick={() => { void handleAddSharedLib() }}
-              >
-                Link
               </button>
             </div>
           </div>}

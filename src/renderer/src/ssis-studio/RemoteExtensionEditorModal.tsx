@@ -698,7 +698,7 @@ export default function RemoteExtensionEditorModal({
             onClick={() => void handleSave()}
           >
             <Icon name={saving ? 'loading' : 'save'} spin={saving} />
-            <span>{saving ? 'Validating...' : 'Save & Validate'}</span>
+            <span>{saving ? 'Validating…' : 'Save & Validate'}</span>
           </button>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={requestClose}>Close</button>
         </>}

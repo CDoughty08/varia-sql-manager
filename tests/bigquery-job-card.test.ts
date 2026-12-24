@@ -604,7 +604,7 @@ describe('BigQueryJobCard in MessagesView', () => {
       ['timedOut', 'Job timed out'],
       ['commitInDoubt', 'Commit in doubt'],
       ['lost', 'Backend stopped'],
-      ['cancelled', 'Job cancelled'],
+      ['cancelled', 'Job canceled'],
       ['rolledBack', 'Rolled back'],
       ['completedWithErrors', 'Completed with errors'],
       ['detached', 'Left running'],

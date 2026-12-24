@@ -327,7 +327,7 @@ describe('SSIS properties documents', () => {
     // Main's schemas refusing the request (no code) or the answer fail the same way every time; so does a cancel.
     expect(await retryable({ ok: false, error: 'Invalid request. Check the connection or query settings.' })).toBe(false)
     expect(await retryable({ ok: false, error: 'The backend sent an invalid answer.' })).toBe(false)
-    expect(await retryable({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })).toBe(false)
+    expect(await retryable({ ok: false, error: 'Canceled.', code: 'CANCELLED' })).toBe(false)
     expect(await retryable({ ok: false, error: 'Unsupported.', code: 'INVALID_PARAMS' })).toBe(false)
     expect(await retryable({ ok: false, error: 'Too many.', code: 'TOO_MANY_REQUESTS' })).toBe(true)
     expect(await retryable({ ok: false, error: 'Slow.', code: 'TIMEOUT' })).toBe(true)

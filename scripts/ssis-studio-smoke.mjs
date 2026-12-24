@@ -752,9 +752,9 @@ try {
     return rels.filter(name => name === 'CrossPlatformDemo.dtsx' || name === 'LoadSales.dtsx')
   }).toEqual(['CrossPlatformDemo.dtsx', 'LoadSales.dtsx'])
 
-  // Row buttons take no width at rest: names use the whole row, and the tree never scrolls sideways.
+  // Row buttons take no width at rest: names use the whole row, and the tree never scrolls sideways. A button taller than its row would lose its focus ring's edges.
   const treeRows = await ssisTreeFit(explorerTree)
-  expect(treeRows.overflow).toBe(0)
+  expect({ overflow: treeRows.overflow, out: treeRows.out }).toEqual({ overflow: 0, out: [] })
   expect(treeRows.cut.filter(name => name !== 'project-sensitive-aes256')).toEqual([])
 
   // Right-click SSIS Packages folder to verify SSDT context menu & capture live screenshot.

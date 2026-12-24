@@ -492,7 +492,7 @@ function ViewSwitch({ state, service, forced }: { readonly state: JobDocumentSta
   }
   return <span ref={group} className="segmented agent-steps-view" role="radiogroup" aria-label="Steps view" onKeyDown={keyDown}>
     <button type="button" role="radio" className="segmented-option" aria-checked={!flow} tabIndex={flow ? -1 : 0} onClick={() => service.setStepsView(state.id, 'list')}><Icon name="list-flat" /><TabLabel text="List" /></button>
-    <button type="button" role="radio" className="segmented-option" aria-checked={flow} tabIndex={flow ? 0 : -1} disabled={forced} title={forced ? 'Flow draws in colours that forced colours replace; List shows the same steps.' : undefined}
+    <button type="button" role="radio" className="segmented-option" aria-checked={flow} tabIndex={flow ? 0 : -1} disabled={forced} title={forced ? 'Flow draws in colors that forced colors replace; List shows the same steps.' : undefined}
       onClick={() => service.setStepsView(state.id, 'flow')}><Icon name="type-hierarchy" /><TabLabel text="Flow" /></button>
   </span>
 }

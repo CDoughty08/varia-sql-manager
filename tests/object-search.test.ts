@@ -29,7 +29,8 @@ import { colorKeys } from '../src/shared/theme/registry'
 import { layoutFilters, minimumChips } from '../src/renderer/src/search/filter-layout'
 import { searchFilterSummary, shownSearchTypes, toggleSearchType } from '../src/renderer/src/search/SearchFilters'
 import { clampPaneBand, paneBandDrag, paneBandKey, paneBandLimits } from '../src/renderer/src/search/pane-band'
-import ServerPicker, { allServersValue, serverOptionName, serverPickerOptions, typeAheadMatch } from '../src/renderer/src/search/ServerPicker'
+import { typeAheadMatch } from '../src/renderer/src/kit/list-box'
+import ServerPicker, { allServersValue, serverOptionName, serverPickerOptions } from '../src/renderer/src/search/ServerPicker'
 
 // The server picker draws each server's colour through the theme, which server rendering has no store for.
 vi.mock('../src/renderer/src/core/WorkbenchContext', async original => ({ ...await original<object>(), useConnectionAccent: () => undefined }))
@@ -2286,7 +2287,7 @@ describe('refreshBigQueryScopes', () => {
 
     const stopped = service.refreshBigQueryScopesOutcome('bq', [{ project: 'varia-alpha', dataset: 'ds2' }])
     service.stopBuild('bq')
-    pendingIndex[2]({ ok: false, code: 'CANCELLED', error: 'Cancelled.' })
+    pendingIndex[2]({ ok: false, code: 'CANCELLED', error: 'Canceled.' })
     expect(await stopped).toEqual({ ok: false, cancelled: true })
 
     const disconnected = service.refreshBigQueryScopesOutcome('bq', [{ project: 'varia-alpha', dataset: 'ds3' }])

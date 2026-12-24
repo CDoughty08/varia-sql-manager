@@ -347,7 +347,7 @@ try {
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   await expect(frame()).toBeVisible()
   await expect.poll(async () => (await rows()).map(row => `${row.state} ${row.job} ${row.tone}`), { timeout: 20000 })
-    .toEqual(['Running varia_running running', 'Done ▸ script_1 none', 'Failed failed_1 error', 'Cancelled cancelled_1 muted'])
+    .toEqual(['Running varia_running running', 'Done ▸ script_1 none', 'Failed failed_1 error', 'Canceled cancelled_1 muted'])
   const first = listings()[0]
   expect(first.query.get('projection')).toBe('full')
   expect(first.query.get('maxResults')).toBe('1000')
@@ -380,8 +380,8 @@ try {
   await expect(frame().getByRole('status').filter({ hasText: 'Cancel sent for job varia_running.' })).toBeVisible()
   const cancels = requests.filter(request => request.method === 'POST')
   expect(cancels.map(request => [request.path, request.query.get('location')])).toEqual([[`/bigquery/v2/projects/${project}/jobs/varia_running/cancel`, 'US']])
-  await expect.poll(async () => (await rows()).find(row => row.job === 'varia_running')).toMatchObject({ state: 'Cancelled', tone: 'muted' })
-  console.log('Cancel passed: Cancel Job asks, posts jobs.cancel once, and the row turns Cancelled.')
+  await expect.poll(async () => (await rows()).find(row => row.job === 'varia_running')).toMatchObject({ state: 'Canceled', tone: 'muted' })
+  console.log('Cancel passed: Cancel Job asks, posts jobs.cancel once, and the row turns Canceled.')
 
   step = 'details'
   // Enter opens the details pane on the selected script: its SQL and statements; Show statements in grid lists them under it.

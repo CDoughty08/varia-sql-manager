@@ -603,7 +603,7 @@ function groupStatusMeta(status: OutputGroupStatus): {
     case 'running': return { icon: 'loading', spin: true, label: 'Running', cls: 'is-running' }
     case 'succeeded': return { icon: 'pass', label: 'Succeeded', cls: 'is-succeeded' }
     case 'failed': return { icon: 'error', label: 'Failed', cls: 'is-failed' }
-    case 'cancelled': return { icon: 'circle-slash', label: 'Cancelled', cls: 'is-cancelled' }
+    case 'cancelled': return { icon: 'circle-slash', label: 'Canceled', cls: 'is-cancelled' }
     default: return { icon: 'info', label: 'Info', cls: 'is-info' }
   }
 }

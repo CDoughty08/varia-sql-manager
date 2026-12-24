@@ -134,7 +134,7 @@ describe('ExplorerLoader', () => {
     expect(f.api.explorerCancel.mock.calls.flatMap(([ids]) => ids)).toEqual(running.map(task => task.requestId))
     expect(f.requests()).not.toContain(queued.requestId)
     // Aborted loads never settle; their slots come back when the backend answers.
-    for (const task of running) f.answer(task.requestId, { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    for (const task of running) f.answer(task.requestId, { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await settle()
     expect(f.outcomes.size).toBe(0)
     expect(f.loader.inFlight).toBe(0)

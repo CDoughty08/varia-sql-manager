@@ -191,7 +191,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
             { status: 'cancelled', title: 'Create variable Port' }
           ],
           elapsedMs: 10,
-          error: { code: 'CANCELLED', message: 'Clone cancelled after creating environment.', retryable: true }
+          error: { code: 'CANCELLED', message: 'Clone canceled after creating environment.', retryable: true }
         }
       })
       await settled()
@@ -201,6 +201,8 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const chipBtn = container.querySelector<HTMLButtonElement>('.ssis-env-status-chip')!
     expect(chipBtn.textContent).toContain('Clone incomplete (1/2)')
     act(() => { chipBtn.click() })
+    // Each step says its outcome in words, as every other run does, never the raw status.
+    expect([...document.body.querySelectorAll('ul[aria-label="Step results"] .ssis-env-step-status')].map(status => status.textContent)).toEqual(['Done', 'Stopped'])
     const deletePartialBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Delete partial target'))
     expect(deletePartialBtn).toBeDefined()
   })
@@ -373,10 +375,10 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     ['environment', 'Edit value', '[aria-label="Edit variable value"]', 'input'],
     ['environment', 'Edit property', '[aria-label="Edit variable property"]', 'select'],
     ['environment', 'Clone Environment…', '[aria-label="Clone environment"]', 'input'],
-    ['environment', 'Delete environment', '[aria-label="Delete environment"]', 'button'],
+    ['environment', 'Delete environment', '[aria-label="Delete environment"]', 'button:not(.danger)'],
     ['project', 'Edit binding…', '[aria-label="Edit parameter binding"]', 'input:checked'],
     ['references', 'Add reference', '[aria-label="Add reference"]', 'input'],
-    ['references', 'Remove', '[aria-label="Remove reference"]', 'button'],
+    ['references', 'Remove', '[aria-label="Remove reference"]', 'button:not(.danger)'],
     ['folder', 'New environment…', '[aria-label="New environment"]', 'input'],
     ['folder', 'New folder…', '[aria-label="New folder"]', 'input'],
     ['catalog', 'New folder…', '[aria-label="New folder"]', 'input']

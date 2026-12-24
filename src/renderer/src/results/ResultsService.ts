@@ -596,7 +596,7 @@ const isExpiredError = (error: unknown): boolean => (error as { code?: unknown }
 const sampleFull = `These results already show ${resultLimits.sets.toLocaleString('en-US')} sets, so no sample can be added. Close some results first.`
 // A view built while rows still arrived whose rebuild from every row was cancelled: nothing builds it again by itself.
 const partialView = 'The grid is sorted or filtered over only the rows that had arrived. Sort or filter it again to include every row, then save.'
-const saveCancelled = 'Saving was cancelled. The file was not written.'
+const saveCancelled = 'Saving was canceled. The file was not written.'
 /** Main's and the backend's own sentences for a save; anything else is prefixed. */
 const saveSentences: ReadonlySet<string> = new Set<ErrorCode>(['EXPORT_FAILED', 'JOB_BUSY', 'RESULT_OPEN', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND', 'REMOTE_RESULT'])
 const excelWindowedReason = 'Excel export requires results to be loaded in memory. Use Load into Memory or Save Results As (CSV/TSV/JSON) for windowed BigQuery results.'
@@ -3424,7 +3424,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       // Cancelling while the view kept was built from the rows that had arrived, and they are all in now, keeps a view
       // nothing builds again (refreshSorts skipped it while this ran): the notice says so, as Save Results As does.
       const partial = !!current?.view && current.stale && set.handle.getSnapshot().state === 'complete'
-      ticket?.end(partial ? { cancelled: `${action === 'sort' ? 'Sort' : 'Filter'} cancelled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.` } : 'cancelled')
+      ticket?.end(partial ? { cancelled: `${action === 'sort' ? 'Sort' : 'Filter'} canceled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.` } : 'cancelled')
       controller.abort(remoteStop)
       this.keepLastView(tabId, run, index, set)
     }

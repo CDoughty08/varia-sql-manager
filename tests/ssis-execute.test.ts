@@ -335,7 +335,7 @@ describe('Execute Package single-use launch', () => {
   const uncertain = { ok: true, value: {
     startDisposition: 'unknown', startSettled: true, executionId: 42, elapsedMs: 1,
     steps: [{ title: 'Create', status: 'done' }, { title: 'Start', status: 'cancelled' }],
-    error: { code: 'CANCELLED', message: 'Start cancelled.', retryable: false }
+    error: { code: 'CANCELLED', message: 'Start canceled.', retryable: false }
   } } as const
 
   it('checks at most one pass of pending package names at capacity and refuses another write', async () => {
@@ -408,7 +408,7 @@ describe('Execute Package single-use launch', () => {
     const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
     expect(renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench, children: createElement(SsisExecutePackageView, { documentId: id })
-    }))).toContain('Start cancelled')
+    }))).toContain('Start canceled')
     await service.execute(id)
     expect(fixture.notifications.getSnapshot().visible.at(-1)?.severity).toBe('error')
     fixture.dispose()
@@ -991,7 +991,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
         steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'cancelled' }],
         startDisposition: 'unknown', executionId: 404,
         elapsedMs: 120,
-        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server cancelled that statement. Execution 404 may have started.', retryable: true }
+        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server canceled that statement. Execution 404 may have started.', retryable: true }
       }
     })
     await execPromise

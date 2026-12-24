@@ -431,7 +431,7 @@ export default function DataViewerPanel({
             onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
           >
             <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
-            <span>{exportBusy ? 'Exporting...' : 'Export'}</span>
+            <span>{exportBusy ? 'Exporting…' : 'Export'}</span>
           </button>
         </div>
       </>}
@@ -553,7 +553,7 @@ export default function DataViewerPanel({
         findMatchIndex={findMatchIndex}
         findCaseSensitive={findCaseSensitive}
         emptyMessage={executionActive
-          ? `Waiting for rows on path "${activeEntry.pathName}"...`
+          ? `Waiting for rows on path "${activeEntry.pathName}"…`
           : `Data Viewer attached to "${activeEntry.pathName}". Run the package locally to stream live rows here.`}
         stripText={stripText}
         onFindMatchCountChange={setFindMatchCount}

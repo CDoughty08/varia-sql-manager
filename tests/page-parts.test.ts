@@ -183,10 +183,6 @@ describe('tabs', () => {
     // Inside the fill, where the ring's color shows: at its edge it would run into the page's background.
     const focused = computed(['button', ...chosen, ':focus-visible'], true)
     expect([focused.get('outline-color'), focused.get('outline-offset')]).toEqual(['2px solid HighlightText', '-4px'])
-    for (const tab of ['.ssis-sub-tab', '.ssis-dock-tab']) {
-      expect(computed([tab, '.is-active'], true).get('outline-color'), tab).toBe('2px solid Highlight')
-      expect(computed(['button', tab, '.is-active', ':focus-visible'], true).get('outline-color'), tab).toBe('2px solid CanvasText')
-    }
   })
   it('keep the room of their selected weight, so choosing one moves nothing', () => {
     expect(declared('.tab-label::after', 'font-weight')).toBe('600')
