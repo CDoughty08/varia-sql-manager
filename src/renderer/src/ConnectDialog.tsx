@@ -310,6 +310,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const bigQueryEdited = useRef(false)
   // Of the settings that do not say which connection this is (`connectionKey`), the ones the user set in this form.
   const bigQueryOwn = useRef(new Set<'location' | 'maximumBytesBilled'>())
+  // Those settings as the form began, shown again whenever its settings name no other saved entry.
+  const bigQueryBegan = useRef<Pick<BigQueryConnectionOptions, 'location' | 'maximumBytesBilled'>>(bigQuery)
   // The form as editing began; its shape is taken when compared, against the saved choices as they are then.
   const bigQueryBaseline = useRef<{ readonly options: BigQueryConnectionOptions; readonly autoReconnect: ConnectionDetails['autoReconnect'] } | undefined>(undefined)
   // A dialog opened with nothing chosen (no target, the default form) takes the type of the connection used last.
@@ -686,6 +688,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const key = bigQueryKey(bigQuery)
     const { autoReconnect: reconnect, ...patch } = bigQueryLabelsOf.follow({ ...bigQuery, autoReconnect: bigQueryReconnect }, { key, place: labelPlace(bigQuery.project), entry: entryLabels(bigQueryEntry), recorded: entryLabels(bigQueryEntry ?? bigQueryMatches[0]) ?? (key === undefined ? undefined : liveTargets.labels.get(key)), opened: !!initialBigQueryTarget(bigQuery) })
     if (reconnect) setBigQueryReconnect(reconnect)
+    // Location and Maximum bytes billed follow the entry too, so what Connect sends is always what the form shows.
+    const { location, maximumBytesBilled } = bigQueryLabelsOf.beganAt(key) ? bigQueryBegan.current : (bigQueryEntry ?? bigQueryMatches[0])?.options ?? bigQueryBegan.current
+    if (!bigQueryOwn.current.has('location') && location !== bigQuery.location) Object.assign(patch, { location })
+    if (!bigQueryOwn.current.has('maximumBytesBilled') && maximumBytesBilled !== bigQuery.maximumBytesBilled) { Object.assign(patch, { maximumBytesBilled }); showBigQueryCap(maximumBytesBilled) }
     if (Object.keys(patch).length) setBigQuery(current => ({ ...current, ...patch }))
   })
   // Connect disables the form, so focus moves to Stop, where Escape and Enter still reach the dialog, and back to Connect after.
@@ -1115,7 +1121,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   function bigQueryDraftChange(next: BigQueryAdvancedDraft) {
     markBigQueryEdited()
+    // An amount that cannot be used yet is the user's as well: no saved cap replaces it.
+    if (next.amount !== bigQueryAdvancedDraft.amount || next.unit !== bigQueryAdvancedDraft.unit) bigQueryOwn.current.add('maximumBytesBilled')
     setBigQueryAdvancedDraft(next); clearOutcome()
+  }
+  function showBigQueryCap(maximumBytesBilled: number | undefined) {
+    const { amount, unit } = bigQueryAdvancedDraftFrom({ maximumBytesBilled })
+    setBigQueryAdvancedDraft(current => ({ ...current, amount, unit }))
   }
   function bigQueryAuthentication(mode: BigQueryAuthenticationMode) {
     markBigQueryEdited()
@@ -1124,22 +1136,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function bigQuerySettled() { bigQueryEdited.current = false; bigQueryBaseline.current = undefined }
   /** BigQuery's form is another connection's, or this one just saved: nothing in it is the user's edit yet. */
   function beginBigQueryForm(from: BigQueryConnectionOptions, reconnect?: ConnectionDetails['autoReconnect']) {
-    bigQuerySettled(); bigQueryOwn.current.clear(); bigQueryLabelsOf.begin(beginBigQuery(from, reconnect))
+    bigQuerySettled(); bigQueryOwn.current.clear(); bigQueryBegan.current = from; bigQueryLabelsOf.begin(beginBigQuery(from, reconnect))
   }
-  /** `from` for a saved entry its settings came to name: Location and Maximum bytes billed stay the entry's unless the user
-   *  set them here, since the form never showed the entry's. A chosen entry's are in the form already, and a connection the
-   *  form was opened for shows its own. */
+  /** `from` as Save writes it over `entry`. A form opened for a connection shows that connection's Location and Maximum bytes
+   *  billed, so one it lacks and the user did not clear stays the entry's; any other form shows the entry's already. */
   function bigQueryKept(from: BigQueryConnectionOptions, entry: BigQueryConnectionProfile | undefined): BigQueryConnectionOptions {
-    if (!entry || entry.id === bigQuerySelected?.id) return from
-    const { location, maximumBytesBilled } = entry.options, began = bigQueryLabelsOf.beganAt(bigQueryKey(from))
-    const own = (field: 'location' | 'maximumBytesBilled') => bigQueryOwn.current.has(field) || began && !!from[field]
+    if (!entry || entry.id === bigQuerySelected?.id || !bigQueryLabelsOf.beganAt(bigQueryKey(from))) return from
+    const { location, maximumBytesBilled } = entry.options
+    const own = (field: 'location' | 'maximumBytesBilled') => bigQueryOwn.current.has(field) || !!from[field]
     return { ...from, ...own('location') ? {} : { location }, ...own('maximumBytesBilled') ? {} : { maximumBytesBilled } }
   }
   /** The entry the form is about: the chosen or typed one, else the first with its settings, as main would find it. */
   const bigQueryNamed = () => bigQuerySelected ?? bigQueryEntry ?? bigQueryMatches[0]
-  /** What Connect and Test Connection use: a typed entry's own Location and cap, but exactly the form for the connection it
-   *  was opened for, whose target would otherwise not be the one it reconnects. */
-  const bigQueryToConnect = () => bigQueryLabelled(bigQueryLabelsOf.beganAt(bigQueryKey(bigQuery)) ? bigQuery : bigQueryKept(bigQuery, bigQueryNamed()))
   function chooseBigQuery(profile: BigQueryConnectionProfile) {
     closeChangePassword()
     setServerType({ type: 'bigquery' })
@@ -1208,7 +1216,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         // The form now edits this entry, so it shows what the entry kept.
         const { location, maximumBytesBilled } = labelled
         setBigQuery(current => ({ ...current, location, maximumBytesBilled }))
-        if (maximumBytesBilled !== bigQuery.maximumBytesBilled) { const { amount, unit } = bigQueryAdvancedDraftFrom(labelled); setBigQueryAdvancedDraft(current => ({ ...current, amount, unit })) }
+        if (maximumBytesBilled !== bigQuery.maximumBytesBilled) showBigQueryCap(maximumBytesBilled)
         setBigQuerySelectedId(saved?.id); beginBigQueryForm(labelled, bigQueryReconnect)
       }
       if (how) setNotice('Saved to History.')
@@ -1233,7 +1241,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** Test Connection for BigQuery: signs in and lists the project's datasets, opening no session. */
   async function testBigQuery() {
     if (locked || !loaded || !bigQueryReady(bigQuery) || bigQueryAdvancedError) return
-    const labelled = bigQueryToConnect()
+    const labelled = bigQueryLabelled()
     if (!labelled) return
     const requestId = crypto.randomUUID()
     testRequest.current = requestId
@@ -1259,7 +1267,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** Connect for BigQuery: through main's connection owner as SQL Server's is, with no password to remember. */
   async function connectBigQuery() {
     if (connectRequest.current || saving || !loaded || !bigQueryReady(bigQuery) || bigQueryAdvancedError) return
-    const labelled = bigQueryToConnect()
+    const labelled = bigQueryLabelled()
     if (!labelled) return
     setPendingConnectLabel(connectLabel); setError(''); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined); dropCancelledNotice(); dropServerTypeNote()
     const requestId = crypto.randomUUID()

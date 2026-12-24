@@ -770,6 +770,31 @@ describe('BigQueryPropertiesTab UI', () => {
     }
   })
 
+  it('keeps a loaded CREATE statement when Retry repeats a failed metadata read, but not through Refresh', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', richTableProps)
+    const turn = () => act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+    try {
+      await turn()
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      const press = (label: string) => act(async () => { [...el.querySelectorAll('button')].find(button => button.textContent === label)!.click(); await new Promise(resolve => setImmediate(resolve)) })
+      const read = vi.mocked((bigQueryProperties as unknown as { o: { api: Pick<VariaApi, 'bigQueryProperties'> } }).o.api.bigQueryProperties)
+      await act(async () => { await bigQueryProperties.loadDdl(docId) })
+      const ddl = bigQueryProperties.view(docId)!.ddl
+      expect(ddl?.status).toBe('ready')
+      // The read a reconnect makes fails twice, then answers.
+      read.mockResolvedValueOnce({ ok: false, error: 'Unavailable' }).mockResolvedValueOnce({ ok: false, error: 'Still unavailable' })
+      await act(async () => { await bigQueryProperties.refresh(docId, { keepDdl: true }) })
+      await press('Retry')
+      expect(bigQueryProperties.view(docId)).toMatchObject({ error: 'Still unavailable', ddl })
+      await press('Retry')
+      expect(bigQueryProperties.view(docId)).toMatchObject({ error: undefined, ddl })
+      await press('Refresh')
+      expect(bigQueryProperties.view(docId)!.ddl).toBeUndefined()
+    } finally {
+      cleanup()
+    }
+  })
+
   it('does not count a truncated schema\'s columns when pointing at the Columns tab', async () => {
     const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', { ...richTableProps, schemaTruncated: true }, async () => ({ ok: true, value: previewAnswer('failed', 0, deniedPreview) }))
     try {

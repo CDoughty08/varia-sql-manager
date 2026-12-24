@@ -379,7 +379,8 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Reset Form')
     await view.click('Connection Properties')
     await view.set('#connect-bq-project', 'varia-beta')
-    await view.click('Advanced')
+    await view.click('Advanced (1 set)')
+    expect(view.$<HTMLInputElement>('#bq-max-bytes')!.value).toBe('4')
     await view.set('#bq-max-bytes', '2')
     await view.set('#bq-max-bytes', '')
     await view.click('Cancel')
@@ -416,7 +417,7 @@ describe('Connect dialog: BigQuery', () => {
     // Set or cleared here, they are the user's.
     const own = await typed([saved])
     await own.set('#connect-bq-location', 'US')
-    await own.click('Advanced')
+    await own.click('Advanced (1 set)')
     await own.set('#bq-max-bytes', '2')
     await own.set('#bq-max-bytes', '')
     await own.click('Connect')
@@ -432,6 +433,52 @@ describe('Connect dialog: BigQuery', () => {
     const kept = await mount({ bigQuery: [saved], opened: { ...plain, location: 'US' } })
     await kept.click('Save')
     expect(kept.library()[0]!.options).toMatchObject({ location: 'US', maximumBytesBilled: cap })
+  })
+
+  it('connects and tests with the Location and cost cap it shows, whichever saved connection it was before', async () => {
+    const cap = 2 ** 30
+    const saved = (value: number, project: string, own: Partial<BigQueryConnectionOptions> = {}): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project, authentication: 'gcloud', displayName: project, ...own }, favorite: true, autoReconnect: 'inherit' })
+    const view = await mount({ bigQuery: [saved(1, 'varia-alpha', { location: 'EU', maximumBytesBilled: 2 * cap }), saved(2, 'varia-beta'), saved(3, 'varia-gamma', { location: 'US', maximumBytesBilled: 512 * 2 ** 20 })], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const choose = (name: string) => act(async () => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes(name))!.click())
+    const tab = (name: string) => act(async () => [...view.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(value => value.textContent?.startsWith(name))!.click())
+    /** What the form shows, after checking that Test Connection and Connect send exactly that. */
+    const used = async () => {
+      await tab('Connection Properties')
+      const location = view.$<HTMLSelectElement>('#connect-bq-location')!.value
+      await tab('Advanced')
+      const amount = view.$<HTMLInputElement>('#bq-max-bytes')!.value, unit = view.$<HTMLSelectElement>('.bq-unit')!.value
+      const shown = { location: location || undefined, maximumBytesBilled: amount ? Number(amount) * (unit === 'MiB' ? 2 ** 20 : cap) : undefined }
+      await view.click('Test Connection')
+      await view.click('Connect')
+      for (const options of [view.api.discoverDatabases.mock.calls.at(-1)![0], view.connect.mock.calls.at(-1)![0]] as BigQueryConnectionOptions[]) expect({ location: options.location, maximumBytesBilled: options.maximumBytesBilled }).toEqual(shown)
+      await tab('Connection Properties')
+      return [location, amount, unit]
+    }
+    await choose('varia-alpha')
+    await view.set('#connect-bq-project', 'varia-beta')
+    expect(await used()).toEqual(['', '', 'GiB'])
+    await view.set('#connect-bq-project', 'varia-gamma')
+    expect(await used()).toEqual(['US', '512', 'MiB'])
+    // A project not saved yet is the chosen connection's settings under another name.
+    await view.set('#connect-bq-project', 'varia-new')
+    expect(await used()).toEqual(['EU', '2', 'GiB'])
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(await used()).toEqual(['EU', '2', 'GiB'])
+    // Typed on through a saved project's name, nothing of it stays.
+    await view.click('Reset Form')
+    await view.set('#connect-bq-project', 'varia-gamma')
+    await view.set('#connect-bq-project', 'varia-gamma-2')
+    expect(await used()).toEqual(['', '', 'GiB'])
+    // The user's own stay, and an amount still being typed is one of them.
+    await view.set('#connect-bq-location', 'asia-east1')
+    await tab('Advanced')
+    await view.set('#bq-max-bytes', '5x')
+    await tab('Connection Properties')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    await tab('Advanced')
+    expect(view.$<HTMLInputElement>('#bq-max-bytes')!.value).toBe('5x')
+    await view.set('#bq-max-bytes', '5')
+    expect(await used()).toEqual(['asia-east1', '5', 'GiB'])
   })
 
   it('says that a filled-in Environment was cleared, so Connect does not put the saved one back', async () => {

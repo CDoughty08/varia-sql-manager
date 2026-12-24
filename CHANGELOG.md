@@ -69,8 +69,8 @@
   does ask about a name you typed before the server, and Connect no longer offers to clear those labels. Going on to
   another saved connection shows that one's labels, saved or not, so neither Save nor Connect writes one connection's
   name, color or production tag over another's. A server that is still connected shows its labels after you remove it from
-  History too. Saving, testing or connecting to a BigQuery connection found by typing its project uses and keeps its saved
-  location and maximum bytes billed unless you change them, and an environment you clear there stays cleared.
+  History too. Typing the project of a saved BigQuery connection also shows its saved location and maximum bytes billed, which
+  Connect, Test Connection and Save then use unless you change them, and an environment you clear there stays cleared.
 - **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
   changing the server type no longer move the fields, in a narrow window too. Only an error, or a very long BigQuery
   account name, may take more lines. What Save does with the password is now said under Remember password.

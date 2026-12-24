@@ -172,7 +172,8 @@ function useCopyFeedback() {
 export interface BigQueryInspectorController {
   readonly view: BigQueryPropertiesView
   readonly selectTab: (tab: BigQueryPropertiesTabId) => void
-  readonly refresh: () => void
+  /** `keepDdl` keeps a loaded CREATE statement unless the object changed since. */
+  readonly refresh: (options?: { readonly keepDdl?: boolean }) => void
   readonly canLoadDdl: () => boolean
   readonly loadDdl: () => void
   readonly cancelDdl: () => void
@@ -706,7 +707,7 @@ export function BigQueryInspectorBody({
     : `BigQuery Properties - ${view.project}.${view.dataset}.${view.name}`
   const banner = view.error
     ? <InlineError message={view.error} context={errorContext}
-      actions={live ? [{ label: 'Retry', run: () => controller.refresh() }] : []} />
+      actions={live ? [{ label: 'Retry', run: () => controller.refresh({ keepDdl: true }) }] : []} />
     : undefined
 
   const frameProps = {
@@ -750,7 +751,7 @@ export default function BigQueryPropertiesTab({ documentId }: { readonly documen
   const controller = useMemo<BigQueryInspectorController | undefined>(() => view ? {
     view,
     selectTab: tab => bigQueryProperties.selectTab(documentId, tab),
-    refresh: () => { void bigQueryProperties.refresh(documentId) },
+    refresh: options => { void bigQueryProperties.refresh(documentId, options) },
     canLoadDdl: () => bigQueryProperties.canLoadDdl(documentId),
     loadDdl: () => { void bigQueryProperties.loadDdl(documentId) },
     cancelDdl: () => bigQueryProperties.cancelDdl(documentId),
