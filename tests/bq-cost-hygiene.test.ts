@@ -387,7 +387,7 @@ describe('Today\'s BigQuery Spend Counter', () => {
     const fixture = workbenchFixture()
     const spend = new BigQuerySpendService({ now: () => new Date(2026, 11, 14, 10).getTime() })
     const handlers = new Map<string, CommandHandler>()
-    const disposable = queryContribution({ ...fixture, bigQuerySpend: spend, commands: { register: (id: string, handler: CommandHandler) => { handlers.set(id, handler); return () => {} } } } as never, fixture.api)
+    const disposable = queryContribution({ ...fixture, bigQuerySpend: spend, commands: { register: (id: string, handler: CommandHandler) => { handlers.set(id, handler); return { dispose: () => {} } } } } as never, fixture.api)
     const reset = handlers.get('bigquery.resetTodaySpend')!
     expect(reset.when?.()).toBe(false)
     expect(reset.unavailable?.()).toBe('No BigQuery spend has been counted today.')
@@ -883,7 +883,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const failed = await service.expandStarHint('tab-1', starHint)
     expect(failed).toBe(false)
     expect(notify).toHaveBeenCalledTimes(1)
-    disposable.dispose()
+    dispose()
   })
 
   it.each(['huge_table', 'analytics.huge_table'])('retires the wide-table action and pending toast after a session change for %s', async table => {
