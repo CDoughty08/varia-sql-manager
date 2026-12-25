@@ -761,8 +761,11 @@ try {
   const rankBy = monitor().getByRole('group', { name: 'Rank by', exact: true })
   await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'true')
   // Refresh Now brings a sample with rates (the first has none, so every rate ties), still by CPU.
+  const beforeRefresh = (await calls('live.update')).length
   await rankBy.getByRole('button', { name: 'CPU', exact: true }).focus()
   await page.keyboard.press('F5')
+  // In a wide window the first sample already shows a 310.0, so the refresh itself is awaited: it must not count as the chip's below.
+  await expect.poll(async () => (await calls('live.update')).slice(beforeRefresh).some(call => call.params.refresh === true)).toBe(true)
   // A rate and a total can both read 310.0 in one sample (the interval decides), so any such cell shows the rates arrived.
   await expect(recent.getByRole('gridcell', { name: '310.0', exact: true }).first()).toBeVisible()
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
