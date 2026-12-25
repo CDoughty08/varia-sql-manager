@@ -504,7 +504,7 @@ export function agentAlertCommandEntries(): { readonly [K in AgentAlertCommandId
       precondition: connected, unavailableHint: connectFirst
     },
     'agent.addRecommendedAlerts': {
-      title: 'Add Recommended Alerts…', category: 'SQL Server Agent', icon: 'star-empty', keywords: ['agent', 'alert', 'severity', 'corruption', 'practice', 'recommended', 'sqlserveragent'],
+      title: 'Add Recommended Alerts…', category: 'SQL Server Agent', icon: 'add', keywords: ['agent', 'alert', 'severity', 'corruption', 'practice', 'recommended', 'sqlserveragent'],
       precondition: connected, unavailableHint: connectFirst,
       menus: [{ menu: 'explorer.context', group: '0_new', order: 2, mnemonic: 'r', when: "explorerNode == 'folder' && explorerFolder == 'agentAlerts' && !explorerServerLost" }]
     },
