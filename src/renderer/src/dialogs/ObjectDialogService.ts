@@ -57,6 +57,8 @@ export interface OpenObjectDialog {
   readonly error?: ActionError
   /** The id of the field `error` is about, when it is the draft's own problem: the field takes focus and is marked. */
   readonly problemField?: string
+  /** A lost server cut the last OK short, so what it did may be there: it stays said, whatever `error` says since, until an OK runs again. */
+  readonly unknownOutcome?: true
   /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
   readonly reconnectError?: string
   /** What the lost server's own connection is doing while the dialog waits for it: connecting, however that began, or no longer listed. */
@@ -474,7 +476,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
       if (confirmation === 'openConnections') built = definition.withConfirmation?.(built, confirmation) ?? built
     }
     const requestId = this.begin(open)
-    this.update(open, { phase: 'executing', error: undefined, notice: undefined, steps: undefined, planned: definition.plannedSteps?.(built, open.model) })
+    this.update(open, { phase: 'executing', error: undefined, unknownOutcome: undefined, notice: undefined, steps: undefined, planned: definition.plannedSteps?.(built, open.model) })
     const sent: BuiltRequest = built, draft = open.draft
     // A long run (Attach, New Login): closing the window, disconnecting its server and Restart are refused until it ends, and
     // the dialog, which covers the command banner, says so.
@@ -528,11 +530,12 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     // Stop: the backend answers once SQL Server has ended the statement, saying what completed before it.
     if (value?.error?.code === 'CANCELLED') { this.update(open, { phase: 'stopped', error: withNote(value.error), steps: value.steps, ...spent?.patch }); if (partial) this.reloadAfterPartial(open); return }
     if (!result.ok && result.code === 'CANCELLED') { this.update(open, { phase: 'stopped', error: error('CANCELLED', dialogMessages.stopped) }); return }
-    const failure = value?.error ?? (!result.ok && (result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST') ? error('CONNECTION_LOST', unknownOutcomeMessage) : error('SQL_ERROR', result.ok ? 'The action failed.' : result.error))
+    const unknown = !result.ok && (result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST')
+    const failure = value?.error ?? (unknown ? error('CONNECTION_LOST', unknownOutcomeMessage) : error('SQL_ERROR', result.ok ? 'The action failed.' : result.error))
     // The model as it is now: a read after a page's own run (readAgain) may have landed while OK ran.
     const known = (this.current?.id === open.id ? this.current.model : undefined) ?? open.model
     const model = spent?.patch.model ?? definition.afterFailure?.(known, failure) ?? known
-    this.update(open, { phase: 'failed', error: withNote(failure), ...(value ? { steps: value.steps } : {}), ...spent?.patch, model })
+    this.update(open, { phase: 'failed', error: withNote(failure), ...(unknown ? { unknownOutcome: true } : {}), ...(value ? { steps: value.steps } : {}), ...spent?.patch, model })
     if (partial) { this.reloadAfterPartial(open); return }
     // SSMS counts other connections when OK is pressed: when nothing ran and the fresh model needs the question this OK
     // did not ask, it is asked at once rather than on the next OK.
@@ -827,8 +830,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   /** The server is connected again: the dialog moves to the new connection and reads the server's lists again, keeping the draft. */
   private resume(open: OpenObjectDialog, connection: LiveConnection): void {
     // Whether an action the disconnect interrupted completed is still unknown, so that message stays.
-    const unknown = open.error?.message === unknownOutcomeMessage ? open.error : undefined
-    this.update(open, { connectionId: connection.id, server: connection.server, login: connection.login || undefined, phase: 'loading', error: unknown, reconnectError: undefined, reconnection: undefined, notice: undefined, steps: undefined, databaseRoles: undefined, checkNames: undefined })
+    this.update(open, { connectionId: connection.id, server: connection.server, login: connection.login || undefined, phase: 'loading', error: open.unknownOutcome ? error('CONNECTION_LOST', unknownOutcomeMessage) : undefined, reconnectError: undefined, reconnection: undefined, notice: undefined, steps: undefined, databaseRoles: undefined, checkNames: undefined })
     const current = this.current
     if (current) void this.describe(current, true).catch(onUnexpectedError)
   }
@@ -850,9 +852,9 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     this.secrets.clear()
     this.cancelExtra()
     // An action that was running, or whose answer was the lost backend's, may or may not have finished.
-    const unknown = open.phase === 'executing' || open.error?.message === unknownOutcomeMessage
+    const unknown = open.phase === 'executing' || open.unknownOutcome
     this.update(open, {
-      phase: 'disconnected', notice: undefined, ...this.resumes(open) ? { reconnection: this.reconnection(open) } : {}, error: error('CONNECTION_LOST', unknown ? unknownOutcomeMessage : this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
+      phase: 'disconnected', notice: undefined, ...(unknown ? { unknownOutcome: true } : {}), ...this.resumes(open) ? { reconnection: this.reconnection(open) } : {}, error: error('CONNECTION_LOST', unknown ? unknownOutcomeMessage : this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
       // The fields empty with the slot, so none shows a password OK would not send.
       ...open.secretState ? { secretState: emptySecrets, secretEpoch: (open.secretEpoch ?? 0) + 1 } : {}
     })

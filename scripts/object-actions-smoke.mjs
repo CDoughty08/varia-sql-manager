@@ -1246,6 +1246,10 @@ try {
   await expect(stoppedPanel.getByRole('button', { name: 'Restore again', exact: true })).toBeEnabled()
   await expect(documentState(runFrame)).toContainText('Stopped')
   expect(await stubCancels()).toBe(cancelsBefore + 1)
+  // The whole sections are back at the one the list marks.
+  await expect(runFrame.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Options', exact: true })).toHaveAttribute('aria-current', 'location')
+  await expect.poll(restoreScroll).toBeGreaterThan(0)
+  await expect(restoreSection('Options').getByRole('heading', { name: 'Options', exact: true })).toBeInViewport()
   await page.screenshot({ path: resolve('artifacts', 'object-actions-restore-stop.png') })
   await restoreSection('Options').getByRole('checkbox', { name: 'Close existing connections to destination database', exact: true }).uncheck()
   await restoreVerb('Restore').click()

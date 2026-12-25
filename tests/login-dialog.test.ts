@@ -392,6 +392,37 @@ describe('New Login in the object dialog service', () => {
     await ok
     expect(dialogs.current).toMatchObject({ phase: 'failed', connectionId: 'server-b' })
   })
+  it('goes on saying a cut-short run may have completed when the lists cannot be read, through later messages and another loss, until OK runs again', async () => {
+    const { dialogs, api, connections, open, settle } = setup()
+    const reconnect = async (from: string, to: string, generation: number) => { connections.replace(from, { ...connectionInfo(to), generation }, connectionOptions); await settle() }
+    const secrets = () => { dialogs.setSecret('password', secret); dialogs.setSecret('confirm', secret) }
+    await open()
+    secrets()
+    const cut = dialogs.ok()
+    await settle()
+    connections.markLostBefore(2)
+    api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The lists could not be read.' })
+    await reconnect('server-a', 'server-b', 2)
+    expect(dialogs.current).toMatchObject({ phase: 'failed', unknownOutcome: true, error: { message: 'The lists could not be read.' }, draft: { name: 'app' } })
+    // A problem OK finds, and its going once it is corrected, leave it said.
+    secrets()
+    dialogs.setSecret('confirm', secret + 'x')
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ unknownOutcome: true, error: { message: newLoginMessages.mismatch } })
+    dialogs.setSecret('confirm', secret)
+    expect(dialogs.current?.error).toBeUndefined()
+    expect(dialogs.current?.unknownOutcome).toBe(true)
+    connections.markLostBefore(3)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', error: { message: unknownOutcomeMessage } })
+    await reconnect('server-b', 'server-c', 3)
+    expect(dialogs.current).toMatchObject({ phase: 'failed', unknownOutcome: true, error: { message: unknownOutcomeMessage } })
+    secrets()
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'The login already exists.', retryable: false } } })
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ phase: 'failed', error: { message: 'The login already exists.' } })
+    expect(dialogs.current?.unknownOutcome).toBeUndefined()
+    void cut
+  })
   it('reloads Logins and selects the login when a failure or Stop left it created', async () => {
     const { dialogs, execute, explorer, settle, open } = setup()
     await open()

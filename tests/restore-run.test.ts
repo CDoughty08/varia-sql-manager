@@ -118,6 +118,26 @@ describe('Restore Database\'s page while it checks', () => {
     expect(checking.match(/ inert=""/g)).toHaveLength(3)
     expect(checking.match(/<input/g)).toHaveLength(before.match(/<input/g)!.length)
   })
+  it.each(['files', 'options'])('goes back to %s, which the list still marks, once the sections are whole again after a run', async marked => {
+    const fixture = await opened(), { restore, id, state, pending } = fixture
+    restore.updateDraft(id, { closeConnections: false })
+    const page = mount(fixture), column = page.querySelector<HTMLElement>('.document-sections')!
+    // happy-dom lays nothing out: whole sections are 600 px each in a 500 px column, and lines all fit it.
+    const brief = () => !!page.querySelector('.restore-summary'), order = ['general', 'files', 'options']
+    for (const [index, name] of order.entries()) Object.defineProperty(page.querySelector(`.document-section[data-section="${name}"]`)!, 'offsetTop', { configurable: true, get: () => index * (brief() ? 50 : 600) })
+    Object.defineProperties(column, { clientHeight: { get: () => 500 }, scrollHeight: { get: () => brief() ? 500 : 1800 } })
+    const scrollTo = async (top: number) => { await act(async () => { column.scrollTop = top; column.dispatchEvent(new Event('scroll')); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))) }) }
+    const current = () => page.querySelector<HTMLElement>('.document-nav [aria-current]')?.dataset.section
+    await scrollTo(order.indexOf(marked) * 600)
+    expect(current()).toBe(marked)
+    await act(async () => { void restore.run(id); await settled() })
+    expect([state().run?.phase, brief()]).toEqual(['running', true])
+    // The browser clamps the short column to its top and says it scrolled.
+    await scrollTo(0)
+    expect(current()).toBe(marked)
+    await act(async () => { pending.resolve(reply({ steps: [{ status: 'failed', title: restoreStepTitles.full }], error: { code: 'SQL_ERROR', message: 'The database is in use.', retryable: true } })); await settled() })
+    expect([state().run?.phase, current(), column.scrollTop]).toEqual(['failed', marked, order.indexOf(marked) * 600])
+  })
 })
 
 describe('Restore Database\'s run, pure', () => {

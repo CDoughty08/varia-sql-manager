@@ -220,6 +220,8 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   readonly banner?: ReactNode
   /** Sections with a list beside them; without them the frame shows `children` under the header. */
   readonly sections?: readonly FrameSection[]
+  /** The sections stand in for themselves with a line each (Restore while it runs): the list keeps its section, and the column goes back to it once they are whole. */
+  readonly brief?: boolean
   /** Content with its own scrolling structure (for example lazy sections), keeping the header mounted while it loads. */
   readonly body?: ReactNode
   readonly children?: ReactNode
@@ -242,13 +244,13 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
   return <div className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
     {facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
-    {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
+    {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
     {!body && hint}
     {script && frame && <ScriptDrawer id={id} open={frame.scriptOpen} size={frame.scriptSize} {...script}
       onToggle={() => change(setScriptOpen(frame, !frame.scriptOpen))} onResize={size => change(resizeScript(frame, size))} />}
@@ -260,11 +262,11 @@ export function DocumentFrameView(props: DocumentFrameViewProps) {
  * section in view, checked once a frame. Near the end, where the last sections cannot reach the top, the one chosen
  * stays marked (`spySection`).
  */
-export function DocumentSections({ id, title, sections, frame, onFrame }: { readonly id: string; readonly title: string; readonly sections: readonly FrameSection[]; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void }) {
+export function DocumentSections({ id, title, sections, brief = false, frame, onFrame }: { readonly id: string; readonly title: string; readonly sections: readonly FrameSection[]; readonly brief?: boolean; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void }) {
   const content = useRef<HTMLDivElement>(null)
   // The latest frame and handler for the scroll callback, which runs a frame after the render that set it up.
-  const latest = useRef({ frame, onFrame, sections })
-  latest.current = { frame, onFrame, sections }
+  const latest = useRef({ frame, onFrame, sections, brief })
+  latest.current = { frame, onFrame, sections, brief }
   // A tab switched back to remounts its frame: the column starts at the top, so it scrolls to the section its list marks
   // (the effect below), which counts as chosen so the end of the scroll keeps it marked.
   // A section the owner showed before it was listed (a job's History while the job loads) is scrolled to once it is.
@@ -281,6 +283,17 @@ export function DocumentSections({ id, title, sections, frame, onFrame }: { read
     restoring.current = false
     chosen.current = frame.section
     reveal.current = frame.section
+  }
+  // Sections cut to a line each lose the column its scroll, so once they are whole again it goes back to the section the list marks.
+  const wasBrief = useRef(brief)
+  if (wasBrief.current !== brief) {
+    wasBrief.current = brief
+    const marked = brief ? undefined : restoredSection(frame, sections)
+    if (marked) {
+      restoring.current = false
+      chosen.current = marked
+      reveal.current = marked
+    }
   }
   // After a choice has rendered (a collapsed section opens first), its heading goes to the top of the column.
   useLayoutEffect(() => {
@@ -319,7 +332,9 @@ export function DocumentSections({ id, title, sections, frame, onFrame }: { read
       const column = content.current
       // Dockview can hide a tab before React unmounts it; zero-size sections must not replace its reading position.
       if (!column || column.clientHeight === 0) return
-      const { frame, onFrame, sections } = latest.current
+      const { frame, onFrame, sections, brief } = latest.current
+      // Short sections all show at once, so where the column stands says nothing about the one being read.
+      if (brief) return
       const tops = sections.map(section => column.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section.id))}`)?.offsetTop ?? 0)
       const chosenIndex = chosen.current === undefined ? undefined : sections.findIndex(section => section.id === chosen.current)
       const index = spySection(tops, column, chosenIndex)

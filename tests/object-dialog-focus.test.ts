@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -251,6 +252,16 @@ describe('ObjectDialog problems and lost servers', () => {
     await act(async () => { dialogs.openDialog({ ...sampleDialog, id: 9, phase: 'disconnected' }) })
     expect(buttons()).toEqual(['OK', 'Close'])
     expect(document.activeElement?.textContent).toBe('Close')
+  })
+  it('shows that a cut-short run may have completed beside a newer message, and once when that is the message', async () => {
+    const { host, dialogs } = await mountDialog()
+    const alerts = () => [...host.querySelectorAll('.object-dialog-message')].map(message => message.textContent)
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: true, error: { code: 'SQL_ERROR', message: 'The lists could not be read.', retryable: false } }) })
+    expect(alerts()).toEqual([unknownOutcomeMessage, 'The lists could not be read.'])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, unknownOutcome: true }) })
+    expect(alerts()).toEqual([unknownOutcomeMessage])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: true, error: { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } }) })
+    expect(alerts()).toEqual([unknownOutcomeMessage])
   })
   it('puts focus back once reconnected: on the password it asks for again, else on the field the user was in, else on the first', async () => {
     const { host, dialogs } = await mountDialog()
