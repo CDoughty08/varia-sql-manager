@@ -188,8 +188,8 @@ Last Query, or results while focus is in the results pane):
   the connection as the main window's does; at 620 px or less it leaves out the line endings and encoding, and at 480 px the login.
   Beside an environment tag or an open transaction, whose chip then shrinks to its icon and count, the character position, `INS`
   and the words of the SQL chip go at 620 px too (at 860 px beside both), and the login already at 520 px, to leave the
-  server and database room. A BigQuery query's spend chip shrinks to its icon at 860 px, or 940 px
-  beside either, and the words of the SQL chip go beside it at 480 px. Without the login, a long database name can take the server's place too. The main window's
+  server and database room. A BigQuery query's spend chip shrinks to its icon at 940 px, and
+  the SQL chip and character position give way at 860 px. Without the login, a long database name can take the server's place too. The main window's
   own status bar keeps describing the query that window shows, whichever window is active, and only Ready and memory
   when every query is in a window of its own. A query window's commands do not depend on the workspace the main window shows.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,

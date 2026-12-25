@@ -655,13 +655,14 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
   it('folds today\'s BigQuery spend to its icon in every narrow bar, before the dataset loses its room', () => {
     const folds = stylesheetRules().filter(rule => rule.selector.endsWith('.bigquery-spend-label') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
     expect(folds.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
-      '@media (max-width: 940px) .status-bar:has(.query-txn-status-chip, > .status-environment) .bigquery-spend-label',
-      '@media (max-width: 860px) .status-bar .bigquery-spend-label',
+      '@media (max-width: 940px) .status-bar .bigquery-spend-label',
       '@container (max-width: 620px) .query-status-bar .bigquery-spend-label'
     ])
-    // The icon still takes room, so in the narrowest bars something else leaves the project its own.
-    const gone = stylesheetRules().filter(rule => rule.selector.includes('.bigquery-spend-chip') && rule.at.length && rule.declarations.some(d => d.property === 'display' && d.value === 'none')).map(rule => `${rule.at.join()} ${rule.selector.split(' ').slice(1).join(' ')}`)
-    expect(gone.some(rule => rule.startsWith('@media (max-width: 520px)') && rule.endsWith('.editor-status-position'))).toBe(true)
-    expect(gone.some(rule => rule.startsWith('@media (max-width: 480px)') && rule.endsWith('.editor-status-sql > [data-icon] + span'))).toBe(true)
+    // The icon still takes room, and a BigQuery query's words in the SQL chip are long: those go next, then the position.
+    const beside = stylesheetRules().filter(rule => rule.at.length && rule.selector.includes('.bigquery-spend-chip') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
+    expect(beside.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
+      '@media (max-width: 860px) .status-bar:has(.bigquery-spend-chip) :is(.editor-status-character, .editor-status-sql > [data-icon] + span)',
+      '@media (max-width: 520px) .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position'
+    ])
   })
 })

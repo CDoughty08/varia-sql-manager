@@ -3212,14 +3212,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
 }
 /* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
-   its room: sooner beside a transaction's chip or an environment's tag, where the main window's character position goes early
-   too. In the narrowest bars the main window's line and column, and a query window's words of the SQL chip, make up for the
-   icon. Its name and tooltip still say the amount. */
-@media (max-width: 940px) { .status-bar:has(.query-txn-status-chip, > .status-environment) .bigquery-spend-label { display: none; } }
-@media (max-width: 860px) {
-  .status-bar .bigquery-spend-label { display: none; }
-  .status-bar:not(.query-popout-footer):has(.bigquery-spend-chip):has(.query-txn-status-chip, > .status-environment) .editor-status-character { display: none; }
-}
+   its room. A BigQuery query's words in the SQL chip are long too ("parameters needed"), so they go next, with the character
+   position. Both chips' names and tooltips still say it all. */
+@media (max-width: 940px) { .status-bar .bigquery-spend-label { display: none; } }
+@media (max-width: 860px) { .status-bar:has(.bigquery-spend-chip) :is(.editor-status-character, .editor-status-sql > [data-icon] + span) { display: none; } }
 @container (max-width: 620px) { .query-status-bar .bigquery-spend-label { display: none; } }
 /* SSIS Studio's: its name, which the title bar has too, then the host's words beside an open solution. The dot and its tooltip stay. */
 @media (max-width: 720px) { .status-bar > .ssis-status-product { display: none; } }
@@ -3256,7 +3252,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-popout-footer .query-status-server { min-width: 0; }
   .query-popout-footer .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .query-popout-footer .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
-  .query-popout-footer:has(.bigquery-spend-chip) .editor-status-sql > [data-icon] + span { display: none; }
 }
 @media (max-width: 460px) {
   .status-environment > .environment-tag { max-width: 5.6em; }
