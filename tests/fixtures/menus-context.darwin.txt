@@ -772,8 +772,6 @@ output.context, for a results grid's column header
     &Clear Highlight  ++++
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ++++
-  &Pivot >
-    &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
     &Selected Rows  ++++
