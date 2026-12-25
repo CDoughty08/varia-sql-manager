@@ -1535,6 +1535,9 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     const grownWidthPct = parseFloat((host.querySelector('.ssis-gantt-bar.is-running') as HTMLButtonElement).style.width)
     expect(grownWidthPct).toBeGreaterThan(initialWidthPct + 10)
     expect(host.textContent).toContain('Total: 1.50s')
+    // What a narrow bar leaves out is in the tooltips of the state and the total.
+    expect(status().getAttribute('title')).toContain('Total: 1.50s\nCritical Path: 1.50s (100%)\nPeak Parallelism: 1x')
+    expect(host.querySelector('.ssis-gantt-kpi')!.getAttribute('title')).toContain('Critical Path: 1.50s (100%)')
 
     // Transition snapshot.isLive -> false -> Live badge gone, running class gone, interval cleaned up
     const finalSnap = buildLocalPerfSnapshot({

@@ -747,6 +747,11 @@ export default function DataFlowView({
       // M-04: Do not arm pendingZoomToFitRef on empty Data Flow tasks so the first dropped component doesn't hijack camera.
       pendingInitCameraRef.current = null
       pendingZoomToFitRef.current = false
+      // Nor may it take over the view of the task shown before it.
+      const reset: CanvasCamera = { x: 0, y: 0, scale: 1 }
+      cameraRef.current = reset
+      notifyCameraListeners()
+      engineRef.current?.setCamera(reset, false)
     }
     setRevisionTick(t => t + 1)
     syncDirtyRegistrations()

@@ -30,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, isLowCanvas, isOnCanvas, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, isLowCanvas, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -262,10 +262,13 @@ export class SsisCanvasEngine {
   private runRevealPending = false
   /** The user's own view, or the fitted one, and the canvas size it was for, while the camera differs only to show what they follow. */
   private roomier?: { readonly camera: CanvasCamera; readonly width: number; readonly height: number }
+  /** The canvas a restored `roomier` was left in, until its diagram is loaded and the camera adjusted to the canvas as it is now. */
+  private restoredFrom?: { readonly width: number; readonly height: number }
 
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
+    this.takeRoomier(this.camera)
 
     options.root.addEventListener('wheel', this.onWheel, { passive: false })
     options.root.addEventListener('pointerdown', this.onPointerDown)
@@ -342,11 +345,12 @@ export class SsisCanvasEngine {
           if (this.cameraRequested) this.moveCamera(this.camera, true, false)
           else this.zoomToFit(false)
           this.refit()
+          this.adjustRestored()
           return false
         }
         if (this.refit()) return false
-        if (before && (before.width !== width || before.height !== height) && (this.roomier ? this.keepRoomier(this.roomier, before) : this.keepInView(before))) return false
-        this.options.onCameraChanged({ ...this.camera }, width, height, false)
+        if (before && !this.restoredFrom && (before.width !== width || before.height !== height) && (this.roomier ? this.keepRoomier(this.roomier, before) : this.keepInView(before))) return false
+        this.options.onCameraChanged(this.getCamera(), width, height, false)
       },
       onInitialized: () => {
         this.options.onInitialized?.()
@@ -442,6 +446,7 @@ export class SsisCanvasEngine {
     this.syncLiveTelemetry()
     this.invalidate()
     this.refit()
+    this.adjustRestored()
     this.applyRunReveal()
   }
 
@@ -488,6 +493,7 @@ export class SsisCanvasEngine {
     this.syncLiveTelemetry()
     this.invalidate()
     this.refit()
+    this.adjustRestored()
   }
 
   colors(colors: SsisCanvasColors): void {
@@ -497,8 +503,10 @@ export class SsisCanvasEngine {
     this.invalidate()
   }
 
+  /** The camera with all it takes to come back to it later, also in a canvas of another size. */
   getCamera(): CanvasCamera {
-    return { ...this.camera }
+    const { width, height, roomier } = this
+    return { ...this.camera, ...(roomier ? { roomier: { ...roomier, now: { ...this.restoredFrom ?? { width, height }, bounds: { ...this.contentBounds() } } } } : {}) }
   }
 
   getViewportSize(): { readonly width: number; readonly height: number } {
@@ -509,6 +517,8 @@ export class SsisCanvasEngine {
     this.cameraRequested = true
     this.moveCamera(camera, notify, true)
     this.refit()
+    // The diagram the camera belongs to may be loaded only after this.
+    if (camera.roomier && isSameRect(camera.roomier.now.bounds, this.contentBounds())) this.adjustRestored()
     this.host.requestRehydrate()
   }
 
@@ -544,6 +554,9 @@ export class SsisCanvasEngine {
   }
 
   zoomToFit(userInitiated = true): void {
+    // The new fit replaces the earlier view, which may even be of the diagram shown before.
+    this.roomier = undefined
+    this.restoredFrom = undefined
     const bounds = this.contentBounds(), width = this.width, height = this.height
     if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
     else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.fitOverlays(), this.tightBounds()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
@@ -633,7 +646,6 @@ export class SsisCanvasEngine {
     if (this.dragging()) return false
     const now = { width: this.width, height: this.height }
     if (needsRefit(roomier.camera.fit, this.contentBounds(), now.width, now.height)) {
-      this.roomier = undefined
       this.zoomToFit(false)
       const running = unionRect(this.runningTasks())
       if (running) this.reveal(running)
@@ -651,6 +663,14 @@ export class SsisCanvasEngine {
     this.roomier = { ...roomier, camera }
     this.moveCamera(computeKeepInViewCamera(items, camera, roomier, now, this.overlays()) ?? camera, true, false)
     return true
+  }
+
+  /** Treats the time a restored camera was away as one resize, once its diagram is there. */
+  private adjustRestored(): void {
+    const before = this.restoredFrom
+    if (!before || !this.placed || this.isEmpty() || this.dragging()) return
+    this.restoredFrom = undefined
+    if (this.roomier && (before.width !== this.width || before.height !== this.height)) this.keepRoomier(this.roomier, before)
   }
 
   private applyRunReveal(): void {
@@ -696,17 +716,25 @@ export class SsisCanvasEngine {
     this.moveCamera(zoomAt(this.camera, screenX, screenY, nextScale / this.camera.scale), true, true)
   }
 
+  private takeRoomier({ roomier }: CanvasCamera): void {
+    this.roomier = roomier && { camera: roomier.camera, width: roomier.width, height: roomier.height }
+    this.restoredFrom = roomier && { width: roomier.now.width, height: roomier.now.height }
+  }
+
   /** Moves the camera; one without `fit` is a pan or a zoom, which ends refitting. */
   private moveCamera(camera: CanvasCamera, notify: boolean, userInitiated = true): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
-    if (userInitiated) { this.runRevealPending = false; this.roomier = undefined }
+    if (userInitiated) {
+      this.runRevealPending = false
+      this.takeRoomier(camera)
+    }
     this.camera = {
       x: camera.x,
       y: camera.y,
       scale: Math.max(0.15, Math.min(2.5, camera.scale)),
       ...(camera.fit ? { fit: camera.fit } : {})
     }
-    if (notify) this.options.onCameraChanged({ ...this.camera }, this.width, this.height, userInitiated)
+    if (notify) this.options.onCameraChanged(this.getCamera(), this.width, this.height, userInitiated)
     this.invalidate()
   }
 

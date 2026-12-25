@@ -387,6 +387,11 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-gantt-share')).toContain('min-width: 14ch;')
     expect(css).toContain('\n.ssis-gantt-dock {\n  container: ssis-gantt / inline-size;')
     for (const [width, label] of [[1099, 'wide'], [559, 'filter']] as const) expect(inContainer(`ssis-gantt (max-width: ${width}px)`)).toContain(`.ssis-gantt-${label}-label { display: none; }`)
+    // At 1024x700 the panel is 486 wide, where the critical path's length fits only without these. They stay to be read out,
+    // as does a figure that finds no room.
+    expect(inContainer('ssis-gantt (max-width: 559px)')).toMatch(/\.ssis-gantt-source-label, \.ssis-gantt-figure-label \{ position: absolute; [^}]*clip-path: inset\(50%\)/)
+    expect(bar.match(/className="ssis-gantt-figure-label"/g)).toHaveLength(3)
+    expect(rule('.ssis-gantt-kpi[data-overflowed]')).toMatch(/display: inline !important; position: absolute; [^}]*clip-path: inset\(50%\)/)
     expect(source.indexOf('ssis-gantt-warning-strip')).toBeGreaterThan(source.indexOf('className="ssis-gantt-rows"'))
   })
 

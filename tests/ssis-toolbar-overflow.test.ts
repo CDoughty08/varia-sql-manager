@@ -248,6 +248,22 @@ describe('SSIS toolbar overflow menu', () => {
     await unmount()
   })
 
+  // The Timeline's tooltips change ten times a second during a run, and each fit measures the whole toolbar.
+  it('does not fit again for a tooltip, unless it is one its menu shows', async () => {
+    const { createElement } = await import('react')
+    const { act, host, more, unmount } = await mount(() => [createElement('span', { key: 's', title: 'Total: 1s' }, '1s'),
+      createElement('button', { key: 'a', type: 'button', 'data-overflow-item': '', title: 'Old' }, 'A')])
+    const fits = vi.spyOn(host.querySelector('[role="toolbar"]')!, 'querySelectorAll')
+    await act(async () => { host.querySelector('span')!.title = 'Total: 2s' })
+    expect(fits).not.toHaveBeenCalled()
+    await act(async () => { host.querySelector<HTMLElement>('[data-overflow-item]')!.title = 'New' })
+    expect(fits).toHaveBeenCalled()
+    fits.mockRestore()
+    await act(async () => { more().click() })
+    expect(document.querySelector<HTMLElement>('[role="menuitem"]')!.title).toBe('New')
+    await unmount()
+  })
+
   it('lists the actions that are only in the menu after the folded ones', async () => {
     const { act, createElement } = await import('react')
     const { createRoot } = await import('react-dom/client')
@@ -305,7 +321,7 @@ describe('SSIS toolbar overflow menu', () => {
     const { act, host, unmount } = await mount(() => createElement(BarChoice, { label: 'Output event filters', value: 'errors', options: [{ value: 'all', label: 'All' }, { value: 'errors', label: 'Errors' }], onChange: () => {} } as never,
       createElement('button', { type: 'button', role: 'tab', 'aria-selected': false }, 'All'), createElement('button', { type: 'button', role: 'tab', 'aria-selected': true }, 'Errors')))
     const tab = host.querySelector<HTMLButtonElement>('[aria-selected="true"]')!, list = host.querySelector('select')!
-    const resize = (width: number) => act(async () => { barWidth = width; host.querySelector('button')!.title = String(width) })
+    const resize = (width: number) => act(async () => { barWidth = width; host.querySelector('button')!.className = `w${width}` })
     tab.focus()
     await resize(150)
     expect(document.activeElement).toBe(list)
@@ -324,7 +340,7 @@ describe('SSIS toolbar overflow menu', () => {
     await act(async () => { more().click() })
     expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
     barWidth = 240
-    await act(async () => { host.querySelector('button')!.title = 'wider' })
+    await act(async () => { host.querySelector('button')!.className = 'wider' })
     expect(document.querySelector('[role="menu"]')).toBeNull()
     expect(document.activeElement).toBe(more())
     await unmount()

@@ -374,6 +374,13 @@ export default function ExecutionTimelineDock({
       : 'Local Run'
 
   const chip = statusChip(snapshot)
+  // A narrow bar drops its last figures, so what always stays names them all.
+  const figures = [
+    `Total: ${formatPerfDuration(effectiveTotalDurationMs)}`,
+    `Critical Path: ${formatPerfDuration(effectiveCriticalPathMs)} (${critPercent}%)`,
+    `Peak Parallelism: ${snapshot.peakParallelism}x`,
+    ...(snapshot.totalRowsProcessed > 0 ? [`Rows: ${snapshot.totalRowsProcessed.toLocaleString()}`] : [])
+  ].join('\n')
 
   return <div className={`ssis-gantt-dock${hasHybridSpans ? ' is-hybrid' : ''}`} role="region" aria-label="Execution Timeline">
     <div className="ssis-gantt-summary" role="toolbar" aria-label="Timeline controls">
@@ -386,27 +393,27 @@ export default function ExecutionTimelineDock({
             : `Local execution run ${snapshot.runId ?? ''}`}
       >
         <Icon name={snapshot.source === 'ssisdb' ? 'database' : hasHybridSpans ? 'arrow-swap' : 'play'} />
-        <span>{sourceLabel}</span>
+        <span className="ssis-gantt-source-label">{sourceLabel}</span>
       </span>
 
-      <span className={`ssis-pill ${chip.tone}`} data-testid="ssis-gantt-status" title={isLive ? 'The timeline follows the run while it lasts' : undefined}>
+      <span className={`ssis-pill ${chip.tone}`} data-testid="ssis-gantt-status" title={isLive ? `The timeline follows the run while it lasts\n${figures}` : figures}>
         <Icon name={chip.icon} spin={chip.spin} />
         {snapshot.source === 'local' ? <ReservedLabel text={snapshot.statusLabel} options={allRunStatusLabels} /> : <span>{snapshot.statusLabel}</span>}
       </span>
 
-      <span {...overflowFigure} className="ssis-gantt-kpi" title="Total execution wall time">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title={`Total execution wall time\n${figures}`}>
         <Icon name="watch" />
-        <span>Total: <strong className="is-duration">{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
+        <span><span className="ssis-gantt-figure-label">Total: </span><strong className="is-duration">{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
       </span>
 
-      <span {...overflowFigure} className="ssis-gantt-kpi" title="Longest blocking chain across sequential and parallel containers">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Critical path: longest blocking chain across sequential and parallel containers">
         <Icon name="pulse" />
-        <span>Critical Path: <span className="ssis-gantt-share"><strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span></span>
+        <span><span className="ssis-gantt-figure-label">Critical Path: </span><span className="ssis-gantt-share"><strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span></span>
       </span>
 
-      <span {...overflowFigure} className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Peak parallelism: maximum concurrent tasks executing simultaneously">
         <Icon name="layers" />
-        <span>Peak Parallelism: <strong>{snapshot.peakParallelism}x</strong></span>
+        <span><span className="ssis-gantt-figure-label">Peak Parallelism: </span><strong>{snapshot.peakParallelism}x</strong></span>
       </span>
 
       {snapshot.totalRowsProcessed > 0 && <span {...overflowFigure} className="ssis-gantt-kpi" title="Total Data Flow rows processed">

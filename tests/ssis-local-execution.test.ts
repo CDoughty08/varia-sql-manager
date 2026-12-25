@@ -1312,6 +1312,22 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       return followBtn().getAttribute('aria-pressed')
     }
     expect([press(body, 300), press(body.firstElementChild!, 505), press(body, 505)]).toEqual(['true', 'true', 'false'])
+    // A key that scrolls up counts too, also when a group has opened below since the view last moved.
+    const key = (name: string, by: number, init: KeyboardEventInit = {}) => {
+      act(() => { followBtn().click() })
+      body.scrollTop = height - 200
+      act(() => { body.dispatchEvent(new Event('scroll')) })
+      height += 480
+      act(() => { body.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, ...init })) })
+      expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+      body.scrollTop += by
+      act(() => { body.dispatchEvent(new Event('scroll')) })
+      const following = followBtn().getAttribute('aria-pressed')
+      if (following === 'true') act(() => { followBtn().click() })
+      return following
+    }
+    expect([key('PageUp', -180), key('ArrowUp', -40), key('Home', -700), key(' ', -180, { shiftKey: true }), key('Tab', -60, { shiftKey: true })]).toEqual(Array(5).fill('false'))
+    expect(key('PageDown', 180)).toBe('true')
   })
 
   it('keeps the Output bar the same while the log fills, and says how much of a long run was left out', () => {

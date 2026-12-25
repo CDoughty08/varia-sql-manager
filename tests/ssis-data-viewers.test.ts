@@ -21,6 +21,7 @@ import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, 
 import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
 import { boundedLog } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { buildExecutionOutputGroups } from '../src/renderer/src/ssis-studio/ExecutionOutputLog'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 function fakeSsisHostProcess() {
@@ -1133,16 +1134,32 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(kept).toHaveLength(100)
     expect(kept.slice(0, 3)).toEqual([0, 1, 104])
     expect(kept.at(-1)).toBe(201)
-    // Only problems left to drop: the oldest go, and the newest lines stay whatever they are.
+    // Only problems left to drop: the oldest go but for the very first, and the newest lines stay whatever they are.
     const failing = [...Array.from({ length: 200 }, (_, i) => entry('error', i)), entry('info', 200)]
-    expect(messages(boundedLog(failing, 100))).toEqual(Array.from({ length: 100 }, (_, i) => i + 101))
+    expect(messages(boundedLog(failing, 100))).toEqual([0, ...Array.from({ length: 99 }, (_, i) => i + 102)])
     // The one line of a container that is still running stays, whatever the tasks in it write.
     for (const level of ['info', 'error'] as const) {
       const started = [entry('info', 0, 'Package'), entry('info', 1, 'Outer Loop'), ...Array.from({ length: 200 }, (_, i) => entry(level, i + 2))]
       const shown = messages(boundedLog(started, 100))
       expect(shown).toHaveLength(100)
-      expect(shown.slice(0, 3)).toEqual([0, 1, 104])
+      expect(shown.slice(0, 4)).toEqual([0, 1, 2, 105])
     }
+  })
+
+  it('lists the package, its containers and their tasks in the order they started, also once a trimmed run is stopped', () => {
+    let seq = 0
+    const line = (source: string, message: string): SsisExecutionLogEntry => ({ seq: ++seq, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source, message })
+    const order = (entries: readonly SsisExecutionLogEntry[]) => buildExecutionOutputGroups({ entries, filter: 'all', search: '', status: 'cancelled', packageName: 'LongLoop' }).groups.map(group => group.label)
+    const names = ['LongLoop', 'Outer Loop', 'Prep', 'Init', 'Score']
+    let log: readonly SsisExecutionLogEntry[] = names.map(name => line(name, `Started '${name}'.`))
+    // An odd number of lines a round, so that either task may have the last word when the log is cut.
+    for (let round = 0; round < 60; round++) {
+      log = boundedLog([...log, ...Array.from({ length: 7 }, (_, i) => line(names[3 + (round + i) % 2]!, 'Finished'))], 40)
+      expect(order(log)).toEqual(names)
+    }
+    log = boundedLog([...log, ...[...names].reverse().map(name => line(name, `Finished '${name}' (canceled).`))], 40)
+    expect(log).toHaveLength(40)
+    expect(order(log)).toEqual(names)
   })
 
   it('keeps the first error and the running containers of a run whose log is full, and counts what it left out', () => {

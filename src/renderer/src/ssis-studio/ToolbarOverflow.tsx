@@ -208,6 +208,8 @@ export default function ToolbarOverflow({ items: own = noItems, selectionKey = '
     // Text that changes without changing its width (the run timer ticking) needs no refit; widths seen last are kept.
     const widths = new WeakMap<Element, number>()
     const changed = (records: readonly MutationRecord[]) => records.some(record => {
+      // A tooltip has no width; only a folded item's shows, in the menu.
+      if (record.attributeName === 'title') return !!(record.target as Element).closest('[data-overflow-item]')
       if (record.type !== 'characterData') return true
       const owner = record.target.parentElement
       if (!owner || owner.closest('[data-overflow-item]')) return true

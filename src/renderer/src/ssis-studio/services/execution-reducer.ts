@@ -37,22 +37,24 @@ export interface ExecutionReducerCallbacks {
 const isProblem = (entry: SsisExecutionLogEntry) => entry.level === 'error' || entry.level === 'warning'
 
 /**
- * The log within its limit. The newest quarter always stays; before it, each task's and container's latest line outlasts
- * the errors and warnings, and those outlast everything else, so the lines of a long loop push out neither the group of a
- * container that is still running nor the reason a task failed.
+ * The log within its limit. The newest quarter always stays; before it, each task's and container's first and latest lines
+ * outlast the errors and warnings, and those outlast everything else, so the lines of a long loop push out neither the group
+ * of a container that is still running nor the reason a task failed. The output lists its groups by their first lines, so
+ * keeping those keeps the order they started in.
  */
 export function boundedLog(entries: readonly SsisExecutionLogEntry[], limit: number = ssisExecutionLimits.maxLogEntries): readonly SsisExecutionLogEntry[] {
   let excess = entries.length - limit
   if (excess <= 0) return entries
   const older = entries.slice(0, entries.length - Math.ceil(limit / 4)), newest = entries.slice(older.length)
-  const latest = new Set<SsisExecutionLogEntry>(), seen = new Set<string>()
+  const ends = new Set<SsisExecutionLogEntry>(), first = new Map<string, SsisExecutionLogEntry>()
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!, source = `${entry.hostOrigin ?? ''}\0${entry.source.toLowerCase()}`
-    if (!seen.has(source)) latest.add(entry)
-    seen.add(source)
+    if (!first.has(source)) ends.add(entry)
+    first.set(source, entry)
   }
+  for (const entry of first.values()) ends.add(entry)
   const drop = (from: readonly SsisExecutionLogEntry[], stays: (entry: SsisExecutionLogEntry) => boolean) => from.filter(entry => stays(entry) || excess-- <= 0)
-  const kept = drop(drop(older, entry => isProblem(entry) || latest.has(entry)), entry => latest.has(entry))
+  const kept = drop(drop(older, entry => isProblem(entry) || ends.has(entry)), entry => ends.has(entry))
   return [...kept.slice(Math.max(0, excess)), ...newest]
 }
 

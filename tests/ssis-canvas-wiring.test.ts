@@ -505,6 +505,16 @@ describe('what the designers pass on', () => {
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
   })
 
+  it('opens an empty Data Flow in a view of its own, not in that of the one shown before', async () => {
+    const other = task('{55555555-5555-4555-8555-555555555555}', 'Empty', 'DataFlow')
+    const studio = { loadDataFlow: async ({ taskId }: { taskId: string }) => taskId === other.id ? { ...flow, taskId: other.id, taskRefId: other.refId, taskName: 'Empty', components: [], taskLayout: { nodes: {}, annotations: [] } } : flow }
+    const { engine, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio, view: { dataFlowTasks: [loadTask, other] } })
+    engine.cameras.length = 0
+    changeView({ activeTaskId: other.id })
+    await vi.waitFor(async () => { await act(async () => {}); expect(engine.items).toHaveLength(0) })
+    expect(engine.cameras).toEqual([{ x: 0, y: 0, scale: 1 }])
+  })
+
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
     const handler = { id: 'h', refId: 'Package.EventHandlers[OnError]', dtsId: '{h}', eventName: 'OnError', disabled: false, executables: [task('n', 'Notify', 'SendMail')], precedenceConstraints: [] }
     const { host, button, resize } = await mountDesigner('Control Flow', { ...nightly, eventHandlers: [handler] })

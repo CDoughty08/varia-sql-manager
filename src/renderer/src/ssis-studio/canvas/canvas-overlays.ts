@@ -8,6 +8,11 @@ interface Size { readonly width: number; readonly height: number }
 export interface CanvasCamera extends Camera {
   /** Present while the camera is still what zoom-to-fit chose: the canvas size and the content it was chosen for. */
   readonly fit?: Size & { readonly bounds: Rect }
+  /**
+   * Present while the camera differs from the user's own view, or the fitted one, only to show what they follow: that view,
+   * the canvas size it was for, and the canvas size and content this camera is for.
+   */
+  readonly roomier?: Size & { readonly camera: CanvasCamera; readonly now: Size & { readonly bounds: Rect } }
 }
 
 export interface CanvasOverlays {
@@ -107,8 +112,10 @@ function fitLow(content: Rect, width: number, height: number, top: number, nav: 
 /** Whether a canvas that is now `width` by `height` should zoom to fit again: nobody has panned, zoomed or changed its content since it last did. */
 export function needsRefit(fit: CanvasCamera['fit'], bounds: Rect, width: number, height: number): boolean {
   if (!fit || (fit.width === width && fit.height === height)) return false
-  return fit.bounds.x === bounds.x && fit.bounds.y === bounds.y && fit.bounds.width === bounds.width && fit.bounds.height === bounds.height
+  return isSameRect(fit.bounds, bounds)
 }
+
+export const isSameRect = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 
 /**
  * The camera at 100% about the middle of the canvas. Where that shows none of `nodes`, it centers the content, or the node

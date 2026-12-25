@@ -7617,6 +7617,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-selection-overflow-item:disabled { opacity: 0.45; cursor: default; }
 /* A toolbar button folded into its toolbar's More actions menu (ToolbarOverflow.tsx). */
 [data-overflowed] { display: none !important; }
+/* A figure that found no room is still read out. */
+.ssis-gantt-kpi[data-overflowed] { display: inline !important; position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); }
 .ssis-toolbar-overflow { display: contents; }
 .ssis-selection-overflow-item > span:not([data-icon], .ssis-selection-overflow-icon-slot) { flex: 1; min-width: 0; text-align: start; }
 .ssis-selection-overflow-check { margin-inline-start: auto; }
@@ -11260,6 +11262,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 @container ssis-gantt (max-width: 559px) {
   .ssis-gantt-filter-label { display: none; }
+  /* The icons and tooltips still tell these, and the length of the critical path fits without them. */
+  .ssis-gantt-source-label, .ssis-gantt-figure-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .ssis-gantt-warning-strip {
   flex: none;

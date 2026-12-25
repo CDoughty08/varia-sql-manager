@@ -891,7 +891,7 @@ export default function ExecutionOutputLog({
     const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1
     lastScrollTopRef.current = el.scrollTop
     // A group that opens or closes as its task starts and ends moves the view too; that is not the user scrolling away,
-    // who is noticed by the wheel or the press on the scroll bar.
+    // who is noticed by the wheel, a key or the press on the scroll bar.
     const resized = lastScrollHeightRef.current > 0 && el.scrollHeight !== lastScrollHeightRef.current
     lastScrollHeightRef.current = el.scrollHeight
     if (follow && !resized && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
@@ -1034,6 +1034,8 @@ export default function ExecutionOutputLog({
       aria-live="polite"
       onScroll={handleBodyScroll}
       onWheel={ev => { if (ev.deltaY < 0 && ev.currentTarget.scrollTop > 0) setFollow(false) }}
+      // The scroll event of the key tells whether it moved the view: a height that changed before the key is not its doing.
+      onKeyDown={ev => { if (['ArrowUp', 'PageUp', 'Home'].includes(ev.key) || ev.shiftKey && (ev.key === 'Tab' || ev.key === ' ')) lastScrollHeightRef.current = ev.currentTarget.scrollHeight }}
       onPointerDown={ev => { if (ev.target === ev.currentTarget && ev.nativeEvent.offsetX >= ev.currentTarget.clientWidth) setFollow(false) }}
     >
       {droppedCount > 0 && <div className="ssis-exec-log-note is-warning">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</div>}

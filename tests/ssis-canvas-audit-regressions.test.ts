@@ -1116,6 +1116,49 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     dispose()
   })
 
+  it('gives an earlier view back only to its own Data Flow, also after a visit to another one', async () => {
+    const start = { x: 10, y: 60, scale: 0.85 }, size = { width: 605, height: 500 }
+    const { engine, sceneAt, resized, dispose } = await dataFlowCanvas(100, size, start)
+    const load = (y: number, viewer = true) => engine.updateDataFlow(sceneAt(y), new Set(), new Set(), null, null, 'select', undefined, undefined, new Set(viewer ? ['p1'] : []))
+    const showsAt = (y: number) => { const camera = engine.getCamera(), top = camera.y + y * camera.scale; return top >= 0 && top + 90 * camera.scale <= size.height }
+    load(100)
+    resized(500)
+    engine.setCamera(start, true)
+    resized(126)
+    const left = engine.getCamera()
+    expect(left.scale).toBeLessThan(0.85)
+
+    // Another task, fitted as it is first shown, then edited, so that no refit hides whose view comes back.
+    load(2_000, false)
+    engine.zoomToFit(false)
+    load(2_030, false)
+    resized(500)
+    expect(showsAt(2_030)).toBe(true)
+
+    // Back in the first one: the pane that made it smaller was closed meanwhile. Its diagram is loaded after its camera.
+    engine.setCamera(left, false)
+    load(100)
+    expect(engine.getCamera()).toEqual(start)
+
+    // With the pane still open it stays small until the pane closes.
+    resized(126)
+    const small = engine.getCamera()
+    load(2_030, false)
+    engine.setCamera({ x: 0, y: -1_900, scale: 1 }, false)
+    engine.setCamera(small, false)
+    load(100)
+    expect(engine.getCamera()).toEqual(small)
+    resized(500)
+    expect(engine.getCamera()).toEqual(start)
+    dispose()
+
+    // The same for a canvas that is mounted again.
+    const again = await dataFlowCanvas(100, { width: 605, height: 500 }, small)
+    again.resized(500)
+    expect(again.engine.getCamera()).toEqual(start)
+    again.dispose()
+  })
+
   it('is no smaller after a size the canvas only passes through', async () => {
     const start = { x: 10, y: 60, scale: 0.93 }, size = { width: 605, height: 374 }
     const { engine, sceneAt, resized, dispose } = await dataFlowCanvas(64, size, start)
