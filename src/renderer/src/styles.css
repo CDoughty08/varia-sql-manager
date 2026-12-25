@@ -4769,7 +4769,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-tile .tile-caption-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-xs)); }
 .activity-tile .tile-caption { position: relative; align-items: flex-start; }
 .activity-tile .tile-caption > [data-icon] { position: absolute; display: inline-flex; align-items: center; height: var(--varia-line-xs); }
-.activity-tile .tile-caption > [data-icon] + .tile-caption-text { text-indent: calc(var(--varia-glyph-md) + 6px); }
+.activity-tile .tile-caption > [data-icon] + .tile-caption-text { text-indent: calc(1em + 6px); }
 .activity-tile .tile-caption-text::before { content: ''; float: right; width: calc(var(--varia-control) + 2 * var(--varia-space-1) - var(--varia-space-3)); height: var(--varia-line-xs); }
 .activity-tile .tile-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-tile-toggle { position: absolute; top: var(--varia-space-1); right: var(--varia-space-1); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; color: var(--varia-descriptionForeground); }
