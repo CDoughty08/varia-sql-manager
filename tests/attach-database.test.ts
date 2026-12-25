@@ -278,6 +278,62 @@ describe('Attach Databases dialog', () => {
     expect(api.executeObjectAction.mock.calls.at(-1)![0]).toMatchObject({ connectionId: 'server-b', databases: [{ name: 'Sales' }] })
     expect(explorer.reconcile.mock.calls).toEqual([[42, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
   })
+  it('drops the answer of an Add… or a path check the lost connection cut short, once it goes on elsewhere', async () => {
+    const { dialogs, api, connections, settle } = setup()
+    dialogs.open('attachDatabase', folder)
+    await settle()
+    const draft = () => dialogs.current?.draft as AttachDraft, host = dialogs as unknown as AttachHost
+    const lose = async (from: string, to: string, generation: number) => {
+      connections.markLostBefore(generation)
+      connections.replace(from, { ...connectionInfo(to), generation }, connectionOptions)
+      await settle()
+      expect(dialogs.current).toMatchObject({ phase: 'ready', connectionId: to })
+    }
+    for (const [index, late] of ([{ ok: true, value: { elapsedMs: 1, attachDatabase: { server: facts, database: sales } } }, { ok: false, error: 'Canceled.', code: 'CANCELLED' }] as ApiResult<ActionDescribeResult>[]).entries()) {
+      const old = deferred<ApiResult<ActionDescribeResult>>(), newer = deferred<ApiResult<ActionDescribeResult>>()
+      api.describeObject.mockReturnValueOnce(old.promise)
+      const adding = addAttachDatabase(host)
+      await settle()
+      expect(draft().adding).toBe('reading')
+      await lose(index ? 'server-b' : 'server-a', index ? 'server-c' : 'server-b', index + 2)
+      expect(draft().adding).toBeUndefined()
+      // Another Add… reads by now: the old answer neither ends it nor adds a row or an error.
+      api.describeObject.mockReturnValueOnce(newer.promise)
+      const again = addAttachDatabase(host)
+      await settle()
+      const before = draft()
+      old.resolve(late)
+      await adding
+      expect(draft()).toBe(before)
+      expect(before).toMatchObject({ rows: [], adding: 'reading', problem: undefined })
+      newer.resolve({ ok: false, error: 'Not a data file.' })
+      await again
+      expect(draft()).toMatchObject({ adding: undefined, problem: 'Not a data file.' })
+    }
+    // The same for a typed path's check, whose path waits for a new one.
+    dialogs.updateDraft({ rows: [row(1, 'Sales')], nextKey: 2 } as Partial<AttachDraft>)
+    setAttachFilePath(host, 1, 0, 'E:\\Sales.mdf')
+    const old = deferred<ApiResult<ActionDescribeResult>>()
+    api.describeObject.mockReturnValueOnce(old.promise)
+    const checking = checkAttachFile(host, 1, 0)
+    await lose('server-c', 'server-d', 4)
+    const before = draft()
+    old.resolve({ ok: true, value: { elapsedMs: 1, serverFiles: { separator: '\\', path: 'E:\\Sales.mdf', roots: [], entries: [], truncated: false } } })
+    await checking
+    expect(draft()).toBe(before)
+    expect(before.rows[0].files[0]).toMatchObject({ unchecked: true, checking: undefined })
+  })
+  it('shows each row\'s Status as the chip of the other dialogs, with its tone and icon', () => {
+    const rows = [row(1, 'Sales'), row(2, 'Hr'), row(3, 'Ops')]
+    const attach = (detail: string, status: ActionStep['status'], compensates?: true): ActionStep => ({ title: compensates ? 'Detach the database again' : 'Attach the database', status, detail, ...compensates ? { compensates } : {} })
+    const chips = (phase: DialogPhase, steps?: ActionStep[]) => [...renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { dialogs: {} } as unknown as Workbench, children: createElement(AttachDatabasePage, {
+      editable: false, open: { id: 1, dialog: 'attachDatabase', phase, steps, model: facts, draft: draftOf(rows) } as unknown as OpenObjectDialog
+    }) })).matchAll(/<span class="status-pill small" data-tone="(\w+)"[^>]*><span class="codicon codicon-([\w-]+)[^>]*><\/span><span class="status-pill-label">([^<]+)</g)].map(match => match.slice(1))
+    expect(chips('ready')).toEqual([])
+    expect(chips('executing').map(chip => [chip[0], chip[2]])).toEqual(rows.map(() => ['running', 'In progress']))
+    expect(chips('failed', [attach('Sales', 'done'), attach('Hr', 'failed'), attach('Ops', 'skipped'), attach('Sales', 'done', true)])).toEqual([['neutral', 'discard', 'Rolled Back'], ['critical', 'error', 'Error']])
+    expect(chips('stopped', [attach('Sales', 'done'), attach('Hr', 'cancelled'), attach('Ops', 'skipped')])).toEqual([['success', 'pass', 'Success'], ['warning', 'stop-circle', 'Stopped']])
+  })
   it('says it reads a file only once one is chosen, not while the picker is open', () => {
     const empty = (adding: AttachDraft['adding']) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { dialogs: {} } as unknown as Workbench, children: createElement(AttachDatabasePage, {
       editable: true, open: { id: 1, dialog: 'attachDatabase', phase: 'ready', model: facts, draft: draftOf([], { adding }) } as unknown as OpenObjectDialog

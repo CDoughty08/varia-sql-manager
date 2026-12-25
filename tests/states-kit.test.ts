@@ -213,6 +213,7 @@ describe('states kit styles and colors', () => {
   })
   it('keep an on chip filled under the pointer, as the keyboard leaves it', () => {
     expect(specificity('button:hover:not(:disabled)')).toEqual([0, 2, 1])
+    expect(specificity('.a:has(> .b) > input:where(:not(.c, [d]))')).toEqual([0, 2, 1])
     expect(specificity('.chip[aria-pressed="true"]:hover:not(:disabled)')).toEqual([0, 4, 0])
     const rest = computed(onChip), hovered = computed([...onChip, ':hover'])
     expect(rest.get('background-color')).toBe('var(--varia-chip-activeBackground)')

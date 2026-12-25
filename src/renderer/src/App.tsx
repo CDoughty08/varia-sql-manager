@@ -49,7 +49,7 @@ import { useCommandEnabled } from './core/useCommand'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
-import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
+import { busyRequestNotice, nextConnectReconnecting, planConnectFollowUp, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
@@ -721,28 +721,18 @@ export default function App() {
         opened.association?.complete()
         return true
       }
-      // When connecting from SSIS Studio (e.g. for Deploy / Import / Perf Import), keep focus in SSIS Studio and do not
-      // spawn a hidden SQL query tab or attempt to focus the inert Object Explorer (P2-31).
       const bridgeSql = pendingBridgeSqlRef.current
       pendingBridgeSqlRef.current = undefined
-      if (workbench.workspace.active === 'ssis' && !bridgeSql) {
-        opened.association?.complete()
-        return true
-      }
-      // An object dialog that waited for this server goes on, and keeps the focus.
-      if (workbench.dialogs.current) {
-        opened.association?.complete()
-        return true
-      }
+      const next = planConnectFollowUp({ workspace: workbench.workspace.active, bridge: !!bridgeSql, reused: !!opened.reused, connection: info, dialog: workbench.dialogs.current })
       // A provisional root can appear while Connect still holds focus. Transfer it only after the picker has unmounted.
-      focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
+      if (next.focusExplorer) focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
       if (bridgeSql) {
         documents.newQuery(bridgeSql.sql, undefined, info.id, bridgeSql.database || info.database)
         opened.association?.complete()
         return true
       }
       // Ordinary reuse only selects the existing root. New Query remains an explicit independent command.
-      if (opened.reused) { opened.association?.complete(); return true }
+      if (!next.document) { opened.association?.complete(); return true }
       const tab = documents.active
       // Connecting a second server must not silently retarget an existing query or hijack a multi-target tab, and a value's document never connects.
       if (tab && !tab.multiMode && !tab.connectionId && !tab.targetId && isQueryDocument(tab) && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, info.id)

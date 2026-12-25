@@ -259,6 +259,15 @@ describe('New Database as a document', () => {
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED', message: newDatabaseMessages.stopped } })
     expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(NewDatabase, { documentId: id }) })), newDatabaseMessages.stopped)
   })
+  it('gives the File Type and Filegroup of an added file the classes that keep their words whole', async () => {
+    const fixture = opened(), { newDatabase, id } = fixture
+    await settled()
+    newDatabase.addFile(id)
+    const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(NewDatabase, { documentId: id }) }))
+    const classes = (name: string) => [...html.matchAll(new RegExp(`<select class="([^"]*)" aria-label="${name} of `, 'g'))].map(match => match[1])
+    // The two rows data and log start with keep their Filegroup as text.
+    expect([classes('File Type'), classes('Filegroup')]).toEqual([Array(2).fill('new-database-cell new-database-type'), ['new-database-cell new-database-filegroup']])
+  })
   it('says the outcome is unknown when its server disconnects while it runs', async () => {
     const { newDatabase, connections, id, state, api } = opened()
     await settled()

@@ -347,6 +347,19 @@ describe('New Login in the object dialog service', () => {
     await open()
     expect(dialogs.passwordLost).toBe(false)
   })
+  it('asks for no password after a reconnect while the chosen authentication uses none', async () => {
+    const { dialogs, connections, open, settle } = setup()
+    await open()
+    dialogs.setSecret('password', secret)
+    dialogs.updateDraft({ auth: 'windows', name: 'CONTOSO\\app' })
+    connections.markLostBefore(2)
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect([dialogs.current?.notice, dialogs.passwordLost]).toEqual([dialogMessages.resumed, false])
+    // Back to SQL Server authentication, the password is still the one thing missing.
+    dialogs.updateDraft({ auth: 'sql' })
+    expect(dialogs.passwordLost).toBe(true)
+  })
   it('keeps what was typed when the lists cannot be read after a reconnect, and reads the selected database\'s roles again', async () => {
     const { dialogs, api, connections, open, settle } = setup()
     await open()

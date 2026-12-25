@@ -254,6 +254,11 @@ describe('New Login\'s General page', () => {
     const fields = (html: string) => html.replace(/<div class="new-login-notes".*?<\/ul><\/div>/, '').match(/<(?:input|select|p|table)\b/g)
     for (const html of kinds) expect(fields(html)).toEqual(fields(kinds[0]))
   })
+  it('has Login Properties\' Old password in the same place, greyed, where the server has the policy options', () => {
+    const page = (of: NewLoginModel) => render(NewLoginGeneralPage, newLoginOpen(of, draft(of, { auth: 'sql' })))
+    expect(page(model())).toContain('<span>Specify old password</span></label><div class="property-row"><label for="login-old-password">Old password</label><input id="login-old-password" type="password" disabled="" value=""/></div><label class="checkbox-label"')
+    expect(page(managed())).not.toContain('login-old-password')
+  })
   it('shows a default database and language the server no longer lists, as the draft and OK have them', () => {
     const of = model(), html = render(NewLoginGeneralPage, newLoginOpen(of, draft(of, { auth: 'sql', defaultDatabase: 'Gone', defaultLanguage: 'Klingon' })))
     for (const value of ['Gone', 'Klingon']) expect(html).toContain(`<option value="${value}" selected="">${value}</option>`)

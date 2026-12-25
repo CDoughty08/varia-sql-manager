@@ -1369,6 +1369,11 @@ try {
   await passwordField(loginDialog(), 'Confirm password').fill(typed)
   await expect(loginDialog().getByText('Passwords match.', { exact: true })).toBeVisible()
   expect(await fieldsBelow(), 'choosing a kind and matching passwords move no field').toEqual(belowBefore)
+  // However long the password is, it stops before those words.
+  expect(await passwordField(loginDialog(), 'Confirm password').evaluate((input, words) => {
+    const field = input.getBoundingClientRect(), said = input.ownerDocument.getElementById(words).getBoundingClientRect()
+    return field.right - parseFloat(getComputedStyle(input).paddingRight) - said.left
+  }, 'new-login-match'), 'the password ends before Passwords match').toBeLessThanOrEqual(0)
   // The narrow frame (1024 × 768 at 150 %): General, taller than the dialog, scrolls inside it above OK, and the password
   // fields line up with Login name.
   await resizeWindow(application, page, 1024, 768)
@@ -2361,6 +2366,11 @@ try {
   await detachDialog().getByRole('button', { name: 'Copy paths', exact: true }).click()
   await expect.poll(clipboard).toBe(filePaths.join('\n'))
   await detachStatistics().uncheck()
+  // Sessions closed again, the page has no scroll bar; one that the end of the run brings must narrow nothing.
+  await detachSessions().click()
+  await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeHidden()
+  const detachColumns = () => detachDialog().getByRole('columnheader').evaluateAll(cells => cells.filter(cell => cell.checkVisibility()).map(cell => { const { left, right } = cell.getBoundingClientRect(); return [left, right] }))
+  const columnsBefore = await detachColumns()
   // Closing connections is the longest message; it too fits the row's one line.
   await application.evaluate(() => { globalThis.variaStub.holding = true })
   const detachStill = await runMovesNothing(detachDialog())
@@ -2371,6 +2381,7 @@ try {
   await application.evaluate(() => { globalThis.variaStub.holding = false })
   await detachDialog().getByRole('button', { name: 'Stop', exact: true }).click()
   await expect(objectDialogProgress(detachDialog())).toHaveText('Stopped')
+  expect(await detachColumns(), 'the message after a run narrows no grid').toEqual(columnsBefore)
   await okButton(detachDialog()).click()
   await expect(objectDialogProgress(detachDialog())).toHaveText('Success')
   await expect(detachRow()).toHaveText(['AppData', '', '', 'Success', 'The database was detached.'])

@@ -664,7 +664,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const patch = this.patch?.dialog === open.id ? this.patch.value : undefined
     this.patch = undefined
     this.update(open, { phase: resumed && open.error ? 'failed' : 'ready', model, draft: kept ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft,
-      ...resumed && kept && !open.error ? { notice: this.secretsLost ? dialogMessages.resumedSecrets : dialogMessages.resumed } : {} })
+      ...resumed && kept && !open.error ? { notice: this.passwordLost ? dialogMessages.resumedSecrets : dialogMessages.resumed } : {} })
     if (resumed && kept) {
       const selected = (kept as Partial<NewLoginDraft>).mappingDatabase
       if (selected !== undefined) this.loadDatabaseRoles(selected)
@@ -799,8 +799,11 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   }
   /** The open dialog waits for its lost server, and Reconnect brings it back. */
   get canResume(): boolean { return this.current?.phase === 'disconnected' && this.resumes(this.current) }
-  /** A lost connection emptied the password, and nothing has been typed there since. */
-  get passwordLost(): boolean { return this.secretsLost }
+  /** A lost connection emptied a password the draft uses (a Windows login has none), and nothing has been typed there since. */
+  get passwordLost(): boolean {
+    const open = this.current
+    return this.secretsLost && !!open?.draft && !!definitionOf(open.dialog).secrets?.(open.draft)
+  }
   /** A Reconnect that failed says so in the dialog that waits for that connection (undefined clears it); false when none does. */
   reconnectFailed(connectionId: string, message: string | undefined): boolean {
     const open = this.current

@@ -10,7 +10,7 @@ import { loginLimits, loginMessages, loginPropertiesRefusal, loginsCatalog, newL
 import { actionDescribeSchema, actionExecuteRequestSchema, actionScriptRequestSchema, type ActionDescribeResult } from '../src/shared/actions/schema'
 import {
   effectiveUnavailableSubtypes, explicitStates, loginEffectiveDescribe, objectTypeOrder, permissionCascades, permissionChange, permissionChecked, permissionStates, reservedPermission, securablesCatalog, securableSpecs, securablesMessages,
-  securableTypes, toggledPermission, type ExplicitPermission, type PermissionState
+  securableTypes, securableKey, toggledPermission, type ExplicitPermission, type PermissionState
 } from '../src/shared/actions/securables'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import type { ObjectRef } from '../src/shared/explorer/refs'
@@ -340,6 +340,15 @@ describe('Securables page', () => {
   }))
   const opened = (dialog: 'newLogin' | 'loginProperties', model: NewLoginModel, draft: NewLoginDraft, changes: Partial<OpenObjectDialog> = {}): OpenObjectDialog => ({
     id: 1, dialog, connectionId: 'c', nodeId: 1, target: dialog === 'newLogin' ? server : appLogin, label: 'x', title: 'x', server: 's', page: 'securables', phase: 'ready', model, draft, ...changes
+  })
+  it('keeps room for a scroll bar in a grid only once its rows scroll', () => {
+    const model = newModel(), refs = (count: number) => Array.from({ length: count }, (_, index) => ({ type: 'login' as const, name: `login${index}` }))
+    const scrolls = (count: number, permissions: number) => {
+      const of = { ...model, securables: securablesModel({ permissions: { ...model.securables.permissions, login: securableSpecs.server.permissions.slice(0, permissions) } }) }
+      const html = render(opened('newLogin', of, newDraft({ securables: refs(count), securable: securableKey(refs(1)[0]) })))
+      return ['securables-grid', 'securables-permissions'].map(name => html.match(new RegExp(`<div class="user-mapping-grid ${name}"[^>]*>`))![0].includes('data-scrolls="true"'))
+    }
+    expect([scrolls(6, 8), scrolls(7, 8), scrolls(6, 9)]).toEqual([[false, false], [true, false], [false, true]])
   })
   it('lists the securables, then the selected one\'s explicit permissions with their grantor and boxes, CONNECT SQL greyed', () => {
     const model = explicit([viewServerState, impersonate]), html = render(opened('loginProperties', model, draftOf(model)))

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
 import { deltaEOK, hexColor } from '../src/shared/theme/color'
+import { spaceScale } from '../src/shared/theme/metrics'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
@@ -67,6 +68,24 @@ describe('shared control styles', () => {
     expect([value('.new-login-notes', 'display'), value('.new-login-notes > .new-login-hints', 'grid-area')]).toEqual(['grid', '1 / 1'])
     expect([value('.new-login-notes > .reserved', 'visibility'), value('.new-login-notes > .reserved', 'display')]).toEqual(['hidden', undefined])
     expect([value('.new-login-confirm', 'position'), value('.new-login-match', 'position')]).toEqual(['relative', 'absolute'])
+    // The field's padding, which keeps a long password clear of those words, wins over every dialog input's.
+    const at = (test: (selector: string) => boolean, property: string) => base.findIndex(rule => test(rule.selector) && rule.declarations.some(item => item.property === property))
+    const room = at(selector => selector.includes(':has(> .new-login-match)'), 'padding-inline-end'), dialogs = at(selector => selector.startsWith('.connection-modal input:not('), 'padding')
+    expect(Math.min(room, dialogs)).toBeGreaterThan(-1)
+    expect(compare(specificity(base[room].selector), specificity(base[dialogs].selector)) || room - dialogs).toBeGreaterThan(0)
+  })
+  it('keeps an object dialog\'s page as wide with a scroll bar as without, its grids ending at the message below', () => {
+    expect([value('.object-dialog-page', 'overflow'), value('.object-dialog-page', 'scrollbar-gutter')]).toEqual(['auto', 'stable'])
+    // The scroll bar is as wide as the padding it leaves: together they are the margin of the message and the toolbar.
+    const bar = rules.find(({ selector, at }) => selector === '::-webkit-scrollbar' && at.some(rule => rule.includes('forced-colors: none')))!.declarations.find(({ property }) => property === 'width')!.value
+    expect([value('.object-dialog-page', 'padding'), bar, spaceScale[2] + parseInt(bar)]).toEqual(['4px var(--varia-space-2) 10px var(--varia-space-4)', '8px', spaceScale[4]])
+  })
+  it('dims a footer button that waits, and marks a field to correct in high contrast too', () => {
+    const forced = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.some(at => at.includes('forced-colors: active'))).flatMap(rule => rule.declarations).map(({ property, value: set }) => `${property}: ${set}`)
+    const waiting = '.dialog-footer button[aria-disabled="true"]'
+    expect([value(waiting, 'opacity'), value(waiting, 'opacity')]).toEqual([value('button:disabled', 'opacity'), '.4'])
+    expect(forced(waiting)).toEqual(['opacity: 1', 'color: GrayText'])
+    expect(forced('.new-login-page :is(input, select, table)[aria-invalid="true"]:not(:focus)')).toEqual(['outline: 2px dashed CanvasText', 'outline-offset: -2px'])
   })
   it('keeps the place of the line that asks for a file to restore once one is checked', () => {
     expect(value('.restore-files-hint[data-answered]', 'visibility')).toBe('hidden')
@@ -330,7 +349,7 @@ describe('shared control styles', () => {
     // A message is a box of its own, so its margin holds the edge.
     expect(value('.object-dialog-message', 'margin')?.split(' ')[1]).toBe('var(--varia-space-4)')
     // Their right edge meets the footer's last button.
-    for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
+    expect(value('.object-dialog-toolbar', 'padding')?.split(' ')[1]).toBe('var(--varia-space-4)')
   })
 
   it('starts the statements a production confirmation lists at one x', () => {
