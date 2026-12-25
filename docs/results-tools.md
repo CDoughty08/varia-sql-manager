@@ -175,9 +175,15 @@ to column commands in Tools > Options > Environment > Shortcuts.
   A query window with Results open can stay visible while the main window is minimized.
 - **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
   widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
-  toolbar, menu or command palette to open a panel over that query’s grid. Use the buttons to switch panels.
+  toolbar, menu or command palette to open a panel over that query’s grid. The toolbar's button is pressed only while that
+  panel is open there, and clicking it again closes the panel. **Column Profile** and **Cell Preview Panel** work the same way
+  in the menu, where they are checked, and in the palette; **Pivot Results…** there always opens the builder. A click on the
+  grid closes Cell Preview, so the grid's own menu opens it again. Use the buttons to switch panels.
   Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
-  return to its button. Widening the group brings the panels back beside the grid at their previous widths.
+  return to its button. Closing a panel that has the focus gives the focus to the grid, or to the next panel's button while
+  others stay folded. Widening the group brings the panels back beside the grid at their previous widths.
+- **Room beside the grid.** When Column Profile, Cell Preview or Pivot opens and takes part of the grid's width, a selected
+  cell that was in view stays in view. In a narrow panel, its title gives way so you can read which result or cell it shows.
 - **Panel widths.** Drag the edge of Column Profile or Cell Preview facing the grid to resize that panel in the
   current query tab. Double-click the edge to use the width in Options again and follow future changes to it.
 - **Column Profile** (results toolbar, or **View** on the grid menu) opens a panel with each column's NULLs, distinct
@@ -191,12 +197,12 @@ to column commands in Tools > Options > Environment > Shortcuts.
   side's for removed rows), as its caption says. Each comparison remembers this choice while you view other
   results. Rebuilding the comparison starts with change counts again.
   The panel follows the grid's selection: the cards of the selected columns are tinted, the active cell's column's card
-  is shaded and scrolled into view, and a click, Enter or Space on a card selects its column in the grid. The cards are
+  is shaded and scrolled into view (also as the panel opens and its figures arrive, until you scroll the list), and a click, Enter or Space on a card selects its column in the grid. The cards are
   one Tab stop (the active column's card), with the arrows, Home and End between them. **Selected Columns Only** (the
   panel's filter button, or Column Profile: Selected Columns Only in the ⋯ menu or the palette;
   `queryResults.grid.columnProfileSelectedOnly`) lists only the selected columns' cards. Holding Ctrl (⌘ on macOS) with
   the pointer on the panel peeks at the other list while it is held: only the selected columns, or every column when
-  Selected Columns Only is on; a strip says so, and Ctrl with another key (Ctrl+C) is not a peek. The modifier can be
+  Selected Columns Only is on; the line over the cards says so, and Ctrl with another key (Ctrl+C) is not a peek. The modifier can be
   changed to Shift in Shortcut Mapping ([gestures](gestures.md), Peek at Selected Columns). Cards move, appear and fade
   with transform and opacity only, and not at all under reduced motion.
   The panel docks on the right of the grids, or on the left (`queryResults.grid.columnProfilePosition`): the **Move to
@@ -210,16 +216,18 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Monaco editor for inspecting full cell contents without leaving the grid. Execution-plan links still open directly in a
   plan tab, and the header's **Open Value in New Tab** button promotes JSON, XML or plan values to a full tab on demand.
   Once open, Cell preview follows the active cell as you move through the grid unless **Pin** is active. Its bar shows the
-  column's SQL type, line count, UTF-8 byte size, stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
-  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted with a
-  warning banner), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
-  Space**, **Find** (`Ctrl+F` inside the editor), and **Copy Raw**. Like Column Profile, it docks on the right or left
+  column's SQL type, line count and UTF-8 byte size (a binary value's stored bytes instead, "3 B" for `0x02FF00`; "first
+  64 KB" when Varia keeps only the start), stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
+  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
+  Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down and never covers the match it is on, and counts the matches
+  unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
   220 to 900 px). When Column Profile and Cell Preview fit on the same side, they sit
   side by side with **Column Profile closest to the grid**.
   Switch queries and return to the same cell. Each result remembers Pretty or Raw, Word Wrap and Show White
   Space. A language override follows the current cell. **Pin** keeps a value through sorts, filters and switching
-  queries. **Follow selection** returns to the cell selected in the grid. Closing Cell Preview clears only that
+  queries. A **Truncated** or **Pinned** chip in the bar, only its icon in a narrow panel, says so without moving the value:
+  click it for the limit, or for the pinned cell and **Follow selection**, which returns to the cell selected in the grid. Closing Cell Preview clears only that
   query tab's pins. Running the query again, replacing a result or losing its connection to the backend clears its pin.
 
   Pins share space for 16,777,216 UTF-16 units of raw and formatted text across all windows. If a new pin
@@ -324,7 +332,8 @@ are not rebuilt.
 - A failed build's message stays until the draft is edited or built again.
 - The builder closes with the results (Close Results, a run with none, closing the last result) and the next run does not
   reopen it; drafts stay for the next **Pivot Results…**.
-- A Pivot's strip says when its result holds only part of the query's rows.
+- A Pivot's strip says when its result holds only part of the query's rows. It is amber only then, when it is out of date
+  or when long values were grouped by the part Varia keeps; otherwise it is plain text.
 - Two large Pivot builds of one query can refuse each other with `TOO_LARGE`, and a replacement counts the old Pivot's
   memory against the new one until it is built.
 
@@ -483,7 +492,7 @@ between them, **Match**, **Rows**, **Layout** (One row, Two rows), **Exact text*
 and **Next difference** with the position ([Moving between differences](#moving-between-differences)), **Column
 Profile** (of the comparison) and **Save Results As**. In a narrow pane the chips first shrink to their sign and count
 and the position hides; then Exact text, Layout, Rows, Match, the sides, Column Profile and Save fold away in that order into
-More results tools (the title, chips and arrows stay), which holds Match Rows By…, Changes Only, One Row per Entry,
+More results tools (the title, chips and arrows stay; the sides and Match shorten only a little before anything folds), which holds Match Rows By…, Changes Only, One Row per Entry,
 Exact Text, Swap Sides, Go to Old Result, Go to New Result, Save Results As and Go to Next and Previous Difference while
 a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each change that comparison in place: the same result
 tab, number and place, renamed when its sides or Exact text change, keeping its column widths (by column name across a
@@ -738,7 +747,7 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | --- | --- |
 | Returns no results | Only in the **Messages** tab, which opens by itself. |
 | Returns results, with only row counts and Varia's own notes | Only in the **Messages** tab. |
-| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it. In a shorter pane it stays one line, with the first error in it if there is one. |
+| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it, with the first error's heading and text in view. In a shorter pane it stays one line, with the first error in it if there is one. |
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their

@@ -6,7 +6,7 @@ import { multiQueryTargetStatuses } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { RunStatus } from './ResultsService'
-import { endedStatus, formatCount, formatElapsed, parseStatusLeads, plural, statusLeads } from './status'
+import { endedStatus, formatCount, formatElapsed, multiRowsText, parseStatusLeads, plural, statusLeads } from './status'
 
 /** What a run waits for while Varia checks its safety or estimates its cost, before anything is sent. */
 export const checkingRun = 'Checking the query'
@@ -27,6 +27,8 @@ export interface MultiQueryStatusTarget {
 /** The parts of a tab's results the bar reads. */
 export interface QueryStatusRun {
   readonly status: RunStatus; readonly startedAt: number; readonly rowsRead: number; readonly summary?: { readonly status: Exclude<RunStatus, 'running' | 'lost' | 'closed'>; readonly elapsedMs: number }
+  /** A multi-server run's servers, whose statements may change rows and return none. */
+  readonly multi?: { readonly targets: readonly { readonly rowsAffected: number }[] }
   /** When a run without a summary ended, and how a run whose results were closed had ended (ResultsService). */
   readonly endedAt?: number; readonly closedFrom?: Exclude<RunStatus, 'running' | 'closed'>
   /** Parse-only run (`query.parse`): uses parse wording and elapsed duration without row counts. */
@@ -197,8 +199,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
       else segments.push({ key: 'time', label: 'Elapsed time', text: formatElapsed(elapsed) })
     }
     if (timed && settings['textEditor.statusBar.showRowCount']) {
-      const rows = run?.rowsRead ?? 0
-      segments.push({ key: 'rows', label: 'Rows', text: `${formatCount(rows)} ${plural(rows, 'row')}` })
+      segments.push({ key: 'rows', label: 'Rows', text: multiRowsText(run ?? { rowsRead: 0 }) })
     }
     const names = enabled.map(target => target.label).filter(Boolean).join(', ')
     return { tone, icon, text, segments, place: names ? `${multi.label} (${names})` : multi.label }

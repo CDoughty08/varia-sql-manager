@@ -136,7 +136,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const swatchColorInputs = isMulti && multiSummary ? multiSummary.colors.slice(0, 4) : emptySwatches
   const tabAccent = useServiceSelector(workbench.theme, () => workbench.theme.accent(accentColorInput))
   const tabSwatchesKey = useServiceSelector(workbench.theme, () =>
-    swatchColorInputs.map(color => workbench.theme.accent(color) ?? '').filter(Boolean).join('|')
+    swatchColorInputs.map(color => workbench.theme.accent(color) ?? 'var(--varia-connection-default)').join('|')
   )
   const tabSwatches = tabSwatchesKey ? tabSwatchesKey.split('|') : emptySwatches
   const element = useRef<HTMLDivElement | null>(null)

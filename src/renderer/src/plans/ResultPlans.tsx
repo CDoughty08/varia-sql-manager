@@ -72,7 +72,7 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
     }
     return sources
   }, [key, order])
-  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={displayed} onPause={liveId ? pause : undefined}
+  return <PlanViewer key={queryId} history sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={displayed} onPause={liveId ? pause : undefined}
     connectionId={connectionId} database={database}
     openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
       const targetConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null

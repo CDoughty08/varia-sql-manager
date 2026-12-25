@@ -1167,6 +1167,8 @@ export const outputToolbar = scope => outputPane(scope).getByRole('toolbar', { n
 export const resultsToolbar = page => outputPane(page).getByRole('toolbar', { name: 'Results tools', exact: true })
 /** A comparison's toolbar, above its grid in the grid's frame (sides, ⇄, Layout, Exact text and its live region). */
 export const comparisonTools = (page, name) => resultGrid(page, name).locator('xpath=..').getByRole('toolbar', { name: 'Comparison tools', exact: true })
+/** The names of a comparison's sides its toolbar cuts short. */
+export const comparisonSidesCut = tools => tools.getByRole('group', { name: 'Sides', exact: true }).locator('.rg-compare-side').evaluateAll(sides => sides.filter(side => side.scrollWidth > side.clientWidth + 1).map(side => side.textContent))
 /** The results search box's visible count, and its live region, which says only the settled count. */
 export const resultsSearchCount = page => resultsToolbar(page).locator(part.resultsSearchCount)
 /** The results toolbar's ⋯ (More results tools) and the menu it opens, which holds every tool of the toolbar. */
@@ -1206,6 +1208,16 @@ export const columnProfile = page => outputPane(page).getByRole('complementary',
 export const profileCard = (page, column) => columnProfile(page).getByRole('region', { name: column, exact: true })
 /** The cell preview panel beside a run's grids. */
 export const cellPreview = page => outputPane(page).getByRole('complementary', { name: 'Cell preview', exact: true })
+/** The chip in its bar while a value is pinned; it opens what is pinned and Follow selection. */
+export const cellPreviewPinned = page => cellPreview(page).getByRole('button', { name: 'Pinned', exact: true })
+/** Find's match count in the cell preview, and whether the first line of the value is clear of Find's box. */
+export const cellPreviewFindCount = page => cellPreview(page).locator('.find-widget .matchesCount')
+export const cellPreviewFindClear = page => cellPreview(page).evaluate(panel => panel.querySelector('.find-widget').getBoundingClientRect().bottom <= panel.querySelector('.view-line').getBoundingClientRect().top + 1)
+/** The match Find is on ("28 of 45"), once it is drawn clear of Find's box and inside the viewer; undefined until then. */
+export const cellPreviewMatchShown = page => cellPreview(page).evaluate(panel => {
+  const box = panel.querySelector('.find-widget').getBoundingClientRect(), view = panel.querySelector('.monaco-editor').getBoundingClientRect(), match = panel.querySelector('.currentFindMatch')?.getBoundingClientRect()
+  return match && match.top >= box.bottom - 1 && match.bottom <= view.bottom + 1 ? panel.querySelector('.find-widget .matchesCount').textContent : undefined
+})
 /** The pivot builder beside the grids (PivotPanel): its source, row groups, column group and values, then Build Pivot. */
 export const pivotPanel = page => outputPane(page).getByRole('complementary', { name: 'Pivot', exact: true })
 /** The builder's head facts: how many rows its source has ("100 rows", or "… as sorted and filtered"). */
@@ -1345,6 +1357,14 @@ export const resultClose = (page, name = 'Result 1') => outputPane(page).getByRo
 /** The Messages strip's line under the results, drawn "Messages · 2 · no errors" and named "Messages, 2 messages, no errors",
  *  a button that opens and closes it. */
 export const messagesStrip = page => outputPane(page).getByRole('button', { name: /^Messages, [\d,]+ messages?, / })
+/** Whether the open strip shows the whole of a line of its messages. */
+export const messagesStripShows = (page, text) => outputPane(page).locator('[data-messages-strip]').evaluate((strip, text) => {
+  const view = strip.querySelector('.monaco-editor').getBoundingClientRect()
+  return [...strip.querySelectorAll('.view-line')].some(line => {
+    const box = line.getBoundingClientRect()
+    return line.textContent.replaceAll('\u00a0', ' ') === text && box.top >= view.top - 1 && box.bottom <= view.bottom + 1
+  })
+}, text)
 /** The divider over an open Messages strip. */
 export const messagesSash = page => outputPane(page).getByRole('separator', { name: 'Resize messages', exact: true })
 /** The Execution plan view's unified graph and its accessible operator outline. */

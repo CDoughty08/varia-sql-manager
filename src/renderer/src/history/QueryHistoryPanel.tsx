@@ -219,8 +219,6 @@ interface HistoryRowProps {
   readonly onDelete: (entryId: string) => void
 }
 
-const engineSegments = [{ value: '', label: 'All Engines' }, { value: 'sqlserver', label: 'SQL Server' }, { value: 'bigquery', label: 'BigQuery' }]
-
 const HistoryRow = memo(function HistoryRow({
   entry,
   selected,
@@ -450,7 +448,6 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     queryHistory.setFilter({ status })
   }
 
-  const engineId = useId()
   const statusInfo = state.status
   const isMemoryOnly = statusInfo?.persistenceMode === 'memory-only'
   const remainingCount = Math.max(0, state.total - state.entries.length)
@@ -571,7 +568,16 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         onChange={handleSearchChange}
       />
 
-      <Segmented id={engineId} label="Filter by provider" value={state.filters.dialect ?? ''} onChange={value => queryHistory.setFilter({ dialect: (value || undefined) as QueryHistoryDialect | undefined })} segments={engineSegments} />
+      <select
+        className="qh-filter-select"
+        aria-label="Filter by engine"
+        value={state.filters.dialect ?? ''}
+        onChange={event => queryHistory.setFilter({ dialect: (event.target.value || undefined) as QueryHistoryDialect | undefined })}
+      >
+        <option value="">All engines</option>
+        <option value="sqlserver">SQL Server</option>
+        <option value="bigquery">BigQuery</option>
+      </select>
 
       <div className="chip-group dense" role="group" aria-label="Filter by status">
         <button type="button" className="chip" aria-pressed={!state.filters.status} onClick={() => toggleStatus(undefined)}>Any Status</button>
@@ -595,6 +601,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         className="qh-filter-select"
         aria-label="Filter by server"
         disabled={state.servers.length === 0}
+        title={state.filters.server}
         value={state.filters.server ?? ''}
         onChange={event => queryHistory.setFilter({ server: event.target.value || undefined })}
       >
@@ -606,6 +613,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         className="qh-filter-select"
         aria-label="Filter by environment"
         disabled={state.environments.length === 0}
+        title={state.filters.environment}
         value={state.filters.environment ?? ''}
         onChange={event => queryHistory.setFilter({ environment: event.target.value || undefined })}
       >
@@ -743,7 +751,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
               </ScrollStrip>
 
               <ScrollStrip className="qh-detail-meta" label="Query History details" role="group">
-                <span><strong>{selectedEntry.server}</strong>{selectedEntry.database ? ` · ${selectedEntry.database}` : ''}</span>
+                <span className="qh-detail-target"><strong title={selectedEntry.server}>{selectedEntry.server}</strong>{selectedEntry.database && <> · <span title={selectedEntry.database}>{selectedEntry.database}</span></>}</span>
                 <span>{selectedEntry.dialect === 'bigquery' ? 'BigQuery (GoogleSQL)' : 'SQL Server (T-SQL)'}</span>
                 <span>{formatDateTime(selectedEntry.executedAt)}</span>
                 <span>{formatDuration(selectedEntry.durationMs)}</span>

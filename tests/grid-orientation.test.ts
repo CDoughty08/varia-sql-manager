@@ -161,7 +161,7 @@ function mount(o: { rows: number; columns: number; role?: 'xml' | 'link'; transp
   for (const [name, value] of Object.entries({ 'data-output-view': 'grid', 'data-tab-id': 'query', 'data-result-entry': 'e1', 'data-result-generation': '1', 'data-result-id': '1' })) root.setAttribute(name, value)
   root.append(scroller)
   document.body.append(root)
-  for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
+  for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value, configurable: true })
   scroller.getBoundingClientRect = () => new DOMRect(0, 0, 900, 300)
   const state = o.state ?? freshState()
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFilter = vi.fn(), onBeyondCap = vi.fn()
@@ -785,6 +785,87 @@ describe('a grid transposed', () => {
     back.view.fitRow(3)
     expect(back.measure).not.toHaveBeenCalled()
     back.view.dispose()
+  })
+})
+
+describe('a grid that a side panel narrows', () => {
+  const observed = () => {
+    const observers: { callback: () => void; targets: Element[] }[] = []
+    vi.stubGlobal('ResizeObserver', class { targets: Element[] = []; constructor(callback: () => void) { observers.push({ callback, targets: this.targets }) } observe(target: Element) { this.targets.push(target) } unobserve() {} disconnect() {} })
+    return (g: ReturnType<typeof mount>, width: number) => {
+      for (const name of ['clientWidth', 'offsetWidth']) Object.defineProperty(g.scroller, name, { value: width, configurable: true })
+      for (const observer of observers) if (observer.targets.includes(g.scroller)) observer.callback()
+    }
+  }
+  /** Thirty columns of 100 px, so column 7 ends inside 900 px and outside 500. */
+  const open = async (column: number) => {
+    const narrow = observed()
+    const g = mount({ rows: 40, columns: 30, transposed: false, state: { ...freshState(), widths: new Float64Array(30).fill(100), selection: cells([1, column]) } })
+    await g.frame()
+    return { g, narrow }
+  }
+  const inView = (g: ReturnType<typeof mount>, column: number, width: number) => { const left = column * 100 - g.state.scrollLeft; return left >= 0 && left + 100 <= width - g.nameWidth() }
+  it('scrolls its active cell back into view when a panel opens beside it, and not when it is resized otherwise', async () => {
+    try {
+      const { g, narrow } = await open(7)
+      narrow(g, 500)
+      await g.frame()
+      expect(g.state.scrollLeft).toBe(0)
+      narrow(g, 900)
+      await g.frame()
+      g.view.keepActiveInView()
+      narrow(g, 500)
+      await g.frame()
+      expect(g.state.scrollLeft).toBeGreaterThan(0)
+      expect(inView(g, 7, 500)).toBe(true)
+      g.view.dispose()
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('leaves the scroll alone when a sash is dragged or the window is resized after the panel has opened', async () => {
+    try {
+      const { g, narrow } = await open(7)
+      g.view.keepActiveInView()
+      narrow(g, 850)
+      for (let at = 0; at < 3; at++) await g.frame()
+      expect(g.state.scrollLeft).toBe(0)
+      narrow(g, 500)
+      await g.frame()
+      expect(g.state.scrollLeft).toBe(0)
+      g.view.dispose()
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('leaves a column wider than the grid where it was scrolled to', async () => {
+    try {
+      const narrow = observed()
+      const g = mount({ rows: 40, columns: 5, transposed: false, state: { ...freshState(), widths: new Float64Array(5).fill(1500), selection: cells([1, 1]) } })
+      await g.frame()
+      g.scroller.scrollLeft = 1900
+      g.scroller.dispatchEvent(new Event('scroll'))
+      await g.frame()
+      const before = g.state.scrollLeft
+      expect(before).toBeGreaterThan(1500)
+      g.view.keepActiveInView()
+      narrow(g, 500)
+      await g.frame()
+      expect(g.state.scrollLeft).toBe(before)
+      g.view.dispose()
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('leaves the scroll alone when the active cell was out of view or stays in it', async () => {
+    try {
+      for (const column of [20, 1]) {
+        const { g, narrow } = await open(column)
+        const before = g.state.scrollLeft = 0
+        g.scroller.scrollLeft = 0
+        g.scroller.dispatchEvent(new Event('scroll'))
+        await g.frame()
+        g.view.keepActiveInView()
+        narrow(g, 500)
+        await g.frame()
+        expect(g.state.scrollLeft, String(column)).toBe(before)
+        g.view.dispose()
+      }
+    } finally { vi.unstubAllGlobals() }
   })
 })
 

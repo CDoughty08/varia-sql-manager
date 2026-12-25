@@ -648,6 +648,22 @@ describe('Multi-server QueryBar, DocumentTab & QueryStatusBar', () => {
     expect(view.host.querySelector('.tab-multi-summary')?.textContent).toContain('3 SQL Servers')
   })
 
+  it('marks every target with a square swatch, neutral for a server without a color, so none is missing or reads as the online dot', async () => {
+    const { connections, documents, mount } = uiFixture()
+    addSqlConnection(connections, 'sql-1', 'dev-sql-01', { color: 'green' })
+    addSqlConnection(connections, 'sql-2', 'plain-sql-02', {})
+    const tab = documents.openMultiQuery({ mode: 'same', targets: ['sql-1', 'sql-2'].map(connectionId => ({ connectionId, provider: 'sqlserver' as const, database: 'master', enabled: true })) })
+    const api = { id: tab.id, isVisible: true, location: { type: 'grid' }, onDidVisibilityChange: () => ({ dispose: () => {} }) }
+    const drawn = (root: ParentNode, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)].map(swatch => swatch.style.background)
+    const expected = ['var(--varia-connection-green)', 'var(--varia-connection-default)']
+    const header = await mount(createElement(DocumentTab, { api, containerApi: { onDidLayoutChange: () => ({ dispose: () => {} }) } } as unknown as IDockviewPanelHeaderProps))
+    expect(drawn(header.host, '.tab-swatch')).toEqual(expected)
+    const bar = await mount(createElement(MultiTargetPopover, { tabId: tab.id }))
+    expect(drawn(bar.host, '.multi-swatch')).toEqual(expected)
+    await act(async () => { bar.host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
+    expect(drawn(document.body, '.multi-target-popover .multi-target-swatch').sort()).toEqual([...expected].sort())
+  })
+
   it('renders multi-server status in QueryStatusBar ("3 SQL Servers (1 PROD) · Ready", "2 of 3 connected", "1 SQL Server + 1 BigQuery · Read-only")', async () => {
     const { connections, documents, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'prod-sql-01', { color: 'red', environment: 'Production' })
@@ -1211,6 +1227,8 @@ describe('Round 1 Editor Surfaces regressions', () => {
     })
     const primarySlot = createRef<HTMLDivElement>()
     const crossView = await mount(createElement(CrossEngineEditor, { tabId: crossTab.id, visible: true, primarySlotRef: primarySlot }))
+    // Servers without a color have a neutral mark, not none.
+    expect([...crossView.host.querySelectorAll<HTMLElement>('.cross-engine-chip-dot')].map(mark => mark.style.background)).toEqual(Array(2).fill('var(--varia-connection-default)'))
     await act(async () => { crossView.host.querySelector<HTMLButtonElement>('button[aria-label="Remove Server 1"]')!.click() })
     expect(documents.get(crossTab.id)!.multiTargets!.map(t => t.connectionId)).toEqual(['sql-2'])
   })

@@ -17,6 +17,55 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the panels beside the grids still: their bars take the same room whatever they say, and a title gives way before its facts', () => {
+    expect([value('.cell-preview-facts', 'height'), value('.cell-preview-facts', 'flex'), value('.cell-preview-facts', 'container')]).toEqual(['20px', '1 1 260px', 'cell-preview-facts / inline-size'])
+    expect(value('.cell-preview-lang', 'width')).toBe('112px')
+    expect([value('.profile-line', 'height'), value('.profile-line', 'flex-shrink'), value('.profile-line', 'white-space')]).toEqual(['24px', '0', 'nowrap'])
+    expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
+    expect(value('.results-panel-overlay .profile-head > .profile-title', 'margin-right')).toBe('6px')
+    // Below these widths the title goes, so the facts beside it have the room.
+    expect(rules.filter(({ at }) => at.some(rule => rule.startsWith('@container profile-head'))).map(({ at, selector, declarations }) => [at.join(), selector, ...declarations.map(item => `${item.property}: ${item.value}`)])).toEqual([
+      ['@container profile-head (max-width: 230px)', '.column-profile .profile-title', 'display: none'],
+      ['@container profile-head (max-width: 300px)', '.cell-preview-panel .profile-title', 'display: none']
+    ])
+    expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
+  })
+  it('shows Find\'s match count at Cell Preview\'s default width, by the class names Monaco has', () => {
+    expect(value('.cell-preview-editor .monaco-editor .find-widget.reduced-find-widget:not(.narrow-find-widget) .matchesCount', 'display')).toBe('flex')
+    const widget = readFileSync('node_modules/monaco-editor/esm/vs/editor/contrib/find/browser/findWidget.js', 'utf8')
+    for (const name of ['reduced-find-widget', 'narrow-find-widget', 'matchesCount']) expect(widget, name).toContain(`'${name}'`)
+    // The room create-editor.ts makes for the box.
+    expect(widget).toContain('const FIND_INPUT_AREA_HEIGHT = 33;')
+  })
+  it('swaps Build Pivot and Cancel without a fade, colors only the strip\'s error count, and keeps monospace to the job\'s ID', () => {
+    // One element turns from one into the other under the pointer, so the shared hover fade would carry the first one's fill.
+    expect(value('.pivot-foot > button:hover:not(:disabled)', 'transition')).toBe('none')
+    expect([value('.messages-strip-errors', 'color'), value('.messages-strip-facts', 'color')]).toEqual(['var(--varia-errorForeground)', undefined])
+    expect([value('.bq-job-id', 'font-family'), value('.bq-job-id-value', 'font-family')]).toEqual([undefined, 'var(--varia-font-mono)'])
+  })
+  it('marks a server with a small square, apart from the next, and shows every mark or none', () => {
+    const marks = '.tab-swatch, .multi-swatch, .multi-target-swatch, .cross-engine-chip-dot, .multi-exec-target-dot'
+    expect([value(marks, 'width'), value(marks, 'height'), value(marks, 'border-radius')]).toEqual(['8px', '8px', '2px'])
+    expect(value('.tab-swatch-stack, .multi-swatch-stack', 'gap')).toBe('var(--varia-space-0)')
+    // Another rule could round a mark, or hide one of a row in a narrow tab, which would then count its servers wrongly.
+    const single = /\.(?:tab-swatch|multi-swatch|multi-target-swatch|cross-engine-chip-dot|multi-exec-target-dot)(?![\w-])/
+    expect(allRules.filter(({ selector, declarations }) => single.test(selector) && selector !== marks && declarations.some(({ property }) => /^(?:display|visibility|opacity|border-radius|width|height)$/.test(property))).map(({ selector }) => selector)).toEqual([])
+  })
+  it('folds Cell Preview\'s chips to their icons in a narrow panel', () => {
+    const narrow = rules.filter(({ at }) => at.join() === '@container cell-preview-facts (max-width: 320px)')
+    expect(narrow.find(({ selector }) => selector === '.cell-preview-chip-label')?.declarations).toEqual([{ property: 'display', value: 'none' }])
+    expect(narrow.map(({ selector }) => selector)).toContain('.state-chip-trigger.cell-preview-chip')
+  })
+  it('cuts a long name in Query History, so one connection cannot push the filters or Error details out of the row', () => {
+    const names = '.qh-filter-select, .qh-detail-target > *'
+    expect([value(names, 'max-width'), value('.qh-filter-select', 'text-overflow'), value('.qh-detail-target > *', 'text-overflow'), value('.qh-detail-target > *', 'overflow')]).toEqual(['160px', 'ellipsis', 'ellipsis', 'hidden'])
+  })
+  it('gives the list and button of Client Statistics the shared control height', () => {
+    const pane = readFileSync('src/renderer/src/statistics/ClientStatisticsPane.tsx', 'utf8')
+    expect(pane).toContain('<select className="ui-field" aria-label="Statistics execution"')
+    expect(pane).toMatch(/<button type="button" className="ui-button"[^\n]*Reset Statistics/)
+    expect(base.filter(({ selector }) => /\.client-statistics-tools.*(?:select|button)/.test(selector))).toEqual([])
+  })
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
     expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
     // Prose for reading is a step larger than the controls.
@@ -616,8 +665,13 @@ describe('forced colors', () => {
     expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state))))]).toEqual([])
   })
 
+  it('fills a side panel\'s toggle that is on, as the toolbars do', () => {
+    const pressed = ':is(.profile-head, .cell-preview-actions) .icon-button[aria-pressed="true"]', toolbar = '.table-designer-toolbar .icon-button[aria-pressed="true"]'
+    for (const property of ['background', 'color']) expect([value(pressed, property), !!value(toolbar, property)], property).toEqual([value(toolbar, property), true])
+  })
+
   it('marks what is selected or switched on with the system selection colors', () => {
-    const selected = ['button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
+    const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
       '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
       '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']

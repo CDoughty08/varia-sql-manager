@@ -10,7 +10,7 @@ import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protoco
 import type { LiveEnd, LiveEvent, LiveUpdateResult } from '../../../shared/live/schema'
 import { gridLimits as g } from '../grid/constants'
 import { displayColumns } from '../grid/measure'
-import { formatJson, formatXml } from './doc-format'
+import { formatJson, formatXml, type Formatted } from './doc-format'
 import { buildSelectionPlan, classifySelectionNumeric, isSelectionTextColumn, SelectionStatsAccumulator } from './selection-stats-math'
 import { FLAG_CAPPED, FLAG_OVER_BUDGET, type DistinctAnswer, type MeasureRequest, type ResultKey, type ValueFormat, type WindowRequest, type WorkerRequest, type WorkerResponse } from './worker-protocol'
 
@@ -309,8 +309,8 @@ export class ResultsWorkerCore {
       const flags = cellFlags(page.view, col, row - page.firstRow)
       const isNull = (flags & CELL_NULL) !== 0, error = (flags & CELL_ERROR) !== 0
       const value = isNull || error ? { text: '', truncated: false } : cellText(page.view, col, row - page.firstRow)
-      const shown = format && value.text && !value.truncated ? (format === 'json' ? formatJson : formatXml)(value.text) : { text: value.text, formatted: false }
-      this.post({ type: 'cell', id, text: shown.text, isNull, truncated: value.truncated, error, formatted: shown.formatted })
+      const shown: Formatted = format && value.text && !value.truncated ? (format === 'json' ? formatJson : formatXml)(value.text) : { text: value.text, formatted: false }
+      this.post({ type: 'cell', id, text: shown.text, isNull, truncated: value.truncated, error, formatted: shown.formatted, ...shown.refused ? { refused: shown.refused } : {} })
     })
   }
 

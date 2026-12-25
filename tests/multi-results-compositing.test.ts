@@ -19,7 +19,8 @@ import { CompareService, isCrossEnginePair } from '../src/renderer/src/results/C
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import MultiRunSummary, { normalizeMultiEnvironment } from '../src/renderer/src/results/MultiRunSummary'
-import OutputPane, { discardNotice, hasResultsView, outputViewOf, useLayoutFocus } from '../src/renderer/src/results/OutputPane'
+import OutputPane, { discardNotice, hasResultsView, outputViewOf, summaryRoom, useLayoutFocus } from '../src/renderer/src/results/OutputPane'
+import { multiRowsText } from '../src/renderer/src/results/status'
 import { PivotService, pivotable, pivotGroup } from '../src/renderer/src/results/PivotService'
 import ResultsToolbar, { resolveMoreTabIndex } from '../src/renderer/src/results/ResultsToolbar'
 import { entrySecondary, isSummaryActive, numberedName, pivotOutOfDate, ResultsService, resultTitle, slotNamed, summaryEntryKey, turnableKinds, type TabResults } from '../src/renderer/src/results/ResultsService'
@@ -308,6 +309,24 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     expect(f.output.get(doc.id)).toMatchObject({ shown: true, view: 'messages' })
   })
 
+  it('says the same rows in the summary and in the output toolbar, and puts each card\'s state in one place', () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const doc = f.documents.create('update.sql', 'UPDATE dbo.T SET a = 1', 'SalesDB')
+    f.results.begin(doc.id, 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets } })
+    void f.results.finish(doc.id, 'q1', { multiSummary: multiSummaryOf(sqlTargets.map((target, index) => multiOutcome(target, { rowsAffected: 10 + index })), []) })
+    const tab = f.results.getSnapshot()[doc.id]!
+    const total = sqlTargets.reduce((sum, _, index) => sum + 10 + index, 0)
+    expect(multiRowsText(tab)).toBe(`${total} rows affected`)
+    const host = mount(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(MultiRunSummary, { tabId: doc.id, tab, active: true }) }))
+    expect(host.querySelector('.multi-banner-facts')?.textContent).toContain(` · ${total} rows affected`)
+    expect(summaryRoom(tab).join('')).toContain(`${total} rows affected`)
+    for (const head of host.querySelectorAll('.multi-target-head')) {
+      expect([...head.children].slice(-2).map(child => child.className)).toEqual(['multi-phase-pill', 'multi-target-tags'])
+      expect(head.querySelector('.multi-target-tags .environment-tag')).not.toBeNull()
+    }
+  })
+
   it('disables grid-only controls, dismisses open menus, and moves tabIndex=0 to .results-more when switching to Summary', async () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
@@ -467,6 +486,10 @@ describe('ResultsTabs, ResultsStack, and result-picker', () => {
     }))
     expect(stackHost.querySelector('.rs-multi-summary-toggle')).not.toBeNull()
     expect(stackHost.querySelector('.rs-stmt-strip')).not.toBeNull()
+    // Opened, the summary goes straight to its servers: the line above it says the mode and the outcome.
+    act(() => { stackHost.querySelector<HTMLButtonElement>('.rs-multi-summary-toggle')!.click() })
+    expect(stackHost.querySelectorAll('.multi-target-card')).toHaveLength(sqlTargets.length)
+    expect([stackHost.querySelectorAll('.multi-mode-pill').length, stackHost.querySelectorAll('.multi-outcome-badge').length]).toEqual([1, 1])
 
     // Pure-DDL/DML stack: sets.length === 0 renders full MultiRunSummary.
     f.results.begin('ddl-tab', 'q-ddl', undefined, { multi: { mode: 'transaction', targets: sqlTargets } })

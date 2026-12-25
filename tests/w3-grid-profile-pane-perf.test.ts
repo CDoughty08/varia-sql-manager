@@ -681,7 +681,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(dialog()).toBe('Pivot')
     await command('output.toggleCellPreview')
     expect(dialog()).toBe('Cell Preview')
-    await command('output.toggleColumnProfile')
+    // On, but folded away: the toggle opens it rather than turning it off unseen.
     await command('output.toggleColumnProfile')
     expect(dialog()).toBe('Column Profile')
     setWidth(600)
@@ -699,6 +699,104 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     setWidth(1200)
     setWidth(400)
     expect(dialog()).toBeUndefined()
+  })
+
+  it('presses a folded panel\'s tool only while the panel is open, and opens and closes it with one click each', async () => {
+    const { host, command, f, tab } = outputFixture(400)
+    await command('output.toggleCellPreview')
+    await command('output.toggleColumnProfile')
+    await command('output.pivot')
+    const names = { 'Column Profile': 'Column Profile', 'Cell Preview Panel': 'Cell Preview', 'Pivot Results': 'Pivot' }
+    const tool = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="Results tools"] button[aria-label="${name}"]`)!
+    const pressed = () => Object.keys(names).filter(name => tool(name).getAttribute('aria-pressed') === 'true')
+    const checked = () => ['output.toggleColumnProfile', 'output.toggleCellPreview'].filter(id => f.commands.isToggled(id as 'output.toggleColumnProfile', { tabId: tab.id }))
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    // Drawn between the press and the click, as in the app.
+    const press = async (target: HTMLElement) => {
+      await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+      await act(async () => { target.click() })
+    }
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect([dialog(), pressed(), checked()]).toEqual([undefined, [], []])
+    expect(f.context.getState()).toMatchObject({ resultsColumnProfile: false, resultsCellPreview: false })
+    for (const [name, panel] of Object.entries(names)) {
+      await press(tool(name))
+      expect([dialog(), pressed()], name).toEqual([panel, [name]])
+    }
+    // The press alone does not dismiss the panel its own button shows, or the click would only open it again.
+    await press(tool('Cell Preview Panel'))
+    expect(pressed()).toEqual(['Cell Preview Panel'])
+    await press(tool('Cell Preview Panel'))
+    expect([dialog(), f.output.get(tab.id).grid?.cellPreview]).toEqual([undefined, false])
+    await press(tool('Pivot Results'))
+    await press(tool('Pivot Results'))
+    // The one panel left fits beside the grid, where it shows without a press.
+    expect([dialog(), pressed(), checked()]).toEqual([undefined, ['Column Profile'], ['output.toggleColumnProfile']])
+    await press(tool('Column Profile'))
+    expect(f.output.get(tab.id).grid?.columnProfile).toBe(false)
+  })
+
+  it.each([['More results tools', 'menu-layer'], ['the palette', 'quick-input']])('turns an open folded panel off from %s, which shows it checked', async (route, surface) => {
+    const { host, command, f, tab } = outputFixture(400)
+    await command('output.toggleCellPreview')
+    await command('output.toggleColumnProfile')
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    const more = host.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const layer = document.body.appendChild(document.createElement('div')), item = layer.appendChild(document.createElement('button'))
+    layer.className = surface
+    cleanups.push(() => layer.remove())
+    const rail = { 'Column Profile': 'output.toggleColumnProfile', 'Cell Preview': 'output.toggleCellPreview' } as const
+    for (const [name, id] of Object.entries(rail)) {
+      if (dialog() !== name) await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Show ${name}"]`)?.click() })
+      if (route === 'More results tools') await act(async () => { more.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); more.focus() })
+      await act(async () => { item.focus() })
+      expect([name, f.commands.isToggled(id, { tabId: tab.id })]).toEqual([name, true])
+      await command(id)
+      expect([name, f.commands.isToggled(id, { tabId: tab.id })]).toEqual([name, false])
+      // With one panel off, the other fits beside this grid.
+      if (name === 'Column Profile') await command(id)
+    }
+    expect(f.output.get(tab.id).grid).toMatchObject({ cellPreview: false })
+  })
+
+  it('gives the grid the focus when the side panel that has it closes, and leaves a focus chosen since', async () => {
+    const { host, command, f, tab } = outputFixture(1600)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
+    HTMLElement.prototype.checkVisibility ??= () => true
+    const close = async (name: string, meanwhile?: () => void) => {
+      const button = host.querySelector<HTMLButtonElement>(`button[aria-label="Close ${name}"]`)!
+      await act(async () => { button.focus(); button.click(); meanwhile?.() })
+      expect(host.querySelector(`button[aria-label="Close ${name}"]`)).toBeNull()
+    }
+    for (const [name, open] of [['Column Profile', 'output.toggleColumnProfile'], ['Pivot', 'output.pivot']] as const) {
+      await command(open)
+      await close(name)
+      expect(document.activeElement?.hasAttribute('data-result-grid'), name).toBe(true)
+    }
+    await command('output.pivot')
+    const messages = host.querySelector<HTMLElement>('[data-output-tab="messages"]')!
+    await close('Pivot', () => messages.focus())
+    expect(document.activeElement).toBe(messages)
+    // Stacked grids get it a frame later, when they have been scrolled to: an editor focused before then keeps it.
+    act(() => { f.output.setGridSetting(tab.id, 'layout', 'stacked') })
+    const frames: FrameRequestCallback[] = []
+    const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    const run = () => act(async () => { for (let i = 0; i < 30 && frames.length; i++) for (const callback of frames.splice(0)) callback(0) })
+    try {
+      await command('output.pivot')
+      await close('Pivot')
+      const editor = document.body.appendChild(document.createElement('textarea'))
+      cleanups.push(() => editor.remove())
+      editor.focus()
+      await run()
+      expect(document.activeElement).toBe(editor)
+      await command('output.pivot')
+      await close('Pivot')
+      await run()
+      // Without a layout the stack draws no grid, so the view's tab stands in for it.
+      expect(document.activeElement).toBe(host.querySelector('[data-output-tab="results"]'))
+    } finally { request.mockRestore() }
   })
 
   it('OutputPane applies quick toggles locally and lets a later Pivot take the folded panel', async () => {

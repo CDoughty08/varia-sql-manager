@@ -78,6 +78,14 @@ describe('the query status bar', () => {
     // Its time and row settings are the classic bar's; the segment ignores them.
     expect(segment({ settings: { ...settings, 'textEditor.statusBar.executionTime': 'end', 'textEditor.statusBar.showRowCount': true }, run: run('completed') })).toEqual(['ready', 'plug', 'Connected.', ...facts])
   })
+  it('counts the rows the servers\' statements changed when they returned none', () => {
+    const target = { provider: 'sqlserver' as const, connected: true, enabled: true, label: 'sql01' }
+    const rows = (patch: object) => queryStatusModel(input({ multiMode: 'same', multiTargets: [target, target], multiStatus: 'completed', settings: { ...settings, 'textEditor.statusBar.showRowCount': true }, run: { ...run('completed'), ...patch } })).segments.find(item => item.key === 'rows')?.text
+    const multi = { targets: [{ rowsAffected: 10 }, { rowsAffected: 35 }, { rowsAffected: -1 }] }
+    expect(rows({ rowsRead: 0, multi })).toBe('45 rows affected')
+    expect(rows({ rowsRead: 7, multi })).toBe('7 rows')
+    expect(rows({ rowsRead: 0, multi: { targets: [] } })).toBe('0 rows')
+  })
   it('calls the servers of a running query Running, never Ready, and leaves the other states alone', () => {
     const target = { provider: 'sqlserver' as const, connected: true, enabled: true }
     const servers = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ multiMode: 'same', multiTargets: [target, { ...target, environment: 'Production' }], variant: 'segment', ...patch }))

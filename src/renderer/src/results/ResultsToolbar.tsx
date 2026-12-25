@@ -4,7 +4,7 @@ import { commandDescriptor, type CommandId } from '../../../shared/commands/cata
 import type { ViewSortMode } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { useGridSetting } from './useGridSetting'
+import { useGridSetting, usePanelShown } from './useGridSetting'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
 import { documentProvider } from '../documents'
@@ -644,7 +644,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
-  return <button type="button" ref={ref} className="results-icon-toggle results-more" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
+  return <button type="button" ref={ref} className="results-icon-toggle results-more" data-panel-tools="" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
     tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away"
     // Enter and Space click with no detail: the menu then opens as the keyboard opens menus, its first item active.
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
@@ -678,6 +678,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
   const canPivot = useCommandEnabled('output.pivot', toolArgs)
   const canTranspose = useCommandEnabled('output.transpose', toolArgs)
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
+  const pivotShown = usePanelShown(tabId, 'pivot', pivotOpen)
   const canCompare = useCommandEnabled('output.compare', toolArgs)
   const canPinBaseline = useCommandEnabled('output.pinBaseline', toolArgs)
   const compareOpen = useServiceSelector(compare, state => !!state.pickers[tabId])
@@ -691,7 +692,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
   const whitespace = useGridSetting(tabId, 'whitespace'), sortText = useGridSetting(tabId, 'sortText')
   // Only mark the control busy once a sort or filter in this query has been visible long enough.
   const sortHeld = useSyncExternalStore(results.operations.subscribe, () => results.operations.anyBuilding(tabId, true))
-  const cellPreview = useGridSetting(tabId, 'cellPreview'), profile = useGridSetting(tabId, 'columnProfile'), rowSize = useGridSetting(tabId, 'rowSize')
+  const cellPreview = usePanelShown(tabId, 'preview', useGridSetting(tabId, 'cellPreview')), profile = usePanelShown(tabId, 'profile', useGridSetting(tabId, 'columnProfile')), rowSize = useGridSetting(tabId, 'rowSize')
   const tabs = useGridSetting(tabId, 'layout') === 'tabs'
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
@@ -795,18 +796,22 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
     <div className="results-segments results-show" role="group" aria-label="Show">
-      <button type="button" className="results-icon-toggle" aria-label={names.preview} aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
+      <button type="button" className="results-icon-toggle" aria-label={names.preview} data-panel-toggle="preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? `${names.preview}: ${unavailable}` : `${names.preview}: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor`}
         onClick={() => void commands.execute('output.toggleCellPreview', closeArgs, 'toolbar')}><Icon name="eye" /></button>
-      <button type="button" className="results-icon-toggle" aria-label={names.profile} aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
+      <button type="button" className="results-icon-toggle" aria-label={names.profile} data-panel-toggle="profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? `${names.profile}: ${unavailable}` : `${names.profile}: NULLs, distinct values, lowest and highest, lengths and a histogram for each column`}
         onClick={() => void commands.execute('output.toggleColumnProfile', closeArgs, 'toolbar')}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" aria-label={names.rowSize} aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? `${names.rowSize}: ${unavailable}` : `${names.rowSize}: a bar behind each row number; hover it for the exact bytes`}
         onClick={() => void commands.execute('output.toggleRowSize', closeArgs, 'toolbar')}><Icon name="list-flat" /></button>
-      <button type="button" className="results-icon-toggle" aria-label={names.pivot} aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
+      <button type="button" className="results-icon-toggle" aria-label={names.pivot} data-panel-toggle="pivot" aria-pressed={pivotShown} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
         title={gridDisabled ? `${names.pivot}: ${unavailable}` : `${names.pivot}: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result`}
-        onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
+        onClick={() => {
+          if (pivotShown) pivot.close(tabId)
+          else if (pivotOpen && tab) results.panelRequests.emit({ tabId, queryId: tab.queryId, panel: 'pivot' })
+          else void commands.execute('output.pivot', toolArgs, 'toolbar')
+        }}><Icon name="pivot" /></button>
       <button type="button" ref={columnsBtnRef} className="results-choice-trigger results-columns" data-active={columnsModified ? 'true' : undefined}
         aria-label={columnsAriaLabel} aria-haspopup="dialog" aria-expanded={pickerValid} aria-controls={pickerValid ? columnsPickerId : undefined}
         tabIndex={-1} disabled={columnsDisabled}

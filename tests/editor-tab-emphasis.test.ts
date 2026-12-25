@@ -394,6 +394,8 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(cards.length).toBe(activeTabEmphasisValues.length)
       expect(host.querySelector('.tab-style-card[data-value="abCombined"]')?.classList.contains('is-active')).toBe(true)
 
+      // The sample of three servers has three marks, one without a color (tests/control-styles.test.ts: no rule hides one of them).
+      expect([...host.querySelectorAll('.tab-swatch-stack')].map(stack => stack.children.length)).toEqual([3])
       const css = readFileSync('src/renderer/src/styles.css', 'utf8')
       // One plain name per style, on its card, in the preview and in the heading of its controls; no codes or raw values.
       const names = (settingDef('textEditor.editorTab.activeTabEmphasis') as EnumSettingDef).values.map(choice => choice.label)

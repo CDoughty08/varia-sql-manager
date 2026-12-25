@@ -7,7 +7,7 @@ import { gridLimits as grid } from '../src/renderer/src/grid/constants'
 import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, unformattedReason } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
@@ -80,6 +80,16 @@ describe('cell preview helpers', () => {
     expect(formatPreviewBytes(1536)).toBe('1.5 KB')
     expect(formatPreviewBytes(65_536)).toBe('64 KB')
     expect(formatPreviewBytes(2 * 1024 * 1024)).toBe('2.0 MB')
+  })
+
+  it('sizes a binary value by its stored bytes, not its hex text, and says when only the first bytes are here', () => {
+    const size = (wire: 'binary' | 'text', text: string, truncated = false) => { const { lines, bytes } = inspectPreviewText(text); return previewSizeText({ wire }, { text, truncated }, lines, bytes) }
+    expect(size('binary', '0x02FF00')).toBe('3 B')
+    expect(size('binary', '0x')).toBe('0 B')
+    expect(size('binary', '0x' + '00'.repeat(16), true)).toBe('first 16 B')
+    expect(size('text', '0x02FF00')).toBe('1 line · 8 B')
+    expect(size('text', 'a\nb')).toBe('2 lines · 3 B')
+    expect(size('text', 'cut', true)).toBe('1 line · first 3 B')
   })
 
   it('pretty-prints valid JSON and XML unless truncated, and preserves raw clipboard text safely', () => {
@@ -215,6 +225,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     }),
     notify,
     raw: () => act(() => { raw().click() }),
+    prettyTitle: () => container.querySelector<HTMLButtonElement>('.segmented-option[data-value="pretty"]')!.title,
     canPin: () => !button('Pin Cell Preview').disabled,
     facts: () => container.querySelector('.profile-facts')?.textContent,
     stats: () => container.querySelector('.cell-preview-stat')?.textContent,
@@ -226,9 +237,12 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
       act(() => { button('Word Wrap').click() })
       act(() => { button('Show White Space').click() })
     },
-    answer: (index: number, text: string) => act(async () => {
-      asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated: false, error: false })
+    unread: (index: number) => act(async () => { asked[index].resolve({ text: '', formatted: false, isNull: false, truncated: false, error: true }) }),
+    choose: (value: string) => act(() => { language().value = value; language().dispatchEvent(new Event('change', { bubbles: true })) }),
+    answer: (index: number, text: string, truncated = false) => act(async () => {
+      asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated, error: false })
     }),
+    refuse: (index: number, text: string, refused?: 'size' | 'depth') => act(async () => { asked[index].resolve({ text, formatted: false, isNull: false, truncated: false, error: false, refused }) }),
     load: () => act(() => {
       const load = button('Load Cell Preview')
       load.focus()
@@ -240,6 +254,10 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     eol: () => container.querySelector('.cell-preview-eol')?.textContent,
     pin: () => act(() => { button('Pin Cell Preview').click() }),
     unpin: () => act(() => { button('Unpin Cell Preview').click() }),
+    chips: () => [...container.querySelectorAll('.cell-preview-facts .cell-preview-chip')].map(chip => chip.textContent),
+    chip: (label: string) => button(label),
+    outline: () => [...container.querySelector('aside')!.children].filter(child => !child.classList.contains('visually-hidden')).map(child => child.className),
+    announced: () => container.querySelector('.cell-preview-panel > .visually-hidden[role="status"]')?.textContent,
     pinned: () => !!container.querySelector('[aria-label="Unpin Cell Preview"]'),
     copyButton: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')!,
     canCopy: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')?.disabled === false,
@@ -266,6 +284,47 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
 describe('CellPreviewPanel remounts', () => {
   const defaults = { language: 'auto', raw: false, wrap: true, whitespace: false }
   const customized = { language: 'json', raw: true, wrap: false, whitespace: true }
+
+  it('says why a value has no Pretty view: its size, its nesting, its text or its kind', async () => {
+    const large = JSON.stringify({ value: 'x'.repeat(previewWorkerThreshold) })
+    for (const [refused, title] of [['size', 'Too large to format'], ['depth', 'Nested too deeply to format'], [undefined, 'Not valid JSON, so it cannot be formatted']] as const) {
+      const panel = previewFixture()
+      panel.render(true)
+      await panel.answer(0, large)
+      expect(panel.prettyTitle()).toBe('Formatting…')
+      await panel.refuse(1, large, refused)
+      expect(panel.prettyTitle()).toBe(title)
+      panel.unmount()
+    }
+    // A short value is formatted in the panel, without the worker.
+    const short = previewFixture()
+    short.render(true)
+    await short.answer(0, '['.repeat(600) + ']'.repeat(600))
+    expect([short.asked.length, short.prettyTitle()]).toEqual([1, 'Nested too deeply to format'])
+    short.unmount()
+    expect(unformattedReason({ text: 'plain', truncated: false }, 'plaintext', undefined)).toBe('Only JSON and XML values can be formatted')
+    expect(unformattedReason({ text: '{"a":', truncated: true }, 'json', undefined)).toBe('A truncated value cannot be formatted')
+    expect(unformattedReason({ text: ' '.repeat(grid.formattedChars + 1), truncated: false }, 'xml', undefined)).toBe('Too large to format')
+  })
+
+  it('calls a value invalid only when formatting it as the chosen language refused it', async () => {
+    const large = JSON.stringify({ value: 'x'.repeat(previewWorkerThreshold) })
+    const pinned = previewFixture()
+    pinned.render(true)
+    await pinned.answer(0, large)
+    pinned.choose('xml')
+    await pinned.refuse(pinned.asked.length - 1, large)
+    expect(pinned.prettyTitle()).toBe('Not valid XML, so it cannot be formatted')
+    pinned.pin()
+    pinned.choose('auto')
+    expect(pinned.prettyTitle()).toBe('Unpin the value to format it')
+    pinned.unmount()
+    const unread = previewFixture()
+    unread.render(true)
+    await unread.answer(0, large)
+    await unread.unread(1)
+    expect(unread.prettyTitle()).toBe('The value could not be read for formatting')
+  })
 
   it('restores the frozen value and options across a sort, then unpins to the latest selection', async () => {
     const panel = previewFixture()
@@ -295,6 +354,32 @@ describe('CellPreviewPanel remounts', () => {
     expect(panel.canCopy()).toBe(false)
     await panel.answer(2, '{"current":3}')
     expect(panel.canCopy()).toBe(true)
+  })
+
+  it('says that a value is cut and that it is pinned with chips in its bar, so the editor below keeps its place', async () => {
+    const preview = previewFixture()
+    preview.render(true)
+    await preview.answer(0, '{"value":1}')
+    const outline = preview.outline()
+    expect([preview.chips(), preview.announced()]).toEqual([[], ''])
+    preview.render(true, 1)
+    await preview.answer(1, '{"value":', true)
+    expect(preview.chips()).toEqual(['Truncated'])
+    expect(preview.announced()).toMatch(/^Stored value truncated at .+; shown unformatted\.$/)
+    expect(preview.chip('Truncated').title).toBe(preview.announced())
+    preview.pin()
+    expect(preview.chips()).toEqual(['Truncated', 'Pinned'])
+    expect(preview.outline()).toEqual(outline)
+    act(() => preview.chip('Pinned').click())
+    const popover = document.querySelector('.cell-preview-popover')!
+    expect(popover.textContent).toContain('Pinned to payload · Row 2')
+    preview.render(true, 0)
+    act(() => [...popover.querySelectorAll('button')].find(button => button.textContent === 'Follow selection')!.click())
+    expect(preview.pinned()).toBe(false)
+    expect(document.querySelector('.cell-preview-popover')).toBeNull()
+    // The chip is gone, so the keyboard is at the button that pins again.
+    expect(document.activeElement).toBe(preview.chip('Pin Cell Preview'))
+    expect(preview.facts()).toContain('Row 1')
   })
 
   it('unpins to the newly selected grid without revisiting its previous explicit target', async () => {
@@ -598,6 +683,7 @@ describe('CellPreviewPanel component', () => {
     const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } })
     if (scenario === 'xml') panel.asXml()
     panel.render(true)
+    expect(create.mock.calls[0]![2]).toMatchObject({ findAboveText: true })
     const text = scenario === 'xml' ? '<a>one\r\ntwo</a>' : 'x'.repeat(prefix) + '\r\nsecond'
     await panel.answer(0, text)
     expect(panel.eol()).toBe('CRLF')

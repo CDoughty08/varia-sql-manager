@@ -104,6 +104,9 @@ describe('Compare popover', () => {
     expect(document.activeElement).toBe(radios[1])
     expect(radios[1].closest('label')?.textContent).toContain('1 of 3 columns')
     expect(radios[0].closest('label')?.textContent).not.toContain('columns')
+    // The rows end the name's line; a second line is there only for a badge or a number.
+    expect(radios.map(radio => radio.closest('label')!.querySelector('.compare-target-line > small')?.textContent)).toEqual([expect.stringMatching(/rows?$/), expect.stringMatching(/rows?$/)])
+    expect(radios.map(radio => !!radio.closest('label')!.querySelector('.compare-target-meta'))).toEqual([false, true])
     const unpaired = view.popover()!.querySelector('section')!
     expect(unpaired.textContent).toContain('Price')
     expect(unpaired.textContent).toContain('only in Result 2')

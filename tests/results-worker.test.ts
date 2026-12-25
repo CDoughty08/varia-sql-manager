@@ -747,7 +747,7 @@ describe('results worker core', () => {
 
   it('formats a whole XML or JSON value in the worker, but never a stored prefix, a NULL, a read error, or malformed text', () => {
     const documentWires: WireKind[] = ['text']
-    const values: PageCell[] = ['<a><b>1</b><b>x</b></a>', '{"a":[1,2.50,{"b":null}]}', { value: '<a><b>', truncated: true }, null, { error: true }, '<a><b></a>', 'x'.repeat(70_000)]
+    const values: PageCell[] = ['<a><b>1</b><b>x</b></a>', '{"a":[1,2.50,{"b":null}]}', { value: '<a><b>', truncated: true }, null, { error: true }, '<a><b></a>', 'x'.repeat(70_000), '['.repeat(513) + ']'.repeat(513)]
     const posted: WorkerResponse[] = [], sent: PortRequest[] = []
     const core = new ResultsWorkerCore({ post: message => { posted.push(message) } })
     core.attach({ postMessage: message => { sent.push(message as PortRequest) } })
@@ -767,7 +767,9 @@ describe('results worker core', () => {
     expect(cell(2, 'xml')).toMatchObject({ text: '<a><b>', truncated: true, formatted: false })
     expect(cell(3, 'xml')).toMatchObject({ text: '', isNull: true, error: false, formatted: false })
     expect(cell(4, 'xml')).toMatchObject({ text: '', isNull: true, error: true, formatted: false })
-    expect(cell(5, 'xml')).toMatchObject({ text: '<a><b></a>', formatted: false })
+    expect(cell(5, 'xml')).toEqual({ type: 'cell', id: 105, text: '<a><b></a>', isNull: false, truncated: false, error: false, formatted: false })
+    // A value over a bound says which, unlike malformed text.
+    expect(cell(7, 'json')).toMatchObject({ formatted: false, refused: 'depth' })
     // Without a format the whole value comes back as stored, beyond any display cap.
     expect(cell(6)).toMatchObject({ formatted: false, truncated: false })
     expect((cell(6) as { text: string }).text).toHaveLength(70_000)

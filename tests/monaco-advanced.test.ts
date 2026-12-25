@@ -225,6 +225,8 @@ describe('Monaco Advanced editor options', () => {
     const host = document.createElement('div')
     document.body.append(host)
     cleanups.push(() => host.remove())
+    let revealed: (event: { isRevealed: boolean }) => void = () => {}
+    const find = { isRevealed: false, onFindReplaceStateChange: (listener: typeof revealed) => { revealed = listener; return { dispose() {} } } }
     const fakeMonaco = {
       editor: {
         create: (_el: HTMLElement, opts: Record<string, unknown>) => {
@@ -235,7 +237,7 @@ describe('Monaco Advanced editor options', () => {
             getContainerDomNode: () => host,
             updateOptions: (next: Record<string, unknown>) => { seen.push(next) },
             onDidChangeModel: () => ({ dispose() {} }),
-            getContribution: () => undefined,
+            getContribution: (id: string) => id === 'editor.contrib.findController' ? { getState: () => find } : undefined,
             dispose: () => {}
           }
         }
@@ -245,7 +247,7 @@ describe('Monaco Advanced editor options', () => {
     const created = createQueryEditor(
       { monaco: fakeMonaco as never, editorOptions, panes: panes as never },
       host,
-      { compact: true, inEditorPane: false }
+      { compact: true, inEditorPane: false, findAboveText: true }
     )
     cleanups.push(() => created.dispose())
 
@@ -261,7 +263,58 @@ describe('Monaco Advanced editor options', () => {
     expect((updated.stickyScroll as { enabled: boolean }).enabled).toBe(false)
     expect(updated.scrollBeyondLastLine).toBe(false)
     expect(updated.rulers).toEqual([])
+    // Each time Find opens, the text of a small viewer moves down by its box, and back when it closes.
+    expect(seen[0]!.padding).toEqual({ top: 4 })
+    for (const [isRevealed, top] of [[true, 37], [false, 4], [true, 37]] as const) {
+      find.isRevealed = isRevealed
+      revealed({ isRevealed: true })
+      expect(seen.at(-1)).toEqual({ padding: { top } })
+    }
+    const count = seen.length
+    revealed({ isRevealed: false })
+    expect(seen).toHaveLength(count)
   })
+
+  it('keeps a match clear of the Find box when Find turns back while Smooth scrolling still runs', async () => {
+    const { monaco } = await loadMonaco()
+    const { service } = fakeSettings({ 'textEditor.monaco.smoothScrolling': true })
+    const options = new EditorOptionsService(service)
+    const container = document.body.appendChild(document.createElement('div'))
+    const model = monaco.editor.createModel(Array.from({ length: 200 }, (_, index) => `match ${index}`).join('\n'), 'plaintext')
+    const { instance, dispose } = createQueryEditor({ monaco, editorOptions: options, panes: {} } as never, container, { compact: true, inEditorPane: false, findAboveText: true })
+    cleanups.push(() => { dispose(); model.dispose(); options.dispose(); container.remove() })
+    // happy-dom has no canvas for the overview ruler.
+    instance.updateOptions({ automaticLayout: false, overviewRulerLanes: 0 })
+    instance.setModel(model)
+    instance.layout({ width: 600, height: 400 })
+    instance.getContribution<{ dispose(): void; getState(): { change(state: object, moveCursor: boolean): void } }>('editor.contrib.findController')!.getState().change({ isRevealed: true }, false)
+
+    const { Smooth, Immediate } = monaco.editor.ScrollType
+    // Compact's 4 px above the text, and the 33 px box.
+    const box = 37, lineHeight = instance.getOption(monaco.editor.EditorOption.lineHeight), start = 50 * lineHeight
+    const offset = (line: number) => instance.getTopForLineNumber(line) - instance.getScrollTop()
+    const clear = (line: number) => offset(line) >= box && offset(line) <= 400 - lineHeight
+    const reveal = (line: number) => instance.revealRangeInCenterIfOutsideViewport(new monaco.Range(line, 1, line, 6), Smooth)
+    instance.setScrollTop(start, Immediate)
+    const shown = Array.from({ length: 200 }, (_, index) => index + 1).filter(clear), next = shown.at(-1)! + 1
+    expect(shown.length).toBeGreaterThan(5)
+    const ends: [number, boolean][] = []
+    for (const previous of shown) {
+      instance.setScrollTop(start, Immediate)
+      reveal(next)
+      expect(instance.hasPendingScrollAnimation()).toBe(true)
+      reveal(previous)
+      await expect.poll(() => instance.hasPendingScrollAnimation(), { interval: 5 }).toBe(false)
+      ends.push([previous, clear(previous)])
+    }
+    expect(ends).toEqual(shown.map(line => [line, true]))
+    // With nothing to turn back for, the scroll runs to its end.
+    instance.setScrollTop(start, Immediate)
+    reveal(next)
+    await expect.poll(() => instance.hasPendingScrollAnimation(), { interval: 5 }).toBe(false)
+    expect(instance.getScrollTop()).toBeGreaterThan(start + lineHeight)
+    expect(clear(next)).toBe(true)
+  }, 120_000)
 
   it('toggles real Monaco model bracketPairColorizationOptions while keeping plain large-value models uncolored', async () => {
     const { monaco } = await loadMonaco()

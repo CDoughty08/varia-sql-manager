@@ -90,15 +90,15 @@ describe('Messages and the status line', () => {
     expect(runSummary({ ...base, status: 'closed', closedFrom: 'failed', completedAt: undefined })).toMatchObject({ outcome: 'Failed', tone: 'error', icon: 'error', facts: ['204 rows', '0.184 s'] })
   })
   it('sum Messages up in the strip line, with a spoken name like the Messages tab\'s and the first error', () => {
-    expect(messagesSummary([])).toEqual({ count: 0, errors: 0, text: '0 · no errors', label: 'Messages, 0 messages, no errors', readable: false })
+    expect(messagesSummary([])).toEqual({ count: 0, errors: 0, errorText: 'no errors', label: 'Messages, 0 messages, no errors', readable: false })
     // Row counts alone are nothing to read; what the script printed and SQL Server's warnings are.
-    expect(messagesSummary([info('(1 row affected)'), { text: 'printed', kind: 'print' }])).toEqual({ count: 2, errors: 0, text: '2 · no errors', label: 'Messages, 2 messages, no errors', readable: true })
+    expect(messagesSummary([info('(1 row affected)'), { text: 'printed', kind: 'print' }])).toEqual({ count: 2, errors: 0, errorText: 'no errors', label: 'Messages, 2 messages, no errors', readable: true })
     expect(messagesSummary([info('(1 row affected)')]).readable).toBe(false)
     expect(messagesSummary([{ text: 'Warning: Null value is eliminated by an aggregate or other SET operation.', kind: 'server' }]).readable).toBe(true)
     // The first error's message without SSMS's "Msg …" line; one Varia wrote (lost, cancelled) whole.
     expect(messagesSummary([info('a'), { text: 'Msg 8134, Level 16, State 1, Line 3\nDivide by zero error encountered.', kind: 'error' }, { text: 'Msg 2', kind: 'error' }]))
-      .toMatchObject({ text: '3 · 2 errors', label: 'Messages, 3 messages, 2 errors', firstError: 'Divide by zero error encountered.', readable: true })
-    expect(messagesSummary([{ text: 'The query was canceled.', kind: 'error' }])).toMatchObject({ text: '1 · 1 error', label: 'Messages, 1 message, 1 error', firstError: 'The query was canceled.' })
+      .toMatchObject({ errorText: '2 errors', label: 'Messages, 3 messages, 2 errors', firstError: 'Divide by zero error encountered.', readable: true })
+    expect(messagesSummary([{ text: 'The query was canceled.', kind: 'error' }])).toMatchObject({ errorText: '1 error', label: 'Messages, 1 message, 1 error', firstError: 'The query was canceled.' })
   })
 })
 

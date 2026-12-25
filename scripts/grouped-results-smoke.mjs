@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, cellPreviewPinned, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -324,13 +324,13 @@ try {
   await resultsPickerFilter(page).fill('result 4')
   await expect(resultsPicker(page).getByRole('option')).toHaveText([new RegExp(`^${longName}Result 4Table$`)])
   await page.keyboard.press('Escape')
-  // The Compare picker on Result 2 offers each other Table by its name, with its number beside it.
+  // The Compare picker on Result 2 offers each other Table by its name and rows, with its number below.
   await gridCell(resultGrid(page, 'Result 2'), 0, 0).click({ button: 'right' })
   await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   const comparePicker = page.getByRole('dialog', { name: 'Compare', exact: true })
   await expect(comparePicker.getByRole('radio')).toHaveCount(3)
-  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*Result 1\b/ })).toHaveCount(1)
-  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*Result 3\b/ })).toHaveCount(1)
+  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*5 rows\s*Result 1\b/ })).toHaveCount(1)
+  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*5 rows\s*Result 3\b/ })).toHaveCount(1)
   await page.keyboard.press('Escape')
   await expect(comparePicker).toHaveCount(0)
   console.log('Grouped results checks: named results show their names on their tabs (a long one cut short, its whole name in the tooltip), unnamed ones their numbers, and two of one name are told apart by number in Go to Result and the Compare picker.')
@@ -370,11 +370,13 @@ try {
 
   // 7. The Messages strip opens by itself beside the two rows of tabs when an error arrives and the pane has room.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
-  await run('-- varia-fake: sets=N1*3,W1*2000 messages=2 errors=1')
+  await run('-- varia-fake: sets=N1*3,W1*2000 messages=8 errors=1')
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2'])
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(resultTabPanel(page)).toBeVisible()
-  console.log('Grouped results checks: the Messages strip opens beside the tabs when the pane fits both rows, a grid and the strip.')
+  // The messages before the error leave its text in view, not only its heading.
+  await expect.poll(() => messagesStripShows(page, 'Fake error 1.')).toBe(true)
+  console.log('Grouped results checks: the Messages strip opens beside the tabs, at the error, when the pane fits both rows, a grid and the strip.')
 
   // 8. The palette's Results as Tabs from a grid switches the layout, and the grid of the same view takes the focus
   // back; then Stacked again from the editor: every grid is drawn, nothing was rebuilt.
@@ -563,7 +565,7 @@ try {
   await cellPreview(popout).getByRole('button', { name: 'Pin Cell Preview', exact: true }).click()
   await toggle('Column Profile')
   await expect(columnProfile(popout)).toBeVisible()
-  await expect(cellPreview(popout).getByText(/Pinned to/)).toBeVisible()
+  await expect(cellPreviewPinned(popout)).toBeVisible()
   await expect.poll(gridWidth).toBeGreaterThanOrEqual(160)
   await toggle('Pivot Results')
   await expect(pivotPanel(popout)).toBeVisible()
@@ -594,8 +596,9 @@ try {
     const box = await close.boundingBox()
     expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width)
     if (name === 'Cell Preview') {
-      await expect(panel(popout).getByText(/Pinned to/)).toBeVisible()
-      await panel(popout).getByText('Cell preview', { exact: true }).click({ button: 'right' })
+      await expect(cellPreviewPinned(popout)).toBeVisible()
+      // So narrow a panel says only which cell it shows, without its title.
+      await panel(popout).getByText('Row 1', { exact: false }).first().click({ button: 'right' })
       const context = popout.getByRole('menu', { name: 'Cell preview', exact: true })
       await expect(context).toBeVisible()
       await popout.keyboard.press('Escape')
@@ -611,12 +614,12 @@ try {
   await checkWidth(600)
   await folded('Pivot').click()
   await pivotPanel(popout).getByRole('button', { name: 'Close Pivot', exact: true }).click()
-  await expect(cellPreview(popout).getByText(/Pinned to/)).toBeVisible()
+  await expect(cellPreviewPinned(popout)).toBeVisible()
   await toggle('Column Profile')
   await checkWidth(240)
   await gridCell(result, 0, 0).dblclick()
   await expect(cellPreview(popout)).toBeVisible()
-  await expect(cellPreview(popout).getByText(/Pinned to/)).toHaveCount(0)
+  await expect(cellPreviewPinned(popout)).toHaveCount(0)
   await cellPreview(popout).getByRole('button', { name: 'Pin Cell Preview', exact: true }).click()
   await checkWidth(600)
   await toggle('Column Profile')
@@ -760,7 +763,7 @@ try {
   }
   const paused = async group => {
     const preview = cellPreview(group)
-    await expect(preview.getByRole('status')).toContainText('Cell Preview paused to free memory')
+    await expect(preview.getByRole('status').filter({ hasText: 'Cell Preview paused to free memory' })).toBeVisible()
     await expect(preview.getByRole('textbox')).toHaveCount(0)
     const load = preview.getByRole('button', { name: 'Load Cell Preview', exact: true })
     await expect(load).toBeVisible()

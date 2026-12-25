@@ -84,7 +84,6 @@ function createFakeMonaco() {
     private fixedHeight?: number
     get scrollHeight() { return this.fixedHeight ?? Math.max(800, (this.model?.getLineCount() ?? 0) * 19 + 20) }
     set scrollHeight(value: number) { this.fixedHeight = value }
-    revealedLines: number[] = []
     focused = false
     disposed = false
     lastOptions: Record<string, unknown> = {}
@@ -130,7 +129,6 @@ function createFakeMonaco() {
       this.scrollTop = value
       this.notifyScroll(false)
     }
-    revealLineNearTop(line: number) { this.revealedLines.push(line) }
     getVisibleRanges() { return this.visibleRanges }
     getSelection() { return this.selection }
     setSelection(range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) {
@@ -661,12 +659,13 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     }
     finish('first')
     const full = render()
-    expect(full.revealedLines).toEqual([])
+    expect(full.getScrollTop()).toBe(0)
     full.emitScroll(6, 18, 100)
     full.setSelection({ startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: 8 })
     const strip = render('strip')
     expect(full.disposed).toBe(true)
-    expect(strip.revealedLines).toEqual([30])
+    // The error's heading (line 30) is the strip's first line, so the text under it is in view as well.
+    expect(strip.getScrollTop()).toBe(29 * 19)
     expect(outputTarget(strip.domNode)?.selectedText).toBe('')
     strip.emitScroll(39, 51, 730)
     strip.setSelection({ startLineNumber: 44, startColumn: 1, endLineNumber: 44, endColumn: 8 })
@@ -674,7 +673,6 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(back.getScrollTop()).toBe(100)
     expect(outputTarget(back.domNode)?.selectedText).toBe('Line 10')
     const reopened = render('strip')
-    expect(reopened.revealedLines).toEqual([])
     expect(reopened.getScrollTop()).toBe(730)
     expect(outputTarget(reopened.domNode)?.selectedText).toBe('Line 44')
 
@@ -687,7 +685,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const fresh = render()
     expect(fresh.getScrollTop()).toBe(0)
     expect(outputTarget(fresh.domNode)?.selectedText).toBe('')
-    expect(render('strip').revealedLines).toEqual([30])
+    expect(render('strip').getScrollTop()).toBe(29 * 19)
   })
 
   it('disposes Monaco models cleanly on hide (Close Results / pane switch), re-execute, tab switch, and unmount', () => {

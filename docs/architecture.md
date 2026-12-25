@@ -1403,7 +1403,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     Column Profile, Selected Columns Only, Cell Preview and both panel widths. Untouched choices follow
     Options. Resetting a panel width removes that override. Dock sides stay shared. It also keeps the height given to the
     open Messages strip (`stripHeight`), which has no default in Options. Clamp it only when drawing (`stripRoom`), so a
-    short pane never replaces the choice, and never let it change when the strip opens or closes. Resolve layout by query
+    short pane never replaces the choice, and never let it change when the strip opens or closes. While a narrow pane folds
+    its side panels into buttons (`FoldedPanels`), the slot also holds which one is open over the grid (`folded`). Pressed
+    buttons, menu checks and context keys for a side panel read `panelShown` or `usePanelShown`, never the setting alone: a
+    folded panel that is on but not open is not shown. Resolve layout by query
     for navigation, Summary and Pivot follow. A text sort mode change re-sorts only affected in-memory
     grids. Never reissue a billed windowed BigQuery sort in response to a mode change.
   - An ordinary run reveals on start and finish, subject to Close Results. An estimate reveals only at
@@ -1421,7 +1424,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   hidden elsewhere, where it still serves role keys. macOS context menus (`src/main/context-menu.ts`) open only in the
   focused window or within 1 s of input there, and send back a token and an id. Menu targets
   (`src/renderer/src/menus/targets.ts`, `useMenuTarget`) never cross IPC. `MenuService` is the only `contextmenu`
-  listener, and only `.menu-layer` reaches z-index 30000. A closed shortcut popover leaves its visible invoker as menu
+  listener, and only `.menu-layer` reaches z-index 30000. The wheel outside an open menu closes it, and so does a scroll that
+  moves what a context menu was opened on; a list that scrolls itself elsewhere leaves it open. A closed shortcut popover leaves its visible invoker as menu
   anchor and focus destination; deferred Connect focus yields to newer input recorded by `WindowRegistry` (popouts too). Pinned server shortcuts use the
   same canonical connection target as ordinary rows.
 - **Settings** live only in `src/shared/settings/` (pages in `pages.ts`, definitions per area aggregated by `catalog.ts`;

@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { transientSurfaces } from '../core/modal'
 import { windows } from '../core/windows'
 import Icon from '../Icon'
 import type { PanelRequest } from './ResultsService'
@@ -11,8 +12,8 @@ const panels = [
 ] as const
 type Panel = typeof panels[number]['id']
 
-// Close can remove both the dialog and its trigger. A resize can remove the whole rail.
-// Wait for the commit and leave any focus chosen by another control alone.
+// Close can remove both the dialog and its trigger. Wait for the commit and leave any focus chosen by another control
+// alone. When the whole rail goes, OutputPane's usePanelFocus takes the focus to the grid.
 function restorePanelFocus(node: HTMLElement | null) {
   if (!node) return
   return () => {
@@ -20,25 +21,25 @@ function restorePanelFocus(node: HTMLElement | null) {
     if (!host || !node.contains(doc.activeElement)) return
     queueMicrotask(() => {
       if (!host.isConnected || doc.activeElement !== doc.body || host.getAttribute('data-output-panel') !== 'results') return
-      const target = host.querySelector<HTMLElement>('.results-panel-buttons > button')
-        ?? host.querySelector<HTMLElement>('.output-views [aria-selected="true"]')
-      target?.focus()
+      host.querySelector<HTMLElement>('.results-panel-buttons > button')?.focus()
     })
   }
 }
 
 /** One local overlay per narrow Results view. Folding unmounts the panel, releasing its reads
  * and editor. Preferences, the Pivot draft and any pinned cell belong to longer-lived services. */
-export default function FoldedPanels({ tabId, request, ...content }: { tabId: string; request?: PanelRequest } & Record<Panel, ReactElement | null>) {
+export default function FoldedPanels({ tabId, request, onFold, ...content }: { tabId: string; request?: PanelRequest; onFold?(open: Panel | undefined): () => void } & Record<Panel, ReactElement | null>) {
   const [selected, select] = useState<Panel>()
   const rail = useRef<HTMLDivElement>(null)
   const id = useId()
   const current = panels.find(panel => panel.id === selected && content[panel.id])
   const preview = !!content.preview
 
+  const open = current?.id
   useLayoutEffect(() => {
     if (request) select(request.panel)
   }, [request])
+  useLayoutEffect(() => onFold?.(open), [onFold, open])
 
   // Observe without consuming. The preview itself takes the buffered target when it mounts.
   useLayoutEffect(() => {
@@ -58,10 +59,19 @@ export default function FoldedPanels({ tabId, request, ...content }: { tabId: st
     const outside = (event: Event) => {
       const owner = rail.current
       if (!owner || event.composedPath().includes(owner)) return
+      // The toolbar's own button for this panel closes it with its click: closed at the press, the click would open it again.
+      const at = event.target as Element | null
+      const toggle = at?.closest?.('[data-panel-toggle]')
+      if (toggle && host?.contains(toggle) && toggle.getAttribute('data-panel-toggle') === current.id) return
+      // So does its item in a menu or the palette, which has to find the panel as it was. It also stays for the panel's own
+      // menu, whose target must outlive it, and for the toolbar's menu button, which gets the focus back.
+      const tools = at?.closest?.('[data-panel-tools]')
+      if (at?.closest?.(transientSurfaces) || tools && host?.contains(tools)) return
       // Grid interaction chooses the column being profiled. Keep the dialog up for both pointer and focus.
-      if (current.id === 'profile' && host?.contains((event.target as Element | null)?.closest?.('[data-result-grid]') ?? null)) return
-      // Our context menu is portaled to the document. Keep its target mounted for Escape.
-      if (owner.querySelector('[data-menu-target]') && (event.target as Element | null)?.closest?.('.menu-layer')) return
+      if (current.id === 'profile' && host?.contains(at?.closest?.('[data-result-grid]') ?? null)) return
+      // The popover of a chip in the panel is portaled to the document.
+      const popover = at?.closest?.('.state-chip-popover')
+      if (popover?.id && [...owner.querySelectorAll('[aria-controls]')].some(control => control.getAttribute('aria-controls') === popover.id)) return
       close()
     }
     const host = box.closest('[data-output-panel]')

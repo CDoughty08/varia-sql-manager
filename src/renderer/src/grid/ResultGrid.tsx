@@ -15,9 +15,9 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { resultsFilterSource } from '../results/ColumnFilterPopover'
 import { remoteHeader } from '../results/remote-views'
 import { compareDetails, compareSources, compareText, type CompareInfo } from '../results/CompareService'
-import { highlightText } from '../results/HighlightsService'
+import { highlightText, type SetHighlights } from '../results/HighlightsService'
 import ComparisonToolbar from '../results/ComparisonToolbar'
-import { pivotStrip } from '../results/pivot'
+import { pivotStrip, type PivotInfo } from '../results/pivot'
 import { formatBytes, formatCount } from '../results/status'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
@@ -78,6 +78,9 @@ export const windowedNoRoomText = 'This result is windowed in BigQuery: rows are
  *  (`progress`). The warning color is left for rows that are missing. */
 export const plainNote = (note: string | undefined, progress: string | undefined): boolean =>
   note !== undefined && (note === progress || note === windowedText || note === windowedFullText || note === windowedNoRoomText)
+/** Whether what a Pivot, a comparison or highlights say is plain facts: nothing was cut, partly read or is out of date. */
+export const plainHighlightNote = (o: { readonly pivoted?: Pick<PivotInfo, 'partial' | 'approximate'>; readonly outOfDate: boolean; readonly marked?: Pick<SetHighlights, 'truncated'> }): boolean =>
+  !o.marked?.truncated && !(o.pivoted && (o.outOfDate || o.pivoted.partial || o.pivoted.approximate))
 /** What runs over a windowed result, as its strip shows it: a load into memory (`loading`), a sample (`sample`) or a re-run
  *  (`rerun`), each with its stopping state, or nothing (''). */
 export type LoadingState = '' | 'loading' | 'stopping' | 'sample' | 'sampleStopping' | 'rerun' | 'rerunStopping'
@@ -187,6 +190,21 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   // GridShell follows Options itself until this query chooses its own marks.
   const whitespace = useServiceSelector(workbench.output, () => workbench.output.get(tabId).grid?.whitespace)
   const viewRef = useRef<GridView | undefined>(undefined), apiRef = useRef<GridShellApi | undefined>(undefined)
+  // A side panel that opens takes its room from the grid: the active cell stays in sight. Its closing gives room back.
+  // The panels are only listened to, as the grid draws nothing of them and must not render again for them.
+  const { output } = workbench
+  useLayoutEffect(() => {
+    const on = (panel: 'columnProfile' | 'cellPreview') => output.get(tabId).grid?.[panel] ?? settings.getSnapshot().values[`queryResults.grid.${panel}`]
+    const count = () => [on('columnProfile'), on('cellPreview'), pivot.getSnapshot().tabs[tabId]?.open].filter(Boolean).length
+    let last = count()
+    const check = () => {
+      const now = count(), opened = now > last
+      last = now
+      if (opened) viewRef.current?.keepActiveInView()
+    }
+    const stops = [output, settings, pivot].map(store => store.subscribe(check))
+    return () => { for (const stop of stops) stop() }
+  }, [output, settings, pivot, tabId])
   // The operation over this grid's result, from the one busy state every result control reads.
   const operation = useSyncExternalStore(results.operations.subscribe, () => gridOperation(results.operations.getSnapshot()[tabId]?.items, entry.key))
   const busy = useMemo((): GridShellBusy | undefined => operation && {
@@ -559,7 +577,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote
-  const plain = plainNote(note, loadNote) || note !== undefined && note === truncation && previewCapped(truncated)
+  const plain = plainNote(note, loadNote) || note !== undefined && note === highlightNote && plainHighlightNote({ pivoted, outOfDate, marked }) || note !== undefined && note === truncation && previewCapped(truncated)
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.
   return <GridShell whitespace={whitespace} mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}

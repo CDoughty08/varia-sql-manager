@@ -20,8 +20,11 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-// This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
-vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => createElement('button', { 'data-plan-stub': '' }) }))
+// This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite; its toolbar's Plan History is real.
+vi.mock('../src/renderer/src/plans/PlanViewer', async () => {
+  const { default: PlanHistoryButton } = await import('../src/renderer/src/plans/PlanHistoryButton')
+  return { default: ({ history }: { history?: boolean }) => createElement('div', {}, createElement('button', { 'data-plan-stub': '' }), history && createElement(PlanHistoryButton, { tool: true })) }
+})
 
 function bindPlans(panes: PaneService, onScreen: (id: string) => boolean = () => true) {
   panes.bindOutput({ onScreen, hostVisible: () => true, popout: () => false, subscribe: () => () => {} })
@@ -64,7 +67,12 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
       })
     }
     const showing = () => panes.planOnScreen(tab.id, 'estimate', 'request')
+    // Plan History is in the drawn plan's toolbar, and under the message of one that is not drawn.
+    const history = () => [...host.querySelectorAll('button')].filter(button => (button.getAttribute('aria-label') ?? button.textContent) === 'Plan history (0)').map(button => !!button.closest('.empty-state'))
+    await draw({ requestId: 'drawn', result: { plans: [{ xml: '<ShowPlanXML/>', batchNumber: 1, iteration: 1 }], database: 'master' } })
+    expect([!!host.querySelector('[data-plan-stub]'), history()]).toEqual([true, [false]])
     await draw(state)
+    expect(history()).toEqual([true])
     expect(host.textContent).toContain('returned no estimated plan')
     expect(showing()).toBe(true)
     expect(panes.planOnScreen(tab.id, 'live', 'request')).toBe(false)
@@ -79,16 +87,18 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await draw({ requestId: 'request', released: true })
     expect(showing()).toBe(false)
     expect(host.querySelector('[role="alert"]')).toBeNull()
-    expect(host.textContent).toContain('released this estimate')
-    expect(host.textContent).toMatch(/Display Estimated Execution Plan to compile the current SQL again\.$/)
+    expect(history()).toEqual([true])
+    const detail = () => host.querySelector('.empty-state-detail')?.textContent
+    expect(detail()).toContain('released this estimate')
+    expect(detail()).toMatch(/Display Estimated Execution Plan to compile the current SQL again\.$/)
     await draw({ requestId: 'session', mode: 'session', released: true })
-    expect(host.textContent).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
+    expect(detail()).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
     await act(async () => fixture.documents.update(tab.id, { connectionId: undefined }))
     expect(host.textContent).toContain('connected SQL Server query outside Multi-Server mode')
     expect(host.textContent).not.toContain('Display Estimated Execution Plan')
     expect(estimate).not.toHaveBeenCalled()
     await draw({ requestId: 'other', error: 'Compilation failed.' })
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Compilation failed.')
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Estimated plan unavailable. Compilation failed.')
   })
 
   it('opens Plan History independently of a still-selected execution, and stops sampling for a replacement run', async () => {
@@ -110,7 +120,9 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     })
     const sampling = () => f.panes.livePlanVisible(tab.id, queryId)
     expect(sampling()).toBe(true)
-    const history = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.startsWith('Plan history'))!
+    // A tool of the plan, not one more view beside the output's tabs.
+    const history = host.querySelector<HTMLButtonElement>('.output-content button[aria-label="Plan history (0)"]')!
+    expect(host.querySelector('.output-toolbar')!.innerHTML).not.toContain('Plan history')
     await act(async () => history.click())
     expect(f.documents.getSnapshot().activeId).toBe(f.planHistory.getSnapshot().documentId)
     expect(f.documents.get(f.documents.getSnapshot().activeId)?.kind).toBe('planHistory')

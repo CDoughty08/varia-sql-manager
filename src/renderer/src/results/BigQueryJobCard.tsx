@@ -276,6 +276,10 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
   }
 
   const badge = jobBadge(status, job.cacheHit)
+  const headFacts = [
+    ...job.bytesProcessed === undefined ? [] : [`${formatBytes(job.bytesProcessed)} processed`],
+    ...job.slotMs === undefined ? [] : [`Slot: ${formatSlotTime(job.slotMs)}`]
+  ]
   const allChildrenTemp = childTables.length > 0 && childTables.every(child => child.destination.temporary)
   const childrenHeading = allChildrenTemp ? 'Script temporary tables' : 'Script destination tables'
   const hasBody = !!destination || childTables.length > 0 || expanded
@@ -295,8 +299,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
           onClick={() => copy('job-id', 'Job ID', qualifiedId)}>
           <Icon name={copiedId === 'job-id' ? 'check' : 'copy'} />
         </button>
-        {job.bytesProcessed !== undefined && <span className="bq-job-meta">· {formatBytes(job.bytesProcessed)} processed</span>}
-        {job.slotMs !== undefined && <span className="bq-job-meta">· Slot: {formatSlotTime(job.slotMs)}</span>}
+        {headFacts.length > 0 && <span className="bq-job-meta">{headFacts.join(' · ')}</span>}
       </div>
       <div className="bq-job-card-actions">
         {linked && <button type="button" className="bq-job-btn" title="Open Job History filtered to this job" onClick={openJobHistory}>
@@ -323,7 +326,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
       <dl className="bq-job-facts">
         {facts.map(fact => <div key={fact.label} className="bq-job-fact">
           <dt>{fact.label}</dt>
-          <dd className={fact.mono ? 'bq-job-mono' : undefined}>{fact.value}</dd>
+          <dd>{fact.lead}{fact.mono ? <span className="bq-job-mono">{fact.value}</span> : fact.value}</dd>
         </div>)}
         {job.labels && job.labels.length > 0 && <div className="bq-job-fact">
           <dt>Labels</dt>

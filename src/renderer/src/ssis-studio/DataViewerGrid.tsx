@@ -975,7 +975,7 @@ function DataViewerGridBody({
   const mountKey = `ssis-dv|${viewerId}|${colsKey}|${transposed ? 'T' : 'N'}|${headerColumn ?? 'none'}|${instanceKey(viewStateRef.current)}`
 
   const effectiveStrip = copyNotice
-    ? { text: copyNotice.text, ...(copyNotice.error ? { error: true } : {}) }
+    ? { text: copyNotice.text, ...(copyNotice.error ? { error: true } : { plain: true }) }
     : stripText
       ? { text: stripText, quiet: true }
       : undefined

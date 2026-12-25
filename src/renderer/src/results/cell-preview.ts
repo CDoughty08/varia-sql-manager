@@ -1,8 +1,8 @@
 import type { ResultColumn } from '../../../shared/contracts'
 import { clampSplitWidth } from '../kit/resizable-split'
 import { gridLimits as g } from '../grid/constants'
-import { formatJson, formatXml } from './doc-format'
-import { formatCount } from './status'
+import { formatJson, formatXml, type Formatted, type FormatRefusal } from './doc-format'
+import { formatCount, plural } from './status'
 import type { ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
 
@@ -95,12 +95,33 @@ export function formatPreviewBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+/** The value's size as the bar shows it: a binary value's stored bytes, which the text spells as `0x` and two digits each,
+ *  and any other's lines and UTF-8 bytes. A cut value says that it is only the first of them. */
+export function previewSizeText(column: Pick<ResultColumn, 'wire'>, raw: { readonly text: string; readonly truncated: boolean }, lines: number, bytes: number): string {
+  const first = raw.truncated ? 'first ' : ''
+  if (column.wire === 'binary') return first + formatPreviewBytes(Math.max(0, raw.text.length - 2) / 2)
+  return `${formatCount(lines)} ${plural(lines, 'line')} · ${first}${formatPreviewBytes(bytes)}`
+}
+
 /** Pretty-prints JSON or XML when requested and within bounds; returns `{ text, formatted: false }` otherwise. */
-export function formatPreviewContent(text: string, language: ResolvedPreviewLanguage, truncated: boolean): { readonly text: string; readonly formatted: boolean } {
-  if (truncated || text.length === 0 || text.length > g.formattedChars) return { text, formatted: false }
+export function formatPreviewContent(text: string, language: ResolvedPreviewLanguage, truncated: boolean): Formatted {
+  if (truncated || text.length === 0) return { text, formatted: false }
   if (language === 'json') return formatJson(text)
   if (language === 'xml') return formatXml(text)
   return { text, formatted: false }
+}
+
+/** Why the shown value has no Pretty view, for the button that is off. `tried` is what formatting it gave; a long pinned
+ *  value is not formatted again, so it has none in a language chosen since. */
+export function unformattedReason(raw: { readonly text: string; readonly truncated: boolean }, language: ResolvedPreviewLanguage, tried: { readonly lang: 'json' | 'xml'; readonly refused?: FormatRefusal; readonly failed?: boolean } | undefined): string {
+  if (language !== 'json' && language !== 'xml') return 'Only JSON and XML values can be formatted'
+  if (raw.truncated) return 'A truncated value cannot be formatted'
+  if (raw.text.length === 0) return 'Nothing to format'
+  if (raw.text.length > g.formattedChars) return 'Too large to format'
+  if (tried?.lang !== language) return 'Unpin the value to format it'
+  if (tried.failed) return 'The value could not be read for formatting'
+  if (tried.refused) return tried.refused === 'size' ? 'Too large to format' : 'Nested too deeply to format'
+  return `Not valid ${language === 'json' ? 'JSON' : 'XML'}, so it cannot be formatted`
 }
 
 /** Sanitizes NUL bytes for clipboard writes (Windows CF_UNICODETEXT truncates at the first NUL), leaving every line break and tab verbatim. */

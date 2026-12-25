@@ -89,23 +89,27 @@ describe('results toolbar in a narrow pane', () => {
     expect([value('.run-summary', 'flex-wrap'), value('.run-summary', 'height'), value('.output-status', 'overflow')]).toEqual(['wrap', 'var(--varia-line-xs)', 'hidden'])
     expect(value('.run-outcome > strong', 'text-overflow')).toBe('ellipsis')
   })
+  it('leaves the output tabs as wide beside folded results tools as without them, so choosing another view moves none', () => {
+    const tabs = stylesheetRules().filter(rule => rule.selector.includes('.output-views'))
+    expect(tabs.filter(rule => rule.selector.includes('data-fold')).map(rule => rule.selector)).toEqual([])
+    expect(tabs.find(rule => rule.selector === '.output-views button')?.declarations.find(item => item.property === 'padding')?.value).toBe('0 6px')
+  })
   it('keeps the outcome beside the views once a pane under 400 px puts the tools on a second row', () => {
     const rules = stylesheetRules().filter(rule => rule.at.some(at => at.includes('results-panel') && at.includes('400px')))
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     const status = '.output-panel > .output-toolbar:has(> .results-toolbar) > .output-status'
-    expect([value('.output-toolbar:has(> .results-toolbar) > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
+    expect([value('.output-toolbar > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
     // The views take what their names need; the outcome never gets less than its icon.
     expect(value('.output-panel > .output-toolbar', 'grid-template-columns')).toBe('minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto')
-    // Without the tools it has the second row, whole or after Plan history, not a cut place above an empty row.
-    expect([value('.output-panel > .output-toolbar > .output-status', 'grid-area'), value('.output-panel > .output-toolbar:has(> button) > .output-status', 'grid-area')]).toEqual(['2 / 1 / auto / -1', '2 / 2 / auto / -1'])
-    // The views then have its place in the first row as well, in every such view alike, so choosing one moves no tab.
-    expect(value('.output-toolbar > .output-views', 'grid-area')).toBe('1 / 1 / auto / span 2')
-    expect(rules.filter(rule => rule.selector.endsWith('> .output-views') && rule.declarations.some(item => item.property === 'grid-area')).map(rule => rule.selector)).toEqual(['.output-toolbar > .output-views', '.output-toolbar:has(> .results-toolbar) > .output-views'])
-    // Beside the status the chosen view's name is not the one cut, and the tight tools add no gap between the rows, which would lift the tabs.
-    expect(value('.output-toolbar:has(> .results-toolbar) > .output-views > [aria-selected="true"]', 'flex-shrink')).toBe('0')
+    // Without the tools it has the whole second row, not a cut place above an empty row.
+    expect(value('.output-panel > .output-toolbar > .output-status', 'grid-area')).toBe('2 / 1 / auto / -1')
+    // The views have one place whichever is chosen, and none is sized by being chosen or by the results tools, so choosing one moves no tab.
+    const views = rules.filter(rule => rule.selector.includes('.output-views'))
+    expect(views.filter(rule => /results-toolbar|aria-selected|\.active/.test(rule.selector)).map(rule => rule.selector)).toEqual([])
+    expect(views.filter(rule => rule.declarations.some(item => item.property === 'grid-area')).map(rule => rule.selector)).toEqual(['.output-toolbar > .output-views'])
+    expect(value('.output-toolbar > .output-views > [data-output-tab="results"]', 'flex-shrink')).toBe('0')
+    // Nor do the tight tools add a gap between the rows, which would lift the tabs.
     expect(stylesheetRules().filter(rule => rule.selector.startsWith('.output-toolbar:has(> .results-toolbar')).flatMap(rule => rule.declarations).filter(item => item.property === 'gap' || item.property === 'row-gap')).toEqual([])
-    // Plan history's column is its own width, not the views', so the status has all the rest.
-    expect([value('.output-panel > .output-toolbar:has(> button)', 'grid-template-columns'), value('.output-toolbar > button', 'grid-area')]).toEqual(['max-content minmax(0, 1fr) auto', '2 / 1'])
     expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])
   })
   it('gives a pinned, sorted, sorting or filtered header its name first, clear of its buttons, and the selected result its facts before the tabs', () => {

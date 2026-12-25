@@ -946,7 +946,9 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (firstError && doc.firstErrorLine !== undefined) {
       if (shownError.current !== doc.firstErrorLine) {
         shownError.current = doc.firstErrorLine
-        instance.revealLineNearTop?.(doc.firstErrorLine)
+        // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
+        const top = instance.getTopForLineNumber?.(doc.firstErrorLine)
+        if (top !== undefined) instance.setScrollTop?.(top)
       }
     } else if (atBottom.current && doc.lineCount > 0) {
       const scrollHeight = instance.getScrollHeight?.()

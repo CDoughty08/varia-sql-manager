@@ -636,9 +636,8 @@ function TargetChips({ items, emptyLabel, locked, accent, onRemove, onPick }: {
   const folded = items.slice(count).map(item => `${item.name} · ${target(item)}${item.live ? '' : ' (disconnected)'}`)
   return <div className="cross-engine-chips" ref={row}>
     {items.slice(0, count).map((item, index) => {
-      const swatch = accent(item.color)
       return <span key={`${item.target.connectionId ?? item.target.targetId ?? item.name}-${index}`} className="cross-engine-chip" data-live={item.live || undefined} title={`${item.name} · ${target(item)}`}>
-        {swatch && <span className="cross-engine-chip-dot" style={{ background: swatch }} aria-hidden="true" />}
+        <span className="cross-engine-chip-dot" style={{ background: accent(item.color) ?? 'var(--varia-connection-default)' }} aria-hidden="true" />
         <span className="cross-engine-chip-name">{item.name}</span>
         <span className="cross-engine-chip-db">{`· ${target(item)}`}</span>
         {!item.live && <span className="cross-engine-chip-offline">Disconnected</span>}

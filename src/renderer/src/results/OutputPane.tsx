@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { dismissOutput, focusedOutputOwner, focusOutput, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
 import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
@@ -18,7 +18,6 @@ import ResultsTabs, { selectedEntry, tabsLeast, tabsNeed } from '../grid/Results
 import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
 import EstimatedPlans, { EstimatedPlanChip } from '../plans/EstimatedPlans'
-import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
 import { useFocusLost } from '../kit/focus-lost'
@@ -37,7 +36,7 @@ import { usePulse } from './usePulse'
 import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, endedAt } from './status'
+import { formatCount, formatDuration, formatElapsed, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -61,7 +60,7 @@ function summaryStart(run: EndedRun): SummaryRoom {
 }
 function multiCounts(run: EndedRun): string[] {
   const targets = run.multi!.targets, okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
-  return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(run.rowsRead)} ${plural(run.rowsRead, 'row')}`]
+  return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, multiRowsText(run)]
 }
 /** The room a run's summary asks for beside the results tools: that of the longest usual outcome and its rows, so no tool
  *  moves as a run counts its rows or ends with errors. A longer one asks for its own, and keeps it while the query runs
@@ -274,7 +273,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
     <button ref={toggle} type="button" className="messages-strip-toggle" aria-label={summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
       title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => results.setStrip(tabId, !open)}>
       <Icon name={open ? 'chevron-down' : 'chevron-right'} /><span className="messages-strip-name">Messages</span>
-      <span className="messages-strip-facts" data-errors={summary.errors > 0 || undefined}> · {summary.text}</span>
+      <span className="messages-strip-facts"> · {formatCount(summary.count)} · <span className={summary.errors > 0 ? 'messages-strip-errors' : undefined}>{summary.errorText}</span></span>
       {!open && summary.firstError && <span id={errorId} className="messages-strip-error">{summary.firstError}</span>}
     </button>
     {open && <StripMessages id={id} tabId={tabId} tab={tab} firstError visible={visible} name={name} />}
@@ -352,6 +351,29 @@ export function useRunFocus(root: RefObject<HTMLElement | null>, shown: string) 
       if (!active || active === element.ownerDocument.body || element.contains(active) && active.matches('[data-output-tab]')) element.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]')?.focus({ preventScroll: true })
     })
   }, [root, shown])
+}
+
+/**
+ * A side panel that closes, folds away or docks again takes the focus in it off the page. The grid it was about gets the
+ * focus, unless a button of the rail or another control has it by then. Read while rendering, as useRunFocus does.
+ */
+function usePanelFocus(root: RefObject<HTMLElement | null>, panels: string, focus: (unclaimed: () => boolean) => void) {
+  const drawn = useRef(panels), held = useRef(false)
+  if (drawn.current !== panels && root.current) {
+    const active = root.current.ownerDocument.activeElement
+    held.current ||= root.current.contains(active) && !!active?.closest('.profile-panel, .results-folded')
+  }
+  useLayoutEffect(() => {
+    const had = held.current, element = root.current
+    drawn.current = panels
+    held.current = false
+    if (!had || !element) return
+    const unclaimed = () => {
+      const active = element.ownerDocument.activeElement
+      return element.isConnected && (!active || active === element.ownerDocument.body)
+    }
+    queueMicrotask(() => { if (unclaimed()) focus(unclaimed) })
+  }, [root, panels])
 }
 
 /** Measure the local split or popout, including after moving a query to another window. */
@@ -560,6 +582,8 @@ function OutputPane(props: Props) {
   const panelWidth = (profileOpen ? profileWidthBounds.minWidth : 0) + (previewOpen ? cellPreviewWidthBounds.minWidth : 0)
     + (pivotOpen ? pivotPanelWidth : 0)
   const { viewRef, viewHeight, folded } = useOutputSize(drawersAllowed && panelWidth ? panelWidth + profileWidthBounds.minOtherWidth : 0)
+  usePanelFocus(root, drawersAllowed ? `${folded}|${profileOpen}|${previewOpen}|${pivotOpen}` : '', unclaimed => { if (output.onScreen(tabId, 'results')) focusOutput(workbench, tabId, 'content', unclaimed) })
+  const onFold = useCallback((open: PanelRequest['panel'] | undefined) => output.foldPanels(tabId, open), [output, tabId])
   // Listen before the first fold. A command can both create the rail and open a panel on it.
   const [request, setRequest] = useState<PanelRequest>()
   useLayoutEffect(() => {
@@ -655,7 +679,6 @@ function OutputPane(props: Props) {
         {views.includes('statistics') && viewTab('statistics')}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
-      {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />
         : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
       {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}
@@ -675,7 +698,7 @@ function OutputPane(props: Props) {
             {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
             {[!folded && previewLeft && previewPanel, !folded && profileLeft && profilePanel, <Fragment key="grids">{grids}</Fragment>,
               !folded && !profileLeft && profilePanel, !folded && !previewLeft && previewPanel, !folded && pivotPanel]}
-            {folded && resultsVisible && <FoldedPanels key={tab.queryId} tabId={tabId} request={request?.queryId === tab.queryId ? request : undefined} profile={profilePanel} preview={previewPanel} pivot={pivotPanel} />}
+            {folded && resultsVisible && <FoldedPanels key={tab.queryId} tabId={tabId} onFold={onFold} request={request?.queryId === tab.queryId ? request : undefined} profile={profilePanel} preview={previewPanel} pivot={pivotPanel} />}
             {compareOpen && shown && tab.sets.length > 0 && resultsVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
           {showStrip && <MessagesStrip name={name} tabId={tabId} tab={tab} fits={stripFits} room={stripRoom(viewHeight, need, least)} visible={resultsVisible} />}

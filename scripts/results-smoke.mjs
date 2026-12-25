@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -1822,6 +1822,23 @@ try {
   expect((await editorText()).startsWith('{\n  "items": [\n    {\n      "id": 1,\n      "name": "Item 1",\n')).toBe(true)
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
+  // Stepping through a value longer than the panel, forward and back, Find shows each match clear of its box.
+  await cell(0, 1).click()
+  await expect(cellPreview(page)).toContainText('</name>')
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await page.keyboard.insertText('<name>')
+  await expect(cellPreviewFindCount(page)).toHaveText(/^1 of \d+$/)
+  const matches = Number((await cellPreviewFindCount(page).textContent()).split(' of ')[1])
+  expect(matches).toBeGreaterThan(10)
+  for (let match = 2; match <= matches; match++) {
+    await page.keyboard.press('Enter')
+    await expect.poll(() => cellPreviewMatchShown(page)).toBe(`${match} of ${matches}`)
+  }
+  for (let match = matches - 1; match >= 1; match--) {
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => cellPreviewMatchShown(page)).toBe(`${match} of ${matches}`)
+  }
+  await page.keyboard.press('Escape')
   // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window. Closing
   // it draws the query's tab again in one task, whatever the value's size. That task takes 5 to 10 plain blocks, which came to
   // 75 ms on a slow runner.
@@ -2245,9 +2262,19 @@ try {
   await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
   // The toolbar fits the output pane at the window's size (the runners' 1024 px included): nothing in it is clipped.
   expect(await resultsToolbar(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  // The panel takes its width from the grid, which keeps the cell it had in view.
+  await gridCell(anyResultGrid(page), 0, 0).click()
+  for (let column = 1; column < liveColumns.length; column++) await page.keyboard.press('ArrowRight')
+  const lastCell = gridCell(anyResultGrid(page), 0, liveColumns.length - 1)
+  await expect(lastCell).toHaveAttribute('aria-selected', 'true')
   await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
   await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(async () => {
+    const [panel, box] = [await columnProfile(page).boundingBox(), await lastCell.boundingBox()]
+    return !!box && box.x + box.width <= panel.x + 1
+  }).toBe(true)
+  await anyResultGrid(page).press('Control+Home')
   await expect(columnProfile(page)).toContainText('100 rows')
   await expect.poll(() => profileFigures(profileCard(page, 'id'))).toMatchObject({ NULLs: '0', Distinct: '100 · unique', Min: '0', Max: '99' })
   await expect.poll(() => profileFigures(profileCard(page, 'score'))).toMatchObject({ NULLs: '20 (20%)' })
@@ -2344,6 +2371,8 @@ try {
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
+  // The Close button that had the focus went with the panel: the grid takes it.
+  await expect(grid()).toBeFocused()
   await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'true')
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: [\d,]+ bytes/)
   expect(Number(await rowNumber(0).evaluate(element => element.style.getPropertyValue('--rg-rs')))).toBeGreaterThan(0)
@@ -2360,6 +2389,18 @@ try {
   await expect(cellPreview(page)).toBeVisible()
   await expect(show('Cell Preview Panel')).toHaveAttribute('aria-pressed', 'true')
   await expect(cellPreview(page)).toContainText('Row 1')
+  // Find leaves the value it searches in view, with its count.
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await page.keyboard.insertText('Customer')
+  await expect(cellPreviewFindCount(page)).toBeVisible()
+  await expect(cellPreviewFindCount(page)).toHaveText('1 of 1')
+  await expect.poll(() => cellPreviewFindClear(page)).toBe(true)
+  await page.keyboard.press('Escape')
+  // Also when it opens again.
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await expect(cellPreviewFindCount(page)).toBeVisible()
+  await expect.poll(() => cellPreviewFindClear(page)).toBe(true)
+  await page.keyboard.press('Escape')
   // Both on right: grid < column profile < cell preview.
   await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
@@ -3500,6 +3541,8 @@ try {
   await expect(outputAnnouncer(page)).toContainText('Comparison ready: matched by ItemId, 1 changed, 1 added, 1 removed.')
   await expect(cell(4, 0, diff)).toHaveText('5')
   await expect(diff.getByRole('columnheader')).toHaveCount(4)
+  // Nor are the names of its sides: the tools after them fold away first.
+  expect(await comparisonSidesCut(diffTools)).toEqual([])
   // Sized by the grid, no header is cut: its key or change mark has room beside the name.
   await expect.poll(() => diff.locator(gridPart.columnHeader).evaluateAll(headers => headers.filter(header => header.scrollWidth > header.clientWidth).map(header => header.textContent))).toEqual([])
   expect(await Promise.all([0, 1, 2, 3, 4].map(row => Promise.all([0, 1, 2].map(column => cell(row, column, diff).textContent()))))).toEqual([

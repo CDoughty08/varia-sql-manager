@@ -9,6 +9,11 @@ const compact = new Intl.NumberFormat('en-US', { notation: 'compact', roundingMo
 /** A count for a narrow place whose tooltip has it whole: from 10,000 on as "103K". */
 export const compactCount = (value: number): string => value < 10_000 ? formatCount(value) : compact.format(value)
 export const plural = (count: number, noun: string): string => count === 1 ? noun : noun + 's'
+/** A multi-server run's rows, wherever they are said (its summary, the output toolbar, the status bar): those it returned, else those its statements changed. */
+export function multiRowsText(run: { readonly rowsRead: number; readonly multi?: { readonly targets: readonly { readonly rowsAffected: number }[] } }): string {
+  const affected = run.rowsRead > 0 ? 0 : (run.multi?.targets ?? []).reduce((sum, target) => sum + Math.max(0, target.rowsAffected), 0)
+  return affected > 0 ? `${formatCount(affected)} ${plural(affected, 'row')} affected` : `${formatCount(run.rowsRead)} ${plural(run.rowsRead, 'row')}`
+}
 /** A result caption's row count. A filtered grid counts its view's rows of the base rows the view was built from, not the
  *  set's current count: a view built while the set streamed covers only the rows sealed then, "so far" while more arrive
  *  (it is built again once they are all in). A rebuild that failed, or a set lost mid-stream, keeps the count, not "so far".
@@ -128,7 +133,7 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
  * errors", as the Messages view's tab names its count), the first error's message (its second line, after SSMS's "Msg …"
  * line) for a closed strip, and whether there is anything but Varia's own row counts and notes to read (`readable`).
  */
-export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly text: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
+export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly errorText: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
   let errors = 0, firstError: string | undefined, readable = false
   for (const entry of messages) {
     if (entry.kind !== 'info') readable = true
@@ -141,7 +146,7 @@ export function messagesSummary(messages: readonly MessageEntry[]): { readonly c
   }
   const errorText = errors === 0 ? 'no errors' : `${formatCount(errors)} ${plural(errors, 'error')}`
   return {
-    count: messages.length, errors, text: `${formatCount(messages.length)} · ${errorText}`, label: `Messages, ${formatCount(messages.length)} ${plural(messages.length, 'message')}, ${errorText}`,
+    count: messages.length, errors, errorText, label: `Messages, ${formatCount(messages.length)} ${plural(messages.length, 'message')}, ${errorText}`,
     ...firstError ? { firstError } : {}, readable
   }
 }

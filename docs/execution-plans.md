@@ -305,9 +305,10 @@ capture running, and proceeding cancels, waits, then closes with rollback.
 ## Plan history
 
 Choose **Window › Plan History**, search for **Plan History** in the Command Palette or select
-**Plan history (N)** in an execution plan or a `.sqlplan` tab. Each opens the same Plan History tab in the main
-SQL Workbench, even after all query tabs close. From a popout, the main window comes forward and the query stays
-in its own window. Return to the query tab to execute again.
+**Plan history (N)** in a `.sqlplan` tab or in the toolbar of a SQL Server query's plan, where it is an icon beside
+**Open plan document**. While that plan is paused, released or unavailable, the button is under the message instead. Each
+opens the same Plan History tab in the main SQL Workbench, even after all query tabs close. From a popout, the main
+window comes forward and the query stays in its own window. Return to the query tab to execute again.
 
 To open a SQL Server snapshot from the editor, enable **View execution plan** under
 [Query Hints](language-services.md#query-hints) before capturing a plan. Choose **View actual plan** after running

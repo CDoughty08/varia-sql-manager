@@ -225,6 +225,9 @@ describe('the Messages strip divider', () => {
     const { query, run, mount, output } = fixture(), id = query('a.sql')
     run(id, 'first')
     const pane = mount(id)
+    // Only the errors are red, not how many messages there are.
+    expect([...pane.strip().querySelectorAll('.messages-strip-errors')].map(part => part.textContent)).toEqual(['1 error'])
+    expect(pane.strip().querySelector('.messages-strip-facts')?.textContent).toBe(' · 1 · 1 error')
     expect(pane.strip().style.height).toBe('')
     expect([pane.strip().style.maxHeight, pane.strip().style.minHeight]).toEqual(['240px', least + 'px'])
     // The values describe the height drawn, and follow it when a server filter or a job makes it taller.

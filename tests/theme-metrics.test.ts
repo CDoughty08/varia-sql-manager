@@ -22,8 +22,9 @@ const unreduced = (part: string) => part.slice(reducedMotionRoot.length).trim()
 /** The compound a selector part styles (`button.active` in `.title-bar-menus button.active`). */
 const subject = (part: string) => part.split(/\s*[\s>+~]\s*(?![^(]*\))/).pop() ?? ''
 
-// A 3 px connection colour edge keeps its own rounding.
-const indicatorRadii: Readonly<Record<string, string>> = { '.connection-swatch': '1px', '.memory-swatch': '2px' }
+// A 3 px connection colour edge keeps its own rounding; an 8 px color square with a token's corners would be a dot.
+const serverSwatches = '.tab-swatch, .multi-swatch, .multi-target-swatch, .cross-engine-chip-dot, .multi-exec-target-dot'
+const indicatorRadii: Readonly<Record<string, string>> = { '.connection-swatch': '1px', '.memory-swatch': '2px', [serverSwatches]: '2px' }
 // Monaco's own shadow for its find and hover widgets, as VS Code defines it (theme-smoke checks the computed value).
 const shadowShims = new Set(['--vscode-shadow-lg'])
 

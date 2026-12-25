@@ -1,4 +1,5 @@
 import { chartSeriesColors, chartStatusColors, chartSurfaces } from './charts'
+import { connectionColorNames } from './connection-colors'
 import { sqlScopes, type ColorKey, type SqlScope } from './registry'
 import { statusTones, toneKeys } from './tones'
 
@@ -50,6 +51,9 @@ function cellStacks(): ColorKey[][] {
  * state, tiles, and the query bar's connection pill (an input's surface), which holds the environment tag.
  */
 const kitSurfaces: ColorKey[][] = [editor, panel, sideBar, widget, strip, ['documentTabs.background', 'documentTabs.activeBackground'], dock, treeHover, treeServer, treeActive, treeInactive, ...statusBars, tile, input]
+/** Where a server's color mark (or the neutral one) is drawn. */
+const serverMarkSurfaces: ColorKey[][] = [strip, ...(['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground', 'list.inactiveSelectionBackground'] as const).map(fill => [...strip, fill]),
+  input, hovered('editor.background'), panel, editor, ['editor.background', 'list.hoverBackground'], ['menu.background'], ['menu.background', 'menu.selectionBackground'], widget, activeSelection]
 /** Chips, live labels and tiles sit in documents, panels, side bars and dialogs. */
 const contentSurfaces: ColorKey[][] = [editor, panel, sideBar, widget, dock, tile]
 const pairs = (minimum: number, foregrounds: ContrastPair['foreground'][], ...backgrounds: ColorKey[][]): ContrastPair[] =>
@@ -294,7 +298,9 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['titleBar.iconForeground'], titleBar),
   // A connection's edge stays on both status bars, and the backend's dot on the main one, in every state.
   ...graphic(['connection.red', 'connection.orange', 'connection.yellow', 'connection.green', 'connection.blue', 'connection.purple'], sideBar, strip, editor, widget, ...statusBars),
-  ...graphic(['connection.default'], widget, activeSelection),
+  // A server's color mark: the query tab at rest, hovered, pinned and active (not the drop color, shown only during a drag), the target button at rest and hovered, target rows and chips,
+  // Search Objects' server headings and list, and the dialogs' lists. The neutral mark is the only sign of a server without a color.
+  ...graphic(['connection.default', ...connectionColorNames.map(name => `connection.${name}` as ColorKey)], ...serverMarkSurfaces),
   ...graphic(['connection.favoriteForeground'], widget),
   ...graphic(['tab.activeBorderTop', 'documentTabs.modifiedIndicator', 'documentTabs.closeForeground'], strip),
   ...graphic(['panelTitle.activeBorder'], panelTitle, widget),
