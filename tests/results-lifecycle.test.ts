@@ -80,6 +80,23 @@ describe('closing one result', () => {
     expect(releases()).toEqual({ 2: 1 })
   })
 
+  it('opens a re-run at the widths and row numbers of the run before when its columns are the same', () => {
+    const { results, run } = fixture()
+    const state = (key: string) => results.gridState('t1', key)
+    const [first] = run(1)
+    expect(state(first).widths).toBeUndefined()
+    const columns = results.getSnapshot().t1.sets[0].descriptor.columns
+    state(first).measured = Float64Array.from(columns, (_, at) => at ? 120 : Number.NaN)
+    const [again] = run(1, 'q2', 2)
+    // Not yet sized: its own first rows still measure it. A column the user had sized starts from its type again.
+    expect(state(again)).toMatchObject({ sized: false, rowsBefore: 2 })
+    expect([...state(again).widths!]).toEqual(columns.map((_, at) => at ? 120 : Number.NaN))
+    // A run that was never drawn keeps what the one before it left.
+    const [third] = run(1, 'q3', 3)
+    expect(state(third).widths).toBeDefined()
+    const [other] = run(1, 'q4', 4, { columns: columns.map((column, at) => at ? column : { ...column, name: 'other' }) })
+    expect(state(other).widths).toBeUndefined()
+  })
   it('counts only the query\'s own rows in the run total: a derived result adds none', async () => {
     const { results, pivot, run, tab } = fixture()
     const keys = run(2, 'q1', 1, { rowsRead: 7, rowsStored: 7, rowsAvailable: 7 })

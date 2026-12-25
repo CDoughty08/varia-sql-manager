@@ -259,4 +259,52 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(clearButton()).toBeNull()
     expect(document.activeElement).toBe(input())
   })
+
+  it('moves the focus into a menu only once it is placed, since a hidden menu cannot take it', async () => {
+    const { trigger, items } = await setupToolbar()
+    const hidden: boolean[] = []
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      const menu = this.closest<HTMLElement>('.results-choice-menu')
+      if (menu) hidden.push(menu.style.visibility === 'hidden')
+      focus.call(this, options)
+    })
+    for (const [name, prefix] of [['White space', 'White space'], ['Sort text by', 'Sort text by']] as const) {
+      hidden.length = 0
+      await act(async () => { trigger(prefix).click() })
+      expect(hidden).toContain(false)
+      expect(items(name)).toContain(document.activeElement)
+      await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(trigger(prefix))
+    }
+    expect(hidden).not.toContain(true)
+  })
+
+  it('keeps the search count, dimmed, while the next text is searched, in a short form with the whole count in its title', async () => {
+    const { resultsSearch, results, tab, container } = await setupToolbar()
+    const count = () => container.querySelector<HTMLElement>('.results-search-count')!
+    const search = vi.mocked(results.getSnapshot()[tab.id].sets[0].handle.search)
+    search.mockResolvedValue({ rows: 103_200, total: 103_200, first: 0, matchRows: [0], matchColumns: [0], complete: true, approximate: false } as never)
+    await act(async () => { resultsSearch.setText(tab.id, '1', true); for (let i = 0; i < 20; i++) await Promise.resolve() })
+    expect([count().textContent, count().title, count().dataset.pending]).toEqual(['1 of 103K', expect.stringContaining('103,200'), undefined])
+    search.mockReturnValue(new Promise(() => undefined))
+    await act(async () => { resultsSearch.setText(tab.id, '12', true); await Promise.resolve() })
+    expect([count().textContent, count().dataset.pending]).toEqual(['1 of 103K', 'true'])
+  })
+
+  it('keeps every tool in its place, disabled, while the query runs again, and the search box its focus', async () => {
+    const { results, resultClient, tab, container } = await setupToolbar()
+    const names = () => [...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))
+    const input = container.querySelector<HTMLInputElement>('.results-search input')!
+    const before = names()
+    input.focus()
+    await act(async () => { results.begin(tab.id, 'q2') })
+    expect(names()).toEqual(before)
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Pivot"]')!.disabled).toBe(true)
+    expect([document.activeElement === input, input.readOnly, input.disabled]).toEqual([true, true, false])
+    const set = descriptor(2, { rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
+    await act(async () => { resultClient.emit('q2', { type: 'resultSet.opened', descriptor: set }); await results.finish(tab.id, 'q2', { summary: summaryOf([set]) }) })
+    expect(names()).toEqual(before)
+    expect([document.activeElement === input, input.readOnly]).toEqual([true, false])
+  })
 })

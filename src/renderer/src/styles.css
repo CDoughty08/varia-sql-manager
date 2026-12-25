@@ -1857,8 +1857,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-views button { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: var(--varia-radius-sm); color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-sm); }
 .output-views .output-tab-label { display: block; }
 .output-views button.active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
-.output-views .badge { min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font: 600 var(--varia-size-xs)/16px var(--varia-font-ui); text-align: center; }
+/* Two digits wide at least, so the first counts of a run do not move what stands after it. */
+.output-views .badge { min-width: calc(2ch + 10px); box-sizing: border-box; height: 16px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font: 600 var(--varia-size-xs)/16px var(--varia-font-ui); font-variant-numeric: tabular-nums; text-align: center; }
 /* One run summary: how it went, rows, time and when it ended; the icon carries the outcome's colour. */
+.output-views .badge[data-empty], .output-views .output-tab-room { visibility: hidden; }
+/* Held back as a placeholder is, so a quick re-run never flashes it. */
+.output-waiting { animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }
 .output-status { flex: 1; min-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .output-status strong { font-weight: 600; color: var(--varia-foreground); }
 .output-status .codicon { margin-right: 5px; vertical-align: -2px; font-size: var(--varia-glyph-sm); }
@@ -1909,7 +1913,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .results-choice-menu { border-color: CanvasText; }
   .results-choice-item:focus-visible { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
 }
-/* Search in results: the box, its clear button, count, Previous and Next, and Cells, Columns or Both. Its field gives way
+/* Search in results: the box, its count, clear button, Previous and Next, and Cells, Columns or Both. Its field gives way
    first in a narrow pane, down to the width of its whole placeholder and no further while a group is left to fold; then
    the toolbar folds (ResultsToolbar's toolbarFolds, by the toolbar's own width, so a narrow docked or popped-out pane folds
    as a narrow window does): Tabs goes, the groups tighten (the box's magnifier and its Previous and Next go while Clear
@@ -1919,14 +1923,20 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-search { flex: 0 1 210px; gap: 3px; min-width: auto; }
 .results-search[data-disabled] { opacity: 1; color: var(--varia-disabledForeground); border-color: var(--varia-panel-border); background: var(--varia-panel-background); }
 .results-search[data-disabled] input { color: var(--varia-disabledForeground); cursor: default; }
-.results-search-field { display: grid; flex: 1 1 0; }
+.results-search-field { position: relative; display: grid; flex: 1 1 0; align-self: stretch; }
 /* The placeholder drawn unseen in the field's one cell sets its least width (a flex item's automatic minimum), so the
-   placeholder shows whole while any group is left to fold; the input itself has no width of its own. Once everything has
+   placeholder shows whole while any group is left to fold, with room at least for a short text, its count and the clear
+   button. Those lie over it without a width of their own, so the box is as wide empty as with a text of any count. Once everything has
    folded (Show, the last), the field narrows instead, so ⋯ and Close Results never run past the clipped edge. */
-.results-search-field::after { content: attr(data-placeholder); grid-area: 1 / 1; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
+.results-search-field::after { content: attr(data-placeholder); min-width: 132px; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
+.results-toolbar[data-fold~="tight"] .results-search-field::after { min-width: 112px; }
+.results-search-entry { position: absolute; inset: 0; display: flex; align-items: center; gap: 3px; min-width: 0; }
 .results-toolbar[data-fold~="show"] .results-search-field::after { display: none; }
-.results-search input { grid-area: 1 / 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; }
-.results-search-count { flex-shrink: 0; font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.results-search input { flex: 1 1 0; width: 0; min-width: 24px; padding: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; }
+.results-search-count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.results-search-count[data-pending] { color: var(--varia-disabledForeground); }
+.results-search-count:empty { display: none; }
+.results-search-entry > .icon-button { flex: none; width: 18px; height: 18px; min-height: 0; padding: 0; }
 .results-search > .results-search-nav { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 20px; height: 18px; padding: 0; border-radius: var(--varia-radius-sm); }
 .results-search > button:disabled { opacity: 0.4; }
 .results-search button:focus-visible { outline-offset: -1px; }
@@ -1992,7 +2002,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-toolbar > :is(.output-status, .output-spacer) { grid-area: 2 / 1 / auto / -1; }
   .output-toolbar:has(.results-toolbar) > :is(.output-status, .output-spacer) { display: none; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
-  .results-search-count { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
   .results-toolbar[data-fold~="show"] .results-search-field { min-width: var(--varia-control); }
 }
@@ -2251,7 +2260,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
-.rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
+.rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
 .rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }
 .rg-head-pin::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; z-index: 3; background: var(--varia-resultsGrid-splitterBackground); pointer-events: none; }
@@ -2303,17 +2312,22 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .column-filter select { max-width: 100%; font: inherit; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
 .column-filter-actions, .column-filter-condition { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .column-filter-gap { flex: 1 1 auto; }
-.column-filter-body { flex: 1 1 auto; display: flex; gap: var(--varia-space-2); min-height: 0; }
-.column-filter-actionlist { flex: 0 0 42%; max-width: 190px; min-width: 0; max-height: 260px; overflow: auto; overscroll-behavior: contain; padding: 2px 0; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); }
+/* One height while the values load, are listed or do not match; a remembered size gives it the room left instead. */
+.column-filter-body { flex: 0 1 264px; display: flex; gap: var(--varia-space-2); min-height: 0; }
+.column-filter-actionlist { flex: 0 0 42%; max-width: 190px; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 2px 0; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); }
 .column-filter-actionlist:focus { outline: none; border-color: var(--varia-focusBorder); }
 .column-filter-actionlist[aria-disabled="true"] { opacity: 0.55; }
 .column-filter-actionhead { padding: 4px var(--varia-space-2) 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .column-filter-action { display: flex; align-items: center; gap: var(--varia-space-2); height: var(--varia-row); padding: 0 var(--varia-space-2); cursor: default; }
-.column-filter-action:hover { background: var(--varia-list-hoverBackground); }
+.column-filter-actionlist:not([aria-disabled]) .column-filter-action[aria-disabled] { opacity: 0.55; }
+.column-filter-action:not([aria-disabled]):hover { background: var(--varia-list-hoverBackground); }
 .column-filter-actionlist:focus .column-filter-action.active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .column-filter-actionsep { height: 1px; margin: 4px var(--varia-space-2); background: var(--varia-editorWidget-border); }
-.column-filter-list { flex: 1 1 auto; min-width: 0; min-height: 60px; max-height: 260px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: 2px 0; }
-.column-filter.sized .column-filter-list, .column-filter.sized .column-filter-actionlist { max-height: none; }
+.column-filter-values { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+.column-filter-empty { position: absolute; inset: 0; margin: var(--varia-space-1) 0; pointer-events: none; }
+.column-filter-empty.error { overflow: auto; pointer-events: auto; }
+.column-filter-list { flex: 1 1 auto; min-width: 0; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: 2px 0; }
+.column-filter.sized .column-filter-body { flex: 1 1 0; }
 /* The resize grip at the corner away from the column: two short diagonal strokes, like a window's size grip. */
 .column-filter-grip { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; touch-action: none; opacity: 0.7;
   background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%); }
@@ -2333,7 +2347,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .column-filter-item.null .column-filter-text, .column-filter-item.empty .column-filter-text { font-style: italic; color: var(--varia-descriptionForeground); }
 .column-filter-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; }
 .column-filter-count { flex-shrink: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
-.column-filter-note { margin: 0; padding: 2px var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.column-filter-note { flex: none; min-height: calc(var(--varia-line-xs) + 4px); line-height: var(--varia-line-xs); margin: 0; padding: 2px var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .column-filter-note.error { color: var(--varia-errorForeground); }
 /* Column visibility, pinning, reordering, and jump picker (ColumnPickerPopover). */
 .state-chip-popover.column-picker-popover { width: min(380px, calc(100vw - 16px)); max-width: min(380px, calc(100vw - 16px)); gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); overflow: hidden; }
@@ -2501,7 +2515,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A transposed grid (GridView's `transposed`): the frozen first column names the result's columns, each name cell with a
    header's type, sort button and funnel. A drawn column is a row of the result, so its header carries the row's
    highlight colour and row-size bar, and a highlighted row tints its column with one band over the cells in view. */
-.rg[data-orientation='transposed'] .rg-rn { padding-right: 6px; text-align: left; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/19px var(--varia-font-ui); color: var(--varia-resultsGrid-headerForeground); }
+.rg[data-orientation='transposed'] .rg-rn { padding-right: 6px; text-overflow: ellipsis; text-align: left; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/19px var(--varia-font-ui); color: var(--varia-resultsGrid-headerForeground); }
 .rg[data-orientation='transposed'] .rg-rn.unnamed { color: var(--varia-resultsGrid-headerDescriptionForeground); }
 .rg[data-orientation='transposed'] .rg-rn .rg-cs, .rg[data-orientation='transposed'] .rg-rn .rg-cf { height: 19px; }
 .rg-rn.fb .rg-cs { right: 18px; }
@@ -2512,7 +2526,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-rn.hit:not(.sel), .rg-rn.cur:not(.sel) { background: var(--varia-banner-warningBackground); }
 .rg-rn.cur { box-shadow: inset 0 -2px 0 var(--varia-warningForeground); }
 .rg:not([data-gutter='diff']) .rg-rn.cur[data-large] { box-shadow: inset 4px 0 0 var(--varia-warningForeground), inset 0 -2px 0 var(--varia-warningForeground); }
-.rg-rn.dim { opacity: 0.4; }
+.rg-rn.dim > :is(.rg-cn, .rg-ct, .rg-cp) { opacity: 0.4; }
 .rg-bands { position: sticky; top: 22px; height: 0; pointer-events: none; }
 .rg-band { position: absolute; top: 0; }
 .rg-band.hl-yellow { background: var(--varia-resultsGrid-highlightYellowColumnBackground); }
@@ -2540,7 +2554,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-c { position: absolute; top: 0; height: 20px; box-sizing: border-box; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: clip; unicode-bidi: isolate; contain: strict; border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 /* A live value outgrows its column between one look and the next, so a cut one says so. */
 .rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
-.rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
+/* A number cut without a mark would read as another number. */
+.rg-c.is-num { text-overflow: ellipsis; text-align: right; font-variant-numeric: tabular-nums; }
 .rg-c.is-null { color: var(--varia-resultsGrid-nullForeground); background-color: var(--varia-resultsGrid-nullBackground); font-style: italic; }
 /* The ellipsis hides the text under it, so it is opaque: the grid's colour under the cell's own layers. */
 .rg-c.is-trunc::after { content: '…'; position: absolute; top: 0; right: 0; padding: 0 3px; color: var(--varia-resultsGrid-truncationForeground); background-color: var(--varia-resultsGrid-background);
@@ -2574,7 +2589,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    through those above it. The active cell is an outline. */
 .rg-c:is(.is-sel, .is-hit), .rg-row.hl .rg-c { background-image: linear-gradient(var(--rg-sel, transparent), var(--rg-sel, transparent)), linear-gradient(var(--rg-hit, transparent), var(--rg-hit, transparent)), linear-gradient(var(--rg-hl, transparent), var(--rg-hl, transparent)); }
 .rg-c.is-cur { box-shadow: inset 0 0 0 2px var(--varia-warningForeground); }
-.rg-c.is-dim, .rg-ch.dim { opacity: 0.4; }
+/* A header fades its text only: it is drawn over the rows, which its own background must keep hiding. */
+.rg-c.is-dim, .rg-ch.dim > :is(.rg-cn, .rg-ct, .rg-cp) { opacity: 0.4; }
 .rg-ch.hit { background: var(--varia-banner-warningBackground); }
 .rg-ch.cur { background: var(--varia-banner-warningBackground); box-shadow: inset 0 -2px 0 var(--varia-warningForeground); }
 /* Forced colours: a match is Mark, outranking a diff's colour and the layers (`.rg-row.tone-changedOld .rg-c.is-chg` is

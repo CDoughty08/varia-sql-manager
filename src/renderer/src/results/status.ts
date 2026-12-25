@@ -5,6 +5,9 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
 /** Counts in en-US grouping, as SSMS shows them. */
 export const formatCount = (value: number): string => Math.max(0, Math.floor(value)).toLocaleString('en-US')
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', roundingMode: 'floor' })
+/** A count for a narrow place whose tooltip has it whole: from 10,000 on as "103K". */
+export const compactCount = (value: number): string => value < 10_000 ? formatCount(value) : compact.format(value)
 export const plural = (count: number, noun: string): string => count === 1 ? noun : noun + 's'
 /** A result caption's row count. A filtered grid counts its view's rows of the base rows the view was built from, not the
  *  set's current count: a view built while the set streamed covers only the rows sealed then, "so far" while more arrive

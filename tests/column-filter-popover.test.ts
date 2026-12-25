@@ -406,6 +406,32 @@ describe('column filter popover', () => {
   const selectedRows = (view: ReturnType<typeof fixture>) => view.checkboxes().filter(option => option.getAttribute('aria-selected') === 'true').map(option => option.getAttribute('aria-posinset'))
   const tickCalls = (view: ReturnType<typeof fixture>) => vi.mocked(view.list.tick).mock.calls.map(call => call[0])
 
+  it('says that values load or do not match inside the list, and keeps its foot line and its unusable actions in place', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture()
+      const says = () => view.dialog().querySelector('.column-filter-values [role="status"]')?.textContent
+      const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
+      expect([says(), foot()]).toEqual(['Listing values…', ''])
+      await view.settle()
+      expect([says(), foot()]).toEqual(['', '10,000 values in 10,000 rows. 10,000 ticked.'])
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const answered = vi.mocked(view.list.read).getMockImplementation()!
+      vi.mocked(view.list.read).mockImplementation(async o => o.search ? { total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true } : answered(o))
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
+      // The counts of the last search stay until this one's are read.
+      expect(foot()).toContain('10,000 values')
+      await act(async () => { vi.advanceTimersByTime(250) })
+      await view.settle()
+      expect([says(), foot()]).toEqual(['No values match.', '0 of 10,000 values match. 10,000 ticked.'])
+      const matches = [...actionsOf(view).querySelectorAll('[role="option"]')].slice(0, 3)
+      expect(matches.map(option => option.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
+      matches.forEach(option => click(option))
+      expect(view.tickRequests).toHaveLength(0)
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
   it('lists actions beside the values by context, each saying how many values it touches, and runs them', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

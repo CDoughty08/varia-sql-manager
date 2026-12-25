@@ -1147,6 +1147,7 @@ export class GridView {
   private rows(): number { return drawnRowCount(this.handle.getSnapshot()) }
 
   private rowHeaderFor(rows: number, width: number): number {
+    if (!this.rotated && this.handle.getSnapshot().state === 'open') rows = Math.max(rows, this.o.state.rowsBefore ?? 0)
     if (this.rotated) return Math.min(this.nameWidth, Math.max(g.nameColumnMinWidth, width - g.columnMinWidth))
     if (this.diff) return rowHeaderWidth(Math.max(rows, this.o.diffSides?.rows ?? 0), this.charWidth) + 2 * Math.ceil(this.charWidth) + g.diffGutterChrome
     return rowHeaderWidth(rows, this.charWidth)
@@ -2160,6 +2161,7 @@ export class GridView {
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }
+        state.measured = state.widths!.map((width, column) => state.userSized?.has(column) ? Number.NaN : width)
       }
       kept.sized = true
       delete state.fillBase

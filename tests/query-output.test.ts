@@ -69,6 +69,26 @@ describe('query output', () => {
     expect(context.getState().resultsRowSize).toBe(true)
   })
 
+  it('keeps Results in place while a query that showed it runs again, and turns to Messages once, at the end, when no rows came', () => {
+    const { results, output, a } = fixture()
+    const views = () => [output.get(a).view, ...output.get(a).available]
+    results.begin(a, 'first')
+    expect(views()).toEqual(['messages', 'messages'])
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    expect(views()).toEqual(['results', 'results', 'messages'])
+    const seen: ReturnType<typeof views>[] = []
+    const stop = output.subscribe(() => { seen.push(views()) })
+    results.begin(a, 'again')
+    results.addMessage(a, 'A note while it runs.')
+    expect(views()).toEqual(['results', 'results', 'messages'])
+    expect(seen.every(value => value[0] === 'results')).toBe(true)
+    results.finish(a, 'again', { summary: summaryOf([]) })
+    stop()
+    // Ended without rows, it has no Results view, and the run after it does not either.
+    expect(views()).toEqual(['messages', 'messages'])
+    results.begin(a, 'third')
+    expect(views()).toEqual(['messages', 'messages'])
+  })
   it('uses live defaults for untouched flags and opens a clicked cell only in its own query', async () => {
     const { commands, documents, settings, results, context, a, b } = fixture()
     await commands.execute('output.toggleRowSize', { tabId: a }, 'toolbar')

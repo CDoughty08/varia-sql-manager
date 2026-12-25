@@ -524,7 +524,9 @@ function OutputPane(props: Props) {
   }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
-  const showTools = pane === 'results' && paneVisible && shown
+  // A query that runs again keeps them, disabled, until its first result arrives.
+  const waiting = !!tab?.heldViews && tab.sets.length === 0
+  const showTools = pane === 'results' && paneVisible && (shown || waiting)
   const select = (view: OutputViewName) => {
     output.show(tabId, view)
     root.current?.querySelector<HTMLElement>('[data-output-tab="' + view + '"]')?.focus({ preventScroll: true })
@@ -548,12 +550,19 @@ function OutputPane(props: Props) {
     plan: estimated ? 'Execution plan, Estimated' : plans.length > 0 ? `Execution plan, ${formatCount(plans.length)} ${plural(plans.length, 'plan')}` : 'Execution plan',
     statistics: 'Client Statistics'
   }
+  // Beside the results tools a badge keeps its room while it has no count, so a run's counts do not move them.
+  const count = (value: number) => value > 0 ? <span className="badge">{value}</span> : (shown || waiting) && <span className="badge" data-empty="" />
   const badges: Record<OutputViewName, ReactNode> = {
-    results: sets > 0 && <span className="badge">{sets}</span>,
-    messages: errors ? <span className="badge error-count">!</span> : messages > 0 && <span className="badge">{messages}</span>,
+    results: count(sets),
+    messages: errors ? <span className="badge error-count">!</span> : count(messages),
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
     statistics: statisticsCount > 0 && <span className="badge">{statisticsCount}</span>
   }
+  // The plan tab the run before had keeps its room until this run ends, with a plan of its own or without.
+  const planBadge = useRef(false)
+  if (views.includes('plan')) planBadge.current = planCount > 0
+  const planRoom = !views.includes('plan') && !!tab?.heldViews?.includes('plan')
+  const viewTab = (view: OutputViewName) => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</button>
   // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
   // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
   const view = tab ? results.viewState(tabId) : undefined
@@ -565,14 +574,16 @@ function OutputPane(props: Props) {
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} onSummaryOpen={setSummaryOpen} />
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
-    : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
+    : <EmptyState className={waiting ? 'output-empty output-waiting' : 'output-empty'} {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   const title = 'Query output — ' + name
   return <section className="output-panel" ref={root} aria-label={title} data-output-panel={pane} data-output-owner={tabId}
     data-tab-id={tabId} data-query-id={tab?.queryId} onFocusCapture={activate} onPointerDownCapture={activate}>
     <div className="output-toolbar" role="toolbar" aria-label={title}>
       {views.length > 0 && <div className="output-views" role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>
         {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}
-        {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</button>)}
+        {views.filter(view => view !== 'statistics').map(viewTab)}
+        {planRoom && <button type="button" className="output-tab-room" disabled aria-hidden="true"><span className="output-tab-label tab-label" data-label={viewNames.plan}>{viewNames.plan}</span>{planBadge.current && <span className="badge" />}</button>}
+        {views.includes('statistics') && viewTab('statistics')}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} />}
       {pane === 'plan' && <PlanHistoryButton />}

@@ -3309,6 +3309,48 @@ try {
   await enlargeOutput(page)
   console.log('Results checks: Ctrl+F searches every grid in the backend, Enter, Shift+Enter and F3 step through the marked matches (F3 in a grid moving its active cell, an IME Enter doing nothing), the live region says only settled counts, a sort searches again in its order, Columns matches column names, and Escape clears it, then returns to the grid.')
 
+  // 14e2. The toolbar holds still: while a query runs again its tools wait in place, disabled, a text typed in the search
+  // box moves nothing after it. Its two menus work from the keyboard
+  // (a real browser refuses the focus to a menu not placed yet, which the vitest checks cannot show).
+  const toolPlaces = () => resultsToolbar(page).getByRole('button').filter({ visible: true }).evaluateAll(buttons => buttons.filter(button => button.getAttribute('aria-label') !== 'Clear search')
+    .map(button => { const box = button.getBoundingClientRect(); return `${button.getAttribute('aria-label')} ${Math.round(box.left)} ${Math.round(box.width)}` }))
+  const pivotTool = resultsToolbar(page).getByRole('button', { name: 'Pivot', exact: true })
+  await run('-- varia-fake: sets=W1*2000')
+  await expect(cell(0, 1)).toHaveText(w1(0)[1])
+  await expect(pivotTool).toBeEnabled()
+  const idle = await toolPlaces()
+  const holdExecute = join(control, 'hold', 'query.execute')
+  await writeFile(holdExecute, '')
+  await run('-- varia-fake: sets=W1*2000', { running: true })
+  await expect(pivotTool).toBeDisabled()
+  expect(await toolPlaces()).toEqual(idle)
+  await rm(holdExecute)
+  await expect(status()).toContainText(/^Completed/)
+  await expect(cell(0, 1)).toHaveText(w1(0)[1])
+  expect(await toolPlaces()).toEqual(idle)
+  await searchBox.fill('1')
+  await expect(searchCount).toHaveText(/^1 of /)
+  expect(await toolPlaces()).toEqual(idle)
+  await searchBox.fill('1999')
+  await expect(searchCount).toHaveText(/^1 of \d+$/)
+  expect(await toolPlaces()).toEqual(idle)
+  await searchBox.press('Escape')
+  for (const [name, first, second] of [['White space', 'Off', 'Spaces'], ['Sort text by', 'Value', 'Chars']]) {
+    const trigger = resultsToolbar(page).getByRole('button', { name: new RegExp(`^${name}: `) })
+    const choice = label => page.getByRole('menu', { name, exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${label}`) })
+    for (const key of ['Enter', 'ArrowDown']) {
+      await trigger.focus()
+      await page.keyboard.press(key)
+      await expect(choice(first)).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await expect(choice(second)).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menu', { name, exact: true })).toHaveCount(0)
+      await expect(trigger).toBeFocused()
+    }
+  }
+  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again and while a search counts, and its White space and Sort text by menus work from the keyboard.')
+
   // 14f. Compare with Previous Result: the second result against the first, aligned by ItemId in the backend, adds their
   // diff as a third result, one row per entry by default: the changed price drawn as its old value struck through, an arrow
   // and the new one, named with both for screen readers. Its toolbar's Two rows replaces it in place with the two-row

@@ -50,6 +50,16 @@ it('gives a column room for the owner\'s widest text when its first rows are sho
   expect(long).toBeGreaterThan(word)
 })
 
+it('remembers the widths its first rows asked for, without the ones the user set', async () => {
+  const { state } = grid(30)
+  await vi.waitFor(() => expect(state.sized).toBe(true))
+  expect([...state.measured!]).toEqual([...state.widths!])
+  const sized = grid(30)
+  sized.state.userSized = new Set([0])
+  await vi.waitFor(() => expect(sized.state.sized).toBe(true))
+  expect(sized.state.measured![0]).toBeNaN()
+})
+
 it('starts a column no wider than its owner allows, so a long name leaves the next column in view', async () => {
   const long = await firstWidth(120), short = await firstWidth(7)
   expect(long).toBe(400)

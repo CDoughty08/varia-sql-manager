@@ -16,7 +16,7 @@ import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
-import { formatCount } from './status'
+import { compactCount, formatCount } from './status'
 
 interface Choice<T> { readonly mode: T; readonly label: string; readonly hint: string; readonly title: string; readonly command?: CommandId }
 
@@ -43,9 +43,10 @@ const searchModes: readonly { readonly mode: SearchMode; readonly label: string;
 /**
  * The search box: its text searches every grid of the run (ResultsSearchService), Enter and Shift+Enter step through the
  * matches, Escape clears it and, in an empty box, returns to the grid. It is its own Tab stop, so Left and Right stay with
- * its text.
+ * its text. Its width does not depend on what is typed: the text gives way to the count and the clear button inside it.
+ * While a re-run's first result is awaited (`waiting`) it is dimmed and read-only, not disabled, so it keeps the focus.
  */
-function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled?: boolean }) {
+function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId: string; disabled?: boolean; waiting?: boolean }) {
   const workbench = useWorkbench()
   const { resultsSearch } = workbench
   const search = useServiceSnapshot(resultsSearch)[tabId] ?? resultsSearch.of(tabId)
@@ -69,28 +70,37 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
     // Escape returns to the same result as F6, even if its grid is outside the mounted stack.
     focusOutput(workbench, tabId)
   }
-  const count = searchCount(search, formatCount)
+  // The last count stays, dimmed, until the next one is known, so the box does not flicker at every key.
+  const known = useRef('')
+  const pending = !!search.text && (waiting || (search.status === 'searching' && search.total === 0))
+  if (!pending) known.current = searchCount(search, compactCount)
+  const count = pending ? known.current || (waiting ? '' : searchCount(search, compactCount)) : known.current
+  const countTitle = pending ? (waiting ? undefined : 'Searching…') : searchCountTitle(search, searchCount(search, formatCount), formatCount)
+  const off = disabled || waiting
   const modeSpec = searchModes.find(choice => choice.mode === search.mode) ?? searchModes[0]
-  return <div className="search-field results-search" data-mode={search.mode} data-disabled={disabled || undefined}>
+  return <div className="search-field results-search" data-mode={search.mode} data-disabled={off || undefined}>
     <Icon name="search" className="results-search-icon" />
     {/* The field is at least as wide as its placeholder, drawn unseen beside the input (data-placeholder), so the whole
-        placeholder shows in every font; the toolbar folds its groups rather than narrow it, until none is left to fold. */}
+        placeholder shows in every font, and wide enough for a text, its count and the clear button; the toolbar folds its
+        groups rather than narrow it, until none is left to fold. */}
     <span className="results-search-field" data-placeholder={modeSpec.placeholder}>
-      <input ref={inputRef} type="text" spellCheck={false} maxLength={1024} disabled={disabled} aria-label={modeSpec.ariaLabel} placeholder={modeSpec.placeholder}
-        value={search.text} title={disabled ? 'Select a result grid to search' : search.approximate ? 'Some long values were searched only as far as they were stored.' : undefined}
-        onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
+      <span className="results-search-entry">
+        <input ref={inputRef} type="text" spellCheck={false} maxLength={1024} disabled={disabled} readOnly={waiting} aria-disabled={waiting || undefined} aria-label={modeSpec.ariaLabel} placeholder={modeSpec.placeholder}
+          value={search.text} title={waiting ? 'Search once a result arrives' : disabled ? 'Select a result grid to search' : search.approximate ? 'Some long values were searched only as far as they were stored.' : undefined}
+          onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
+        {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
+        <span className="results-search-count" data-pending={pending || undefined} title={countTitle}>{count}</span>
+        {!off && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
+        onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
+      </span>
     </span>
-    {!disabled && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
-      onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
-    {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
-    <span className="results-search-count" title={searchCountTitle(search, count, formatCount)}>{count}</span>
     <span className="visually-hidden" role="status" aria-live="polite">{search.announcement}</span>
-    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
-    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
     <span className="results-search-sep" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Search in">
       {/* Icons only, as the Show toggles: the toolbar must still fit the output pane of a 1024 px window. */}
-      {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={disabled} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}
+      {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={off} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}
         onClick={() => resultsSearch.setMode(tabId, choice.mode)}><Icon name={choice.icon} /></button>)}
     </div>
   </div>
@@ -319,7 +329,7 @@ const popoverMargin = 8
  * navigable `role="menu"` popover anchored below the button (in the button's own window for popouts), returning focus to
  * the trigger on Escape or selection.
  */
-function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, open, onOpenChange, onChoose }: {
+function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, unavailable, open, onOpenChange, onChoose }: {
   readonly tabId: string
   readonly label: string
   readonly icon: 'whitespace' | 'symbol-ruler'
@@ -330,6 +340,8 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
   readonly foldClass: string
   readonly held?: boolean
   readonly disabled?: boolean
+  /** Why it is disabled ("unavailable on Summary"). */
+  readonly unavailable: string
   readonly open: boolean
   onOpenChange(open: boolean): void
   onChoose(mode: T): void
@@ -383,12 +395,13 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
     return () => { view?.removeEventListener('resize', update) }
   }, [open, host])
 
-  // Focus the initial menu item once rendered in the portal.
+  // Focus the initial menu item once the menu is placed: until then it is hidden, and a hidden item takes no focus.
+  const placed = !!place
   useLayoutEffect(() => {
-    if (!open || !host) return
+    if (!open || !host || !placed) return
     const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')
     items?.[activeIndex]?.focus({ preventScroll: true })
-  }, [open, host, activeIndex])
+  }, [open, host, placed, activeIndex])
 
   // Close on outside press, window blur, or adoption into another window.
   useEffect(() => {
@@ -461,7 +474,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
 
   const effectiveOpen = open && !disabled
   const triggerTitle = disabled
-    ? `${label}: unavailable on Summary`
+    ? `${label}: ${unavailable}`
     : held
       ? `${label}: ${activeChoice.label} — Waits until the sort or filter being built finishes`
       : `${label}: ${activeChoice.label} — ${activeChoice.title}`
@@ -574,6 +587,12 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const tabs = useGridSetting(tabId, 'layout') === 'tabs'
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
+  // A re-run keeps the toolbar in place, disabled, until its first result arrives.
+  const waiting = !!tab?.heldViews && tab.sets.length === 0
+  const unavailable = waiting ? 'available once a result arrives' : 'unavailable on Summary'
+  // Saving to a table waits for the run's end, so its button keeps its place, disabled, while the query runs again.
+  const couldSaveBqTable = useRef(false)
+  if (tab?.status !== 'running') couldSaveBqTable.current = canSaveBqTable
   const activeEntry = !gridDisabled ? selectedEntry(tab) : undefined
   const activeRemote = activeEntry?.handle.getSnapshot().residence === 'remote'
   const activeTotalCols = activeEntry ? visibleColumnCount(activeEntry.descriptor) : 0
@@ -651,30 +670,30 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   }
   const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}|${pinnedCount}`)
   return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
-    <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
-    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
+    <ResultsSearchBox tabId={tabId} disabled={gridDisabled && !waiting} waiting={waiting} />
+    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />
-    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled}
+    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'sort'} onOpenChange={next => setOpenMenu(next ? 'sort' : null)} onChoose={mode => choose(sortTextChoices, sortText, mode)} />
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
     <div className="results-segments results-show" role="group" aria-label="Show">
       <button type="button" className="results-icon-toggle" aria-label="Cell Preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? 'Cell preview: unavailable on Summary' : 'Cell preview: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor'}
+        title={gridDisabled ? `Cell preview: ${unavailable}` : 'Cell preview: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor'}
         onClick={() => void commands.execute('output.toggleCellPreview', closeArgs, 'toolbar')}><Icon name="eye" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? 'Column profile: unavailable on Summary' : 'Column profile: NULLs, distinct values, lowest and highest, lengths and a histogram for each column'}
+        title={gridDisabled ? `Column profile: ${unavailable}` : 'Column profile: NULLs, distinct values, lowest and highest, lengths and a histogram for each column'}
         onClick={() => void commands.execute('output.toggleColumnProfile', closeArgs, 'toolbar')}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Row size" aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? 'Row size: unavailable on Summary' : 'Row size: a bar behind each row number; hover it for the exact bytes'}
+        title={gridDisabled ? `Row size: ${unavailable}` : 'Row size: a bar behind each row number; hover it for the exact bytes'}
         onClick={() => void commands.execute('output.toggleRowSize', closeArgs, 'toolbar')}><Icon name="list-flat" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Pivot" aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
-        title={gridDisabled ? 'Pivot: unavailable on Summary' : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
+        title={gridDisabled ? `Pivot: ${unavailable}` : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
         onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
       <button type="button" ref={columnsBtnRef} className="results-choice-trigger results-columns" data-active={columnsModified ? 'true' : undefined}
         aria-label={columnsAriaLabel} aria-haspopup="dialog" aria-expanded={pickerValid} aria-controls={pickerValid ? columnsPickerId : undefined}
         tabIndex={-1} disabled={columnsDisabled}
-        title={columnsDisabled ? (turned ? 'Columns: unavailable while transposed' : 'Columns: unavailable on Summary') : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
+        title={columnsDisabled ? (turned ? 'Columns: unavailable while transposed' : `Columns: ${unavailable}`) : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
         onClick={() => {
           if (columnsDisabled || !activeEntry) return
           if (pickerValid) { setColumnsOpen(null); return }
@@ -694,15 +713,15 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         <Icon name="pin" />{pinnedCount > 0 && <span>{pinnedCount}</span>}
       </button>
       <button type="button" className="results-icon-toggle results-transpose" aria-label="Transposed" aria-pressed={!!turned} tabIndex={-1} disabled={gridDisabled || !canTranspose}
-        title={gridDisabled ? 'Transposed: unavailable on Summary' : "Transposed: draw the focused grid's columns as rows and its rows as columns. Nothing is copied; the grid follows its sort and filters"}
+        title={gridDisabled ? `Transposed: ${unavailable}` : "Transposed: draw the focused grid's columns as rows and its rows as columns. Nothing is copied; the grid follows its sort and filters"}
         onClick={() => void commands.execute('output.transpose', toolArgs, 'toolbar')}><Icon name="transpose" /></button>
       {turned && <button type="button" className="results-transpose results-headers" aria-haspopup="listbox" tabIndex={-1} disabled={gridDisabled || !canTranspose}
-        title={gridDisabled ? 'Headers: unavailable on Summary' : `Using Column as Headers: the drawn columns are headed by ${headerColumn ? `the values of ${headers}` : 'row numbers'}. Choose another column`}
+        title={gridDisabled ? `Headers: ${unavailable}` : `Using Column as Headers: the drawn columns are headed by ${headerColumn ? `the values of ${headers}` : 'row numbers'}. Choose another column`}
         onClick={event => void commands.execute('output.transposeChooseHeaders', { ...toolArgs, anchor: event.currentTarget }, 'toolbar')}><span>Headers: {headers}</span><Icon name="chevron-down" /></button>}
     </div>
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">
-      {canSaveBqTable && <button type="button" className="results-icon-toggle results-export" aria-label="Save Results to BigQuery Table" tabIndex={-1}
+      {(canSaveBqTable || tab?.status === 'running' && couldSaveBqTable.current) && <button type="button" className="results-icon-toggle results-export" aria-label="Save Results to BigQuery Table" tabIndex={-1} disabled={!canSaveBqTable}
         title="Save Results to BigQuery Table… (zero-requery free copy job)" onClick={() => void commands.execute('bigquery.saveResultsToTable', toolArgs, 'toolbar')}><Icon name="save-as" /></button>}
       <button type="button" className="results-icon-toggle results-export" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>

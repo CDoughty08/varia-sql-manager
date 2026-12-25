@@ -44,6 +44,26 @@ describe('results toolbar in a narrow pane', () => {
     expect(progressPosition({ right: 184, bottom: 572 }, popup, view)).toEqual({ left: 4, top: 574 })
     expect(progressPosition({ right: 1023, bottom: 780 }, popup, view)).toEqual({ left: 540, top: 735 })
   })
+  it('holds the room of the search text, its count and the clear button, and of two-digit counts, whatever they show', () => {
+    const value = (selector: string, property: string) => stylesheetRules().filter(rule => rule.at.length === 0 && rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
+    // Only the unseen placeholder sizes the box: what is shown lies over it.
+    expect(value('.results-search-entry', 'position')).toBe('absolute')
+    expect(value('.results-search-field::after', 'min-width')).toMatch(/px$/)
+    expect(value('.output-views .badge', 'min-width')).toContain('2ch')
+    for (const selector of ['.output-views .badge[data-empty], .output-views .output-tab-room']) expect(value(selector, 'visibility')).toBe('hidden')
+    // The column filter's list has one height, and its messages take none.
+    expect(value('.column-filter-body', 'flex')).toMatch(/^0 1 \d+px$/)
+    expect(value('.column-filter-empty', 'position')).toBe('absolute')
+  })
+  it('keeps a dimmed header opaque over the rows under it, and marks a cut number or name', () => {
+    const rules = stylesheetRules()
+    const fades = rules.filter(rule => /\.(rg-ch|rg-rn)\.dim/.test(rule.selector) && rule.declarations.some(item => item.property === 'opacity')).flatMap(rule => rule.selector.split(/,\s*(?![^(]*\))/)).filter(selector => selector.includes('.dim') && !selector.includes('is-dim'))
+    expect(fades.length).toBeGreaterThan(1)
+    for (const selector of fades) expect(selector).toMatch(/\.dim > /)
+    for (const part of ['.rg-c.is-num', '.rg-ch', ".rg[data-orientation='transposed'] .rg-rn"]) {
+      expect(rules.some(rule => rule.selector.split(/,\s*/).includes(part) && rule.declarations.some(item => item.property === 'text-overflow' && item.value === 'ellipsis')), part).toBe(true)
+    }
+  })
   it("keeps a job's progress apart from its name, so a long name never hides it", () => {
     const job = { jobId: 'j', kind: 'copy', entry: 'e', label: 'x'.repeat(128), rowsDone: 37, rowsTotal: 100, startedAt: 0, visible: true } as const
     expect(jobText(job)).toEqual({ what: `Copying ${'x'.repeat(128)}…`, done: '37% (37 of 100 rows)' })

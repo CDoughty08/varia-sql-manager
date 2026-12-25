@@ -179,7 +179,19 @@
 
 #### Results and output
 
-<!-- ui-fixes:results -->
+- **A results toolbar that holds still:** Running a query again keeps **Results** and its toolbar in place, disabled until
+  the first rows arrive, instead of taking them away and bringing them back. Typing in the results search no longer
+  pushes the other tools sideways; long match counts are shortened (`1 of 103K`), with the whole number in the tooltip.
+- **Steadier columns on a re-run:** When a query returns the same columns again, its grid opens at the widths the last
+  run needed, so the headers no longer jump when the first rows arrive.
+- **Cut numbers say so:** A number too long for a narrowed column now ends in an ellipsis, so it cannot be mistaken for a
+  smaller one. Column names do the same.
+- **White space and Sort text by from the keyboard:** Both menus take the focus when they open, so the arrow keys, Enter
+  and Escape work in them.
+- **Readable headers while searching:** Column headers that a search dims stay solid, so rows no longer show through
+  them as you scroll.
+- **A steady column filter:** The filter popover keeps its size while its values load and as you type, and actions that
+  would touch no value are off.
 
 <!-- ui-fixes:output -->
 

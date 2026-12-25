@@ -124,7 +124,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - Beside the values, an **action list** changes with what you are doing, and each action shows how many values it
   touches: **Tick all**, **Untick all** and **Invert ticks**; with a search, **Tick the matches**, **Tick only the
   matches** (unticking every other value) and **Untick the matches**, with Tick all and Untick all apart; with two or more
-  values selected, **Tick the selected**, **Untick the selected** and **Tick only the selected**.
+  values selected, **Tick the selected**, **Untick the selected** and **Tick only the selected**. An action that would
+  touch no value is off. The line under the lists counts the values and the ticked ones.
 - Selecting a value is not ticking it: the highlight marks the values you are about to act on, the check box what the
   filter keeps. A click ticks a value and selects it alone; Ctrl+click (⌘-click on macOS) adds a value to the selection
   or takes it out, Shift+click selects from the last value clicked, and Ctrl+Shift+click adds that range. Space ticks the
@@ -157,7 +158,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
-  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does).
+  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Counts of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), and while a new text is searched the last count stays, dimmed.
 - When several grids are loading, they take turns reading rows. Visible rows take priority over reading
   ahead, so you can start reviewing one grid while the others are still loading. If the visible grids
   repeatedly fill the shared cache before all their rows appear, the affected grid pauses those reads.
@@ -634,6 +635,10 @@ The results toolbar uses borderless icon groups separated by hairline dividers, 
 text by** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so the run summary stays visible at desktop
 widths.
+
+While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
+result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last
+run's rows needed when the columns are the same, and fit themselves to the new rows; widths you set are not carried over.
 
 Each toolbar folds to fit its own editor group. **Export All Results to Excel** and **Tabs** move to
 **⋯** (More results tools) first. The search box then loses its magnifier, Previous and Next buttons.

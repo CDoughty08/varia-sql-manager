@@ -786,7 +786,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   only changed grids, highlights unbind), and `addSet` releases a derived result whose source has gone. A comparison
   outlives a closed input; a Pivot does not outlive its Table. Closing never changes the run's status, summary or row
   total (the query's own rows); closing the last entry sets `TabResults.emptied`, which keeps the Results view
-  (`hasResultsView`, `OutputPane.tsx`). `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
+  (`hasResultsView`, `output-view.ts`). A re-run holds the views its tab showed (`TabResults.heldViews`) until it ends, so
+  the toolbar never unmounts at Execute, and its grids start at the widths and row count `drop` kept (`keepWidths`).
+  `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
   captured plan (Close Results stays); `hasResultSets` (`ResultsService.resultSets`) only while a grid shows a set (rows, a Pivot, a
   plan set or a comparison), and gates Find, Find Next/Previous and Save Results As.
 - **Entry keys.** A result is an entry of its run, named everywhere by the opaque `EntryKey` `ResultsService` mints (the
