@@ -2,7 +2,7 @@
 import { createDockview, type DockviewApi, type SerializedDockview } from 'dockview-react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { computeReturnLocation } from '../src/renderer/src/dock/dock-chrome'
-import { arrangeDock, dockAxis, dockLanding, holdDockSizes, keepDockSizes, sizeNow, type DockPane } from '../src/renderer/src/dock/dock-sizes'
+import { arrangeDock, dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockPane } from '../src/renderer/src/dock/dock-sizes'
 import type { Rect } from '../src/renderer/src/docking-guides'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
@@ -104,6 +104,205 @@ describe('dock pane sizes', () => {
       panel.group.api.moveTo({ position: 'left' })
     }, axis => axis === 'width' ? 278 : undefined)
     expect(Object.entries(boxes(api)).map(([id, box]) => [id, box.width]).sort()).toEqual([['editor', 414], ['explorer', 278], ['properties', 332], ['search', 414]])
+  })
+
+  it('fits every pane into a dock narrower than their least widths, and gives each the width it had back with the room', () => {
+    for (const layout of [beside, under]) {
+      const api = dock(layout)
+      fitDock(api)
+      const resize = (width: number) => { api.layout(width, 636); fitDock(api) }
+      for (const width of [711, 494, 711]) {
+        resize(width)
+        // `boxes` checks that they fill the dock.
+        const { explorer, editor, properties } = boxes(api)
+        for (const [box, own] of [[explorer!, 200], [editor!, 320], [properties!, 260]] as const) expect(Math.abs(box.width - own * width / 780)).toBeLessThan(3)
+      }
+      resize(1440)
+      expect(['explorer', 'editor', 'properties'].map(id => api.getPanel(id)!.group.minimumWidth)).toEqual([200, 320, 260])
+      expect(['explorer', 'editor', 'properties'].map(id => boxes(api)[id]!.width)).toEqual([278, 830, 332])
+    }
+  })
+
+  it('keeps the widths the user gave the panes through every width of the dock, one of them set in a narrow one too', () => {
+    const api = dock(beside), widths = () => ['explorer', 'editor', 'properties'].map(id => boxes(api)[id]!.width)
+    fitDock(api)
+    // The shell may hear of a width before Dockview or after it.
+    const before = (width: number) => { fitDock(api, width); api.layout(width, 636) }, after = (width: number) => { api.layout(width, 636); fitDock(api) }
+    for (const resize of [before, after]) {
+      const seen = [1200, 1000, 833, 694, 833, 1000, 1200, 1440].map(width => { resize(width); return widths() })
+      expect(seen[0]).toEqual([278, 590, 332])
+      expect(seen[2]![1]).toBe(320)
+      expect(seen.slice(4)).toEqual([seen[2], seen[1], seen[0], [278, 830, 332]])
+    }
+    after(833)
+    // What a drag of the line between Object Explorer and the editor does.
+    for (const [id, width] of [['explorer', 220], ['editor', 353]] as const) api.getPanel(id)!.group.api.setSize({ width })
+    fitDock(api)
+    // What Object Explorer gives up goes to Properties first, which has less than the user gave it.
+    expect(widths()).toEqual([220, 320, 293])
+    after(694)
+    after(1440)
+    expect(widths()).toEqual([220, 888, 332])
+  })
+
+  it('gives a pane that only made way for another its own width back, but not one whose own line was dragged', () => {
+    const wide: Layout = [['explorer', 278], ['editor', 822], ['properties', 600]]
+    const column: Layout = [['explorer', 278], ['editor', 822], [[['properties', 300], ['variables', 336]], 600]]
+    for (const [layout, last] of [[wide, 'properties'], [column, 'variables']] as const) {
+      const api = dock(layout, 1700), widths = () => ['explorer', 'editor', last].map(id => boxes(api)[id]!.width)
+      // What Dockview reports once the pointer lets go of a line.
+      const drag = (sizes: Record<string, number>) => { for (const [id, width] of Object.entries(sizes)) api.getPanel(id)!.group.api.setSize({ width }); fitDock(api) }
+      const resize = (width: number) => { api.layout(width, 636); fitDock(api) }
+      fitDock(api)
+      resize(1024)
+      expect(widths()).toEqual([278, 320, 426])
+      // The line beside Object Explorer, to the right: the editor has nothing left to give.
+      drag({ explorer: 330, editor: 320 })
+      expect(widths()).toEqual([330, 320, 374])
+      resize(1700)
+      expect(widths()).toEqual([330, 770, 600])
+      resize(1024)
+      expect(widths()).toEqual([330, 320, 374])
+      // And back, which gives the room to the editor alone.
+      drag({ explorer: 300, editor: 350 })
+      resize(1700)
+      expect(widths()).toEqual([300, 800, 600])
+      resize(1024)
+      // The line beside the last pane, to the right and then to the left past the editor.
+      drag({ explorer: 300, editor: 424 })
+      expect(widths()).toEqual([300, 424, 300])
+      resize(1700)
+      expect(widths()).toEqual([300, 1100, 300])
+      resize(1024)
+      drag({ explorer: 220, editor: 320 })
+      expect(widths()).toEqual([220, 320, 484])
+      resize(1700)
+      expect(widths()).toEqual([300, 916, 484])
+    }
+  })
+
+  it('gives a pane its own width back when the drag that pushed it is undone, and leaves none to jump on the next resize or restart', () => {
+    const wide: Layout = [['explorer', 278], ['editor', 822], ['properties', 600]]
+    const both: Layout = [['explorer', 278], ['search', 400], ['editor', 422], ['properties', 600]]
+    const split: Layout = [['explorer', 278], [[[[['editor', 522], ['search', 300]], 396], ['variables', 240]], 822], ['properties', 600]]
+    type Drag = Record<string, number>
+    const cases: readonly (readonly [Layout, readonly (readonly [Drag, Drag])[]])[] = [
+      [wide, [
+        [{ explorer: 1000, editor: 320, properties: 380 }, { explorer: 1000, editor: 320, properties: 380 }],
+        [{ explorer: 278, editor: 1042, properties: 380 }, { explorer: 278, editor: 822, properties: 600 }]
+      ]],
+      [both, [
+        [{ explorer: 278, search: 200, editor: 320, properties: 902 }, { explorer: 278, search: 200, editor: 320, properties: 902 }],
+        [{ explorer: 278, search: 200, editor: 822, properties: 400 }, { explorer: 278, search: 400, editor: 622, properties: 400 }]
+      ]],
+      [split, [
+        [{ explorer: 700, properties: 420, editor: 320, search: 260 }, { explorer: 700, properties: 420, editor: 320, search: 260 }],
+        [{ explorer: 278, properties: 420, editor: 742, search: 260 }, { explorer: 278, properties: 600, editor: 522, search: 300 }]
+      ]]
+    ]
+    for (const [layout, drags] of cases) {
+      const api = dock(layout, 1700)
+      fitDock(api)
+      for (const [to, settled] of drags) {
+        const widths = (of = api) => Object.fromEntries(Object.keys(to).map(id => [id, boxes(of)[id]!.width]))
+        // Twice, so that the panes set first keep what they were given.
+        for (const [id, width] of [...Object.entries(to), ...Object.entries(to)]) api.getPanel(id)!.group.api.setSize({ width })
+        expect(widths()).toEqual(to)
+        fitDock(api)
+        expect(widths()).toEqual(settled)
+        for (const width of [1698, 1702, 1700]) {
+          api.layout(width, 636)
+          fitDock(api)
+          for (const [id, now] of Object.entries(widths())) expect(Math.abs(now - settled[id]!), `${id} at ${width}`).toBeLessThanOrEqual(2)
+        }
+        expect(widths()).toEqual(settled)
+        const saved = dockLayout(api), restored = dock(layout, 1700)
+        restored.fromJSON(saved)
+        restored.layout(1700, 636)
+        holdSavedWidths(restored, saved)
+        fitDock(restored)
+        expect(widths(restored)).toEqual(settled)
+        for (const of of [api, restored]) { of.layout(2600, 636); fitDock(of) }
+        expect(widths(restored)).toEqual(widths())
+        api.layout(1700, 636)
+        fitDock(api)
+      }
+    }
+  })
+
+  it('lands a pane where the compass showed it, also where the move gives a squeezed one its own width back', () => {
+    for (const target of ['explorer', 'variables']) {
+      const api = dock(under)
+      fitDock(api)
+      api.layout(833, 636)
+      fitDock(api)
+      expect(boxes(api).explorer!.width).toBeLessThan(278)
+      const { preview, after } = drop(api, 'properties', 'bottom', target)
+      expect(after.properties).toEqual(preview)
+      expect(after.explorer!.width).toBe(278)
+      fitDock(api)
+      expect(boxes(api)).toEqual(after)
+    }
+  })
+
+  it('remembers the width the user gave a pane when it closes in a dock too narrow for it, and the room the editor had', () => {
+    for (const id of ['explorer', 'editor', 'properties']) for (const reopenAt of [868, 1440]) {
+      const api = dock(beside), group = () => api.getPanel(id)!.group
+      fitDock(api)
+      expect(widthToKeep(api, group())).toEqual({ size: group().api.width, total: 1440 })
+      const resize = (width: number) => { api.layout(width, 636); fitDock(api) }
+      resize(868)
+      const kept = widthToKeep(api, group())
+      expect(sizeNow(kept, 1440)).toBe({ explorer: 278, editor: 830, properties: 332 }[id])
+      keepDockSizes(api, [id], () => api.getPanel(id)!.api.close())
+      resize(reopenAt)
+      const [referencePanel, direction] = id === 'explorer' ? ['editor', 'left'] as const : id === 'editor' ? ['explorer', 'right'] as const : ['editor', 'right'] as const
+      keepDockSizes(api, [id], () => { api.addPanel({ id, component: 'pane', minimumWidth: least[id]![0], minimumHeight: least[id]![1], position: { referencePanel, direction } }) }, axis => axis === 'width' ? sizeNow(kept, api.width) : undefined)
+      resize(1440)
+      if (id !== 'editor') expect([id, reopenAt, ...['explorer', 'editor', 'properties'].map(pane => boxes(api)[pane]!.width)]).toEqual([id, reopenAt, 278, 830, 332])
+    }
+  })
+
+  it('saves the widths the user gave the panes from a dock too narrow for them, and a layout loaded into one keeps them', () => {
+    for (const [name, layout] of Object.entries(layouts)) {
+      const api = dock(layout), whole = boxes(api), ids = Object.keys(whole).filter(id => id !== 'editor')
+      fitDock(api)
+      expect(dockLayout(api), name).toEqual(api.toJSON())
+      for (const width of [833, 694]) {
+        api.layout(width, 636)
+        fitDock(api)
+        const saved = dockLayout(api), small = dock(layout, width)
+        small.fromJSON(saved)
+        small.layout(width, 636)
+        holdSavedWidths(small, saved)
+        fitDock(small)
+        small.layout(1440, 636)
+        fitDock(small)
+        const back = boxes(small)
+        for (const id of ['explorer', 'properties'].filter(id => ids.includes(id))) expect([name, width, id, back[id]!.width]).toEqual([name, width, id, whole[id]!.width])
+      }
+    }
+  })
+
+  it('gives the room of a wider dock to the same pane after a restart in a narrow one, also without the editor', () => {
+    const line: Layout = [['explorer', 278], ['search', 500], ['properties', 662]]
+    const column: Layout = [['explorer', 278], ['search', 500], [[['properties', 396], ['variables', 240]], 662]]
+    for (const layout of [line, column]) for (const width of [833, 900, 1100]) {
+      const api = dock(layout), widths = (of: DockviewApi) => ['explorer', 'search', 'properties'].map(id => boxes(of)[id]!.width)
+      const resize = (of: DockviewApi, to: number) => { of.layout(to, 636); fitDock(of) }
+      fitDock(api)
+      resize(api, width)
+      const saved = dockLayout(api), restored = dock(layout, width)
+      restored.fromJSON(saved)
+      restored.layout(width, 636)
+      holdSavedWidths(restored, saved)
+      fitDock(restored)
+      for (const to of [width, 1200, 1440, 2600]) {
+        for (const of of [api, restored]) resize(of, to)
+        expect(widths(restored), `${width} to ${to}`).toEqual(widths(api))
+      }
+      expect(widths(restored)).toEqual([278, 500, 1822])
+    }
   })
 
   it('keeps every size when a drop or a refused move leaves the panes where they are', () => {

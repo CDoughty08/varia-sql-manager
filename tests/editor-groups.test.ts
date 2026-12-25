@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDockview, type IContentRenderer, type SerializedDockview } from 'dockview-react'
 import { captureEditorGroups, editorGroupLimits, editorGroupsLayoutSchema, layoutViews, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, restoreEditorLayout, windowGroupId, type EditorGroupsLayout, type EditorPopoutWindow } from '../src/shared/editor-groups'
 import { groupColumns, groupMinimumWidth } from '../src/renderer/src/editor-groups/layout-bounds'
-import { EditorGroupService, type EditorGroupHost, type EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
+import { EditorGroupService, mainWindowDocument, type EditorGroupHost, type EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
@@ -25,6 +25,18 @@ function mountDockview(layout: SerializedDockview, width: number, height: number
 const leaf = (views: number[], active?: number) => ({ type: 'leaf' as const, views, ...active !== undefined ? { active } : {} })
 const split = (...children: EditorGroupsLayout['root'][]) => ({ type: 'branch' as const, children })
 const layout = (root: EditorGroupsLayout['root'], extra: Partial<EditorGroupsLayout> = {}): EditorGroupsLayout => ({ root, orientation: 'HORIZONTAL', width: 800, height: 600, ...extra })
+
+describe('the document the main window shows', () => {
+  const main = (id: string, active: string, activeInWindow = false) => ({ id, documents: [active], active, activeInWindow })
+  const popped = { id: 'pop:1', documents: ['b'], active: 'b', windowId: 'pop', activeInWindow: true }
+  it('is the active document, or its own while a query window is active', () => {
+    expect(mainWindowDocument({ groups: [main('main:1', 'a', true)], activeGroup: 'main:1' }, 'custom')).toBe('custom')
+    const split = [main('main:1', 'a'), main('main:2', 'c', true), popped]
+    expect(mainWindowDocument({ groups: split, activeGroup: 'pop:1' }, 'b')).toBe('c')
+    expect(mainWindowDocument({ groups: split, activeGroup: 'main:1' }, 'a')).toBe('a')
+    expect(mainWindowDocument({ groups: [popped], activeGroup: 'pop:1' }, 'b')).toBe('')
+  })
+})
 
 describe('the least width of an editor group', () => {
   it('counts the groups side by side, also through nested splits', () => {

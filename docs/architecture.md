@@ -1349,6 +1349,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 
 ## UI structure
 
+- **Workspace of a button.** A component's commands are judged in the workspace it belongs to (`WorkspaceScope`), not in the
+  active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
+  `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
+  (`tests/window-workspace-scope.test.ts`).
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or
@@ -1476,7 +1480,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `whole`, `priority` and `autoHide`; no actions, whose callbacks may
     act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), or show it whole on a scrolling card (`whole`, a script's warnings), show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
-    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.

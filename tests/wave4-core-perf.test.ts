@@ -198,11 +198,11 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     expect(mounted.host.textContent).toContain('Toast 9')
     expect(appRenders).toBe(baseline)
 
-    // The status bar's bell goes with the last toast: the focus it had is the active document's, not the page's.
+    // The status bar's bell goes quiet with the last toast: the focus it had is the active document's.
     const focusActive = vi.spyOn(f.documents, 'focusActive').mockImplementation(() => {})
     act(() => { mounted.host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
     await act(async () => { while (f.notifications.getSnapshot().visible.length) f.notifications.dismiss(f.notifications.getSnapshot().visible[0]!.id) })
-    expect(mounted.host.querySelector('.notification-bell')).toBeNull()
+    expect(mounted.host.querySelector('.notification-bell')?.getAttribute('aria-disabled')).toBe('true')
     expect(focusActive).toHaveBeenCalledOnce()
 
     // SSIS Studio's status bar shows the backend's trouble too, and nothing of the query behind it.

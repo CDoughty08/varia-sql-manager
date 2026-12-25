@@ -12,8 +12,8 @@ import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus, pageSelected,
-  pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
+  pinDocumentButton, pressToClose, queryBarButton, queryStatus, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
+  queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusFactsRead, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -585,6 +585,8 @@ try {
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await visible(aResult)
+  // Its own bar still acts on its query, though Execute belongs to the other workspace.
+  await expect(queryBarButton(child, 'Execute')).toBeEnabled()
   await editorTextbox(child).focus()
   // A popout stays independently active when the main SQL workspace is hidden.
   const localHint = queryHintLabels(child).filter({ hasText: /^\s*int\s*$/i })
@@ -609,8 +611,30 @@ try {
   await expect(switcher.getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true')
   await switcher.getByRole('tab', { name: /SQL Workbench/ }).click()
   await visible(aResult, bResult)
-  await editorTextbox(child).focus()
+  await editorTextbox(b).focus()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  // A click, as the driver gives both windows the focus: its editor already has it, so focusing it again says nothing.
+  await editorViewLines(child).first().click()
+  await queryPop.keyboard.press(`${mod}+Home`)
+  // Each status bar gives its own window's query and caret.
+  await expect(caretStatus(queryPop)).toHaveText('Ln 1Col 1Ch 1')
+  await expect(caretStatus(page)).toHaveText('Ln 1Col 2Ch 2')
+  // So does what it says of the run: only the query window's query runs, in its bar and not in either of the main window's.
+  const mainQueryBar = on => page.evaluate(value => window.varia.updateSettings({ 'textEditor.statusBar.queryWindow': value }), on)
+  expect(await mainQueryBar(true)).toMatchObject({ ok: true })
+  await expect(queryStatus(page)).toHaveAttribute('data-location', 'bottom')
+  await expect(queryStatus(page)).toHaveAttribute('data-tone', 'ready')
+  await expect(statusBar(page)).toHaveAttribute('data-state', 'ready')
+  await application.evaluate(() => {
+    globalThis.__qpState.waitFor = new Promise(resolve => { globalThis.__qpState.release = resolve })
+  })
   await queryPop.keyboard.press('F5')
+  await expect(queryBarButton(child, 'Cancel')).toBeVisible()
+  await expect(queryStatus(page)).toHaveAttribute('data-tone', 'ready')
+  await expect(statusBar(page)).toHaveAttribute('data-state', 'ready')
+  await application.evaluate(() => globalThis.__qpState.release())
+  expect(await mainQueryBar(null)).toMatchObject({ ok: true })
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
   await expect(outputStatus(detached)).toContainText(/^Completed/)
   await expect.poll(() => resultIdOf(resultGrid(detached))).not.toBe(aResult)
@@ -789,12 +813,24 @@ try {
   await safetyPop.keyboard.press(`${mod}+a`)
   await safetyPop.keyboard.insertText('SELECT 1 AS open_transaction')
   await expect(editorViewLines(guardedGroup)).toContainText('open_transaction')
+  const safetyWindow = await application.browserWindow(safetyPop), safetySize = await safetyWindow.evaluate(win => win.getContentSize())
+  // In the smallest query window the server and the database are there to read, with and without the chip.
+  const factsReadSmallest = async chip => {
+    await safetyWindow.evaluate(win => win.setContentSize(420, win.getContentSize()[1]))
+    await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBeLessThan(460)
+    await expect.poll(() => statusFactsRead(safetyPop)).toEqual({ server: true, database: true, chip })
+    await safetyWindow.evaluate((win, size) => win.setContentSize(...size), safetySize)
+    await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBe(safetySize[0])
+  }
+  await factsReadSmallest(false)
   const restingFacts = await factLefts()
   // The pointer press makes this window's query the active one, which main's was.
   await queryBarButton(guardedGroup, 'Execute').click()
   await expect(statusTransactionChip(safetyPop)).toBeVisible()
   await expect(queryBarButton(guardedGroup, 'Execute')).toBeEnabled()
   expect(await factLefts()).toEqual(restingFacts)
+  await factsReadSmallest(true)
+  await safetyWindow.dispose()
   await application.evaluate(() => { globalThis.__qpState.transaction = false })
   await queryBarButton(guardedGroup, 'Execute').click()
   await expect(statusTransactionChip(safetyPop)).toHaveCount(0)

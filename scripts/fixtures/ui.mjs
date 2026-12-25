@@ -30,6 +30,7 @@ export const part = {
   // Shell
   titleBar: '.title-bar',
   titleBarContent: '.title-bar-content',
+  titleBarLeft: '.title-bar-left',
   titleBarCaption: '.title-bar-caption',
   titleBarMenus: '.title-bar-menus',
   /** The Varia mark at the title bar's start. */
@@ -55,6 +56,7 @@ export const part = {
   queryStatusText: '.query-status-text',
   /** The login and SPID of the query's session. */
   querySession: '.status-session',
+  notificationCount: '.notification-bell-count',
   querySegment: '.query-status-segment',
   // Document tabs
   tabName: '.tab-name',
@@ -486,6 +488,16 @@ export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
 export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
 /** The same chip in a window's status bar. */
 export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Which of the connection's facts and the open transaction's chip a window's status bar has room to show: a name cut short counts, one with no letters left does not. */
+export const statusFactsRead = page => statusBar(page).evaluate((bar, facts) => {
+  const status = bar.querySelector('[role="status"][aria-label="Query status"]'), { left, right } = status.getBoundingClientRect()
+  const read = item => {
+    if (!item?.checkVisibility() || item.hasAttribute('data-squeezed')) return false
+    const box = item.getBoundingClientRect()
+    return box.width > 0 && box.left >= left - 1 && box.right <= right + 1
+  }
+  return { server: read(status.querySelector(facts.server)), database: read(status.querySelector(facts.database)), chip: read(status.querySelector('button[aria-label^="Open transaction"]')) }
+}, queryFacts)
 /** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
 export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
   [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
@@ -610,6 +622,35 @@ export async function expectEditorShown(page, { timeout = 30000 } = {}) {
 }
 /** The header's search box (the command centre). */
 export const searchBox = page => titleBar(page).getByRole('button', { name: 'Search', exact: true })
+/**
+ * The title bar's parts that lie over each other or past its end, now and, with `mac`, in macOS's form of it (the document's
+ * name, no menus) at every width down to `mac`: only a real Mac draws that one, and its folds depend on the width alone.
+ */
+export const titleBarOverlaps = (page, mac) => titleBar(page).evaluate((bar, { part, mac }) => {
+  const content = bar.querySelector(part.titleBarContent), left = bar.querySelector(part.titleBarLeft)
+  const measure = () => {
+    const end = content.getBoundingClientRect()
+    const shown = [...content.querySelectorAll(`${part.titleBarMenus}, ${part.titleBarCaption}, [role="tablist"], button[aria-label="Search"], [role="toolbar"]`)]
+      .filter(item => item.checkVisibility({ visibilityProperty: true })).map(item => ({ name: item.getAttribute('aria-label') ?? 'Caption', box: item.getBoundingClientRect() }))
+    return shown.filter(({ box }, index) => box.right > (shown[index + 1]?.box.left ?? end.right) + 0.5).map(({ name }) => `${name} at ${Math.round(end.width)}`)
+  }
+  if (!mac) return measure()
+  const { platform, overlay } = bar.dataset, menus = bar.querySelector(part.titleBarMenus), own = bar.querySelector(part.titleBarCaption)
+  const caption = own ?? Object.assign(document.createElement('span'), { className: part.titleBarCaption.slice(1), textContent: 'A query with a long name.sql - server - Varia SQL Manager' })
+  try {
+    Object.assign(bar.dataset, { platform: 'darwin', overlay: 'false' })
+    if (menus) menus.style.display = 'none'
+    if (!own) left.querySelector(part.titleBarBrand).after(caption)
+    const found = measure()
+    for (let width = Math.floor(content.getBoundingClientRect().width); width >= mac; width -= 5) { content.style.width = `${width}px`; found.push(...measure()) }
+    return found
+  } finally {
+    content.style.width = ''
+    if (menus) menus.style.display = ''
+    if (!own) caption.remove()
+    Object.assign(bar.dataset, { platform, overlay })
+  }
+}, { part, mac })
 /** The status bar's Object Explorer segment (renames, scripting, notices), a live region. */
 export const statusSegment = page => statusBar(page).locator(part.statusSegment)
 export const editorStatus = page => statusBar(page).locator(part.editorStatus)
@@ -1600,6 +1641,11 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 
 /** The toast stack (a region named Notifications) and its toasts, each a group named by its severity. */
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
+/** The status bar's bell, by the name it has while there are notifications, and its count. */
+export const notificationBell = page => statusBar(page).getByRole('button', { name: /^(?:Hide|Show) \d+ notifications?$/ })
+/** The bell, also while there is nothing to show. */
+export const statusBell = page => statusBar(page).getByRole('button', { name: /^(?:(?:Hide|Show) \d+ notifications?|No notifications)$/ })
+export const notificationCount = page => notificationBell(page).locator(part.notificationCount)
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
 /** Waits for the toast saying `text`, then dismisses it, so the same words from the next action are a new toast. */
