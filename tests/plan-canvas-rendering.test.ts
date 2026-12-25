@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 import { Window as HappyWindow } from 'happy-dom'
 import { layoutPlans } from '../src/renderer/src/plans/layout'
@@ -353,7 +352,7 @@ it('swaps layouts in place via setLayout without tearing down Pixi or losing cam
   const hovered = vi.fn()
   const canvas = new PlanCanvas({ root, statements: [firstStatement], layout: layout1, camera: { x: 12, y: 24, scale: 1 },
     colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
-    minimap: true, select() {}, cameraChanged() {}, hover: hovered, failed: () => { throw new Error('Canvas initialization failed') } })
+    minimap: true, minimapInUse: () => true, select() {}, cameraChanged() {}, hover: hovered, failed: () => { throw new Error('Canvas initialization failed') } })
   const rendering = canvas as unknown as {
     draw(): void; hovered?: unknown; overviewDirty: boolean
     pool: { active: Map<string, { text: string }> }
@@ -653,10 +652,47 @@ it('fits the plan again as its pane is resized, until it is panned or zoomed', a
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
-it('hides the minimap control in the same small canvases as the minimap', () => {
-  const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-  expect(css).toContain(`@container (max-width: ${minimapRoom.width - 1}px) { .plan-minimap-control { display: none; } }`)
-  expect(css).toContain(`@container (max-height: ${minimapRoom.height - 1}px) { .plan-minimap-control { display: none; } }`)
+it('shows the minimap only in a canvas with room for it, and while part of the plan is out of view', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), input = largePlan(15, 'balanced'), layout = layoutPlans([input])
+  const size = { width: 680, height: 525 }, states: string[] = []
+  Object.defineProperty(root, 'clientWidth', { get: () => size.width }); Object.defineProperty(root, 'clientHeight', { get: () => size.height })
+  let inUse = false
+  const canvas = new PlanCanvas({ root, statements: [seeks(input)], layout, colors, minimap: true, minimapInUse: () => inUse, minimapChanged: state => states.push(state),
+    select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  const rendering = canvas as unknown as { draw(): void; overview: { visible: boolean }; overviewCamera: { visible: boolean } }
+  const shown = () => { rendering.draw(); expect(rendering.overviewCamera.visible).toBe(rendering.overview.visible); return rendering.overview.visible }
+  const resize = (width: number, height: number) => { Object.assign(size, { width, height }); canvas.resize() }
+  try {
+    await Promise.resolve()
+    // Fitted, the plan reaches under the minimap's corner, and there is nowhere to go.
+    const camera = canvas.getCamera(), corner = { x: size.width - minimapSize.width - minimapSize.margin, y: size.height - minimapSize.height - minimapSize.margin }
+    expect(camera.fitted).toBe('batch')
+    expect(layout.nodes.some(node => (node.x + node.width) * camera.scale + camera.x > corner.x && (node.y + node.height) * camera.scale + camera.y > corner.y)).toBe(true)
+    expect(shown()).toBe(false)
+    canvas.zoom(2)
+    expect(shown()).toBe(true)
+    // Used to bring the whole plan back, it stays until the person leaves it.
+    inUse = true
+    canvas.fit()
+    expect(shown()).toBe(true)
+    inUse = false
+    expect(shown()).toBe(false)
+    expect(states).toEqual(['whole', 'shown', 'whole'])
+    // Too small a canvas has none, in use or not, and the state does not depend on the setting.
+    canvas.zoom(4)
+    for (const [width, height, room] of [[399, 160, false], [400, 160, true], [400, 159, false]] as const) {
+      resize(width, height)
+      inUse = !room
+      expect(shown(), `${width} × ${height}`).toBe(room)
+      expect(states.at(-1)).toBe(room ? 'shown' : 'small')
+    }
+    inUse = false
+    canvas.preferences(false, true, new Set())
+    resize(minimapRoom.width, minimapRoom.height)
+    expect(shown()).toBe(false)
+    expect(states.at(-1)).toBe('shown')
+  } finally { canvas.dispose(); frames.mockRestore() }
 })
 
 it('tells hovered from selected, marks warnings on cards, and draws a readable minimap', async () => {
@@ -668,7 +704,7 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
     actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) }
   const canvas = new PlanCanvas({ root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 },
     colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
-    minimap: true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+    minimap: true, minimapInUse: () => true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   type Drawn = { rect(...args: number[]): Drawn; stroke(options: { color: string; width: number }): Drawn }
   const rendering = canvas as unknown as { draw(): void; hovered?: unknown; overlayDirty: boolean; overlay: Drawn & { roundRect(...args: number[]): Drawn }; cardIcons: Drawn; matchedIcons: Drawn; overview: Drawn; overviewCamera: Drawn
     pool: { active: Map<string, { text: string }> } }

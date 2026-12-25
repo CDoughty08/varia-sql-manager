@@ -16,12 +16,12 @@ import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/
 import type { PlanDocument } from '../src/shared/plans'
 import { stylesheetRules } from './fixtures/css-rules'
 
-const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(),
+const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(), preferences: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
   observe: undefined as ((visible: boolean, canvasVisible?: boolean) => void) | undefined }))
 vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   constructor(options: unknown) { mocks.canvas(options) }
-  select() {} preferences() {} setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
+  select() {} preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
   observeIntersection: (element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
@@ -51,7 +51,7 @@ const parse = vi.fn(async () => ({ ok: true, value: model }))
 Object.assign(window, { varia: { parsePlan: parse } })
 const unpackWorker = (data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) =>
   Array.isArray(data) ? { id: undefined, statements: data } : data
-vi.stubGlobal('Worker', class {
+const LayoutWorker = class {
   onmessage?: (event: { data: unknown }) => void
   constructor() { mocks.worker() }
   postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
@@ -59,7 +59,8 @@ vi.stubGlobal('Worker', class {
     queueMicrotask(() => this.onmessage?.({ data: id === undefined ? { ok: true, layout: layoutPlans(statements) } : { id, ok: true, layout: layoutPlans(statements) } }))
   }
   terminate() { mocks.workerTerminate() }
-})
+}
+vi.stubGlobal('Worker', LayoutWorker)
 const input: PlanSource = { key: 'document', revision: 1, label: 'Plan', read: vi.fn(async () => '<ShowPlanXML/>') }
 const controller = createRef<PlanViewerHandle>()
 const selectedEvents: string[] = []
@@ -979,6 +980,7 @@ it.each([4, 16])('bounds layout workers across %i simultaneous viewers and ignor
 })
 
 it('names every icon button of its one-row toolbar, and offers only what the shown view can use', async () => {
+  vi.stubGlobal('Worker', LayoutWorker)
   const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
   document.body.append(localHost)
   const localRoot = createRoot(localHost)
@@ -998,13 +1000,51 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     // Not "1 statements".
     expect(localHost.querySelector('.plan-tools-count')?.textContent).toMatch(/^1 statement\b(?!s)/)
     const usable = () => graphTools.filter(name => !button(name)!.disabled)
+    const withLayout = ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
     await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
-    expect(usable()).toEqual(expect.arrayContaining(['Row flow', 'Collapse inputs']))
+    await vi.waitFor(() => expect(usable()).toEqual(withLayout))
     await act(async () => button('Statement SQL')!.click())
     expect(usable()).toEqual([])
     expect(button('Outline')!.disabled).toBe(false)
     await act(async () => button('Statement SQL')!.click())
-    expect(usable()).toEqual(expect.arrayContaining(['Minimap', 'Collapse inputs']))
+    expect(usable()).toEqual(withLayout)
+  } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
+})
+
+it('says at the Minimap button why the minimap is hidden, and keeps the focus when it goes', async () => {
+  vi.stubGlobal('Worker', LayoutWorker)
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost), tool = () => localHost.querySelector<HTMLButtonElement>('.plan-tools button[aria-label="Minimap"]')!
+  const control = () => localHost.querySelector<HTMLButtonElement>('[aria-label="Plan minimap"]')
+  mocks.canvas.mockClear()
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
+      children: createElement(PlanViewer, { sources: [], identity: 'minimap', prepared: { statements: [{ ...model.statements[0], sourceKey: input.key, text: 'select 1' }], notices: [] } }) })))
+    await act(async () => mocks.observe?.(true))
+    await vi.waitFor(() => expect(mocks.canvas).toHaveBeenCalled())
+    const options = mocks.canvas.mock.lastCall![0] as { minimapChanged(state: string): void; minimapInUse(): boolean }
+    const drawn = (state: string) => act(async () => options.minimapChanged(state))
+    await drawn('whole')
+    expect(control()).toBeNull()
+    expect([tool().disabled, tool().title]).toEqual([false, 'Minimap: shows when part of the plan is out of view'])
+    await drawn('shown')
+    expect([tool().disabled, tool().title]).toEqual([false, 'Minimap'])
+    expect(options.minimapInUse()).toBe(false)
+    control()!.focus()
+    expect(options.minimapInUse()).toBe(true)
+    await drawn('small')
+    expect(control()).toBeNull()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query plan canvas')
+    // Off, but the setting is kept for a larger graph.
+    expect([tool().disabled, tool().title, tool().getAttribute('aria-description')]).toEqual([true, 'Minimap: the graph is too small to show it', 'the graph is too small to show it'])
+    expect([tool().getAttribute('aria-pressed'), settings.values['queryResults.plan.minimap']]).toEqual(['true', true])
+    await drawn('shown')
+    expect(tool().disabled).toBe(false)
+    // Leaving the minimap draws again, so it can go when the whole plan is in view.
+    mocks.preferences.mockClear()
+    control()!.focus(); await act(async () => control()!.blur())
+    expect(mocks.preferences).toHaveBeenCalledOnce()
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
 

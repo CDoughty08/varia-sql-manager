@@ -2763,9 +2763,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .plan-sql-view pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); }
 .plan-minimap-control { position: absolute; right: 12px; bottom: 12px; width: 160px; height: 96px; padding: 0; border: 0; background: transparent; cursor: crosshair; touch-action: none; }
 .plan-minimap-control:hover:not(:disabled) { background: transparent; }
-.plan-canvas-shell { container-type: size; }
-@container (max-width: 399px) { .plan-minimap-control { display: none; } }
-@container (max-height: 159px) { .plan-minimap-control { display: none; } }
 .plan-operator-item .icon { display: inline-block; margin-right: 4px; vertical-align: middle; }
 .plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 6px 0 0; }
 .plan-outline-search { flex: none; margin: 0 8px 4px; }

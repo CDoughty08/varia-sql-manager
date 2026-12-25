@@ -50,14 +50,21 @@ export async function checkCanvasUx({ application, page, expect }) {
   await button('Back to graph').click()
   await expect(canvas.locator('canvas')).toHaveCount(1)
   await expect(selected()).toContainText('Index Seek')
-  // The minimap would cover too much of a narrow graph, so it needs a wider window than the one the caller sets.
+  // The minimap needs a wider graph than the caller's window leaves, and part of the plan out of view.
   const minimap = button('Plan minimap')
   await expect(minimap).toBeHidden()
+  await expect(button('Minimap')).toBeDisabled()
   await resizeContent(application, page, 1200, 850)
+  await expect(button('Minimap')).toBeEnabled()
+  await button('Fit batch').click()
+  await expect(minimap).toBeHidden()
+  for (let step = 0; step < 6; step++) await button('Zoom in').click()
   await expect(minimap).toBeVisible()
   await minimap.focus(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Home')
+  // Home fitted the plan, but the minimap stays while it has the focus.
   await minimap.click({ position: { x: 80, y: 48 } })
   await button('Row flow').click()
+  await expect(minimap).toBeHidden()
   await expect(button('Row flow')).toHaveAttribute('aria-pressed', 'false')
   // The flat virtual outline remains the complete screen reader alternative, including row-flow provenance.
   const aria = await viewer.getByRole('tree', { name: 'Plan operators' }).ariaSnapshot()

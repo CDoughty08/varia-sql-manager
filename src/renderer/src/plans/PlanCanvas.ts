@@ -21,12 +21,18 @@ import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
 export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string; overview: string }
 export interface HoveredOperator { id: string; anchor: Rect }
+/** `small`: the canvas has no room for the minimap. `whole`: all of the plan is in view, so there is nowhere to go. */
+export type MinimapState = 'shown' | 'small' | 'whole'
 export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
   select(id: string): void
   /** `resized`: only the pane's size moved the camera, not the person. */
   cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
   hover(operator: HoveredOperator | undefined): void
+  /** Whether there is a minimap to use, told after drawing whenever it changes and whatever the setting says. */
+  minimapChanged?(state: MinimapState): void
+  /** True while the person is using the minimap, which then stays although the whole plan came into view. */
+  minimapInUse?(): boolean
   minimap?: boolean; rowFlow?: boolean; collapsed?: ReadonlySet<string>; matchedIds?: ReadonlySet<string>
 }
 const hoverDelayMs = 180
@@ -46,7 +52,7 @@ const sameColors = (a: CanvasColors, b: CanvasColors) =>
   a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning && a.overview === b.overview
 const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, new GraphicsPath(icon.path)]))
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
-/** The smallest canvas that shows the minimap: in a smaller one it covers operators (styles.css hides its control by the same sizes). */
+/** The smallest canvas that shows the minimap: in a smaller one it covers operators. */
 export const minimapRoom = { width: 400, height: 160 } as const
 /** An operator in the minimap: at its own scale, but never too small to see. */
 const overviewBlock = { width: 6, height: 4 } as const
@@ -70,6 +76,7 @@ export class PlanCanvas {
   private overviewCamera?: Graphics
   private overviewCells: { x: number; y: number }[]
   private overviewDirty = true
+  private minimapState?: MinimapState
   private edgesDirty = true
   private cardsDirty = true
   private lodEdgesDirty = true
@@ -833,7 +840,10 @@ export class PlanCanvas {
     }
     // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus only when no live contexts remain.
     if (this.pool.end()) clearPixiTexturePoolIfIdle()
-    const showOverview = !!this.options.minimap && this.width >= minimapRoom.width && this.height >= minimapRoom.height
+    const plan = this.options.layout.bounds
+    const whole = plan.x >= area.x && plan.y >= area.y && plan.x + plan.width <= area.x + area.width && plan.y + plan.height <= area.y + area.height
+    const minimapState = this.width < minimapRoom.width || this.height < minimapRoom.height ? 'small' : whole && !this.options.minimapInUse?.() ? 'whole' : 'shown'
+    const showOverview = !!this.options.minimap && minimapState === 'shown'
     this.overview.visible = this.overviewCamera.visible = showOverview
     if (showOverview) {
       const { width, height, margin } = minimapSize, x = this.width - width - margin, y = this.height - height - margin
@@ -863,6 +873,7 @@ export class PlanCanvas {
     }
     app.render()
     prunePixiTextCache(app)
+    if (this.minimapState !== minimapState) { this.minimapState = minimapState; this.options.minimapChanged?.(minimapState) }
   }
   dispose(): void {
     this.dismissHover()

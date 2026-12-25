@@ -6,7 +6,7 @@ import { type PlanNode, type PlanStatement } from '../../../shared/plans'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
-import type { CanvasColors, HoveredOperator, PlanCanvas } from './PlanCanvas'
+import type { CanvasColors, HoveredOperator, MinimapState, PlanCanvas } from './PlanCanvas'
 import type { PlanCamera, PlanLayout } from './geometry'
 import type { PlanSource, SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
@@ -58,11 +58,11 @@ const message = (error: unknown) => error instanceof Error ? error.message : 'Th
 const outlineRowHeight = 32
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
 
-function PlanTool({ icon, label, description, pressed, disabled, buttonRef, run }: {
-  readonly icon: IconId; readonly label: string; readonly description?: string; readonly pressed?: boolean; readonly disabled?: boolean
+function PlanTool({ icon, label, note, description, pressed, disabled, buttonRef, run }: {
+  readonly icon: IconId; readonly label: string; readonly note?: string; readonly description?: string; readonly pressed?: boolean; readonly disabled?: boolean
   readonly buttonRef?: Ref<HTMLButtonElement>; readonly run: () => void
 }) {
-  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={description} title={label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
+  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={description ?? note} title={note ? `${label}: ${note}` : label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
 }
 const filterDebounceMs = 120
 
@@ -301,6 +301,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   useEffect(() => setOutlineWidth(preferences['queryResults.plan.outlineWidth']), [preferences['queryResults.plan.outlineWidth']])
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
   const [gpuFailed, setGpuFailed] = useState(false)
+  const [minimapState, setMinimapState] = useState<MinimapState>()
+  const minimapControl = useRef<HTMLButtonElement>(null)
   const [retry, setRetry] = useState(0)
   const [zoomStore] = useState(() => new ZoomStore(saved?.camera?.scale))
   const zoomPlan = useCallback((factor: number) => canvas.current?.zoom(factor), [])
@@ -478,6 +480,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   canvasPreferences.current = { minimap, flow, collapsed, matchedIds }
   useEffect(() => {
     setGpuFailed(false)
+    setMinimapState(undefined)
     const element = root.current
     if (!graphActive || !element || !hasLayout) return
     let disposed = false
@@ -485,6 +488,12 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       if (disposed || !layoutRef.current.layout) return
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
         select: id => selection.current(id), hover: setHovered,
+        minimapInUse: () => !!minimapControl.current && minimapControl.current.ownerDocument.activeElement === minimapControl.current,
+        minimapChanged: state => {
+          // The control goes when the canvas gets too small for it; its keys work on the graph, so the focus goes there.
+          if (state !== 'shown' && minimapControl.current && minimapControl.current.ownerDocument.activeElement === minimapControl.current) element.focus({ preventScroll: true })
+          setMinimapState(state)
+        },
         minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed, matchedIds: canvasPreferences.current.matchedIds,
         cameraChanged: (value, resized) => {
           camera.current = value
@@ -761,7 +770,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       <div className="plan-tools-group">
         <PlanTool buttonRef={outlineButton} icon="list-tree" label="Outline" pressed={outline} run={() => void settings.toggle('queryResults.plan.outline')} />
         <PlanTool icon="list-flat" label="Properties" pressed={inspector} run={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }} />
-        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql} run={() => void settings.toggle('queryResults.plan.minimap')} />
+        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || minimapState === 'small'}
+          note={showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined} run={() => void settings.toggle('queryResults.plan.minimap')} />
         <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
@@ -878,7 +888,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       <div className="plan-canvas-shell">
         <div className="plan-canvas" ref={root} hidden={showSql} tabIndex={0} role="region" aria-label="Query plan canvas" aria-description="Drag or scroll to pan. Pinch or Control-scroll to zoom. Hover over an operator for statistics, or use the outline or arrow keys to select it." aria-describedby={hoveredNode ? labelId + 'stats' : undefined} onKeyDown={navigate} />
         {showSql && <section ref={sqlView} className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
-        {!showSql && minimap && content.layout && !gpuFailed && <button type="button" className="plan-minimap-control" aria-label="Plan minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
+        {!showSql && minimap && minimapState === 'shown' && content.layout && !gpuFailed && <button ref={minimapControl} type="button" className="plan-minimap-control" aria-label="Plan minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
+          onBlur={() => canvas.current?.preferences(minimap, flow, collapsed)}
           onKeyDown={event => {
             if (event.key === 'Home') canvas.current?.fit()
             else if (event.key.startsWith('Arrow')) canvas.current?.pan(event.key === 'ArrowLeft' ? 80 : event.key === 'ArrowRight' ? -80 : 0, event.key === 'ArrowUp' ? 80 : event.key === 'ArrowDown' ? -80 : 0)

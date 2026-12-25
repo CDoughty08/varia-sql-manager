@@ -199,5 +199,10 @@ it('sets up the editor of the group a plan moves to and gives the old one its li
     calls.length = 0
     await show('right')
     expect(calls).toEqual(['left draw 10000', 'right layout', 'right draw 12020', 'right reveal 11000'])
+    // However far along the line the place is, only so much of the line is drawn.
+    calls.length = 0
+    Object.assign(place, { startColumn: 300_000, endColumn: 300_020 })
+    await show('left')
+    expect(calls).toEqual(['right draw 10000', 'left layout', 'left draw 250000', 'left reveal 300000'])
   } finally { await act(async () => root.unmount()); host.remove() }
 })

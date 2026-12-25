@@ -346,6 +346,18 @@ describe('DeadlockViewer UI rendering', () => {
     const everyVictimIsCritical = () => expect(victims().every(pill => pill.getAttribute('data-tone') === 'critical' && pill.querySelector('.codicon-error'))).toBe(true)
     everyVictimIsCritical()
 
+    // A resource's owners and waiters, and the cards shown without WebGL, say which process is the victim.
+    const pillOf = (row: Element) => { const pill = [...row.querySelectorAll('.status-pill')].find(item => /^(VICTIM|SURVIVOR)$/.test(item.textContent!)); return pill && [pill.textContent, pill.getAttribute('data-tone')] }
+    await act(async () => { [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(chip => chip.textContent?.includes('Inventory'))!.click() })
+    const named = [...container.querySelectorAll('.deadlock-edge-link')].map(row => [row.querySelector('.deadlock-edge-target')!.textContent!.includes('SPID 54'), pillOf(row)])
+    expect(named).toHaveLength(2)
+    expect(named).toEqual(expect.arrayContaining([[true, ['VICTIM', 'critical']], [false, undefined]]))
+    everyVictimIsCritical()
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector('.deadlock-fallback')).not.toBeNull()) })
+    const cards = [...container.querySelectorAll('.deadlock-fallback-card')].flatMap(card => { const pill = pillOf(card); return pill ? [[card.querySelector('strong')!.textContent!.includes('SPID 54'), ...pill]] : [] })
+    expect(cards).toHaveLength(2)
+    expect(cards).toEqual(expect.arrayContaining([[true, 'VICTIM', 'critical'], [false, 'SURVIVOR', expect.not.stringMatching('critical')]]))
+
     // Switch to Lock Matrix tab
     const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Lock Matrix'))!
     await act(async () => { matrixTab.click() })

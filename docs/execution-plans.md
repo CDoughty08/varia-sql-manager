@@ -27,9 +27,11 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   outline, search or rankings expands only its ancestors.
 - An operator with a warning has an amber border and a warning icon in its corner. The selected operator has a thick accent
   outline, the one under the pointer a thin gray one.
-- The minimap (at most 80 × 48 cells) draws each operator as a small block and frames the part in view when that is not the
-  whole plan. It centers the viewport on click or drag; when focused, arrow keys pan and Home fits
-  the batch. It hides when the canvas is under 400 × 160 px, where it would cover operators.
+- The minimap (at most 80 × 48 cells) draws each operator as a small block and frames the part in view. It centers the
+  viewport on click or drag; when focused, arrow keys pan and Home fits the batch. It shows while part of the plan is out
+  of view, or while it has the focus, in a canvas of at least 400 × 160 px, so that it does not cover a plan that fits
+  its pane. The tooltip of the toolbar's **Minimap** button says why it is hidden. In a smaller canvas the button is off and
+  the setting is kept.
 - Outline and properties separators accept dragging, arrow keys, Home and End. Pane widths and visibility, minimap and
   row-flow visibility persist in settings. Camera, selection and collapsed branches live in a bounded in-memory view
   cache that survives Graph/XML switches, hidden views and layout moves, but not restarts.
@@ -456,7 +458,7 @@ Turning collection off keeps the tab and its history. Reset removes the tab unti
 | Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
-| Minimap | 80 × 48 cells; hidden under 400 × 160 px |
+| Minimap | 80 × 48 cells; hidden under 400 × 160 px and while the whole plan is in view |
 | XML line drawn by Go to XML | 250,000 characters |
 | Client Statistics | 10 attempts per query tab |
 
