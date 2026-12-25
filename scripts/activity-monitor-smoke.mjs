@@ -842,7 +842,8 @@ try {
   await first.getByRole('tab', { name: 'Sessions', exact: true }).click()
   const secondPicked = await secondTabs.getByRole('tab', { selected: true }).textContent()
   await secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
-  await expect(secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true })).toBeInViewport({ ratio: 1 })
+  // The strip scrolls by whole pixels and tabs are as wide as their text, so a fraction of one may stay outside.
+  await expect(secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true })).toBeInViewport({ ratio: 0.995 })
   await expect(monitor().getByRole('button', { name: 'Scroll Second pane tabs left', exact: true })).toBeEnabled()
   const level = await Promise.all([monitor().getByRole('toolbar', { name: 'Sessions filters', exact: true }), tempdbMemoryTools(monitor())].map(box))
   expect([level[1].y, level[1].height]).toEqual([level[0].y, level[0].height])
