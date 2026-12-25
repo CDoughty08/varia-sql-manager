@@ -29,7 +29,8 @@ import {
   formatQueryStoreMetricValue,
   formatQueryStoreNumericCell,
   QueryStoreService,
-  type QueryStoreBackendApi
+  type QueryStoreBackendApi,
+  type QueryStoreDocumentState
 } from '../src/renderer/src/query-store/QueryStoreService'
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
 import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
@@ -601,6 +602,21 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       await act(async () => { script().click() })
       expect([drawer(), script().disabled], Object.keys(busy)[0]).toEqual([false, true])
       await act(async () => { service.seedDocument(page) })
+    }
+
+    // Without a plan, the page says one is loading only while one may still come.
+    const planless = { ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: undefined, planXml: undefined, detail: { queryId: 42, sqlText: 'SELECT 1', plans: [], intervals: [] } } as never as QueryStoreDocumentState
+    const loading = 'Loading execution plan…', none = 'No plan XML available'
+    for (const [name, change, title] of [
+      ['no plans', {}, none],
+      ['detail on its way', { loadingDetail: true }, loading],
+      ['no detail yet', { detail: undefined }, loading],
+      ['plan on its way', { loadingPlanXml: true }, loading],
+      ['plan chosen, not asked for yet', { selectedPlanId: 107 }, loading]
+    ] as [string, Partial<QueryStoreDocumentState>, string][]) {
+      await act(async () => { service.seedDocument({ ...planless, ...change }) })
+      const text = host.querySelector('.qs-plan-viewer-wrap')?.textContent
+      expect([loading, none].filter(words => text?.includes(words)), name).toEqual([title])
     }
 
     // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives

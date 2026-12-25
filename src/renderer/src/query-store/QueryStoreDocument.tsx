@@ -689,7 +689,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     ) : (
                       <PlanStage
                         plan={stagedPlan}
-                        waiting={!doc.disconnected && (!!doc.loadingDetail || !!doc.loadingPlanXml || !doc.detail || doc.selectedPlanId !== undefined && doc.planXml === undefined)}
+                        waiting={!!doc.loadingDetail || !!doc.loadingPlanXml || !doc.detail || doc.selectedPlanId !== undefined && doc.planXml === undefined}
                         viewer={{
                           scope: documentId,
                           connectionId: doc.connectionId,

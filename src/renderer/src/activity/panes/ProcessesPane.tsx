@@ -14,7 +14,7 @@ import { LiveGridPane, type LiveFilters } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { MonitorFacts, MonitorState, ProcessesFilter } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneWaiting } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneWaiting } from './PaneState'
 import PlanTools from './PlanTools'
 import { useSessionRows } from './useSessionRows'
 
@@ -29,7 +29,7 @@ export const activeFilters = (filter: ProcessesFilter): number => (filter.view =
 
 /** The status line's words: rows shown, and why the list may be short. */
 export function processesStatus(rows: number | undefined, truncated: boolean, filter: ProcessesFilter, waiting: PaneWaiting = 'loading'): string {
-  if (rows === undefined) return paneWaitingText[waiting]
+  if (rows === undefined) return paneWaitingStatus[waiting]
   const hidden = [!filter.showSystem && 'system sessions', !filter.showVaria && 'Varia\'s own'].filter(Boolean).join(' and ')
   const parts = [`${formatCount(rows)} ${plural(rows, 'session')}`]
   if (activeFilters(filter) > 0) parts.push(`${activeFilters(filter)} ${plural(activeFilters(filter), 'filter')} on`)

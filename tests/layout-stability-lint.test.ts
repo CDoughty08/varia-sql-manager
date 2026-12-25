@@ -340,6 +340,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(details).toMatch(/\bposition: absolute;/)
     expect(details).toMatch(/\bmax-width: 100%;/)
     expect(css).toMatch(/^\.activity-layout \{ position: relative; \}/m)
+    // The sampling cost keeps its width from the dash to its first figure, so the header's controls stay put.
+    expect(css).toMatch(/^\.activity-cost-value \{ min-width: 7ch; \}/m)
+    // A chart's table has the legend's line too, and in its title row the sample count gives way before the title.
+    expect(css).toMatch(/^\.live-chart\[data-table\] > :is\(\.live-chart-canvas, \.live-chart-legend\) \{ display: none; \}/m)
+    expect(css).toMatch(/^\.activity-chart-title \{ flex: 0 1 auto;/m)
+    expect(css).toMatch(/^\.activity-chart-caption \{ flex: 1 1 0; min-width: 0;/m)
   })
 
   it('keeps the Query Store list and chart as tall as their dividers say, so the Script drawer takes room only from the plan', () => {
@@ -351,6 +357,11 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Its scroll bar's track is always there: nothing changes width as the page starts to scroll, and the sections' lines end at a line.
     expect(rule('.qs-split')).toMatch(/\boverflow: hidden scroll;/)
     expect(css).toMatch(/\.qs-split::-webkit-scrollbar-track \{ border-inline-start: 1px solid var\(--varia-panel-border\); \}/)
+  })
+
+  it('shows Query Store\'s pressed Script button as chosen, also under the pointer', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).toMatch(/^\.qs-btn\[aria-pressed="true"\], \.qs-btn\[aria-pressed="true"\]:hover:not\(:disabled\) \{ background: var\(--varia-list-activeSelectionBackground\); color: var\(--varia-list-activeSelectionForeground\);/m)
   })
 
   it('writes every time in Activity Monitor, plans and Query Store with the shared 24-hour clock', () => {

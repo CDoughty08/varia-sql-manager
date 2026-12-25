@@ -13,7 +13,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { FilesFilter, MonitorState, WaitsFilter } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.resources'
@@ -40,7 +40,7 @@ export interface ResourceFacts extends TableFacts {
 
 /** Resource Waits' status line: the categories or types shown, what is hidden, and why the list may be short. */
 export function waitsStatus(filter: WaitsFilter, { rows, truncated, live, waiting, refused, rated = true, pending = false }: ResourceFacts): string {
-  if (rows === undefined) return refused ? 'Wait statistics cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'Wait statistics cannot be read on this server.' : paneWaitingStatus[waiting]
   const benign = pending ? [`benign waits ${filter.hideBenign ? 'hidden' : 'shown'}`, updatingFilter] : filter.hideBenign ? ['benign waits hidden'] : []
   if (rows === 0) return pending ? [live ? 'No waits in the interval' : 'No waits in the last sample', ...benign].join(' · ') : live ? 'No waits in the interval.' : 'No waits in the last sample.'
   const parts = [`${formatCount(rows)} ${nounPlural(rows, waitNouns[filter.table])}`, ...benign]
@@ -60,7 +60,7 @@ const emptyFiles: Readonly<Record<FileView, { readonly live: string; readonly la
 }
 /** Data File I/O's status line: the files shown, its view, the thresholds that tone them, and why the list may be short. */
 export function filesStatus(filter: FilesFilter, { rows, truncated, live, waiting, refused, rated = true, pending = false }: ResourceFacts): string {
-  if (rows === undefined) return refused ? 'File I/O statistics cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'File I/O statistics cannot be read on this server.' : paneWaitingStatus[waiting]
   const thresholds = `warning at ${formatCount(filter.warningMs)} ms, error at ${formatCount(errorLatencyMs(filter))} ms`
   const counted = (count: number) => `${formatCount(count)} ${plural(count, 'file')}`
   const view = filter.view === 'all' ? [] : [`${fileViewTitles[filter.view]} only`]

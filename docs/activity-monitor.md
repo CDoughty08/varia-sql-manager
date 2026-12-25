@@ -89,7 +89,7 @@ cut; when a sample fails the pane keeps its last rows, dimmed, and its status li
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
 
 A monitor that has stopped (the server was disconnected, the backend was lost, sampling ended) keeps its tiles and charts, says when they were last
-updated and offers **Reconnect…** or **Retry**. Its panes list and count no rows, and Pause, Refresh Now, Live Plan, Cached Plan and the row commands are
+updated and offers **Reconnect…** or **Retry**. Its panes list and count no rows (each says why in its body, and Stopped in its status line), and Pause, Refresh Now, Live Plan, Cached Plan and the row commands are
 disabled, with the reason in their tooltips. Capture Buffer Pool Snapshot and what the Details flyout reads need only the connection: they are disabled
 the same way while the server is disconnected or the backend is lost.
 

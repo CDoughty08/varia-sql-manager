@@ -164,7 +164,7 @@ export function LiveChart(props: LiveChartProps) {
     </ul>}
     <canvas ref={canvasRef} className="live-chart-canvas" tabIndex={chart ? 0 : undefined} onKeyDown={chart ? keyDown : undefined} />
     {tableOn && <div className="live-chart-table-wrap">
-      {captionSlot ? createPortal(caption, captionSlot) : <p className="live-chart-table-caption">{`${title}: ${caption}`}</p>}
+      {captionSlot ? createPortal(<span title={caption}>{caption}</span>, captionSlot) : <p className="live-chart-table-caption">{`${title}: ${caption}`}</p>}
       <div ref={setRoom} className="live-chart-table-room">
         {roomHeight !== undefined && <LocalGrid table={table.data} label={`${title} table`} preset="card" sortable={false} maxRows={maxRows} state={gridState} empty="No samples yet." />}
       </div>

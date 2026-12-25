@@ -19,7 +19,7 @@ import { formatClock } from '../../kit/format'
 import { formatCount, plural } from '../../results/status'
 import type { BufferPoolPanel, MonitorState, TempDbMemoryView } from '../ActivityMonitorService'
 import { bufferPoolTable } from '../session-actions'
-import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.memory'
@@ -29,7 +29,7 @@ export const memoryTableIndex = (table: MemoryLiveTable): number => (probeSpecs[
 const cutForMemory = 'cut to stay inside the memory budget'
 
 export function tempdbSpaceStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'TempDB file space usage cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'TempDB file space usage cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No TempDB data files reported.' : 'No TempDB data files in the last sample.'
   const parts = [`${formatCount(rows)} TempDB ${plural(rows, 'data file')}`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `the ${formatCount(tableSpecs.tempdbSpace.rowCap)} largest files` : cutForMemory)
@@ -37,7 +37,7 @@ export function tempdbSpaceStatus({ rows, truncated, live, waiting, refused }: T
 }
 
 export function tempdbSessionsStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'TempDB session usage cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'TempDB session usage cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No sessions currently holding TempDB space.' : 'No TempDB-using sessions in the last sample.'
   const parts = [`${formatCount(rows)} ${plural(rows, 'session')} using TempDB`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `the top ${formatCount(tableSpecs.tempdbSessions.rowCap)} sessions` : cutForMemory)
@@ -45,7 +45,7 @@ export function tempdbSessionsStatus({ rows, truncated, live, waiting, refused }
 }
 
 export function memoryClerksStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'Memory clerks cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'Memory clerks cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No memory clerks reported.' : 'No memory clerks in the last sample.'
   const parts = [`Top ${formatCount(rows)} ${plural(rows, 'memory clerk')}`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `capped at ${formatCount(tableSpecs.memoryClerks.rowCap)} clerks` : cutForMemory)

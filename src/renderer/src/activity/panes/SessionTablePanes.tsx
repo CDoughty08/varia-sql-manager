@@ -10,7 +10,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem, type PaneWaiting } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneProblem, type PaneWaiting } from './PaneState'
 import PlanTools from './PlanTools'
 import { useSessionRows } from './useSessionRows'
 
@@ -42,7 +42,7 @@ const cutForMemory = 'cut to stay inside the memory budget'
 
 /** Blocking's status line: the sessions in chains, that there is none, or why there is nothing to count. */
 export function blockingStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'Blocking chains cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'Blocking chains cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No blocking: no session waits on another.' : 'No blocking in the last sample.'
   const parts = [`${formatCount(rows)} ${plural(rows, 'session')} in blocking chains`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `cut at ${formatCount(tableSpecs.blocking.rowCap)} sessions or ${formatCount(activityLimits.blockingDepth)} levels deep` : cutForMemory)
@@ -51,7 +51,7 @@ export function blockingStatus({ rows, truncated, live, waiting, refused }: Tabl
 
 /** Active Expensive Queries' status line: the requests running, that only the costliest are kept, or that none run. */
 export function activeStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'Running requests cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'Running requests cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No requests running.' : 'No requests running in the last sample.'
   const parts = [`${formatCount(rows)} running ${plural(rows, 'request')}`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `the ${formatCount(tableSpecs.activeQueries.rowCap)} using the most CPU` : cutForMemory)

@@ -901,6 +901,45 @@ describe('LiveService', () => {
     }
   })
 
+  it.each(['a sample', 'Resume', 'its own resume', 'a new subscription'] as const)('judges a probe by its new interval alone from %s on', async from => {
+    const probe = 'debug.synthetic.table'
+    makeService()
+    const view = owner(), handle = service.open({ connectionId, source: 'debug.synthetic', probes: [{ probe, intervalMs: 30_000 }] }, view.value)
+    const fake = client.last, state = () => handle.getSnapshot().probes[probe]
+    deliver(fake, opened(fake))
+    deliver(fake, tick(fake))
+    vi.advanceTimersByTime(20_000)
+    if (from === 'Resume') handle.setUserPaused(true)
+    if (from === 'its own resume') handle.setProbe(probe, { paused: true })
+    await settle()
+    fake.answer = () => ({ ok: true, value: { applied: true, probes: [{ probe, intervalMs: 2000, effectiveIntervalMs: 2000, paused: false }] } }) as ApiResult<LiveUpdateResult>
+    handle.setProbe(probe, { intervalMs: 2000 })
+    vi.advanceTimersByTime(150)
+    await settle()
+    // The allowance the old interval left is what has to go.
+    expect(state().lateAfterMs).toBeGreaterThan(4000)
+    if (from === 'a sample') {
+      const sample = tick(fake)
+      deliver(fake, { ...sample, samples: sample.samples.map(item => ({ ...item, effectiveIntervalMs: 2000 })) })
+    } else if (from === 'Resume') handle.setUserPaused(false)
+    else if (from === 'its own resume') handle.setProbe(probe, { paused: false })
+    else {
+      view.show(false)
+      vi.advanceTimersByTime(5 * 60_000)
+      await settle()
+      view.show(true)
+      expect(client.last).not.toBe(fake)
+      deliver(client.last, opened(client.last))
+    }
+    await settle()
+    expect(state()).toMatchObject({ state: 'fresh', effectiveIntervalMs: 2000 })
+    expect(state().lateAfterMs).toBeUndefined()
+    vi.advanceTimersByTime(3900)
+    expect(state().state).toBe('fresh')
+    vi.advanceTimersByTime(200)
+    expect(state().state).toBe('stale')
+  })
+
   it('changes a running view\'s arguments in place, keeps its history, and subscribes again with them', async () => {
     makeService()
     const view = owner()

@@ -11,7 +11,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.queries'
@@ -55,7 +55,7 @@ const rankLimitLabel: Readonly<Record<RankChip, string>> = {
 
 /** The status line: the query groups listed, that only the costliest are kept, or why there is nothing to count. */
 export function recentQueriesStatus({ rows, truncated, live, waiting, refused }: TableFacts, rank: RankChip | 'ranked' | null = 'cpu'): string {
-  if (rows === undefined) return refused ? 'Query statistics cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'Query statistics cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No statement finished since the previous sample.' : 'No statements in the last sample.'
   const parts = [`${formatCount(rows)} ${rows === 1 ? 'query' : 'queries'} by query hash`]
   if (truncated) parts.push(truncated === 'rowLimit'

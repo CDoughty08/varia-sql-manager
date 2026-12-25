@@ -304,7 +304,7 @@ function ExpandedChart({ index, handle, state, link }: { readonly index: number;
   const [caption, setCaption] = useState<HTMLElement | null>(null)
   return <div className="activity-chart">
     <div className="activity-chart-head">
-      <h2 className="activity-chart-title">{tile.caption}</h2>
+      <h2 className="activity-chart-title" title={tile.caption}>{tile.caption}</h2>
       <span ref={setCaption} className="activity-chart-caption" />
       <ChartTableToggle shown={tableShown} onToggle={() => setTableShown(!tableShown)} />
       <button type="button" className="activity-chart-close" aria-label={`Hide the ${tile.caption} chart`} title="Hide the chart" onClick={() => activity.toggleTile(state.id, index)}><Icon name="close" /></button>

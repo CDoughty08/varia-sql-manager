@@ -35,8 +35,9 @@ export function paneWaiting(snapshot: LiveSnapshot, probe: string): PaneWaiting 
   if (snapshot.status === 'ended' || snapshot.status === 'lost') return 'stopped'
   return snapshot.status === 'paused' || snapshot.probes[probe]?.state === 'paused' ? 'paused' : 'loading'
 }
-export const paneWaitingText: Readonly<Record<PaneWaiting, string>> = {
-  loading: 'Waiting for the first sample…',
+/** The status line's words then. The pane's body says the rest (a skeleton, or paneWaitingNote), so neither repeats the other. */
+export const paneWaitingStatus: Readonly<Record<PaneWaiting, string>> = { loading: 'Waiting for the first sample…', paused: 'Paused', stopped: 'Stopped' }
+const paneWaitingNote: Readonly<Record<Exclude<PaneWaiting, 'loading'>, string>> = {
   paused: 'Paused: rows arrive when sampling resumes.',
   stopped: 'No rows: the monitor stopped sampling.'
 }
@@ -64,7 +65,7 @@ export default function PaneState({ problem, hasRows, waiting, empty, children }
       {children}
       {!hasRows && !problem && (waiting === 'loading'
         ? <div className="activity-pane-loading"><Skeleton rows={6} label="Waiting for the first sample" /></div>
-        : <p className="activity-pane-loading activity-note">{paneWaitingText[waiting]}</p>)}
+        : <p className="activity-pane-loading activity-note">{paneWaitingNote[waiting]}</p>)}
       {hasRows && !problem && empty && <p className="activity-pane-empty activity-note">{empty}</p>}
     </div>
   </div>

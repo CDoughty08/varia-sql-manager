@@ -7,10 +7,11 @@ import { paneFloor, splitRange, stackedPanes } from '../src/renderer/src/activit
 import { PaneStatus, type PaneProblem } from '../src/renderer/src/activity/panes/PaneState'
 import { useSessionRows } from '../src/renderer/src/activity/panes/useSessionRows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import { liveColumnId } from '../src/shared/activity/catalog'
+import { activityPanes, liveColumnId } from '../src/shared/activity/catalog'
 import type { ActivityDetailsResult } from '../src/shared/activity/schema'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { browserChartEnvironment } from '../src/renderer/src/live/ChartView'
 import type { LiveGrid } from '../src/renderer/src/live/LiveGrid'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing } from '../src/renderer/src/live/ring'
@@ -214,13 +215,33 @@ describe('Activity Monitor page', () => {
       expect(button.title).toContain('The monitor has stopped sampling.')
       expect(button.title).not.toContain('Select a session')
     }
-    expect(count()).toBe('No rows: the monitor stopped sampling.')
+    expect(count()).toBe('Stopped')
     // The palette's greyed rows say the same.
     for (const id of ['viewLivePlan', 'viewCachedPlan', 'sessionDetails', 'killProcess'] as const) {
       expect([fx.commands.isEnabled(`activity.${id}`), fx.commands.unavailableReason(`activity.${id}`)], id).toEqual([false, 'The monitor has stopped sampling.'])
     }
     fx.activity.togglePause(fx.documentId)
     expect(fx.activity.get(fx.documentId)?.paused).toBe(false)
+  })
+
+  it('counts no rows in any pane once the monitor stopped, and says why once', async () => {
+    const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' })), { handle } = fx.liveViews.last
+    vi.spyOn(handle, 'table').mockImplementation((probe, index) => ({ probe, index, mode: 'snapshot', descriptor: { resultId: 1, rowsAvailable: 2 } }) as unknown as ReturnType<typeof handle.table>)
+    const running = handle.getSnapshot()
+    const views = [...activityPanes.filter(pane => pane !== 'tempdbMemory').map(pane => [pane, undefined] as const), ...(['tempdbSpace', 'tempdbSessions', 'memoryClerks'] as const).map(view => ['tempdbMemory', view] as const)]
+    for (const [pane, view] of views) {
+      const lines = () => ['.activity-pane-rows > .activity-note', '.activity-pane-status'].flatMap(line => [...fx.host.querySelectorAll(`[data-activity-grid="${pane}"] ${line}`)].map(found => found.textContent))
+      await act(async () => {
+        fx.activity.setPane(fx.documentId, 'primary', pane)
+        if (view) fx.activity.setTempDbMemoryView(fx.documentId, view)
+      })
+      await fx.show(running)
+      expect(lines(), `${pane} ${view}`).toEqual([expect.stringMatching(/\b2 /)])
+      for (const status of ['ended', 'lost'] as const) {
+        await fx.show({ ...running, status })
+        expect(lines(), `${pane} ${view} ${status}`).toEqual(['No rows: the monitor stopped sampling.', 'Stopped'])
+      }
+    }
   })
 
   it('offers nothing on a row still selected when the monitor stops', async () => {
@@ -293,8 +314,12 @@ describe('Activity Monitor page', () => {
     const { host } = await monitor()
     const card = host.querySelector<HTMLElement>('.activity-chart')!, toggle = card.querySelector<HTMLButtonElement>('.activity-chart-head > .live-chart-toggle')!
     expect([card.querySelectorAll('.live-chart-toggle').length, toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual([1, 'View as table', ''])
+    // Both are cut in a narrow card: the pointer reads them whole.
+    const heading = card.querySelector<HTMLElement>('.activity-chart-title')!
+    expect(heading.title).toBe(heading.textContent)
     await act(async () => { toggle.click() })
     expect([toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual(['View as chart', 'no samples yet'])
+    expect(card.querySelector<HTMLElement>('.activity-chart-caption > span')!.title).toBe('no samples yet')
     // The rows have the whole plot: no caption line of their own over them.
     expect([card.querySelector('.live-chart-table-room') !== null, card.querySelector('.live-chart-table-caption')]).toEqual([true, null])
     await act(async () => { toggle.click() })
@@ -351,5 +376,31 @@ describe('Activity Monitor page', () => {
     expect(forced.maximum - forced.minimum).toBeGreaterThan(0.15)
     expect(splitRange(1_200)).toEqual({ minimum: 0.25, maximum: 0.75 })
     expect(splitRange()).toMatchObject({ minimum: 0.25, maximum: 0.75 })
+  })
+})
+
+describe('A chart\'s tooltip room', () => {
+  it('ends at every box that would cut the tooltip off, not only at the window', () => {
+    const place = (style: string, top: number, bottom: number, parent: HTMLElement) => {
+      const element = parent.appendChild(document.createElement('div'))
+      element.style.cssText = style
+      element.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top }) as DOMRect
+      return element
+    }
+    const room = (...parents: [string, number, number][]) => {
+      let box: HTMLElement = document.body
+      const outer = parents.map(([style, top, bottom]) => box = place(style, top, bottom, box))[0]
+      // happy-dom names no overflow of its own, where a browser says visible.
+      for (let parent: HTMLElement | null = box; parent; parent = parent.parentElement) parent.style.overflowY ||= 'visible'
+      const { over, under } = browserChartEnvironment().room(place('', 200, 300, box))
+      outer?.remove()
+      return [over, under]
+    }
+    const window = [200, innerHeight - 300]
+    expect(room(['', 190, 310])).toEqual(window)
+    for (const style of ['overflow-y: hidden', 'overflow-y: auto', 'overflow-y: clip', 'contain: paint', 'contain: strict', 'contain: content']) expect(room([style, 190, 320]), style).toEqual([10, 20])
+    // The nearest edge counts on each side, whichever box it is of, and never one beyond the window.
+    expect(room(['overflow-y: auto', 150, 305], ['', 199, 301], ['overflow-y: hidden', 180, 400])).toEqual([20, 5])
+    expect(room(['overflow-y: hidden', -50, 5000])).toEqual(window)
   })
 })
