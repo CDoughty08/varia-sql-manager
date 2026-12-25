@@ -2461,7 +2461,9 @@ try {
   await expect(queryDatabase(page)).toHaveValue('AppData')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'rename', target: { kind: 'database', name: 'Billing' }, newName: 'AppData', closeConnections: false })
   // In a narrow pane the box ends inside its row, so focusing it scrolls nothing sideways; a right-click on its schema opens
-  // the box's own menu, and sends nothing.
+  // the box's own menu, and sends nothing. The name is wider than the box in every font: the text scrolls back as the menu
+  // takes the focus, which leaves the menu open.
+  const wideName = 'Lines with a name wider than the box'
   const explorerPane = explorerFooter(page).locator('..'), renamesSent = (await stubCalls('actions.execute')).length
   await explorerPane.evaluate(element => { element.style.width = '200px' })
   await expandExplorerPath(page, ...appData, 'Tables')
@@ -2472,12 +2474,12 @@ try {
     const box = input.closest(part.explorerRename).getBoundingClientRect(), row = input.closest(part.explorerRow).getBoundingClientRect(), tree = input.closest(part.explorerTree)
     return { scrolled: tree.scrollLeft, inside: box.right <= row.right && box.right <= tree.getBoundingClientRect().left + tree.clientWidth, room: input.clientWidth > 20 }
   }, part)).toEqual({ scrolled: 0, inside: true, room: true })
-  await renameBox(page).fill('Lines8')
+  await renameBox(page).fill(wideName)
   await openRenameSchemaMenu(page, 'dbo.')
   await expect(page.getByRole('menuitem', { name: 'Paste', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(renameBox(page)).toBeFocused()
-  await expect(renameBox(page)).toHaveValue('Lines8')
+  await expect(renameBox(page)).toHaveValue(wideName)
   await page.keyboard.press('Escape')
   await expect(renameBox(page)).toHaveCount(0)
   expect((await stubCalls('actions.execute')).length).toBe(renamesSent)

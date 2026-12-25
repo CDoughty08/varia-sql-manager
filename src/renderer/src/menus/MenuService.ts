@@ -92,19 +92,21 @@ const hasItems = (items: readonly ResolvedMenuItem[]) => items.some(item => item
 const inside = (target: EventTarget | null, selector: string) => typeof (target as Partial<Element> | null)?.closest === 'function' && !!(target as Element).closest(selector)
 /** The banner's words for a menu item chosen after it stopped being available. */
 const unavailableMessage = (title: string) => `“${title.replace(/…$/, '')}” is no longer available: something changed after the menu opened.`
+/**
+ * A one-line text field, whose own scrolling moves only its text: typing past its end scrolls it, and Chromium scrolls it back
+ * to its start as its menu takes the focus, which is no reason to close that menu.
+ */
+const scrollsOnlyText = (target: EventTarget | null) => (target as Partial<Element> | null)?.tagName === 'INPUT'
 /** The element whose scroll offsets `target` reports: a document's scrolling element for viewport scrolls, or the element itself. */
 function scrollElement(target: EventTarget): Partial<Element> {
   const doc = target as Partial<Document>
   return doc.scrollingElement ?? doc.documentElement ?? (target as Partial<Element>)
 }
-/**
- * How far `element` (its anchor, e.g. a grid's active cell inside `.rg-scroll`, and what takes focus for it, e.g. the Rename
- * box's input beside the schema pressed), each element around them, and their document are scrolled, by event target.
- */
-function scrollPositions(element: Element, anchor?: Element, focus?: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
+/** How far `element` (and its anchor, e.g. a grid's active cell inside `.rg-scroll`), each element around them, and their document are scrolled, by event target. */
+function scrollPositions(element: Element, anchor?: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
   const positions = new Map<EventTarget, readonly [number | undefined, number | undefined]>()
   for (let node: Element | null = anchor ?? null; node; node = node.parentElement) positions.set(node, [node.scrollTop, node.scrollLeft])
-  for (const from of [element, focus]) for (let node: Element | null = from ?? null; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
+  for (let node: Element | null = element; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
   const doc = element.ownerDocument
   const root = doc ? doc.scrollingElement ?? doc.documentElement : null
   if (doc && root) positions.set(doc, [root.scrollTop, root.scrollLeft])
@@ -332,7 +334,7 @@ export class MenuService implements Disposable {
       if (!inside(pointer.target, '.menu-layer .menu-item')) this.controller.pointerUp(-1, -1, { x: pointer.clientX, y: pointer.clientY }, pointer.button)
     })
     const scrolled = (event: Event) => { if (this.controller.view.levels.length && !inside(event.target, '.menu')) this.close('scroll') }
-    const scroll = (event: Event) => guard(() => { if (!this.unmoved(event.target)) scrolled(event) })
+    const scroll = (event: Event) => guard(() => { if (!scrollsOnlyText(event.target) && !this.unmoved(event.target)) scrolled(event) })
     // Alt with the wheel scrolls faster in the editor; it is not an Alt tap. The wheel is the user scrolling now.
     const wheel = (event: Event) => guard(() => { this.access.disarm(); scrolled(event) })
     const resize = () => guard(() => this.close('resize'))
@@ -420,7 +422,7 @@ export class MenuService implements Disposable {
     if (!hasItems(items)) return false
     const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)
     if (!this.native) {
-      const positions = scrollPositions(hit.element, hit.anchor, hit.focus)
+      const positions = scrollPositions(hit.element, hit.anchor)
       if (!open()) return false
       this.scrolled = positions
       return true
