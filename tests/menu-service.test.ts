@@ -554,6 +554,20 @@ describe('context menus', () => {
     fake.fire('scroll', { target: doc as unknown as EventTarget })
     expect(menus.ownsKeyboard()).toBe(false)
   })
+  it('stays open for a late scroll of the field that takes focus for what was pressed, as text typed before the menu opened makes', () => {
+    const { menus, targets, doc, event } = setup()
+    const fake = fakeWindow()
+    menus.attach(fake.window)
+    const input = Object.assign(new FakeElement(doc, 'input'), { scrollTop: 0, scrollLeft: 12 }), schema = new FakeElement(doc, 'bdi'), box = new FakeElement(doc, 'span').append(schema, input)
+    targets.register(box.dom, () => ({ kind: 'explorer' }), () => input.dom)
+    menus.openFromEvent(event(schema))
+    expect(doc.activeElement).toBe(input)
+    fake.fire('scroll', { target: input.dom })
+    expect(menus.ownsKeyboard()).toBe(true)
+    input.scrollLeft = 30
+    fake.fire('scroll', { target: input.dom })
+    expect(menus.ownsKeyboard()).toBe(false)
+  })
   it('opens a results grid\'s menu from the keyboard below its active cell, with focus in the grid', () => {
     const { menus, doc, first } = setup()
     const cell = new FakeElement(doc, 'div', { className: 'rg-c is-act', attributes: { role: 'gridcell' } })

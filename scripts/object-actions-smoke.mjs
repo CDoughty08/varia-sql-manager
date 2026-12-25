@@ -2396,17 +2396,8 @@ try {
   await explorerPane.evaluate(element => { element.style.width = '200px' })
   await expandExplorerPath(page, ...appData, 'Tables')
   await select(...tablesPath, 'dbo.Lines')
-  // Leaving the box ends it, so a box that is missing here says in the log which keys and focus changes came before.
-  await page.evaluate(() => {
-    const log = window.__variaRenameFocus = [], name = node => node instanceof Element ? `${node.tagName} ${node.getAttribute('aria-label') ?? node.id}` : 'none'
-    for (const type of ['keydown', 'focusin', 'focusout']) addEventListener(type, event => log.push(`${type} ${event.key ?? ''} ${name(event.target)}, other ${name(event.relatedTarget)}`), true)
-    addEventListener('blur', event => { if (event.target === window) log.push('window blur') })
-  })
   await page.keyboard.press('F2')
-  await expect(renameBox(page)).toBeFocused().catch(async error => {
-    console.log('Object action checks: F2 in a narrow pane left no focused box after: ' + (await page.evaluate(() => [...window.__variaRenameFocus, 'page focused ' + document.hasFocus()])).join(' | '))
-    throw error
-  })
+  await expect(renameBox(page)).toBeFocused()
   expect(await renameBox(page).evaluate((input, part) => {
     const box = input.closest(part.explorerRename).getBoundingClientRect(), row = input.closest(part.explorerRow).getBoundingClientRect(), tree = input.closest(part.explorerTree)
     return { scrolled: tree.scrollLeft, inside: box.right <= row.right && box.right <= tree.getBoundingClientRect().left + tree.clientWidth, room: input.clientWidth > 20 }

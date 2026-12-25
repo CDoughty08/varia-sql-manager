@@ -97,11 +97,14 @@ function scrollElement(target: EventTarget): Partial<Element> {
   const doc = target as Partial<Document>
   return doc.scrollingElement ?? doc.documentElement ?? (target as Partial<Element>)
 }
-/** How far `element` (and its anchor, e.g. a grid's active cell inside `.rg-scroll`), each element around them, and their document are scrolled, by event target. */
-function scrollPositions(element: Element, anchor?: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
+/**
+ * How far `element` (its anchor, e.g. a grid's active cell inside `.rg-scroll`, and what takes focus for it, e.g. the Rename
+ * box's input beside the schema pressed), each element around them, and their document are scrolled, by event target.
+ */
+function scrollPositions(element: Element, anchor?: Element, focus?: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
   const positions = new Map<EventTarget, readonly [number | undefined, number | undefined]>()
   for (let node: Element | null = anchor ?? null; node; node = node.parentElement) positions.set(node, [node.scrollTop, node.scrollLeft])
-  for (let node: Element | null = element; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
+  for (const from of [element, focus]) for (let node: Element | null = from ?? null; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
   const doc = element.ownerDocument
   const root = doc ? doc.scrollingElement ?? doc.documentElement : null
   if (doc && root) positions.set(doc, [root.scrollTop, root.scrollLeft])
@@ -417,7 +420,7 @@ export class MenuService implements Disposable {
     if (!hasItems(items)) return false
     const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)
     if (!this.native) {
-      const positions = scrollPositions(hit.element, hit.anchor)
+      const positions = scrollPositions(hit.element, hit.anchor, hit.focus)
       if (!open()) return false
       this.scrolled = positions
       return true
