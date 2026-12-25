@@ -241,14 +241,15 @@ try {
     await page.keyboard.press('Shift+F6')
     await expect(editorTextbox(page)).toBeFocused()
     // A saved plan is often one long line. Go to XML scrolls to an operator past the columns Monaco draws on its own.
+    // The comment makes the fake backend answer with these node ids.
     const oneLine = join(control, 'one-line.sqlplan')
-    await writeFile(oneLine, `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5"><BatchSequence><Batch><Statements><StmtSimple StatementText="${'SELECT 1; '.repeat(1_200)}" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Sort" LogicalOp="Sort" EstimateRows="1"><Sort><RelOp NodeId="1" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1" /></Sort></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`)
+    await writeFile(oneLine, `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5"><!-- large-outline --><BatchSequence><Batch><Statements><StmtSimple StatementText="${'SELECT 1; '.repeat(1_200)}" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Stream Aggregate" LogicalOp="Aggregate" EstimateRows="1"><StreamAggregate><RelOp NodeId="1" PhysicalOp="Index Scan" LogicalOp="Index Scan" EstimateRows="1" /></StreamAggregate></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`)
     await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, oneLine)
     await page.keyboard.press(`${mod}+o`)
     await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('one-line.sqlplan')
-    await planViewer(page).getByRole('treeitem').filter({ hasText: 'Table Scan' }).click()
+    await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).first().click()
     await planViewer(page).getByRole('button', { name: 'Go to XML', exact: true }).click()
-    await expect(page.getByRole('code').getByText('"Table Scan"', { exact: true }).first()).toBeInViewport()
+    await expect(page.getByRole('code').getByText('"Index Scan"', { exact: true }).first()).toBeInViewport()
     await page.keyboard.press(`${mod}+w`)
     await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText('one-line.sqlplan')
     if (live) {
