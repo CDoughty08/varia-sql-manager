@@ -17,7 +17,7 @@ import { jobHistoryJobKeys, type JobHistoryContextState, type JobHistoryKeys } f
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
-import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
+import type { LiveGrid, LiveGridSnapshot, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
@@ -654,15 +654,16 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   /**
    * A menu opened on a row other than the active one: its job is read now, as the menu opens, and the menu's action acts
    * on that job whatever the list shows by then (Job History is live and newest first). The menu asks again for its target
-   * while it opens, so the same row pressed within a second is read once.
+   * while it opens, so the same row of the same list pressed within a second is read once; a refresh in between may have put
+   * another job there, which is read again.
    */
   pressRow(id: string, row: number): void {
-    const pressed = this.pressed.get(id), now = this.now()
-    if (pressed?.row === row && now - pressed.at < 1000) return
+    const pressed = this.pressed.get(id), now = this.now(), table = this.grids.get(id)?.grid.getSnapshot().table
+    if (pressed?.row === row && pressed.table === table && now - pressed.at < 1000) return
     const job = this.readRow(id, row)
-    this.pressed.set(id, { row, at: now, job })
+    this.pressed.set(id, { row, table, at: now, job })
   }
-  private readonly pressed = new Map<string, { readonly row: number; readonly at: number; readonly job: Promise<SelectedJob | undefined> }>()
+  private readonly pressed = new Map<string, { readonly row: number; readonly table: LiveGridSnapshot['table']; readonly at: number; readonly job: Promise<SelectedJob | undefined> }>()
   private async readRow(id: string, row: number): Promise<SelectedJob | undefined> {
     const entry = this.grids.get(id), snapshot = entry?.grid.getSnapshot()
     const table = snapshot?.table

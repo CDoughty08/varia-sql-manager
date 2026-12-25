@@ -1219,6 +1219,34 @@ describe('Job History documents', () => {
     expect(api.writeClipboardText).not.toHaveBeenCalled()
     expect(notice(id)?.text).toBe(jobHistoryText.rowUnread)
   })
+  it('act on the job now in the row when its menu is opened again just after a refresh moved the rows', async () => {
+    const { service, grid, api, commands } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    // The active row, whose job is still being read, and a row other than the active one.
+    for (const row of [0, 3]) {
+      grid.select(cells({ job: 'job_a', jobId: 'job_a' }), { 3: cells({ job: 'job_a3', jobId: 'job_a3' }) })
+      service.gridMenuTarget(id, row)
+      await settled()
+      grid.select(cells({ job: 'job_b', jobId: 'job_b' }), { 3: cells({ job: 'job_b3', jobId: 'job_b3' }) })
+      const target = service.gridMenuTarget(id, row)!
+      expect(target.row).toBe(row)
+      await settled()
+      await commands.execute('bigquery.copyJobId', argsFor(target), 'menu')
+      expect(api.writeClipboardText).toHaveBeenLastCalledWith(`varia-alpha:US.job_b${row || ''}`)
+    }
+  })
+  it('read a row once however often its menu asks for its target while it opens', async () => {
+    const { service, grid } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells(), { 3: cells({ job: 'job_3', jobId: 'job_3' }) })
+    await settled()
+    const read = vi.spyOn(grid.getSnapshot().table!.handle, 'getWindow')
+    service.gridMenuTarget(id, 3)
+    service.gridMenuTarget(id, 3)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
   it('copy the qualified job id and the console link as text', async () => {
     const { service, grid, api } = history()
     const id = service.open('bq1')
