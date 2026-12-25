@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { openDialogOptions, openFileKindSchema } from '../src/main/sql-files'
 import { NotificationService } from '../src/renderer/src/core/notifications'
+import { windows } from '../src/renderer/src/core/windows'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
@@ -579,6 +580,26 @@ describe('deadlocks.recent command contribution targeting', () => {
     vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
     await fixture.commands.execute('deadlocks.recent', undefined, 'palette')
     expect(focused).toEqual(['deadlocks'])
+    fixture.dispose()
+  })
+  it.each([false, true])('moves the focus to its events as they arrive, unless the user has pressed something (%s)', async pressed => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    fixture.connect(connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1))
+    let land = () => {}
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(() => new Promise(resolve => { land = () => resolve({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } }) }))
+    const documentId = fixture.deadlocks.open('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RecentDeadlocksDocument, { documentId }) })) })
+    const focus = vi.spyOn(fixture.documents, 'focusActive')
+    const input = pressed ? vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1) : undefined
+    await act(async () => { land(); await flushMicrotasks() })
+    expect(fixture.deadlocks.get(documentId)?.listResult?.state).toBe('empty')
+    expect(focus).toHaveBeenCalledTimes(pressed ? 0 : 1)
+    input?.mockRestore()
+    await act(async () => { root.unmount() })
     fixture.dispose()
   })
   it('never falls back to another live server when an explicit connectionId is lost or closed', async () => {

@@ -475,6 +475,10 @@ describe('AgentOverview UI (AP-3)', () => {
       await settled()
     })
 
+    // Opened before its first read, it takes the focus once there is something to act on.
+    expect(host.querySelector('.ov-check button:not(:disabled), .agent-overview-tile:not(:disabled)')).not.toBeNull()
+    expect(document.activeElement?.matches('.ov-check button, .agent-overview-tile')).toBe(true)
+
     // No legacy .agent-overview-head; StatusPill + Properties hoisted into DocumentHeader; FactLine rendered.
     expect(host.querySelector('.agent-overview-head')).toBeNull()
     const status = host.querySelector('[role="status"][aria-label="SQL Server Agent: Running"]')!

@@ -240,6 +240,9 @@ describe('shared control styles', () => {
     expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
     const card = '.qh-item:has(> .qh-item-select:focus-visible)'
     expect([value(card, 'outline'), value(card, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+    // In a contrast theme the ring has the text's color, which a page can have too: the card's fill shows on both sides of it.
+    const contrast = allRules.filter(({ at, selector }) => at.some(rule => rule.includes('forced-colors: active')) && selector === '.qh-item.is-selected:has(> .qh-item-select:focus-visible)').flatMap(({ declarations }) => declarations)
+    expect(contrast.map(({ property, value }) => [property, value])).toEqual([['outline-color', 'HighlightText'], ['outline-offset', '-4px']])
   })
 
   it('spaces a guide\'s button from the text below it, and draws Read guide as a link', () => {
@@ -250,6 +253,13 @@ describe('shared control styles', () => {
   it('keeps every variant of a guide\'s sample in one place, unseen but measured', () => {
     expect(value('.help-variants > *', 'grid-area')).toBe('1 / 1')
     expect(value('.help-variants > [aria-hidden="true"]', 'visibility')).toBe('hidden')
+    // A shorter pill in the room of the longest still ends at the card's edge.
+    expect(value('.help-ssis-card-head > .help-variants', 'justify-items')).toBe('end')
+  })
+
+  it('gives the guides\' home page the header of the guides it opens', () => {
+    expect(value('[data-help-document] .document-title', 'font-size')).toBe('var(--varia-size-xl)')
+    expect(value('[data-help-document] .document-header', 'min-height')).toBe('calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2))')
   })
 
   it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {

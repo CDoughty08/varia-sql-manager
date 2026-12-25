@@ -66,7 +66,7 @@ import { QueryOutputService } from '../../src/renderer/src/services/query-output
 import { outputContribution, revealFinishedOutput } from '../../src/renderer/src/contributions/output'
 import { outputHeld } from '../../src/renderer/src/contributions/output-target'
 import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
-import { JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
+import { focusJobDiff, JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
 import { editingContribution } from '../../src/renderer/src/contributions/editing'
@@ -129,6 +129,7 @@ import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobAc
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
 import { LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
+import { focusAgentObject } from '../../src/renderer/src/agent/AgentObjectDocumentService'
 import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } from '../../src/renderer/src/agent/AgentOverviewService'
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
@@ -626,12 +627,12 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
   const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, notices: notifications, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
-  const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
-  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, agentObjectOptions)
-  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, agentObjectOptions)
+  const alertDocuments = new AlertOperatorDocumentService(alertSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('alert', id) } })
+  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('operator', id) } })
+  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('operators', id) } })
   const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
-  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
-  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const proxyDocuments = new ProxyDocumentService({ ...agentObjectOptions, focus: id => { focusAgentObject('proxy', id) } })
+  const credentialDocuments = new CredentialDocumentService({ ...agentObjectOptions, focus: id => { focusAgentObject('credential', id) } })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
@@ -769,7 +770,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files, api })
-  const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
+  const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, focus: focusJobDiff, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const sqlFormatting = new SqlFormattingService(
     api,
     settings,

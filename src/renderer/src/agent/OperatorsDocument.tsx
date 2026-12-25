@@ -11,6 +11,7 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField from '../kit/PropertyField'
@@ -207,12 +208,13 @@ function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: read
 }
 
 export default function OperatorsDocument({ documentId }: { documentId: string }) {
-  const { operatorsDocuments, commands } = useWorkbench()
+  const { operatorsDocuments, documents: openDocuments, commands } = useWorkbench()
   const { documents } = useServiceSnapshot(operatorsDocuments)
   const [selected, setSelected] = useState<string>()
   const [activeTab, setActiveTab] = useState<'matrix' | 'jobs'>('matrix')
   const [chosen, setDialog] = useState<'delete' | 'recommended'>()
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   // Add recommended alerts from the Alerts folder asks for its dialog once the grid has read the server.
   const askable = !!state?.model?.sysadmin && !!state.model.alerts && !state.model.readOnly && state.changes === 0
   const dialog = chosen ?? (state?.ask && askable ? state.ask : undefined)

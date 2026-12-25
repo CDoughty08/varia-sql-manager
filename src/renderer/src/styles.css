@@ -5259,8 +5259,10 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
 .help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
-/* A guide is read as a page: its title, its section titles and its text go down in size in that order. */
-[data-help-guide] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
+/* Read as pages: a title, a guide's section titles and its text go down in size in that order. The home page's header is as tall
+   as a guide's with its button, so going from one to the other moves nothing below. */
+[data-help-document] .document-header { min-height: calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2)); }
+[data-help-document] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 [data-help-guide] .document-section-title { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-home { max-width: 72em; margin: 0 auto; padding: var(--varia-space-5); }
 .help-intro p { margin: var(--varia-space-2) 0; max-width: 72em; }
@@ -5329,6 +5331,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; container: help-ssis-card / inline-size; }
 .help-ssis-split > .help-ssis-card, .help-ssis-trio > .help-ssis-card, .help-ssis-stack > .help-ssis-card { margin: 0; }
 .help-ssis-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+/* The room the longest pill needs ends at the card's edge, and so does a shorter one in it. */
+.help-ssis-card-head > .help-variants { justify-items: end; margin-inline-start: auto; }
 .help-ssis-card-title { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
 .help-ssis-legend { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
 .help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; min-width: 0; max-width: 100%; overflow-wrap: break-word; }
@@ -15008,7 +15012,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 @media (forced-colors: active) {
   .qh-options-actions > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; }
   .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .qh-item.is-selected:has(> .qh-item-select:focus-visible) { outline-color: HighlightText; }
+  /* Inside the card's own fill, which shows on both sides of it: at its edge the ring would lie against a page of its color. */
+  .qh-item.is-selected:has(> .qh-item-select:focus-visible) { outline-color: HighlightText; outline-offset: -4px; }
 }
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */
 .qs-root { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: hidden; }

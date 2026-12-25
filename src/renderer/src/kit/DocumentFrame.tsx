@@ -277,9 +277,9 @@ export function DocumentFrameView(props: DocumentFrameViewProps) {
 /**
  * The sections in one scrolling column. Choosing one in the list scrolls its heading to the top; scrolling marks the
  * section in view, checked once a frame. Near the end, where the last sections cannot reach the top, the one chosen
- * stays marked (`spySection`).
+ * stays marked (`spySection`). `lead` is an introduction above the first section, which scrolls with it: going to the
+ * first section shows both.
  */
-/** `lead` is an introduction above the first section, which scrolls with it: going to the first section shows both. */
 export function DocumentSections({ id, title, lead, sections, brief = false, frame, onFrame }: { readonly id: string; readonly title: string; readonly lead?: ReactNode; readonly sections: readonly FrameSection[]; readonly brief?: boolean; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void }) {
   const content = useRef<HTMLDivElement>(null)
   // The latest frame and handler for the scroll callback, which runs a frame after the render that set it up.

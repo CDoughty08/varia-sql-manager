@@ -31,7 +31,7 @@ export default function HelpDocument({ documentId }: GuideProps) {
     // title alone; GuidePage puts the summary at the top of the text, which it scrolls with.
     return <DocumentFrame key={helpRouteKey(route)} id={documentId} title={guide.title} subtitle="Getting Started"
       attributes={{ 'data-help-document': documentId, 'data-help-guide': route.id }}
-      tools={<button type="button" data-help-focus onClick={() => help.open()}>All guides</button>}
+      tools={<button type="button" className="document-verb outline" data-help-focus onClick={() => help.open()}>All guides</button>}
       body={<GuideBoundary><Suspense fallback={<div className="document-content" role="status"><EmptyState icon="info" title="Opening guide…" detail="Loading the bundled page." /></div>}><Page documentId={documentId} /></Suspense></GuideBoundary>} />
   }
   const matches = matchingGuides(search)

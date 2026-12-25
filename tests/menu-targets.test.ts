@@ -303,7 +303,7 @@ describe('menu target service', () => {
     // A grid drawn bare (Peek's rows) says so, which takes Pivot, Compare and the close commands out of its menu.
     expect(service.targetFor(dom(grid))!.target).not.toHaveProperty('bare')
     expect(targetKeys(service.targetFor(dom(grid))!.target).outputGridBare).toBe(false)
-    // On a column's header, not a cell or a row number, the menu leaves the whole result to More results tools.
+    // On a column's header, not a cell or a row number, the menu leaves out what More results tools also has for the whole result.
     const place = (at: Partial<OutputTarget>) => targetKeys({ kind: 'output', tabId: '1', view: 'grid', selectedText: '', element: dom(grid) as HTMLElement, ...at }).outputGridHeader
     expect([place({ column: 1 }), place({ column: 0 }), place({ column: 1, row: 0 }), place({ row: 0 }), place({}), place({ column: 1, bare: true }), place({ column: 1, view: 'live' })]).toEqual([true, true, false, false, false, false, false])
     grid.setAttribute('data-result-bare', '')

@@ -132,6 +132,10 @@ keep their place.
   proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as
   fields**. New Job's first choice passes it to the new job's Name, and attaching, removing, restoring or copying a
   job's schedule to that schedule's row.
+- **A document takes the focus as it opens**: on its section's tab or a header button until its first read lands, then
+  where its keys belong (`useFocusWhenRead`), unless the user has pressed something meanwhile: the Name of a new alert,
+  operator, proxy or credential, the operators grid's cell, Agent Overview's first check or tile, a job comparison's
+  section tab.
 - Only an error with no content to show, the choice a save against a changed object asks for, and the Log File Viewer's
   line about removed last runs are in the document.
 

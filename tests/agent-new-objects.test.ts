@@ -27,6 +27,7 @@ import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
 import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
 import { newScheduleKey } from '../src/renderer/src/agent/SchedulesService'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -36,7 +37,7 @@ import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workb
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
-afterEach(() => { localStorage.clear(); cleanups.splice(0).forEach(cleanup => cleanup()) })
+afterEach(() => { localStorage.clear(); cleanups.splice(0).forEach(cleanup => cleanup()); vi.restoreAllMocks() })
 
 const mail = { checked: true, xps: true, profiles: 1, sysadmin: true, useDatabaseMail: true, agentProfile: 'Ops' }
 const duty = { start: 80000, end: 180000 }
@@ -128,6 +129,33 @@ const nightly = {
   jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
   netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
 }
+
+describe('a document a command opens', () => {
+  /** Opens with the server still reading, as a command does, and lets the read land. */
+  async function openAndRead(open: (fixture: Fixture) => string, document: ComponentType<{ documentId: string }>, meanwhile?: () => void) {
+    const fixture = workbench()
+    let land = () => {}
+    const reading = new Promise<void>(resolve => { land = resolve })
+    fixture.api.describeObject.mockImplementation(async () => { await reading; return { ok: true, value: described } })
+    const host = await mount(fixture, document, open(fixture))
+    await act(async () => { fixture.documents.focusActive(); await settled() })
+    const before = window.document.activeElement
+    expect(before?.getAttribute('role')).toBe('tab')
+    meanwhile?.()
+    await act(async () => { land(); await settled() })
+    return { host, before }
+  }
+  it.each(cases.filter(({ title }) => title !== 'New Job'))('$title goes to its Name once read, unless the user has pressed something', async ({ document, open }) => {
+    const { host } = await openAndRead(open, document)
+    expect(window.document.activeElement).toBe(rowOf(host, 'Name').querySelector('input'))
+    const pressed = await openAndRead(open, document, () => vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1))
+    expect(window.document.activeElement).toBe(pressed.before)
+  })
+  it('Operators and notifications goes to the matrix, whose arrow keys then work', async () => {
+    await openAndRead(f => f.operatorsDocuments.open('c1', { kind: 'agent' }), OperatorsDocument)
+    expect(window.document.activeElement?.getAttribute('data-cell')).toBe('0:0')
+  })
+})
 
 describe('a new object\'s document', () => {
   it.each(cases)('$title opens without an error, an unsaved mark or its title twice, and says each as it comes', async ({ title, document, open, save, change, name, missing }) => {

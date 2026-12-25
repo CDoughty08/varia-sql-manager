@@ -53,8 +53,9 @@ where a `SELECT *` stood stops naming for the rest of the batch.
 
 Right-click a header or cell, or press Shift+F10 in the grid. The grid menu and **More results tools** keep the
 query and result you chose when you opened the menu. If you rerun the query or replace the result, reopen the menu
-on the new result. A header's menu leaves out what acts on a cell or the whole result, which the cells' menu and
-**More results tools** offer. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
+on the new result. A header's menu is shorter than a cell's: it leaves out **Preview Cell**, and **Compare…**, **Pin as
+Baseline…**, **Pivot…**, the display switches other than **Column Profile**, **Export All Results to Excel…** and
+**Close Results**, which **More results tools** also has. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
 to column commands in Tools > Options > Environment > Shortcuts.
 
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.

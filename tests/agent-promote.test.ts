@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { platformSubsystems } from '../src/shared/agent/catalog'
 import { copyScheduleChoice, createFromCompare, jobCopySource, withCopyScheduleChoice } from '../src/shared/agent/create-from'
@@ -579,6 +579,19 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     // Other jobs (Weekly Report on STAGE-SQL, Cleanup on DEV-SQL) are still selectable
     expect(items.some(item => item.label === 'Weekly Report')).toBe(true)
     expect(items.some(item => item.label === 'Cleanup')).toBe(true)
+
+    // The comparison picked takes the keyboard, on its section's tab once both jobs are read.
+    const focus = vi.spyOn(fixture.jobDiff, 'focus')
+    let land = () => {}
+    const reading = new Promise<void>(resolve => { land = resolve })
+    fixture.api.describeObject.mockImplementation(async () => { await reading; return { ok: true, value: { agentJobDocument: makeJobModel(), elapsedMs: 1 } } })
+    fixture.quickInput.accept(0)
+    const compared = fixture.documents.active!
+    expect(compared.kind).toBe('agentJobDiff')
+    expect(focus.mock.calls).toEqual([[compared.id]])
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: compared.id }))
+    await act(async () => { land(); await settled() })
+    expect(document.activeElement).toBe(host.querySelector('[role="tab"][aria-selected="true"]'))
 
     // M8: openDiff rejects non-Agent-capable connections (Express, Azure SQL DB, BigQuery)
     expect(() => fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-express', jobName: 'X' }))
