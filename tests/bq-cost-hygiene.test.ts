@@ -24,7 +24,10 @@ import { forwardBigQueryJobSettled } from '../src/main/bigquery-job-settled'
 import { requestSchemas } from '../src/main/validation'
 import type { IndexLookup } from '../src/shared/completion/model'
 import type { LanguageLookupAnswer, LanguageLookupObject, LanguageLookupPath } from '../src/shared/language-lookup'
+import type { CommandHandler } from '../src/renderer/src/core/commands'
 import { EventBus } from '../src/renderer/src/core/events'
+import { queryContribution } from '../src/renderer/src/contributions/query'
+import { workbenchFixture } from './fixtures/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import BigQueryCostChip, { costChip } from '../src/renderer/src/BigQueryCostChip'
 import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
@@ -380,6 +383,22 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
 })
 
 describe('Today\'s BigQuery Spend Counter', () => {
+  it('offers the palette\'s Reset Today\'s Spend only when something was counted, so it is never the first row a fresh palette runs', () => {
+    const fixture = workbenchFixture()
+    const spend = new BigQuerySpendService({ now: () => new Date(2026, 11, 14, 10).getTime() })
+    const handlers = new Map<string, CommandHandler>()
+    const disposable = queryContribution({ ...fixture, bigQuerySpend: spend, commands: { register: (id: string, handler: CommandHandler) => { handlers.set(id, handler); return () => {} } } } as never, fixture.api)
+    const reset = handlers.get('bigquery.resetTodaySpend')!
+    expect(reset.when?.()).toBe(false)
+    expect(reset.unavailable?.()).toBe('No BigQuery spend has been counted today.')
+    spend.recordJob({ connectionId: 'conn-1', project: 'proj-a', jobId: 'varia_1', bytesBilled: 1024, completedAt: new Date(2026, 11, 14, 10).getTime() })
+    expect(reset.when?.()).toBe(true)
+    void reset.run()
+    expect(spend.getSnapshot().totalBytesBilled).toBe(0)
+    expect(reset.when?.()).toBe(false)
+    disposable.dispose()
+    fixture.dispose()
+  })
   it('accumulates only top-level jobs (parentJobId == null), deduplicates by (project, jobId), honors Bytes only, and supports Reset Today', () => {
     let clock = new Date(2026, 11, 14, 10, 0, 0).getTime()
     const spend = new BigQuerySpendService({ now: () => clock })
@@ -864,7 +883,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const failed = await service.expandStarHint('tab-1', starHint)
     expect(failed).toBe(false)
     expect(notify).toHaveBeenCalledTimes(1)
-    dispose()
+    disposable.dispose()
   })
 
   it.each(['huge_table', 'analytics.huge_table'])('retires the wide-table action and pending toast after a session change for %s', async table => {
