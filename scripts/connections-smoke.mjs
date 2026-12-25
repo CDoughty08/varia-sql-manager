@@ -243,14 +243,24 @@ try {
   await dialogClosed(connectWin, 'Connect')
   expect(JSON.parse(await readFile(workbenchProfile(profile, 'mssql-connections.json'), 'utf8')).profiles.some(item => item.options.server === 'label-server')).toBe(false)
   dialog = await open()
-  await expect(dialog.getByText('recent-server', { exact: true })).toBeVisible()
+  await expect(savedConnections(dialog, 'recent-server')).toBeVisible()
+  // More connections with long names than fit scroll in their list, and the window itself stays as tall as its content.
+  expect(await savedConnections(dialog, 'recent-server').evaluate(choice => {
+    const row = choice.parentElement, page = document.scrollingElement
+    let list = row.parentElement
+    while (getComputedStyle(list).overflowY !== 'auto') list = list.parentElement
+    const copies = Array.from({ length: 40 }, () => row.parentElement.appendChild(row.cloneNode(true)))
+    const fits = { listScrolls: list.scrollHeight > list.clientHeight, pageScrolls: page.scrollHeight > page.clientHeight }
+    copies.forEach(copy => copy.remove())
+    return fits
+  })).toEqual({ listScrolls: true, pageScrolls: false })
   await dialog.getByRole('button', { name: 'Favorite recent-server', exact: true }).click()
   // Favoriting moves it from Recent Connections to Favorites, leaving a single row.
   await expect(dialog.getByRole('button', { name: 'Unfavorite recent-server', exact: true })).toHaveCount(1)
   await expect(dialog.getByRole('button', { name: 'Unfavorite recent-server', exact: true })).toBeFocused()
-  await expect(dialog.locator('details').first().getByText('recent-server', { exact: true })).toBeVisible()
+  await expect(savedConnections(dialog.locator('details').first(), 'recent-server')).toBeVisible()
   await dialog.getByLabel('Filter connections').fill('not-a-match')
-  await expect(dialog.getByText('recent-server', { exact: true })).toHaveCount(0)
+  await expect(savedConnections(dialog, 'recent-server')).toHaveCount(0)
   await dialog.getByLabel('Filter connections').fill('')
   // Connect v2: saved connections on the left, the form on the right, one bounded size.
   expect(await layout(dialog)).toEqual({ size: true, sideBySide: true, connectInside: true, failureAtConnect: null })
@@ -697,8 +707,24 @@ try {
   const authBefore = await dialog.getByLabel('Authentication', { exact: true }).inputValue()
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
   await dialog.getByLabel('Login', { exact: true }).fill('reader')
-  await dialog.getByLabel('Password', { exact: true }).fill('typed-for-save')
-  const rememberBox = dialog.getByLabel('Remember password', { exact: true })
+  const rememberBox = dialog.getByLabel('Remember password', { exact: true }), typed = dialog.getByLabel('Password', { exact: true })
+  // Whatever the line under Remember password says, the fields below it stay, in a form too narrow to say it on one line too.
+  const usualSize = await connectContentSize()
+  for (const width of [usualSize[0], 820, 740]) {
+    await size(width, usualSize[1])
+    await expect.poll(async () => Math.abs((await dialog.boundingBox()).width - width) <= 2).toBe(true)
+    const databaseTop = async () => (await dialog.getByLabel('Database Name', { exact: true }).boundingBox()).y
+    await typed.fill('')
+    const top = await databaseTop()
+    await typed.fill('typed-for-save')
+    expect(await databaseTop(), `typed at ${width}`).toBe(top)
+    if (await rememberBox.isEnabled()) {
+      await rememberBox.check()
+      expect(await databaseTop(), `remembered at ${width}`).toBe(top)
+      await rememberBox.uncheck()
+    }
+  }
+  await size(...usualSize)
   if (await rememberBox.isEnabled()) {
     await rememberBox.check()
     await expect(dialog.getByText('Save checks this password with the server, then remembers it.', { exact: true })).toBeVisible()
@@ -1742,12 +1768,32 @@ async function bigQueryEmulator() {
   try {
     const dialog = await open()
     await expect(serverTypeChoice(dialog, 'SQL Server')).toBeChecked()
+    const tabsTop = async () => (await dialog.getByRole('tab', { name: 'Connection Properties', exact: true }).boundingBox()).y
+    const before = await tabsTop()
     await serverTypeChoice(dialog, 'BigQuery').click()
     await expect(serverTypeChoice(dialog, 'BigQuery')).toBeChecked()
     expect(await footerFit(dialog)).toEqual(fittingFooter)
     // SQL Server's fields give way to BigQuery's, and Undo is offered.
     await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveCount(0)
     await expect(dialog.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
+    expect(await tabsTop()).toBe(before)
+    // The account line has its room before it says who signs in, in a form too narrow to say it on one line too.
+    const usualSize = await connectContentSize(), projectTop = async () => (await dialog.getByLabel('Project', { exact: true }).boundingBox()).y
+    for (const width of [usualSize[0], 740]) {
+      await size(width, usualSize[1])
+      await expect.poll(async () => Math.abs((await dialog.boundingBox()).width - width) <= 2).toBe(true)
+      // BigQuery has no Register server, and the tabs stay all the same where the actions need a line of their own.
+      await serverTypeChoice(dialog, 'SQL Server').click()
+      await expect(dialog.getByRole('button', { name: 'Register server', exact: true })).toBeVisible()
+      const sqlTabs = await tabsTop()
+      await serverTypeChoice(dialog, 'BigQuery').click()
+      await expect(dialog.getByRole('button', { name: 'Register server', exact: true })).toHaveCount(0)
+      expect(await tabsTop(), `tabs at ${width}`).toBe(sqlTabs)
+      const top = await projectTop()
+      await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
+      expect(await projectTop(), `account at ${width}`).toBe(top)
+    }
+    await size(...usualSize)
     await expect(dialog.getByRole('tab', { name: 'Connection String', exact: true })).toHaveCount(0)
     await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
     await expectControlHeight(dialog.getByLabel('Project', { exact: true }))

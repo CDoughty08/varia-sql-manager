@@ -234,16 +234,17 @@ export default function RunBar({
       })
     }
     updatePosition()
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null
       if (target && (targetBtnRef.current?.contains(target) || targetMenuRef.current?.contains(target))) return
       setTargetMenuOpen(false)
     }
-    window.addEventListener('mousedown', onPointerDown)
+    // Dividers and the status bar keep focus by preventing this press, which then sends no mousedown.
+    window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('resize', updatePosition)
     window.addEventListener('scroll', updatePosition, true)
     return () => {
-      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
     }

@@ -25,6 +25,7 @@ import {
   paneGroup,
   popoutTab,
   popoutTabs,
+  searchBox,
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
@@ -34,6 +35,9 @@ import {
   ssisPaneMenuButton,
   ssisPaneTab,
   ssisTreeFit,
+  statusBar,
+  statusBell,
+  titleBar,
   toolbarEdges,
   toolbarReach,
   toolbarAction,
@@ -598,7 +602,25 @@ try {
   await expect.poll(() => editorText(page)).toContain('SsisSwitchCheck')
 
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
-  await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
+  const ssisTab = switcher.getByRole('tab', { name: 'SSIS Studio' }), sqlTab = switcher.getByRole('tab', { name: /SQL Workbench/ })
+  const places = async () => {
+    const connect = titleBar(page).getByRole('button', { name: /^Connect/ })
+    return Promise.all([sqlTab, ssisTab, searchBox(page), connect].map(async item => { const { x, width } = await item.boundingBox(); return [Math.round(x), Math.round(width)] }))
+  }
+  // The first switch by keyboard puts the focus in SSIS Studio, and what the title bar holds stays where it was.
+  const sqlPlaces = await places()
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('New SSIS Project')
+  expect(await places()).toEqual(sqlPlaces)
+  // The arrow keys stay on the switcher, whichever workspace they show.
+  await ssisTab.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(sqlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(sqlTab).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(ssisTab).toBeFocused()
   const startPage = page.getByRole('main', { name: 'SSIS Studio Start Page' })
   await expect(startPage).toBeVisible()
   // On a display smaller than the window's first size, resizing the window gave the added width to Properties, not the editor.
@@ -643,6 +665,33 @@ try {
   await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
   await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
+  // Zoomed in, the solution's name and the host give way in the status bar, not the notification bell after them.
+  await resizeContent(application, page, 1024, 700)
+  const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const restricted = statusBar(page).getByRole('button', { name: /Restricted Mode/ })
+  const solutionPanel = page.getByRole('complementary', { name: 'Solution Explorer', exact: true })
+  const solutionFilter = solutionPanel.getByRole('searchbox', { name: 'Filter solution items', exact: true }), solutionTools = solutionPanel.getByRole('toolbar', { name: 'Solution Explorer actions', exact: true })
+  for (const [level, most] of [[2, 720], [4, 520], [5, 420]]) {
+    await zoom(level)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThan(most)
+    await expect.poll(async () => {
+      const [bar, bell] = await Promise.all([statusBar(page), statusBell(page)].map(item => item.boundingBox()))
+      return Math.max(0, Math.round(bell.x + bell.width - bar.x - bar.width))
+    }).toBe(0)
+    await expect(restricted).toBeVisible()
+    // A squeezed panel cuts its title short before the buttons beside it.
+    expect(await page.getByRole('toolbar', { name: 'Properties toolbar', exact: true }).getByText('Properties', { exact: true }).evaluate(title => {
+      const bar = title.closest('[role="toolbar"]'), { left, width } = title.getBoundingClientRect()
+      return left + (getComputedStyle(title).overflowX === 'visible' ? title.scrollWidth : width) <= bar.querySelector('button').getBoundingClientRect().left
+    })).toBe(true)
+    // Solution Explorer's search box keeps room for text, clear of the buttons after it, and they stay inside the panel.
+    const [box, tools, panel, ...buttons] = await Promise.all([solutionFilter, solutionTools, solutionPanel, ...await solutionTools.getByRole('button').all()].map(item => item.boundingBox()))
+    expect(box.width).toBeGreaterThanOrEqual(36)
+    expect(box.x + box.width <= tools.x || box.y + box.height <= tools.y).toBe(true)
+    expect(Math.max(...buttons.map(button => button.x + button.width))).toBeLessThanOrEqual(panel.x + panel.width)
+  }
+  await zoom(0)
+  await resizeContent(application, page, 1600, 1000)
   const encCard = overview.locator('article').filter({ hasText: 'project-sensitive-aes256' }).first()
   await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
   await expect(encCard.getByText('Locked', { exact: true })).toBeVisible()

@@ -454,8 +454,8 @@ export function applyColdBatch(
 
 /**
  * One result from each server's answer, in their order: their hits one group after another, totals added up, partial when
- * any stopped early, as slow as the slowest, and a problem only when every server that answered had one (the query itself,
- * such as an invalid regular expression); a server's own problem shows with its group.
+ * any stopped early, as slow as the slowest, and a problem only when every server that answered had one: the query itself,
+ * such as an invalid regular expression, unless one of them timed out (`timedOut`). A server's own problem shows with its group.
  */
 export function mergeAnswers(answers: readonly ServerAnswer[]): ObjectSearchResult | undefined {
   const results = answers.flatMap(answer => answer.result ? [answer.result] : [])
@@ -466,7 +466,7 @@ export function mergeAnswers(answers: readonly ServerAnswer[]): ObjectSearchResu
   return {
     hits: results.flatMap(result => result.hits), total: results.reduce((sum, result) => sum + result.total, 0), partial: results.some(result => result.partial),
     elapsedMs: Math.max(...results.map(result => result.elapsedMs)), index: results[0]!.index,
-    ...asked.length && problems.length === asked.length ? { problem: problems[0]! } : {},
+    ...asked.length && problems.length === asked.length ? { problem: problems[0]!, ...asked.some(result => result.timedOut) ? { timedOut: true as const } : {} } : {},
     ...onDisk ? { onDisk } : {}
   }
 }

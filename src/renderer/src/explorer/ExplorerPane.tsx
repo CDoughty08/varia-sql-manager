@@ -18,7 +18,7 @@ import PeekCard from './PeekCard'
 import { isLiveConnection } from '../services/connection-availability'
 
 /** `pressed`: a toggle button's state (aria-pressed). */
-interface Tool { readonly id: CommandId; readonly icon: IconId; readonly label: string; readonly hint?: string; readonly args?: CommandArgs; readonly pressed?: boolean }
+export interface Tool { readonly id: CommandId; readonly icon: IconId; readonly label: string; readonly hint?: string; readonly args?: CommandArgs; readonly pressed?: boolean }
 
 function ToolbarButton({ tool, enabled, tabbable, buttonRef, onFocus, onBlur }: {
   tool: Tool; enabled: boolean; tabbable: boolean; buttonRef: Ref<HTMLButtonElement>; onFocus: () => void; onBlur: (event: FocusEvent<HTMLButtonElement>) => void
@@ -41,34 +41,39 @@ const focusTree = (near: Element | null | undefined) => (near?.ownerDocument ?? 
  * SSMS's toolbar as an ARIA toolbar: one tab stop (the button used last, or the first enabled one), and the arrow keys,
  * Home and End move between the enabled buttons. A focused button that turns disabled (Stop once loading ends,
  * Disconnect while it runs) would drop focus to the page, so focus moves on to the next enabled button, or the tree.
+ * The bar is right-aligned, so buttons are known by their slot from its end: one that comes or goes at the start (Reconnect
+ * All) neither moves the others nor takes their focus.
  */
 export function ExplorerToolbar({ tools, ariaLabel = 'Object Explorer toolbar', className = 'explorer-toolbar' }: {
   tools: readonly Tool[]; ariaLabel?: string; className?: string
 }) {
   const enabled = useCommandsEnabled(tools)
+  const last = tools.length - 1
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
-  const [current, setCurrent] = useState(0)
-  const stop = enabled[current] ? current : enabled.indexOf(true)
+  const [current, setCurrent] = useState(last)
+  const stop = enabled[last - current] ? current : last - enabled.indexOf(true)
   const focused = useRef(-1)
   const rescue = () => {
-    const index = focused.current, button = buttons.current[index]
-    if (!button || (button.ownerDocument.activeElement !== button && !focusLost(button.ownerDocument))) return
+    const slot = focused.current, button = buttons.current[slot]
+    // A button that went (Reconnect All, once it has run) hands its focus on too.
+    const near = button ?? buttons.current.find(other => !!other)
+    if (slot < 0 || !near || (near.ownerDocument.activeElement !== button && !focusLost(near.ownerDocument))) return
     // Reconnect and Disconnect share a toolbar slot. Replacing its command also replaces the focused DOM button.
-    if (!button.disabled) { if (button.ownerDocument.activeElement !== button) button.focus(); return }
+    if (button && !button.disabled) { if (button.ownerDocument.activeElement !== button) button.focus(); return }
     focused.current = -1
-    const count = buttons.current.length
-    const next = Array.from({ length: count - 1 }, (_, step) => buttons.current[(index + 1 + step) % count]).find(candidate => candidate && !candidate.disabled)
+    const count = tools.length
+    const next = Array.from({ length: count - 1 }, (_, step) => buttons.current[(slot - 1 - step + count) % count]).find(candidate => candidate && !candidate.disabled)
     if (next) next.focus()
-    else focusTree(button)
+    else focusTree(near)
   }
   useLayoutEffect(rescue)
   // Chromium can also blur the button after this render; that blur has no related target.
-  const blurred = (index: number, event: FocusEvent<HTMLButtonElement>) => {
+  const blurred = (slot: number, event: FocusEvent<HTMLButtonElement>) => {
     if (event.currentTarget.disabled && !event.relatedTarget) queueMicrotask(rescue)
-    else if (focused.current === index) focused.current = -1
+    else if (focused.current === slot) focused.current = -1
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const order = tools.map((_, index) => index).filter(index => enabled[index])
+    const order = tools.map((_, index) => last - index).filter(slot => enabled[last - slot])
     const at = order.indexOf(buttons.current.findIndex(button => !!button && button === button.ownerDocument.activeElement))
     if (at < 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
     const next = event.key === 'ArrowRight' ? order[(at + 1) % order.length] : event.key === 'ArrowLeft' ? order[(at - 1 + order.length) % order.length]
@@ -79,8 +84,11 @@ export function ExplorerToolbar({ tools, ariaLabel = 'Object Explorer toolbar', 
     buttons.current[next]?.focus()
   }
   return <div className={className} role="toolbar" aria-label={ariaLabel} onKeyDown={onKeyDown}>
-    {tools.map((tool, index) => <ToolbarButton key={index} tool={tool} enabled={enabled[index]} tabbable={index === stop}
-      buttonRef={button => { buttons.current[index] = button }} onFocus={() => { focused.current = index; setCurrent(index) }} onBlur={event => blurred(index, event)} />)}
+    {tools.map((tool, index) => {
+      const slot = last - index
+      return <ToolbarButton key={slot} tool={tool} enabled={enabled[index]} tabbable={slot === stop}
+        buttonRef={button => { buttons.current[slot] = button }} onFocus={() => { focused.current = slot; setCurrent(slot) }} onBlur={event => blurred(slot, event)} />
+    })}
   </div>
 }
 
@@ -122,9 +130,9 @@ function ExplorerSearch({ connectionId, inlineTools }: { readonly connectionId: 
 
 /**
  * The footer: how fresh the listing that shows the selected row is ("Tables · Updated 4 s ago", or "Stale since …" after
- * a refresh failed and kept the old rows), and how many servers are connected.
+ * a refresh failed and kept the old rows), and how many servers are connected. `children` lies over it: the selection bar.
  */
-function ExplorerFooter({ servers, live }: { readonly servers: number; readonly live: number }) {
+function ExplorerFooter({ servers, live, children }: { readonly servers: number; readonly live: number; readonly children?: ReactNode }) {
   const { explorer, live: liveData } = useWorkbench()
   const selected = useServiceSelector(explorer, snapshot => snapshot.selected)
   useServiceSelector(explorer, snapshot => {
@@ -154,7 +162,8 @@ function ExplorerFooter({ servers, live }: { readonly servers: number; readonly 
       ? <span className="explorer-live live-pill" data-state={health?.state === 'waiting' ? 'waiting' : 'slowed'} title={words.title} role="status">
         {health?.state === 'waiting' ? <span className="stale-badge" data-stale=""><Icon name="warning" /><span>{words.label}</span></span> : <><span className="live-dot" aria-hidden="true" /><span>{words.label}</span></>}
       </span>
-      : <span className="explorer-servers" title={live ? `${live} connected ${live === 1 ? 'server' : 'servers'}` : undefined}>{live ? <><span className="oe-dot" data-state="online" aria-hidden="true" />{live}<span className="explorer-servers-state"> connected<span className="explorer-servers-noun"> {live === 1 ? 'server' : 'servers'}</span></span></> : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
+      : <span className="explorer-servers" title={live ? `${live} connected ${live === 1 ? 'server' : 'servers'}` : undefined}>{live ? <><span className="oe-dot" data-state="online" aria-hidden="true" />{live}<span className="explorer-servers-state"> connected<span className="explorer-servers-noun"> {live === 1 ? 'server' : 'servers'}</span></span></> : servers ? 'No connected servers' : 'No connections'}</span>}
+    {children}
   </div>
 }
 
@@ -192,8 +201,9 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   // The empty area below the servers: Connect… and Refresh. Rows register their own menus.
   const background = useMenuTarget<HTMLDivElement>(() => ({ kind: 'explorer' }))
   const headerTools = useMemo<Tool[]>(() => [
-    { id: 'connection.connect', icon: 'plug', label: 'Connect Object Explorer' },
+    // First: the buttons sit at the header's right end, so the others stay where they are when it comes and goes.
     ...canReconnectAll ? [{ id: 'connection.reconnectAll' as const, icon: 'debug-restart' as const, label: 'Reconnect All', hint: 'Reconnect all disconnected or lost servers with resume intent.' }] : [],
+    { id: 'connection.connect', icon: 'plug', label: 'Connect Object Explorer' },
     { id: 'explorer.refresh', icon: 'refresh', label: 'Refresh' },
     { id: 'explorer.collapseAll', icon: 'collapse-all', label: 'Collapse All' }
   ], [canReconnectAll])
@@ -230,31 +240,32 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   return <>
     <div className="explorer-header pane-header" ref={header}><span className="pane-title">Object Explorer</span><ExplorerToolbar tools={headerTools} /><ExplorerMenuButton /></div>
     {searchable ? <ExplorerSearch connectionId={selectedServer} inlineTools={inlineToolbar} /> : <div className="explorer-tools-bar">{inlineToolbar}</div>}
-    {inMultiBar && <div className="oe-multi-bar" role="region" aria-label="Multi-server selection"
-      onKeyDown={event => {
-        if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-          event.preventDefault()
-          explorer.clearMultiSelect()
-          focusTree(header.current)
-        }
-      }}>
-      <span className="oe-multi-bar-label" title={multiSelectionLabel}>{multiSelectionLabel}</span>
-      <button type="button" className="primary oe-multi-bar-action"
-        disabled={!onNewMultiServerQuery && !canNewMultiQuery}
-        onClick={() => { if (onNewMultiServerQuery) onNewMultiServerQuery(); else void commands.execute('explorer.newMultiServerQuery', undefined, 'toolbar') }}>
-        New Query
-      </button>
-      <button type="button" className="icon-button oe-multi-bar-clear" aria-label="Clear selection" title="Clear selection (Escape)"
-        onClick={() => { explorer.clearMultiSelect(); focusTree(header.current) }}>
-        <Icon name="close" />
-      </button>
-    </div>}
     <div className="explorer-body" ref={background}>
       {serverCount ? <ExplorerErrorBoundary onReload={() => explorer.reset()} onReloaded={() => focusTree(header.current)}>
         <FaultProbe /><ExplorerTree activeConnectionId={activeConnectionId} activeQueryId={activeQueryId} /><PeekCard /></ExplorerErrorBoundary>
-        : <EmptyState className="explorer-empty" icon="server" detail="Connect to SQL Server to browse databases and objects." actions={[{ label: 'Connect to server', run: () => void commands.execute('connection.connect', undefined, 'toolbar'), disabled: !connect, buttonRef: connectButton, primary: true }]} />}
+        : <EmptyState className="explorer-empty" icon="server" detail="Connect to SQL Server or BigQuery to browse databases and objects." actions={[{ label: 'Connect to server', run: () => void commands.execute('connection.connect', undefined, 'toolbar'), disabled: !connect, buttonRef: connectButton, primary: true }]} />}
       {error && <p className="explorer-error" role="alert">{error}</p>}
     </div>
-    <ExplorerFooter servers={serverCount} live={live} />
+    <ExplorerFooter servers={serverCount} live={live}>
+      {inMultiBar && <div className="oe-multi-bar" role="region" aria-label="Multi-server selection"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+            event.preventDefault()
+            explorer.clearMultiSelect()
+            focusTree(header.current)
+          }
+        }}>
+        <span className="oe-multi-bar-label" title={multiSelectionLabel}>{multiSelectionLabel}</span>
+        <button type="button" className="primary oe-multi-bar-action"
+          disabled={!onNewMultiServerQuery && !canNewMultiQuery}
+          onClick={() => { if (onNewMultiServerQuery) onNewMultiServerQuery(); else void commands.execute('explorer.newMultiServerQuery', undefined, 'toolbar') }}>
+          New Query
+        </button>
+        <button type="button" className="icon-button oe-multi-bar-clear" aria-label="Clear selection" title="Clear selection (Escape)"
+          onClick={() => { explorer.clearMultiSelect(); focusTree(header.current) }}>
+          <Icon name="close" />
+        </button>
+      </div>}
+    </ExplorerFooter>
   </>
 }

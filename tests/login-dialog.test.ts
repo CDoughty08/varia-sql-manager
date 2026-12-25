@@ -4,13 +4,14 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loginLimits, newLoginMessages, type NewLoginModel } from '../src/shared/actions/logins'
+import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
+import { loginLimits, loginPropertiesMessages, newLoginMessages, type NewLoginModel } from '../src/shared/actions/logins'
 import type { ActionDescribeResult, ActionExecuteResult, ActionScriptResult } from '../src/shared/actions/schema'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import type { ObjectRef } from '../src/shared/explorer/refs'
 import { newLoginDefinition } from '../src/renderer/src/dialogs/definitions'
-import { emptySecrets, initialNewLoginDraft, newLoginEnabled, newLoginHints, newLoginRequest, newLoginTarget, passwordFieldLength, type NewLoginDraft, type SecretState } from '../src/renderer/src/dialogs/new-login'
-import { ObjectDialogService } from '../src/renderer/src/dialogs/ObjectDialogService'
+import { emptySecrets, initialNewLoginDraft, newLoginEnabled, newLoginHints, newLoginRequest, newLoginTarget, passwordFieldLength, placedProblem, type NewLoginDraft, type SecretState } from '../src/renderer/src/dialogs/new-login'
+import { dialogMessages, ObjectDialogService } from '../src/renderer/src/dialogs/ObjectDialogService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { deferred } from './fixtures/documents'
@@ -271,6 +272,210 @@ describe('New Login in the object dialog service', () => {
     dialogs.setSecret('confirm', secret + 'y')
     dialogs.setSecret('confirm', secret)
     expect(dialogs.current?.error?.code).toBe('PASSWORD_POLICY')
+  })
+  it('opens the page a problem is on and names the field to correct, until an edit resolves it', async () => {
+    const { dialogs, open } = setup()
+    await open()
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret + 'x')
+    dialogs.setPage('userMapping')
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ page: 'general', problemField: 'new-login-confirm', error: { message: newLoginMessages.mismatch } })
+    dialogs.setSecret('confirm', secret)
+    expect(dialogs.current?.problemField).toBeUndefined()
+    // Script finds the same problems; another problem moves the mark.
+    dialogs.updateDraft({ name: '' })
+    dialogs.setPage('status')
+    await dialogs.script('newQuery')
+    expect(dialogs.current).toMatchObject({ page: 'general', problemField: 'new-login-name' })
+    expect(placedProblem(newLoginMessages.certificate)).toEqual({ problem: newLoginMessages.certificate, page: 'general', field: 'new-login-certificate' })
+    expect(placedProblem(newLoginMessages.credential)).toMatchObject({ page: 'general', field: 'new-login-credentials' })
+    // Every field a problem names is one the pages draw.
+    const drawn = readFileSync('src/renderer/src/dialogs/pages/NewLoginPages.tsx', 'utf8')
+    for (const message of [newLoginMessages.nameRequired, newLoginMessages.passwordRequired, newLoginMessages.mismatch, newLoginMessages.credential, newLoginMessages.defaultDatabase, newLoginMessages.defaultLanguage, loginPropertiesMessages.lockedOldPassword]) expect(drawn, message).toContain(`id="${placedProblem(message).field}"`)
+  })
+  it('goes on with what was typed once its server is connected again, except the password', async () => {
+    const { dialogs, api, connections, open, settle } = setup()
+    await open()
+    dialogs.updateDraft({ name: 'app_reader', mappings: [] })
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret)
+    connections.markLostBefore(2)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', error: { message: dialogMessages.resumable(true) }, secretState: emptySecrets, secretEpoch: 1, draft: { name: 'app_reader' } })
+    expect(dialogs.holdsSecrets).toBe(false)
+    expect(dialogs.canResume).toBe(true)
+    // Enter neither closes the dialog, which would lose the entries, nor sends anything.
+    await dialogs.ok()
+    expect(dialogs.current?.phase).toBe('disconnected')
+    expect(dialogs.reconnectFailed('another', 'Refused.')).toBe(false)
+    expect(dialogs.reconnectFailed('server-a', 'Refused.')).toBe(true)
+    expect(dialogs.current?.reconnectError).toBe('Refused.')
+    connections.replace('server-a', { ...connectionInfo('server-b'), login: 'sa', generation: 2 }, connectionOptions)
+    await settle()
+    expect(api.describeObject.mock.calls.at(-1)![0]).toMatchObject({ connectionId: 'server-b', dialog: 'newLogin' })
+    expect(dialogs.current).toMatchObject({ phase: 'ready', connectionId: 'server-b', notice: dialogMessages.resumedSecrets, draft: { auth: 'sql', name: 'app_reader' } })
+    expect(dialogs.current?.reconnectError).toBeUndefined()
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret)
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await dialogs.ok()
+    expect(api.executeObjectAction.mock.calls.at(-1)![0]).toMatchObject({ connectionId: 'server-b', login: { name: 'app_reader' } })
+  })
+  it('asks for the password after a second loss too, until it is typed again', async () => {
+    const { dialogs, connections, open, settle } = setup()
+    const reconnect = async (from: string, to: string, generation: number) => { connections.replace(from, { ...connectionInfo(to), generation }, connectionOptions); await settle() }
+    await open()
+    dialogs.setSecret('password', secret)
+    connections.markLostBefore(2)
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    // Lost again while the lists are still being read.
+    connections.markLostBefore(3)
+    expect(dialogs.current?.phase).toBe('disconnected')
+    await reconnect('server-b', 'server-c', 3)
+    expect([dialogs.current?.notice, dialogs.passwordLost]).toEqual([dialogMessages.resumedSecrets, true])
+    dialogs.setSecret('password', secret)
+    expect([dialogs.current?.notice, dialogs.passwordLost]).toEqual([undefined, false])
+    dialogs.setSecret('password', '')
+    connections.markLostBefore(4)
+    await reconnect('server-c', 'server-d', 4)
+    expect([dialogs.current?.notice, dialogs.passwordLost]).toEqual([dialogMessages.resumed, false])
+    // Another dialog starts without it.
+    dialogs.setSecret('password', secret)
+    connections.markLostBefore(5)
+    dialogs.close()
+    connections.replace('server-d', { ...connectionInfo('server-a'), generation: 5 }, connectionOptions)
+    await open()
+    expect(dialogs.passwordLost).toBe(false)
+  })
+  it('asks for no password after a reconnect while the chosen authentication uses none', async () => {
+    const { dialogs, connections, open, settle } = setup()
+    await open()
+    dialogs.setSecret('password', secret)
+    dialogs.updateDraft({ auth: 'windows', name: 'CONTOSO\\app' })
+    connections.markLostBefore(2)
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect([dialogs.current?.notice, dialogs.passwordLost]).toEqual([dialogMessages.resumed, false])
+    // Back to SQL Server authentication, the password is still the one thing missing.
+    dialogs.updateDraft({ auth: 'sql' })
+    expect(dialogs.passwordLost).toBe(true)
+  })
+  it('keeps what was typed when the lists cannot be read after a reconnect, and reads the selected database\'s roles again', async () => {
+    const { dialogs, api, connections, open, settle } = setup()
+    await open()
+    dialogs.updateDraft({ name: 'app_reader', mappingDatabase: 'AppData' })
+    connections.markLostBefore(2)
+    api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The lists could not be read.' })
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'failed', error: { message: 'The lists could not be read.' }, draft: { name: 'app_reader' } })
+    api.describeObject.mockClear()
+    connections.markLostBefore(3)
+    connections.replace('server-b', { ...connectionInfo('server-c'), generation: 3 }, connectionOptions)
+    await settle()
+    expect(api.describeObject.mock.calls.map(([params]) => [params.connectionId, params.dialog, params.target])).toEqual([['server-c', 'newLogin', server], ['server-c', 'loginDatabaseRoles', { kind: 'database', name: 'AppData' }]])
+  })
+  it('keeps the unknown outcome of a run the lost server cut short, through the reconnect', async () => {
+    const { dialogs, connections, open, settle, execute } = setup()
+    await open()
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret)
+    const ok = dialogs.ok()
+    await settle()
+    connections.markLostBefore(2)
+    // Beside it, the way on.
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', unknownOutcome: { message: unknownOutcomeMessage }, error: { message: dialogMessages.resumable(true) } })
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'ready', unknownOutcome: { message: unknownOutcomeMessage }, notice: dialogMessages.resumedSecrets, draft: { name: 'app' } })
+    expect(dialogs.current?.error).toBeUndefined()
+    // The old run's answer no longer counts.
+    execute.resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await ok
+    expect(dialogs.current).toMatchObject({ phase: 'ready', connectionId: 'server-b' })
+  })
+  it('goes on saying a cut-short run may have completed when the lists cannot be read, through later messages and another loss, until OK runs again', async () => {
+    const { dialogs, api, connections, open, settle } = setup()
+    const reconnect = async (from: string, to: string, generation: number) => { connections.replace(from, { ...connectionInfo(to), generation }, connectionOptions); await settle() }
+    const secrets = () => { dialogs.setSecret('password', secret); dialogs.setSecret('confirm', secret) }
+    await open()
+    secrets()
+    const cut = dialogs.ok()
+    await settle()
+    connections.markLostBefore(2)
+    api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The lists could not be read.' })
+    await reconnect('server-a', 'server-b', 2)
+    expect(dialogs.current).toMatchObject({ phase: 'failed', unknownOutcome: { message: unknownOutcomeMessage }, error: { message: 'The lists could not be read.' }, draft: { name: 'app' } })
+    // A problem OK finds, and its going once it is corrected, leave it said.
+    secrets()
+    dialogs.setSecret('confirm', secret + 'x')
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ unknownOutcome: { message: unknownOutcomeMessage }, error: { message: newLoginMessages.mismatch } })
+    dialogs.setSecret('confirm', secret)
+    expect(dialogs.current?.error).toBeUndefined()
+    expect(dialogs.current?.unknownOutcome?.message).toBe(unknownOutcomeMessage)
+    connections.markLostBefore(3)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', unknownOutcome: { message: unknownOutcomeMessage }, error: { message: dialogMessages.resumable(true) } })
+    await reconnect('server-b', 'server-c', 3)
+    expect(dialogs.current).toMatchObject({ phase: 'ready', unknownOutcome: { message: unknownOutcomeMessage }, notice: dialogMessages.resumedSecrets })
+    secrets()
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [{ status: 'failed', title: 'Create the login' }], messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'The login already exists.', retryable: false } } })
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ phase: 'failed', error: { message: 'The login already exists.' } })
+    expect(dialogs.current?.unknownOutcome).toBeUndefined()
+    void cut
+  })
+  it('keeps the answered words of a run that SQL Server\'s connection or an unconfirmed Stop left unknown, through a retry that ran nothing, but not of one that never connected', async () => {
+    const { dialogs, api, connections, open, settle } = setup()
+    const secrets = () => { dialogs.setSecret('password', secret); dialogs.setSecret('confirm', secret) }
+    const answer = async (result: ApiResult<ActionExecuteResult>) => { secrets(); api.executeObjectAction.mockResolvedValueOnce(result); await dialogs.ok() }
+    const lost = (message: string, steps: ActionExecuteResult['steps']): ApiResult<ActionExecuteResult> => ({ ok: true, value: { steps, messages: [], elapsedMs: 1, error: { code: 'CONNECTION_LOST', message, retryable: true } } })
+    await open()
+    // Nothing ran: the server could not be reached, so there is no step and nothing to go on saying.
+    const unreachable = lost('Could not connect to the server: timeout.', [])
+    await answer(unreachable)
+    expect(dialogs.current).toMatchObject({ phase: 'failed', error: { message: 'Could not connect to the server: timeout.' } })
+    expect(dialogs.current?.unknownOutcome).toBeUndefined()
+    // The backend's words (ActionErrors.FromSql), not the ones that say the backend stopped.
+    const message = 'The connection to the server was lost while the action ran, so whether it completed is unknown. Refresh Object Explorer to check.'
+    await answer(lost(message, [{ status: 'failed', title: 'Create the login', message }]))
+    expect(dialogs.current).toMatchObject({ phase: 'failed', unknownOutcome: { message }, error: { message } })
+    dialogs.setSecret('confirm', secret + 'x')
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ unknownOutcome: { message }, error: { message: newLoginMessages.mismatch } })
+    dialogs.setSecret('confirm', secret)
+    expect(dialogs.current?.error).toBeUndefined()
+    expect(dialogs.current?.unknownOutcome?.message).toBe(message)
+    await dialogs.script('newQuery')
+    expect(dialogs.current?.unknownOutcome?.message).toBe(message)
+    // A retry that ran nothing tells nothing about the run before it: still unreachable, busy, or stopped before its first step.
+    await answer(unreachable)
+    expect(dialogs.current).toMatchObject({ phase: 'failed', unknownOutcome: { message }, error: { message: 'Could not connect to the server: timeout.' } })
+    await answer({ ok: false, error: 'Other object actions are running on this connection.', code: 'BUSY' })
+    expect(dialogs.current).toMatchObject({ phase: 'failed', unknownOutcome: { message }, error: { message: 'Other object actions are running on this connection.' } })
+    const early = { code: 'CANCELLED' as const, message: 'The action was stopped before it changed anything.', retryable: true }
+    await answer({ ok: true, value: { steps: [{ status: 'skipped', title: 'Create the login' }], messages: [], elapsedMs: 1, error: early } })
+    expect(dialogs.current).toMatchObject({ phase: 'stopped', unknownOutcome: { message }, error: early })
+    // One that ran a step does.
+    await answer({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Create the login' }], messages: [], elapsedMs: 1, error: { ...early, message: 'SQL Server canceled that statement.' } } })
+    expect(dialogs.current?.phase).toBe('stopped')
+    expect(dialogs.current?.unknownOutcome).toBeUndefined()
+    await answer({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
+    expect(dialogs.current).toMatchObject({ phase: 'stopped', unknownOutcome: { code: 'CANCELLED', message: dialogMessages.stopped }, error: { code: 'CANCELLED', message: dialogMessages.stopped } })
+    // The Stop's words say nothing of the connection, so its loss is said beside them.
+    dialogs.setSecret('confirm', secret + 'x')
+    await dialogs.ok()
+    connections.markLostBefore(2)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', unknownOutcome: { code: 'CANCELLED', message: dialogMessages.stopped }, error: { code: 'CONNECTION_LOST', message: dialogMessages.resumable(true) } })
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'ready', unknownOutcome: { code: 'CANCELLED', message: dialogMessages.stopped }, notice: dialogMessages.resumedSecrets })
+    await answer(lost(message, [{ status: 'failed', title: 'Create the login', message }]))
+    connections.markLostBefore(3)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', unknownOutcome: { message }, error: { message: dialogMessages.resumable(true) } })
+    connections.replace('server-b', { ...connectionInfo('server-c'), generation: 3 }, connectionOptions)
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'ready', connectionId: 'server-c', unknownOutcome: { message } })
   })
   it('reloads Logins and selects the login when a failure or Stop left it created', async () => {
     const { dialogs, execute, explorer, settle, open } = setup()

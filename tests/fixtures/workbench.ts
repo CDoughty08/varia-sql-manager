@@ -11,6 +11,7 @@ import { InputModeService, type InputModeName, type MonacoInputMode } from '../.
 import { KeybindingService } from '../../src/renderer/src/core/keybindings'
 import type { Timers } from '../../src/renderer/src/core/timers'
 import { ConnectionService } from '../../src/renderer/src/services/connections'
+import { EditorSelectionService } from '../../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../../src/renderer/src/services/connection-targets'
 import { StartupReconnectService } from '../../src/renderer/src/services/startup-reconnect'
 import { bindStartupReconnect } from '../../src/renderer/src/services/connection-startup'
@@ -88,7 +89,7 @@ import { themeContribution, type ThemeController } from '../../src/renderer/src/
 import { backendContribution } from '../../src/renderer/src/contributions/backend'
 import { helpContribution } from '../../src/renderer/src/contributions/help'
 import { scriptingContribution } from '../../src/renderer/src/contributions/scripting'
-import { ScriptingService } from '../../src/renderer/src/scripting/ScriptingService'
+import { ScriptingService, scriptWarnings } from '../../src/renderer/src/scripting/ScriptingService'
 import { objectActionNoticeKey, ObjectActionService } from '../../src/renderer/src/actions/ObjectActionService'
 import { databaseRenameHooks } from '../../src/renderer/src/actions/database-rename'
 import { databaseGoneHandler } from '../../src/renderer/src/dialogs/database-gone'
@@ -132,7 +133,7 @@ import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } fro
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
-import { createAgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
+import { createAgentJobStarts, followMergedTargets } from '../../src/renderer/src/agent/AgentJobStarts'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
@@ -500,6 +501,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const settings = new SettingsService(api, { ...defaultSettings, ...options.settings })
   settings.subscribe(() => documents.refreshOptions())
   const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService()
+  const editorSelections = new EditorSelectionService(callback => { callback() })
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
@@ -561,7 +563,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   settings.setReporter((message, kind) => kind === 'warning' ? commands.reportWarning(message) : commands.reportError(message))
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   const focusEditor = vi.fn()
-  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
+  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, warn: (key, message) => scriptWarnings(notifications)(key, message), focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
   // As the workbench wires it: Database Properties documents follow a database a dialog took offline or brought online, or deleted.
   const dialogs = new ObjectDialogService({
     api, get starts() { return starts }, connections, explorer, documents, files, focusEditor,
@@ -577,7 +579,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
-  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
+  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf,
+    notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
@@ -608,7 +611,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
+  const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
@@ -656,7 +659,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
-  const deadlocks = new DeadlockService(documents, connections, api, notifications)
+  const deadlocks = new DeadlockService(documents, connections, api, notifications, targetIdOf)
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
   const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
@@ -673,7 +676,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt, ...options.holds ? { holds: options.holds } : {} })
   queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
-  const bigQueryPlans = new BigQueryPlanService(documents)
+  const bigQueryPlans = new BigQueryPlanService(documents, { targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications, openPlan: params => { bigQueryPlans.open(params); documents.focusActive() } })
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const unbindOutput = output.bind({
@@ -765,7 +768,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
-  const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
+  const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const sqlFormatting = new SqlFormattingService(
     api,
@@ -801,6 +804,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     unsavedReview,
     inputMode,
     tabRename,
+    editorSelections,
     editorGroups,
     connections,
     backend,
@@ -943,6 +947,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   /** Connects a server as the Connect dialog would. */
   const connect = (info: ConnectionInfo) => connections.add(info, connectionOptions)
   const dispose = () => {
+    editorSelections.dispose()
     unbindOutput()
     queryPlans.dispose()
     stopConnectionBindings()
@@ -1008,7 +1013,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     suspendSnapshots.dispose()
     logViewer.dispose()
     agentOverview.dispose()
-    stopStartMigration()
+    stopTargetMigration()
     starts.dispose()
     agentJobs.dispose()
     objectSearch.dispose()
@@ -1059,6 +1064,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     startupReconnect,
     disconnectPrompts,
     disconnectCoordinator,
+    editorSelections,
     editorGroups,
     ssisDocuments,
     ssisEditorGroups,

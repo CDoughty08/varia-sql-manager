@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import type { ConnectionTarget } from '../../shared/connection-targets'
 import { environmentPreset } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
@@ -38,3 +39,7 @@ export function statusBarAppearance(
       : undefined
   }
 }
+
+/** A status bar's connection color. The stylesheet draws it over the bar, so a colored bar's contents stay where a plain one's are. */
+export const connectionEdge = (accent: string | undefined): { readonly 'data-connection-accent'?: ''; readonly style?: CSSProperties } =>
+  accent ? { 'data-connection-accent': '', style: { '--status-accent': accent } as CSSProperties } : {}

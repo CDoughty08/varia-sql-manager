@@ -32,12 +32,13 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
+import { leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
 export type AgentObjectKind = 'agentAlert' | 'agentOperator' | 'agentOperators'
 export type AgentObjectPhase = 'loading' | 'loadFailed' | 'ready' | 'saving'
-type Problem = { readonly severity: 'error' | 'warning'; readonly message: string }
+type Problem = { readonly severity: 'error' | 'warning'; readonly message: string; readonly required?: string }
 type SaveRequest = Extract<ActionExecuteRequest, { action: 'agentAlert' | 'agentOperator' }>
 type Unsent<R> = R extends unknown ? Omit<R, 'connectionId' | 'requestId'> : never
 
@@ -75,7 +76,13 @@ export interface AgentObjectState<M = unknown, D = unknown> {
   readonly preset?: AgentAlertPreset
   readonly revision: number
   readonly edits: number
+  /** Edited since it was last read. */
+  readonly touched?: true
   readonly changes: number
+  /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
+  readonly seen?: RequiredSeen
+  /** Created in this tab: its form keeps the room it had for the required fields' errors, so Create moves no row. */
+  readonly created?: true
   readonly error?: ActionError
   /** A side action on its way (Send test e-mail, Delete operator, Add recommended alerts). */
   readonly busy?: string
@@ -91,6 +98,8 @@ export interface AgentObjectState<M = unknown, D = unknown> {
   readonly scriptNotice?: string
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: `model` and `base` are the read the draft began from. */
   readonly restored?: true
+  /** Reload was asked for while there are unsaved changes: the document asks before it drops them (ReloadQuestion). */
+  readonly reloadAsked?: true
 }
 export interface AgentObjectSnapshot<M, D> { readonly documents: Readonly<Record<string, AgentObjectState<M, D>>> }
 
@@ -255,13 +264,29 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const state = this.get(id)
     if (state?.draft === undefined || !this.canEdit(id)) return
     const draft = update(state.draft)
-    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, error: undefined })
+    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, touched: true, error: undefined })
     this.afterDraft(id)
   }
   problems(id: string): readonly Problem[] {
     const state = this.get(id)
     return state?.model && state.draft !== undefined ? this.spec.problems(state.model, state.draft) : []
   }
+  /** The problems to show: a new object's required fields are said to be empty once they were left or Save was tried. */
+  shownProblems(id: string): readonly Problem[] { return shownProblems(this.problems(id), this.get(id)?.seen) }
+  /** Those that mark a tab. */
+  markedProblems(id: string): readonly Problem[] { return markedProblems(this.shownProblems(id), this.untouched(id)) }
+  /** A new object as it opened or was read again: nothing typed, copied or restored since, and Save not tried. */
+  private untouched(id: string): boolean {
+    const state = this.get(id)
+    return !!state?.model && !this.spec.exists(state.model) && !state.touched && !state.seen?.saveTried && !this.options.documents.get(id)?.dirty
+  }
+  /** The focus left these required fields. */
+  leaveField(id: string, ...fields: readonly string[]): void {
+    const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields)
+    if (state && seen !== state.seen) this.patch(id, { seen })
+  }
+  /** Why Save cannot run while a field is missing or wrong, for its tooltip. */
+  saveBlocked(id: string): string | undefined { return this.canEdit(id) ? stillMissing(this.problems(id)) : undefined }
   setFrame(id: string, frame: FrameState): void {
     const state = this.get(id)
     if (!state || state.frame === frame) return
@@ -274,7 +299,8 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (!state?.model || state.draft === undefined || state.base === undefined) return
     const changes = this.spec.changes(state.model, state.base, state.draft)
     this.patch(id, { changes })
-    this.options.documents.setDirty(id, this.spec.exists(state.model) ? changes > 0 : true)
+    // A new alert or operator nobody typed into (or back as it opened) has nothing unsaved.
+    this.options.documents.setDirty(id, this.spec.exists(state.model) ? changes > 0 : JSON.stringify(state.draft) !== JSON.stringify(this.spec.initial(state.model, state.preset)))
     this.schedulePreview(id)
   }
 
@@ -284,10 +310,18 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const state = this.get(id)
     return !!state && this.live(id) && state.phase !== 'saving' && state.phase !== 'loading' && !state.busy
   }
+  /** Reload: the object read again. Unsaved changes would go with it, so then the document asks first. */
   reload(id: string): void {
     if (!this.canReload(id)) return
+    if (this.options.documents.get(id)?.dirty) { this.show(id); this.patch(id, { reloadAsked: true }); return }
+    this.confirmReload(id)
+  }
+  cancelReload(id: string): void { this.patch(id, { reloadAsked: undefined }) }
+  /** The question's Discard and Reload: the draft's changes go. */
+  confirmReload(id: string): void {
+    if (!this.canReload(id)) return
     this.feedback.clear(id)
-    this.patch(id, { phase: 'loading', error: undefined })
+    this.patch(id, { phase: 'loading', error: undefined, reloadAsked: undefined })
     void this.describe(id)
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the object as read now rather than replaced. */
@@ -321,7 +355,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const draft = this.spec.exists(model) ? base : this.spec.initial(model, current.preset)
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, unread: false, restored: undefined, error: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, touched: undefined, seen: undefined, unread: false, restored: undefined, error: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
     if (notice) this.feedback.say(id, after === 'save' || !this.objectName(state.target) ? namedNotice(this.noticeName(state), notice) : notice)
     // New Alert and New Operator stay clean until their first edit, as New Job does, so closing an untouched one asks nothing.
     this.options.documents.setDirty(id, false)
@@ -354,7 +388,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (!this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', agentObjectText.disconnected(this.spec.noun)) }); return false }
     if (!this.canSave(id)) {
       const blocker = state.unread ? agentObjectText.reloadFirst(this.spec.noun) : state.restored ? keptAgentText.notReread(this.spec.noun) : this.problems(id).find(problem => problem.severity === 'error')?.message
-      if (blocker) this.patch(id, { error: fallback('SQL_ERROR', blocker) })
+      this.patch(id, { seen: { ...state.seen, saveTried: true }, ...blocker ? { error: fallback('SQL_ERROR', blocker) } : {} })
       return false
     }
     const built = this.built(state)
@@ -387,7 +421,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     }
     const created = !this.spec.exists(state.model)
     const target = this.spec.saved(state.model, state.draft, state.target)
-    this.patch(id, { phase: 'loading', target, changes: 0, unread: true, preset: undefined })
+    this.patch(id, { phase: 'loading', target, changes: 0, unread: true, preset: undefined, ...created ? { created } : {} })
     this.options.documents.setDirty(id, false)
     this.options.documents.update(id, { name: this.spec.tabName(target) })
     await this.describe(id, created ? agentObjectText.created(this.spec.noun) : agentObjectText.saved(this.spec.noun))

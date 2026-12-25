@@ -60,7 +60,8 @@
 }
 .options-hint-selector { flex-wrap: wrap; }
 .options-hint-selector select { flex: 1 1 14em; }
-.options-hint-appearance label { font-weight: 500; overflow-wrap: anywhere; }
+.options-hint-filter { margin-bottom: var(--varia-space-3); }
+.options-hint-filter label, .options-hint-appearance label { font-weight: 500; overflow-wrap: anywhere; }
 .options-hint-choices,
 .options-hint-themes {
   display: grid;
@@ -75,6 +76,9 @@
   align-content: start;
 }
 .options-hint-theme-head { justify-content: space-between; flex-wrap: wrap; gap: var(--varia-space-1); }
+.options-hint-verdict { display: flex; flex: 1 1 0; justify-content: flex-end; min-width: min-content; }
+.options-hint-verdict:has(> .options-field-error) { min-width: 0; }
+.options-hint-verdict > .options-field-error { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .options-hint-contrast {
   display: inline-flex;
   gap: var(--varia-space-1);

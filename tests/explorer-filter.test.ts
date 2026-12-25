@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import FilterDialog from '../src/renderer/src/explorer/FilterDialog'
 import { folderSpecs } from '../src/shared/explorer/catalog'
 import { dateOpLabels, draftFilter, filterDraft, textOpLabels, type FilterDraft } from '../src/renderer/src/explorer/filter-form'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const tables = folderSpecs.tables.filter!, logins = folderSpecs.logins.filter!, jobs = folderSpecs.agentJobs.filter!
 const draft = (rows: Partial<{ [K in keyof FilterDraft]: Partial<FilterDraft[K]> }>): FilterDraft => {
@@ -31,12 +39,26 @@ describe('Filter Settings form', () => {
     expect(draftFilter(draft({ category: { value: 'Report' } }), tables)).toEqual({ ok: true, filter: undefined })
     expect(Object.entries(folderSpecs).filter(([, spec]) => spec.filter?.includes('category')).map(([id]) => id)).toEqual(['agentJobs'])
   })
+  it('says what is wrong with a date in a line that is always there, so it is heard with the focus already in that date', async () => {
+    const setFilter = vi.fn(), filter = { created: { op: 'between', value: '2026-01-01' } }
+    const explorer = { node: () => ({ id: 1, label: 'Tables' }), filterProperties: () => tables, filter: () => filter, setFilter }
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    try {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { explorer } as unknown as Workbench, children: createElement(FilterDialog, { folderId: 1 }) })) })
+      const line = host.querySelector('.filter-problem')!, second = host.querySelector<HTMLInputElement>('[aria-label$=", second date"]')!
+      expect([line.getAttribute('role'), line.textContent]).toEqual(['status', ''])
+      second.focus()
+      await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+      expect([host.querySelector('.filter-problem') === line, line.textContent, document.activeElement === second, second.getAttribute('aria-describedby') === line.id]).toEqual([true, 'Enter the second date.', true, true])
+      expect(setFilter).not.toHaveBeenCalled()
+    } finally { await act(async () => { root.unmount() }); host.remove() }
+  })
   it('names the row of each problem', () => {
-    expect(draftFilter(draft({ created: { op: 'between', value: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: 'Enter the second date.' } })
-    expect(draftFilter(draft({ created: { op: 'notBetween', value2: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: 'Enter the first date.' } })
-    expect(draftFilter(draft({ created: { op: 'between', value: '2026-02-01', value2: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: 'The second date cannot be before the first.' } })
-    expect(draftFilter(draft({ created: { value: '1700-01-01' } }), tables)).toEqual({ ok: false, problems: { created: 'Enter a date from 1753-01-01 to 9999-12-31.' } })
-    expect(draftFilter(draft({ created: { value: '275760-01-01' } }), tables)).toEqual({ ok: false, problems: { created: 'Enter a date from 1753-01-01 to 9999-12-31.' } })
-    expect(draftFilter(draft({ name: { value: 'x'.repeat(129) }, owner: { value: 'dbo' } }), tables)).toEqual({ ok: false, problems: { name: 'At most 128 UTF-16 code units.' } })
+    expect(draftFilter(draft({ created: { op: 'between', value: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: { field: 'value2', message: 'Enter the second date.' } } })
+    expect(draftFilter(draft({ created: { op: 'notBetween', value2: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: { field: 'value', message: 'Enter the first date.' } } })
+    expect(draftFilter(draft({ created: { op: 'between', value: '2026-02-01', value2: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: { field: 'value2', message: 'The second date cannot be before the first.' } } })
+    expect(draftFilter(draft({ created: { value: '1700-01-01' } }), tables)).toEqual({ ok: false, problems: { created: { field: 'value', message: 'Enter a date from 1753-01-01 to 9999-12-31.' } } })
+    expect(draftFilter(draft({ created: { value: '275760-01-01' } }), tables)).toEqual({ ok: false, problems: { created: { field: 'value', message: 'Enter a date from 1753-01-01 to 9999-12-31.' } } })
+    expect(draftFilter(draft({ name: { value: 'x'.repeat(129) }, owner: { value: 'dbo' } }), tables)).toEqual({ ok: false, problems: { name: { field: 'value', message: 'At most 128 UTF-16 code units.' } } })
   })
 })

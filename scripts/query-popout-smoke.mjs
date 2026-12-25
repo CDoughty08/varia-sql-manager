@@ -11,9 +11,9 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
-  multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
-  pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryHintLabels, serverTypeChoice, submitConnect, tabNameBox, toolbarButton,
+  multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus, pageSelected,
+  pinDocumentButton, pressToClose, queryBarButton, queryStatus, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
+  queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusFactsRead, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -198,6 +198,7 @@ try {
             messagesTruncated: false,
             resultSets: [{ ...synth, index: 0, kind: 'rows' }],
             discardedResultSets: 0,
+            ...globalThis.__qpState.transaction ? { tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } : { tranCount: 0, tranState: 'none', xactState: 'none' },
             budget: { usedBytes: 2048, globalBytes: 256 * 1024 * 1024, queryBytes: 128 * 1024 * 1024, generation: 1, seq: 1 }
           })
         }
@@ -584,6 +585,8 @@ try {
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await visible(aResult)
+  // Its own bar still acts on its query, though Execute belongs to the other workspace.
+  await expect(queryBarButton(child, 'Execute')).toBeEnabled()
   await editorTextbox(child).focus()
   // A popout stays independently active when the main SQL workspace is hidden.
   const localHint = queryHintLabels(child).filter({ hasText: /^\s*int\s*$/i })
@@ -608,8 +611,30 @@ try {
   await expect(switcher.getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true')
   await switcher.getByRole('tab', { name: /SQL Workbench/ }).click()
   await visible(aResult, bResult)
-  await editorTextbox(child).focus()
+  await editorTextbox(b).focus()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  // A click, as the driver gives both windows the focus: its editor already has it, so focusing it again says nothing.
+  await editorViewLines(child).first().click()
+  await queryPop.keyboard.press(`${mod}+Home`)
+  // Each status bar gives its own window's query and caret.
+  await expect(caretStatus(queryPop)).toHaveText('Ln 1Col 1Ch 1')
+  await expect(caretStatus(page)).toHaveText('Ln 1Col 2Ch 2')
+  // So does what it says of the run: only the query window's query runs, in its bar and not in either of the main window's.
+  const mainQueryBar = on => page.evaluate(value => window.varia.updateSettings({ 'textEditor.statusBar.queryWindow': value }), on)
+  expect(await mainQueryBar(true)).toMatchObject({ ok: true })
+  await expect(queryStatus(page)).toHaveAttribute('data-location', 'bottom')
+  await expect(queryStatus(page)).toHaveAttribute('data-tone', 'ready')
+  await expect(statusBar(page)).toHaveAttribute('data-state', 'ready')
+  await application.evaluate(() => {
+    globalThis.__qpState.waitFor = new Promise(resolve => { globalThis.__qpState.release = resolve })
+  })
   await queryPop.keyboard.press('F5')
+  await expect(queryBarButton(child, 'Cancel')).toBeVisible()
+  await expect(queryStatus(page)).toHaveAttribute('data-tone', 'ready')
+  await expect(statusBar(page)).toHaveAttribute('data-state', 'ready')
+  await application.evaluate(() => globalThis.__qpState.release())
+  expect(await mainQueryBar(null)).toMatchObject({ ok: true })
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
   await expect(outputStatus(detached)).toContainText(/^Completed/)
   await expect.poll(() => resultIdOf(resultGrid(detached))).not.toBe(aResult)
@@ -730,6 +755,12 @@ try {
   await expect(safetyPrompt(safetyPop)).toBeVisible()
   await expect(safetyMark(page, guardedLocal.name)).toBeVisible()
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  // A prompt keeps its keys to itself, but Select All there still does not highlight labels across the window.
+  await expect(safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press(`${mod}+a`)
+  expect(await pageSelected(page)).toBe(false)
+  // Neither query runs yet, so neither window's status bar takes the color of one that does.
+  for (const target of [safetyPop, page]) await expect(statusBar(target)).not.toHaveAttribute('data-state', 'executing')
 
   await safetyPrompt(safetyPop).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(safetyPrompt(safetyPop)).toHaveCount(0)
@@ -772,6 +803,37 @@ try {
   await safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(safetyPrompt(page)).toHaveCount(0)
   expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeSafety)
+
+  // The query window's status bar starts at the left like main's: an open transaction's chip goes after the facts of a
+  // Production query and moves none of them.
+  const factLefts = () => statusBar(safetyPop).evaluate((bar, facts) => facts.map(fact => Math.round(bar.querySelector(fact).getBoundingClientRect().left)), [queryFacts.server, queryFacts.database])
+  await application.evaluate(() => { globalThis.__qpState.transaction = true })
+  await focusQueryWindow(application, safetyPop)
+  await editorTextbox(guardedGroup).focus()
+  await safetyPop.keyboard.press(`${mod}+a`)
+  await safetyPop.keyboard.insertText('SELECT 1 AS open_transaction')
+  await expect(editorViewLines(guardedGroup)).toContainText('open_transaction')
+  const safetyWindow = await application.browserWindow(safetyPop), safetySize = await safetyWindow.evaluate(win => win.getContentSize())
+  // In the smallest query window the server and the database are there to read, with and without the chip.
+  const factsReadSmallest = async chip => {
+    await safetyWindow.evaluate(win => win.setContentSize(420, win.getContentSize()[1]))
+    await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBeLessThan(460)
+    await expect.poll(() => statusFactsRead(safetyPop)).toEqual({ server: true, database: true, chip })
+    await safetyWindow.evaluate((win, size) => win.setContentSize(...size), safetySize)
+    await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBe(safetySize[0])
+  }
+  await factsReadSmallest(false)
+  const restingFacts = await factLefts()
+  // The pointer press makes this window's query the active one, which main's was.
+  await queryBarButton(guardedGroup, 'Execute').click()
+  await expect(statusTransactionChip(safetyPop)).toBeVisible()
+  await expect(queryBarButton(guardedGroup, 'Execute')).toBeEnabled()
+  expect(await factLefts()).toEqual(restingFacts)
+  await factsReadSmallest(true)
+  await safetyWindow.dispose()
+  await application.evaluate(() => { globalThis.__qpState.transaction = false })
+  await queryBarButton(guardedGroup, 'Execute').click()
+  await expect(statusTransactionChip(safetyPop)).toHaveCount(0)
   await dockQueryPopoutBack(safetyPop)
   await expect.poll(windowCount).toBe(1)
 
@@ -800,6 +862,9 @@ try {
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
   await expect(multiPop.locator('[aria-modal="true"]')).toHaveCount(0)
   await expect(documentTab(multiPop, multiName).getByRole('img', { name: 'Waiting for Run Mode choice', exact: true })).toBeVisible()
+  await multiExecuteDialog(multiPop).getByRole('radio').first().focus()
+  await multiPop.keyboard.press(`${mod}+a`)
+  expect(await pageSelected(multiPop)).toBe(false)
   await multiExecuteDialog(multiPop).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(multiExecuteDialog(multiPop)).toHaveCount(0)
   await expect(queryBarButton(multiGroup, 'Execute')).toBeEnabled()

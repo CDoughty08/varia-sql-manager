@@ -12,6 +12,7 @@ import {
 } from '../src/renderer/src/kit/state-popover-coordinator'
 import NotificationBell from '../src/renderer/src/kit/NotificationBell'
 import Toasts from '../src/renderer/src/kit/Toasts'
+import { keepToastsClear, toastOffset, useToastClearance } from '../src/renderer/src/kit/toast-clearance'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -365,19 +366,119 @@ describe('StateChipPopover', () => {
   })
 })
 
+describe('toasts beside an open popover', () => {
+  const box = (left: number, top: number, width: number, height: number) => ({ left, top, right: left + width, bottom: top + height })
+  const stack = box(1048, 820, 380, 44)
+  it('go above it, beside one as tall as the window, and never off the window', () => {
+    expect(toastOffset(stack, [])).toEqual({ up: 0, left: 0 })
+    expect(toastOffset(stack, [box(100, 600, 380, 270)])).toEqual({ up: 0, left: 0 })
+    expect(toastOffset(stack, [box(958, 627, 416, 251)])).toEqual({ up: 864 - 619, left: 0 })
+    // Raised over one popover, the stack may meet the next.
+    expect(toastOffset(stack, [box(900, 520, 200, 80), box(958, 627, 416, 251)])).toEqual({ up: 864 - 512, left: 0 })
+    expect(toastOffset(stack, [box(958, 10, 416, 868)])).toEqual({ up: 0, left: 1428 - 950 })
+    expect(toastOffset(box(248, 620, 380, 44), [box(200, 10, 416, 668)])).toEqual({ up: 612, left: 0 })
+    // Taller than the window, it stays where it is unless a popover is in its column.
+    for (const tall of [box(20, 4, 380, 300), box(20, -60, 380, 300)]) for (const popovers of [[], [box(410, 10, 200, 260)]]) expect(toastOffset(tall, popovers)).toEqual({ up: 0, left: 0 })
+    expect(toastOffset(box(20, -60, 380, 300), [box(100, 10, 200, 200)])).toEqual({ up: 0, left: 0 })
+  })
+  it('move when it opens or closes', () => {
+    const place = (element: HTMLElement, { left, top, right, bottom }: ReturnType<typeof box>) => {
+      for (const [name, at] of Object.entries({ offsetLeft: left, offsetTop: top, offsetWidth: right - left, offsetHeight: bottom - top })) Object.defineProperty(element, name, { configurable: true, get: () => at })
+    }
+    const toasts = document.createElement('section'), popover = document.createElement('section')
+    place(toasts, stack)
+    place(popover, box(958, 627, 416, 251))
+    document.body.append(toasts, popover)
+    const up = () => toasts.style.getPropertyValue('--toast-up')
+    cleanups.push(keepToastsClear(toasts))
+    function Popover({ open }: { readonly open: boolean }) {
+      useToastClearance({ current: popover }, open)
+      return null
+    }
+    const { root } = mountIn(document, createElement(Popover, { open: true }))
+    expect(up()).toBe('245px')
+    place(toasts, box(1048, 575, 380, 44))
+    act(() => { root.render(createElement(Popover, { open: false })) })
+    expect(up()).toBe('0px')
+  })
+  it('stay under a press that closes it until the press has made its click', () => {
+    vi.useFakeTimers()
+    cleanups.push(() => { vi.useRealTimers() })
+    const toasts = document.body.appendChild(document.createElement('section')), popover = document.body.appendChild(document.createElement('section'))
+    const button = toasts.appendChild(document.createElement('button'))
+    const shift = (): number => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [element, rest, moves] of [[toasts, box(1048, 820, 380, 44), shift], [popover, box(958, 627, 416, 251), () => 0]] as const) {
+      for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => rest.left, offsetTop: () => rest.top - moves(), offsetWidth: () => rest.right - rest.left, offsetHeight: () => rest.bottom - rest.top })) Object.defineProperty(element, name, { get: at })
+    }
+    cleanups.push(keepToastsClear(toasts))
+    function Popover({ open }: { readonly open: boolean }) {
+      useToastClearance({ current: popover }, open)
+      return null
+    }
+    const { root } = mountIn(document, createElement(Popover, { open: true }))
+    const show = (open: boolean) => act(() => { root.render(createElement(Popover, { open })) })
+    const pointer = (type: string, target: Element, pointerType = 'mouse') => { target.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerType })) }
+    for (const [pointerType, wait] of [['mouse', 0], ['touch', 300]] as const) {
+      show(true)
+      expect(shift()).toBe(245)
+      pointer('pointerdown', button, pointerType)
+      show(false)
+      window.dispatchEvent(new Event('resize'))
+      expect(shift()).toBe(245)
+      // Released anywhere, also after leaving the stack.
+      pointer('pointerup', document.body, pointerType)
+      vi.advanceTimersByTime(Math.max(0, wait - 1))
+      expect(shift()).toBe(pointerType === 'mouse' ? 0 : 245)
+      vi.advanceTimersByTime(1)
+      expect(shift()).toBe(0)
+    }
+    show(true)
+    pointer('pointerdown', document.body)
+    show(false)
+    expect(shift()).toBe(0)
+  })
+  it('move with a popover that keeps its size, also when they were there before it', () => {
+    const toasts = document.body.appendChild(document.createElement('section')), rest = box(1048, 820, 380, 44)
+    const shift = (): number => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [name, at] of Object.entries({ offsetLeft: () => rest.left, offsetTop: () => rest.top - shift(), offsetWidth: () => 380, offsetHeight: () => 44 } satisfies Record<string, () => number>)) Object.defineProperty(toasts, name, { get: at })
+    // Their listener for the window's size comes first, before the popover has its new place.
+    cleanups.push(keepToastsClear(toasts))
+    const control = document.body.appendChild(document.createElement('button'))
+    let left = 383
+    control.getBoundingClientRect = () => new DOMRect(left, 878, 120, 20)
+    mountIn(document, createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', anchor: () => control, popoverRole: 'alertdialog', children: 'question' }))
+    const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => parseFloat(popover.style.left), offsetTop: () => 822, offsetWidth: () => 380, offsetHeight: () => 50 })) Object.defineProperty(popover, name, { get: at })
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1440)
+    const resized = () => act(() => { window.dispatchEvent(new Event('resize')) })
+    resized()
+    expect([popover.style.left, shift()]).toEqual(['383px', 0])
+    left = 799
+    resized()
+    expect([popover.style.left, shift()]).toEqual(['799px', 864 - 814])
+  })
+})
+
 describe('NotificationBell, Toasts unmount hold, notifications.focus, and minimapVisibilityStore', () => {
-  it('renders null when empty, shows count and highest tone, and toggles tucked state', () => {
+  it('keeps its place when empty, and the focus with nowhere to hand it on, shows count and highest tone, and toggles tucked state', () => {
     const { notifications } = { notifications: new NotificationService({ timers: manualTimers().timers }) }
     const workbench = { notifications } as unknown as Workbench
     const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench, children: createElement(NotificationBell) }))
-    expect(host.childElementCount).toBe(0)
+    const bell = host.querySelector<HTMLButtonElement>('.notification-bell')!
+    const quiet = () => {
+      expect([bell.getAttribute('aria-label'), bell.getAttribute('aria-disabled'), bell.getAttribute('aria-pressed'), bell.getAttribute('data-tone'), bell.textContent]).toEqual(['No notifications', 'true', null, null, ''])
+      act(() => { bell.click() })
+      expect(notifications.getSnapshot().tucked).toBe(false)
+    }
+    quiet()
+    bell.focus()
 
     act(() => {
       notifications.notify({ severity: 'info', message: 'Info.' })
       notifications.notify({ severity: 'warning', message: 'Warn.' })
     })
-    const bell = host.querySelector<HTMLButtonElement>('.notification-bell')!
-    expect(bell).not.toBeNull()
+    expect(host.querySelector('.notification-bell')).toBe(bell)
+    expect(bell.getAttribute('aria-disabled')).toBeNull()
     expect(bell.getAttribute('data-tone')).toBe('warning')
     expect(bell.getAttribute('aria-pressed')).toBe('true')
     expect(bell.textContent).toBe('2')
@@ -390,7 +491,35 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
     expect(notifications.getSnapshot().tucked).toBe(false)
     expect(bell.getAttribute('data-tone')).toBe('error')
     expect(bell.textContent).toBe('3')
+
+    act(() => { notifications.clear() })
+    quiet()
+    expect(document.activeElement).toBe(bell)
     notifications.dispose()
+  })
+
+  it('hands on the focus the bell had when its last notification leaves', async () => {
+    const notifications = new NotificationService({ timers: manualTimers().timers }), onFocusLost = vi.fn()
+    cleanups.push(() => notifications.dispose())
+    const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench: { notifications } as unknown as Workbench, children: createElement(NotificationBell, { onFocusLost }) }))
+    const come = () => { let id = 0; act(() => { id = notifications.notify({ severity: 'info', message: 'Info.' })! }); return id }
+    const leave = (id: number) => act(async () => { notifications.dismiss(id) })
+    // Without the focus the bell just goes quiet.
+    await leave(come())
+    expect(onFocusLost).not.toHaveBeenCalled()
+    const id = come()
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await leave(id)
+    expect(host.querySelector('.notification-bell')?.getAttribute('aria-disabled')).toBe('true')
+    expect(onFocusLost).toHaveBeenCalledOnce()
+    // With another application in front, placing the focus could raise the window: it waits for the user to come back.
+    const away = come(), front = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await leave(away)
+    expect(onFocusLost).toHaveBeenCalledOnce()
+    front.mockReturnValue(true)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(onFocusLost).toHaveBeenCalledTimes(2)
   })
 
   it('releases active hold on ToastView unmount and untucks via notifications.focus', async () => {

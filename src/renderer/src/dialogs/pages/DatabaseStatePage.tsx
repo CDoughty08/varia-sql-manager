@@ -3,7 +3,6 @@ import { actionLimits } from '../../../../shared/actions/catalog.ts'
 import { promptTabFacts } from '../../../../shared/actions/prompts.ts'
 import type { DatabaseStateModel } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
-import type { StatusTone } from '../../../../shared/theme/tones'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
@@ -11,6 +10,7 @@ import Summary from '../../kit/Summary'
 import type { TakeOfflineDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
 import type { OpenObjectDialog } from '../ObjectDialogService'
+import { runStatusChips, type RunStatusChip } from './RunStatus'
 
 /** The row's Message after Stop on Take Offline, whose describe from before OK no longer says who is connected. */
 export const stoppedMessage = 'Stopped. Check Again to see who is connected now.'
@@ -19,13 +19,13 @@ export const count = (value: number, one: string, many: string) => `${value.toLo
 const ownTabReads = 16
 
 /** The row's Status chip: SSMS's Ready and Not ready before OK, then the run's outcome. */
-export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): { readonly tone: StatusTone; readonly label: string } {
+export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): RunStatusChip {
   switch (open.phase) {
-    case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : { tone: 'running', label: 'Loading' }
-    case 'executing': return { tone: 'running', label: 'In progress' }
-    case 'succeeded': return { tone: 'success', label: 'Success' }
-    case 'failed': case 'loadFailed': case 'disconnected': return { tone: 'critical', label: 'Error' }
-    case 'stopped': return { tone: 'neutral', label: 'Stopped' }
+    case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : runStatusChips.Loading
+    case 'executing': return runStatusChips['In progress']
+    case 'succeeded': return runStatusChips.Success
+    case 'failed': case 'loadFailed': case 'disconnected': return runStatusChips.Error
+    case 'stopped': return runStatusChips.Stopped
     default: return blocked ? { tone: 'warning', label: 'Not ready' } : { tone: 'neutral', label: 'Ready' }
   }
 }
@@ -97,7 +97,7 @@ export function TransactionsNote({ model, ownTransactions, closer }: { model: Da
 /**
  * Take Database Offline's and Bring Database Online's General page, as SSMS lays them out (recalled): the database grid
  * (Database Name, Drop All Active Connections for Take Offline, Status, Message), then, for Take Offline, the sessions in
- * the database, which of them have open transactions, and why OK waits for Drop All Active Connections.
+ * the database, which of them have open transactions, and why OK waits for Drop All Active Connections. A success leaves only its outcome.
  */
 export default function DatabaseStatePage({ open, editable }: PageProps) {
   const { dialogs } = useWorkbench()
@@ -117,7 +117,7 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
   const failed = open.steps?.find(step => step.status === 'failed')
   const message = open.phase === 'executing'
     ? offline
-      ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for other connections to leave the database. Stop to give up.' : 'Taking the database offline…'
+      ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for connections to close. Stop to give up.' : 'Taking the database offline…'
       : 'Bringing the database online…'
     : open.phase === 'succeeded' ? offline ? 'The database is offline.' : 'The database is online.'
     : open.phase === 'failed' ? failed?.message ?? open.error?.message ?? ''
@@ -125,6 +125,8 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     : open.phase === 'stopped' ? offline ? stoppedMessage : 'Stopped.'
     : model && offline ? sessionsMessage(model) : ''
   const sessions = model?.sessions ?? 0
+  // Once the database is offline its sessions are gone, and what dropping them rolls back is done.
+  const listsSessions = offline && model !== undefined && open.phase !== 'succeeded'
   const name = model ? displayText(model.name) : open.label
   return <div className="object-dialog-state">
     <div className="object-dialog-caption" id="database-state-grid">Databases</div>
@@ -138,15 +140,15 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
         <td><bdi>{name}</bdi></td>
         {offline && <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop All Active Connections" checked={draft.dropConnections}
           disabled={!editable || !model || model.sessions === 0} onChange={event => dialogs.updateDraft({ dropConnections: event.target.checked })} />}</td>}
-        <td><StatusPill tone={status.tone} label={status.label} size="small" /></td>
+        <td><StatusPill tone={status.tone} icon={status.icon} label={status.label} size="small" /></td>
         <td className="object-dialog-cell-message"><span aria-live="polite">{message}</span></td>
       </tr></tbody>
     </table>
     {model && model.warnings.length > 0 && <ul className="object-dialog-warnings" aria-label="Warnings">
       {model.warnings.map((warning, index) => <li key={index}><Icon name="warning" /><span>{warning.text}</span></li>)}
     </ul>}
-    {offline && model && <SessionsDisclosure model={model} name={name} defaultOpen />}
-    {offline && model && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop All Active Connections" />}
+    {listsSessions && <SessionsDisclosure model={model} name={name} defaultOpen />}
+    {listsSessions && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop All Active Connections" />}
     {offline && model && sessions > 0 && !draft?.dropConnections && (open.phase === 'ready' || open.phase === 'loading') && <p className="object-dialog-note" role="note">
       <Icon name="info" /><span>OK stays disabled while sessions are connected: SET OFFLINE would wait for them indefinitely. Check Drop All Active Connections to roll back
         their work and disconnect them (WITH ROLLBACK IMMEDIATE), or wait for them to leave and Check Again.</span>

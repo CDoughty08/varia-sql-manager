@@ -1,9 +1,9 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, dockPanelSash, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, paneMenuButton, partiallyVisibleDocumentTab, tabCountPlace, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, shelfLinePoints, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, statusFactsRead, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, pageSelected, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryScopeFit, queryServer, queryTransactionChip, queryTransactionChipGap, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, dockPanelSash, paneMenuButton, tabCountPlace, shelfLinePoints, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1289,7 +1289,10 @@ try {
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(application)
   await connectDialog.getByLabel('Server Name', { exact: true }).fill('narrow-tab-server')
-  await connectDialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
+  // A login as long as a domain account's, which the status bar's checks below need.
+  await connectDialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
+  await connectDialog.getByLabel('Login', { exact: true }).fill('CONTOSO\\reporting.analyst')
+  await connectDialog.getByLabel('Password', { exact: true }).fill('fixture-only')
   await connectDialog.getByLabel('Environment', { exact: true }).selectOption('Production')
   await submitConnect(connectWin, connectDialog)
   const narrowName = await activeDocumentName(page), narrowTab = documentTab(page, narrowName)
@@ -1309,6 +1312,139 @@ try {
   await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
   await expect(resultGrid(page, 'Result 1')).not.toContainText('STMT_AT_CARET_FIRST')
   console.log('Editor checks: Ctrl+Shift+Enter executes only the statement at the caret (1 result set from a two-statement buffer).')
+  // Selecting text, running it and opening a transaction move nothing in the query bar, and at the smallest window a Production query's lists stay
+  // in their box. Dragging the Explorer's divider and pressing the blank status bar leave focus in the query.
+  const windowSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(application, page, 1024, 700)
+  try {
+    await setText('SELECT 1 AS wide_selection')
+    await expect.poll(async () => (await queryBarLayout(page)).past).toBeLessThanOrEqual(0)
+    const resting = await queryBarLayout(page)
+    await page.keyboard.press('Control+A')
+    await expect(queryBarButton(page, 'Run Selection')).toBeVisible()
+    expect(await queryBarLayout(page)).toEqual(resting)
+    await mkdir(join(control, 'hold'), { recursive: true })
+    await writeFile(join(control, 'hold', 'query.execute'), '')
+    await page.keyboard.press('F5')
+    await expect(queryBarButton(page, 'Cancel')).toBeEnabled()
+    expect(await queryBarLayout(page)).toEqual(resting)
+  } finally { await rm(join(control, 'hold', 'query.execute'), { force: true }) }
+  await expect(queryBarButton(page, 'Run Selection')).toBeEnabled()
+  await writeFile(join(control, 'report-transactions'), '')
+  try {
+    // The chip appears in the scope label's room, which every bar wider than 700 px has.
+    const beforeTransaction = await queryBarLayout(page)
+    expect(beforeTransaction.width).toBeGreaterThan(700)
+    for (const statement of ['BEGIN TRAN', 'ROLLBACK']) {
+      await setText(statement)
+      await page.keyboard.press('F5')
+      await expect(queryTransactionChip(page)).toHaveCount(statement === 'BEGIN TRAN' ? 1 : 0)
+      await expect(queryBarButton(page, 'Execute')).toBeEnabled()
+      expect(await queryBarLayout(page), statement).toEqual(beforeTransaction)
+    }
+  } finally { await rm(join(control, 'report-transactions'), { force: true }) }
+  // A previewed statement keeps its line number there.
+  await page.keyboard.down('Control')
+  await page.keyboard.down('Shift')
+  try {
+    await expect(queryScope(page)).toHaveText('Line 1', { useInnerText: true })
+    expect(await queryScopeFit(page)).toBe('whole')
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up('Control')
+  }
+  const explorerSash = await dockPanelSash(page).boundingBox(), explorerSashY = explorerSash.y + explorerSash.height / 2
+  await page.mouse.move(explorerSash.x + explorerSash.width / 2, explorerSashY)
+  await page.mouse.down()
+  await page.mouse.move(explorerSash.x + 40, explorerSashY, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(async () => (await dockPanelSash(page).boundingBox()).x).toBeGreaterThan(explorerSash.x + 20)
+  await expect(textbox()).toBeFocused()
+  const blank = await blankStatusPoint(page)
+  await page.mouse.click(blank.x, blank.y)
+  await expect(textbox()).toBeFocused()
+  // Such a press still closes the command palette, and commits a tab's new name.
+  await page.keyboard.press('F1')
+  await expect(quickInputBox(page)).toBeFocused()
+  await page.mouse.click(blank.x, blank.y)
+  await expect(quickInput(page)).toBeHidden()
+  await expect(textbox()).toBeFocused()
+  await narrowTab.focus()
+  await page.keyboard.press('F2')
+  await expect(tabNameBox(page)).toBeFocused()
+  await page.mouse.click(blank.x, blank.y)
+  await expect(tabNameBox(page)).toHaveCount(0)
+  await expect(textbox()).toBeFocused()
+  // Zoomed in, the status bar keeps the server and the database of a Production query with a long login to read; beside an
+  // open transaction's chip, the server until the very narrowest.
+  const zoomTo = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const pageWidth = () => page.evaluate(() => innerWidth)
+  const factsReadZoomed = async chip => {
+    const fullWidth = await pageWidth()
+    for (const level of [1.5, 2.5, 3, 3.5, 4, 5]) {
+      await zoomTo(level)
+      await expect.poll(async () => Math.abs(await pageWidth() - fullWidth / 1.2 ** level), { message: `zoom level ${level}` }).toBeLessThan(3)
+      await expect.poll(() => statusFactsRead(page), { message: `status bar at zoom level ${level}` }).toEqual({ server: !chip || level < 5, database: true, chip })
+    }
+    await zoomTo(0)
+    await expect.poll(pageWidth).toBe(fullWidth)
+  }
+  await factsReadZoomed(false)
+  // The most a Production query's bar holds: an open transaction, then the actual plan with it.
+  await writeFile(join(control, 'report-transactions'), '')
+  try {
+    await setText('BEGIN TRAN')
+    await page.keyboard.press('F5')
+    await expect(queryTransactionChip(page)).toBeVisible()
+    await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction' }).toBeLessThanOrEqual(0)
+    await factsReadZoomed(true)
+    await clickQueryPlanOption(page, 'Include Actual Plan')
+    await expect(queryPlanButton(page)).toHaveAccessibleName('Actual Plan')
+    await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction and the actual plan' }).toBeLessThanOrEqual(0)
+    await clickQueryPlanOption(page, 'Include Actual Plan')
+    await expect(queryPlanButton(page)).toHaveAccessibleName('Plan')
+    // Beside the chip the selected lines are whole or not there at all, whatever the font: never cut before the last line.
+    await setText(Array(130).fill('SELECT 1').join('\n'))
+    for (let line = 0; line < 30; line++) await page.keyboard.press('Shift+ArrowUp')
+    await expect(queryScope(page)).toHaveText('Lines 100–130')
+    for (const width of [1100, 1200, 1280, 1320]) {
+      await resizeContent(application, page, width, 700)
+      await expect.poll(() => queryScopeFit(page), { message: `selected lines beside an open transaction at ${width}px` }).not.toBe('cut')
+    }
+    await resizeContent(application, page, 1440, 700)
+    await page.keyboard.press('End')
+    await page.keyboard.press('Shift+Home')
+    await expect(queryScope(page)).toHaveText('Line 100')
+    await expect.poll(() => queryScopeFit(page)).toBe('whole')
+    await resizeContent(application, page, 1024, 700)
+    await setText('ROLLBACK')
+    await page.keyboard.press('F5')
+    await expect(queryTransactionChip(page)).toHaveCount(0)
+  } finally { await rm(join(control, 'report-transactions'), { force: true }) }
+  await textbox().focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
+  await page.keyboard.press('F5')
+  await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_FIRST')
+  // From a bar's control or with nothing focused, Select All takes the query; from the tree, nothing. It never highlights
+  // the window's own labels, as Chromium's would.
+  for (const focus of [() => queryBarButton(page, 'Parse').focus(), () => page.evaluate(() => document.activeElement.blur())]) {
+    await textbox().focus()
+    await page.keyboard.press('Control+Home')
+    await expect(queryBarButton(page, 'Execute')).toBeVisible()
+    await focus()
+    await page.keyboard.press('Control+A')
+    await expect(textbox()).toBeFocused()
+    await expect(queryBarButton(page, 'Run Selection')).toBeVisible()
+  }
+  await page.keyboard.press('Control+Home')
+  await explorerTree(page).focus()
+  await page.keyboard.press('Control+A')
+  await expect(queryBarButton(page, 'Execute')).toBeVisible()
+  expect(await pageSelected(page)).toBe(false)
+  await textbox().focus()
+  await resizeContent(application, page, ...windowSize)
+  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, with a transaction open and the actual plan on too, the selected or previewed lines are never cut, typing and F5 go on after dragging the Explorer divider and pressing the status bar, which closes the command palette and a rename box, and Select All takes the query or nothing.')
   const narrowTabFit = () => narrowTab.evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), outer = box(tab), select = box(tab.querySelector(part.tabSelect))
     const sidElement = tab.querySelector(part.tabSid), sid = box(sidElement)
@@ -1481,9 +1617,11 @@ try {
       return fw.top >= editor.top
     })).toBe(true)
   }
+  // The four buttons after the match count are one size on one line, as Monaco draws them.
+  expect(await editorFindButtons(splitRightGroup)).toEqual({ sizes: ['22x22'], uneven: false })
   // Test closing the INACTIVE left pane first (with right pane active), then the right pane (now inactive after left click).
   for (const [label, group] of [['inactive left', splitLeftGroup], ['right', splitRightGroup]]) {
-    const closeBtn = group.locator('.find-widget.visible .button.codicon-widget-close')
+    const closeBtn = group.locator('.find-widget.visible .codicon-widget-close')
     await expect(closeBtn).toBeVisible()
     const box = await closeBtn.boundingBox()
     const cx = box.x + box.width / 2
@@ -1514,8 +1652,55 @@ try {
     await page.mouse.click(cx, cy)
     await expect(group.locator('.find-widget.visible')).toHaveCount(0)
   }
+  // Pressing the other group's output divider makes its query the active one, with the keyboard: F5 runs that one.
+  const leftText = editorTextbox(splitLeftGroup), rightText = editorTextbox(splitRightGroup)
+  await rightText.focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
+  await page.keyboard.press('F5')
+  await expect(resultGrid(splitRightGroup, 'Result 1')).toContainText('STMT_AT_CARET_FIRST')
+  // The query left behind keeps its selection, which its own Execute still runs, and its bar says so.
+  await rightText.focus()
+  await page.keyboard.press('Control+A')
+  await expect(queryBarButton(splitRightGroup, 'Run Selection')).toBeVisible()
+  await leftText.focus()
+  await expect(leftText).toBeFocused()
+  await expect(queryBarButton(splitLeftGroup, 'Execute')).toBeVisible()
+  await expect(queryBarButton(splitRightGroup, 'Run Selection')).toBeVisible()
+  const otherSash = await outputSash(splitRightGroup).boundingBox()
+  await page.mouse.click(otherSash.x + otherSash.width / 2, otherSash.y + otherSash.height / 2)
+  await expect(rightText).toBeFocused()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText("SELECT 'STMT_AT_CARET_SECOND';")
+  await page.keyboard.press('F5')
+  await expect(resultGrid(splitRightGroup, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
+  // In a split's bar too, which has no room for the scope label, a transaction moves no button and changes none, Execute least
+  // of all, which the pointer is on. Its chip comes after them, and the lists stay in their box.
+  await writeFile(join(control, 'report-transactions'), '')
+  try {
+    for (const width of [1440, 1320, 1024]) {
+      await resizeContent(application, page, width, 700)
+      const splitBar = await queryBarLayout(splitRightGroup)
+      expect(splitBar.width).toBeLessThan(700)
+      for (const statement of ['BEGIN TRAN', 'ROLLBACK']) {
+        await rightText.focus()
+        await page.keyboard.press('Control+A')
+        await page.keyboard.insertText(statement)
+        await queryBarButton(splitRightGroup, 'Execute').click()
+        await expect(queryTransactionChip(splitRightGroup)).toHaveCount(statement === 'BEGIN TRAN' ? 1 : 0)
+        await expect(queryBarButton(splitRightGroup, 'Execute')).toBeEnabled()
+        const { past, ...layout } = await queryBarLayout(splitRightGroup)
+        expect(past, `${statement} at ${width}px`).toBeLessThanOrEqual(0)
+        expect({ ...layout, past: splitBar.past }, `${statement} at ${width}px`).toEqual(splitBar)
+        if (statement === 'BEGIN TRAN') expect(await queryTransactionChipGap(splitRightGroup)).toBeGreaterThan(0)
+      }
+    }
+    await resizeContent(application, page, ...windowSize)
+  } finally { await rm(join(control, 'report-transactions'), { force: true }) }
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
+  console.log('Editor checks: in a split at three widths an open transaction moves and resizes no button of its query bar.')
+  console.log('Editor checks: pressing another group\'s output divider moves the keyboard to its query, which F5 then runs.')
   console.log('Editor checks: split-pane Find & Replace Close button stays clickable through compact hover tooltip in both active and inactive panes.')
 
   expect(failures).toEqual([])

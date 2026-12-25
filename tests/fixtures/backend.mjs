@@ -28,6 +28,7 @@
 //                       deployment elsewhere
 //   crash-next          the next query.execute crashes the backend (GOAWAY BACKEND_CRASH, exit 70); the file is removed
 //   fail-commit         query.session.close with transaction commit fails as SQL Server's would, and the session stays
+//   report-transactions a plain script's summary says whether its session has a transaction open, as SqlService's does
 //   wide-session-ids    session IDs start at 10000, exercising five-digit SQL session badges
 //   ssis/missing        ssis.describe answers NOT_FOUND, as for an object deleted elsewhere
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
@@ -339,7 +340,9 @@ function runInSession({ sessionId, connectionId, sql }) {
   }
 }
 /** The session's SPID and login, which SqlService adds to every summary while the session is open. */
-const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: 'fake' } : {} }
+const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: workbenchConnections.get(session.connectionId)?.login ?? 'fake' } : {} }
+/** What the backend's transaction probe adds to a summary. */
+const transactionsOf = sessionId => { const { transactions } = sessions.get(sessionId); return transactions ? { tranCount: transactions, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } : { tranCount: 0, tranState: 'none', xactState: 'none' } }
 const workbenchDatabases = [
   { name: 'master', isSystem: true, isSnapshot: false }, { name: 'model', isSystem: true, isSnapshot: false }, { name: 'msdb', isSystem: true, isSnapshot: false },
   { name: 'tempdb', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }, { name: 'AppData_Snapshot', isSystem: false, isSnapshot: true }
@@ -3494,7 +3497,7 @@ async function workbench(id, method, params, credit) {
       const expectedPassword = changedPasswords.get(`${params.server}:${params.username ?? ''}`) ?? 'correct-horse-marker'
       if (params.server === 'password-check' && (params.password !== expectedPassword || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
       // The name and colour come back as the backend echoes them; the environment stays in the renderer's options.
-      const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake-login' : params.username || 'fake-login'
+      const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake' : params.username || 'fake'
       const account = createHash('sha256').update(JSON.stringify([params.server, params.authentication, login])).digest('hex')
       const principalId = params.authentication?.startsWith('entra')
         ? `entra:00000000-0000-4000-8000-000000000001:${account.slice(0, 8)}-${account.slice(8, 12)}-4${account.slice(13, 16)}-8${account.slice(17, 20)}-${account.slice(20, 32)}`
@@ -4016,7 +4019,7 @@ GO
       if (params.sql.includes('WAIT_FOR_CANCEL')) { waitingScripts.set(params.queryId, { id, database: params.database, sessionId: params.sessionId }); return }
       const fixture = Object.keys(fixtures).find(name => params.sql.includes(name))
       if (fixture) return respond(id, { ...await fixtures[fixture](id, params), ...probe(params.sessionId) })
-      return respond(id, summary(id, params.database, [{ columns: [column('server', 'nvarchar'), column('generation', 'int'), column('database', 'nvarchar')], rows: [[connection.server, String(generation), params.database]] }], probe(params.sessionId)))
+      return respond(id, summary(id, params.database, [{ columns: [column('server', 'nvarchar'), column('generation', 'int'), column('database', 'nvarchar')], rows: [[connection.server, String(generation), params.database]] }], { ...probe(params.sessionId), ...await controlled('report-transactions') ? transactionsOf(params.sessionId) : {} }))
     }
   }
   return fail(id, 'METHOD_NOT_FOUND', 'The fake backend does not know ' + method + '.')

@@ -431,7 +431,7 @@ describe('startup reconnect scheduling', () => {
     expect(changes.at(-1)).toBe(false)
     expect(service.reconnectAll(2)).toBe(0)
     expect(attempts.map(attempt => attempt.target.id)).toEqual([id(1), id(2)])
-    expect(attempts[0].request).toMatchObject({ explicit: false, generation: 2, mode: 'background', credentialIntent: 'preserve' })
+    expect(attempts[0].request).toMatchObject({ explicit: false, requested: true, generation: 2, mode: 'background', credentialIntent: 'preserve' })
 
     attempts[0].resolve({})
     await next(3)

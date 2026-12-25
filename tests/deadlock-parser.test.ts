@@ -499,7 +499,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       })
     }
 
-    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never)
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, undefined, () => undefined)
     const tabId = service.open('c1')
     // Wait for initial refresh + auto-select of xel:100:aaaa to complete and populate cache
     await vi.waitFor(() => expect(service.get(tabId)?.detail?.result?.deadlockId).toBe('xel:100:aaaa'))
@@ -561,7 +561,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       deadlocksGet: vi.fn()
     }
 
-    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never)
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, undefined, () => undefined)
     const tabId = service.open('c1')
     expect(service.get(tabId)?.loading).toBe(true)
 

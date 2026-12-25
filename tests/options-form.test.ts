@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ancestorIds, clampOptionsRailWidth, commitOptions, draftFrom, firstPage, followTheme, followValues, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowDisabled, rowNotes, setDraftValue, settingGridRow, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type SettingRow
+  ancestorIds, clampOptionsRailWidth, commitOptions, draftFrom, firstPage, followTheme, followValues, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowDisabled, rowNotes, ruleDescription, setDraftValue, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type SettingRow
 } from '../src/renderer/src/settings/options-form'
+import { FORMAT_RULES } from '../src/shared/formatting'
 import { highlightParts, normalizeQuery, searchAllOptions, searchPages } from '../src/renderer/src/settings/search'
 import { defaultThemePreference } from '../src/shared/theme/format'
 import { scriptingOptionKeys } from '../src/shared/scripting/options'
-import { defaultSettings, settingDef, settingDefs, settingsLimits, type SettingDef, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
+import { defaultSettings, settingDef, settingDefs, settingPages, settingsLimits, type SettingDef, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
 
 const draft: OptionsDraft = draftFrom(defaultSettings)
 const scripting = (value: OptionsDraft) => pageForm('objectExplorer.scripting', value, 'win32').groups.flatMap(group => group.rows)
@@ -152,9 +153,9 @@ describe('Options OK', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.errors).toEqual([
-      { key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', message: 'Tab size must be a whole number from 1 to 60.' },
-      { key: 'queryExecution.executionTimeout', page: 'queryExecution.sqlServer.general', message: 'Execution time-out must be a whole number from 0 to 86,400.' },
-      { key: 'objectExplorer.selectTopRows', page: 'objectExplorer.commands', message: 'Value for Select Top <n> Rows command must be a whole number from 1 to 2,147,483,647.' }
+      { key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', message: 'Enter a whole number from 1 to 60.' },
+      { key: 'queryExecution.executionTimeout', page: 'queryExecution.sqlServer.general', message: 'Enter a whole number from 0 to 86,400.' },
+      { key: 'objectExplorer.selectTopRows', page: 'objectExplorer.commands', message: 'Enter a whole number from 1 to 2,147,483,647.' }
     ])
     expect(validateDraft(set(draft, 'textEditor.sql.indentSize', '1.5')).ok).toBe(false)
     expect(validateDraft(draft)).toEqual({ ok: true, values: draft })
@@ -183,29 +184,29 @@ describe('Options OK', () => {
     // Nothing changed outside: the same draft comes back.
     expect(followValues(draft, after, after)).toBe(draft)
   })
-  it('notes when a change applies', () => {
-    expect(rowNotes(settingDef('queryExecution.executionTimeout'))).toEqual(['Applies to the next execution.'])
+  it('notes the numbers a setting takes, with their unit, and when a change applies', () => {
+    expect(rowNotes(settingDef('environment.autoRecover.keepDays'))).toEqual(['Allowed: 1 to 90 days.'])
+    expect(rowNotes(settingDef('queryExecution.executionTimeout'))).toEqual(['Allowed: 0 to 86,400 seconds.', 'Applies to the next execution.'])
     expect(rowNotes(settingDef('queryExecution.stopOnError'))).toEqual(['Applies to the next execution.'])
     expect(rowNotes(settingDef('textEditor.sql.wordWrap'))).toEqual([])
-    expect(rowNotes(settingDef('queryResults.grid.memoryLimitGiB'))).toEqual([])
-    expect(rowNotes(settingDef('queryResults.grid.maxRows'))).toEqual(['Applies to the next execution.'])
+    expect(rowNotes(settingDef('textEditor.editorTab.inactiveTabOpacity'))).toEqual(['Allowed: 45 to 100%.'])
+    expect(rowNotes(settingDef('queryResults.grid.memoryLimitGiB'))).toEqual(['Allowed: 0 to 1,024 GiB.'])
+    expect(rowNotes(settingDef('queryResults.grid.maxRows'))).toEqual(['Allowed: 0 to 2,147,483,647.', 'Applies to the next execution.'])
   })
 })
 
-describe('Options property grid rows', () => {
-  it('maps every setting row onto the shared property grid row, using switch controls for booleans', () => {
-    const rows = pageForm('objectExplorer.scripting', draft, 'win32').groups.flatMap(group => group.rows)
-    for (const item of rows) {
-      expect(settingGridRow(item), item.key).toEqual({
-        key: item.key, label: item.def.label, description: item.def.description, control: item.def.type === 'integer' ? 'integer' : item.def.type === 'boolean' ? 'boolean' : 'choice', value: item.value,
-        ...item.choices ? { choices: item.choices } : {}, ...item.def.type === 'integer' ? { min: item.def.min, max: item.def.max } : {}, changed: item.changed, disabled: item.disabled
-      })
-    }
-    const timeout = pageForm('queryExecution.sqlServer.general', set(draft, 'queryExecution.executionTimeout', '30'), 'win32').groups.flatMap(group => group.rows).find(item => item.key === 'queryExecution.executionTimeout')!
-    expect(settingGridRow(timeout)).toMatchObject({ control: 'integer', value: '30', min: 0, changed: true, disabled: false })
-    expect(settingGridRow(row(draft, 'scriptUseDatabase'))).toMatchObject({ control: 'boolean', value: 'true', changed: false })
-    expect(settingGridRow(row(draft, 'targetServerVersion'))).toMatchObject({ control: 'choice', changed: false })
-    expect(settingGridRow(row(draft, 'targetServerVersion')).choices?.length).toBeGreaterThan(1)
+describe('the description pane on SQL Formatting', () => {
+  it('says what a rule does, its class, its dialect and the numbers it takes', () => {
+    expect(ruleDescription('maxLineWidth')).toEqual({ title: 'Max line width', text: expect.stringContaining('line length'), notes: ['Layout rule.', 'Allowed: 40 to 240 cols.'] })
+    for (const rule of FORMAT_RULES) expect(ruleDescription(rule.key).text, rule.key).not.toBe('')
+    expect(ruleDescription(FORMAT_RULES.find(rule => rule.dialects.length === 1 && rule.dialects[0] === 'tsql')!.key).notes).toContain('T-SQL only.')
+  })
+})
+
+describe('Options pages', () => {
+  it('draws every settings page as the same form, with the unit of each memory and disk limit', () => {
+    expect(settingPages.flatMap(page => 'layout' in page && page.layout !== 'form' ? [page.id] : [])).toEqual(['environment.shortcuts'])
+    for (const key of ['objectExplorer.search.memoryLimitMiB', 'objectExplorer.search.diskLimitMiB'] as const) expect(rowNotes(settingDef(key))[0]).toMatch(/ MiB\.$/)
   })
 })
 

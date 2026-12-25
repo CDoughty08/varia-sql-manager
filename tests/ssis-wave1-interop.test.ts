@@ -327,8 +327,8 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
   })
 })
 
-describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQuery count exclusion', () => {
-  it('hides Query menu on Windows/Linux menubar and blocks Alt+Q in SSIS Studio', () => {
+describe('M-27: Query menu disabled in SSIS Studio, SSIS File > Save/Save All/Close, and BigQuery count exclusion', () => {
+  it('does not open the Query menu from the Windows/Linux menubar or with Alt+Q in SSIS Studio', () => {
     const fixture = workbenchFixture({ platform: 'win32' })
     cleanups.push(fixture.dispose)
     expect(fixture.menus.visibleMenubarIds()).toContain('query')
@@ -515,11 +515,19 @@ describe('H-26: Edit Delete / Select All routing for non-SQL Monaco editors and 
 
     const makeMockEl = (opts: { canvas?: boolean; textInput?: boolean }) => ({
       nodeType: 1,
+      tagName: opts.textInput ? 'INPUT' : 'DIV',
       isContentEditable: false,
+      ownerDocument: { body: null, querySelector: () => null },
+      parentElement: null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
       focus: () => {},
       matches: (sel: string) => !!opts.textInput && sel.includes('input'),
       closest: (sel: string) => (opts.canvas && sel.includes('[data-ssis-canvas="true"]') ? {} : null)
     })
+    // The toolbar button holds no text to select.
+    vi.stubGlobal('getComputedStyle', () => ({ userSelect: 'none' }))
+    cleanups.push(() => { vi.unstubAllGlobals() })
     const mockDoc: { activeElement: unknown } = { activeElement: makeMockEl({ canvas: true }) }
     vi.spyOn(windows, 'activeDocument').mockReturnValue(mockDoc as unknown as Document)
 

@@ -1192,7 +1192,9 @@ gets Cancel.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
   Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
   until all prompts are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
-  running queries under "Still executing" and defaults to Cancel.) Then `query.session.close` runs with the chosen
+  running queries under "Still executing" and defaults to Cancel.) A run still in its checks or prompts has sent nothing, so
+  it is stopped without this box and its session is read like an idle one's; if it is sent before the answers are in, the
+  questions start again and count it as running. Then `query.session.close` runs with the chosen
   `transaction`; a failed commit stops the flow. Close All and Disconnect All Queries leave running queries alone; one
   that finished after the prompt opened is read then, and if it may hold a transaction it stays open and is reported. A
   run that settles after its tab closed still has its results released. Wording details: `src/shared/sessions.ts`.
@@ -2814,7 +2816,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   (`ENOENT`, `EACCES`) and incompatible builds fail at once. In development a missing `Varia.Backend.dll` is a spawn
   failure (checked before every launch, else `dotnet` would read as a crash loop).
 - **Silence.** Main sends PING every 5 s; any frame counts as liveness. After 15 s without one the state is
-  `unresponsive` and a banner offers **Restart now**; only a frame returns it to `ready`. A silent backend is never
+  `unresponsive`, the status bar and its dot take the warning color, and a banner offers **Restart now**; only a frame returns it to `ready`. A silent backend is never
   killed automatically (a restart rolls back open transactions). The watchdog ticks every second; a tick more than 2 s
   late (main stalled) restarts the silence window, and every silence decision first yields one turn for frames already
   in the pipe. `powerMonitor` suspend pauses silence decisions entirely; resume restarts the window.
@@ -2835,8 +2837,16 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   Closing the last window starts no new backend unless the app keeps running (macOS).
 - **Reconnect.** A lost connection stays in Object Explorer as "{server} — connection lost" with **Reconnect…** and
   **Remove**. [Reconnecting the server](connections-explorer.md#disconnect-reconnect-and-remove) reattaches its query
-  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended
-  when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist."
+  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended when the SQL
+  backend restarted, so its SET options, temporary tables, and open transaction no longer exist." After the user's own
+  Disconnect it says "…ended when you disconnected, so its SET options and temporary tables no longer exist." instead,
+  and in BigQuery "This query started a new BigQuery session because you disconnected. Temp tables and variables from
+  the earlier session are not in it." A run says only why its own session is new: when a Disconnect or a crash ends that
+  session while it runs, the next one says so, and a run that got no session leaves the reason to the next. A **Fresh
+  each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes; the
+  status bar chip keeps the report, with "These connections no longer need reconnecting.", until **Dismiss**. When a
+  banner's button goes away, or its **Reconnect…** has connected, focus returns to the document, or in SSIS Studio to
+  where it was there.
 
 ## Limits
 
@@ -3001,8 +3011,8 @@ terminal for live probes. Display login text is never identity proof.
 | --- | --- |
 | Status bar | "Starting SQL backend…", "Ready" (tooltip: runtime, SMO and SqlClient versions), "SQL backend not responding…", "Restarting SQL backend…", "SQL backend unavailable" |
 | Banner: not responding | "The SQL backend is not responding. You can keep waiting, or restart it; restarting closes all connections and rolls back uncommitted transactions." **Restart now** |
-| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory) **Reconnect…** **Copy details** **Dismiss** |
-| Banner: manual restart | "The SQL backend was restarted. {n} connection(s) were closed." **Reconnect…** **Dismiss** |
+| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory; losses not dismissed add up until every connection is back, and the next one counts anew.) Once every connection it took is live again or removed, the status bar chip's report ends with "These connections no longer need reconnecting." ("This connection no longer needs reconnecting." for one) **Reconnect…** **Copy details** **Dismiss** |
+| Banner: manual restart | "The SQL backend was restarted. {n} connection(s) were closed." The chip's report gets the same ending. **Reconnect…** **Dismiss** |
 | Banner: crash loop | "The SQL backend stopped repeatedly and was not restarted again." **Restart SQL Backend** **Copy details** |
 | Banner: cannot start | Development: "Could not start the .NET backend. Install .NET 11 and run npm run backend:build." Packaged: "Could not start the SQL backend. Reinstall Varia SQL Manager." |
 | Banner: different build | "The SQL backend is from a different build (protocol {x}, expected 2{; missing: method}). Run npm run backend:build, then restart." (packaged: "Reinstall Varia SQL Manager.") |

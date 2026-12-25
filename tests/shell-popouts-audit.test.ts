@@ -610,6 +610,7 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     act(() => { discardSelected.click() })
     // The filled choice, and the one Enter takes, keeps the queries.
     expect([document.activeElement?.textContent, view.host.querySelector('.primary')?.textContent]).toEqual(['Cancel', 'Cancel'])
+    expect(view.host.querySelector('.danger')?.textContent).toBe('Discard')
     const confirmDiscard = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Discard')!
     act(() => { confirmDiscard.click() })
 
@@ -627,6 +628,26 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     await act(async () => { resolveDiscard() })
     expect(closeBtn.disabled).toBe(false)
     expect(button('Later').disabled).toBe(false)
+  })
+
+  it('shows a partly selected list of queries to recover as a mixed Select all, which selects the rest', () => {
+    const recovery = Object.assign(
+      new SnapshotStore({ open: true, entries: ['One.sql', 'Two.sql', 'Three.sql'].map(name => ({ id: name, name, savedAt: new Date().toISOString() })) }),
+      { discard: vi.fn(), closeDialog: vi.fn(), recover: vi.fn() }
+    )
+    const workbench = { ...workbenchFixture({ platform: 'win32' }), recovery } as unknown as Workbench
+    const view = mountIn(createElement(WorkbenchProvider, { workbench, children: createElement(RecoveryDialog) }))
+    const all = view.host.querySelector<HTMLInputElement>('[aria-label="Select all queries"]')!, rows = [...view.host.querySelectorAll<HTMLInputElement>('tbody input')]
+    const state = () => [all.checked, all.indeterminate]
+    expect(state()).toEqual([true, false])
+    act(() => { rows[0]!.click() })
+    expect(state()).toEqual([false, true])
+    act(() => { rows[1]!.click(); rows[2]!.click() })
+    expect(state()).toEqual([false, false])
+    act(() => { rows[2]!.click() })
+    expect(state()).toEqual([false, true])
+    act(() => { all.click() })
+    expect([state(), rows.map(row => row.checked)]).toEqual([[true, false], [true, true, true]])
   })
 
   it('returns focus to Discard Selected when the Recovery confirmation closes, and leaves it on a check box that closed it', async () => {

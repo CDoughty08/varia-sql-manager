@@ -380,6 +380,13 @@ export function editableText(element: Element): HTMLElement | undefined {
   return element.closest<HTMLElement>('[contenteditable]:not([contenteditable="false"])') ?? undefined
 }
 export const isEditableText = (element: Element): boolean => editableText(element) !== undefined
+/** Where Chromium's Select All stays with the user's text: a text field, or the failure screen, whose page is all text. Elsewhere it highlights the whole window. */
+export const selectsOwnText = (element: Element | null | undefined): boolean =>
+  !!element && (isEditableText(element) || !!element.ownerDocument.querySelector('.shell-failure'))
+
+/** Surfaces with a handler of their own for Select All's key: Monaco, a grid, a list that selects many, and what sends every key elsewhere (`data-takes-keys`). A grid's buttons are not the grid. */
+export const handlesSelectAll = (element: Element | null | undefined): boolean =>
+  !!element && (!!element.closest('.monaco-editor, [role="listbox"][aria-multiselectable="true"], [data-takes-keys]') || !!element.closest('.results-grid') && !element.closest('button'))
 
 /** Whether the focused field can undo or redo; `document.queryCommandEnabled` in the app, true when unknown. */
 export type CommandEnabled = (command: 'undo' | 'redo') => boolean

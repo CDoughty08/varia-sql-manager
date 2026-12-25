@@ -11,7 +11,9 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import ExplorerPane from '../src/renderer/src/explorer/ExplorerPane'
 import ExplorerTree from '../src/renderer/src/explorer/ExplorerTree'
 import { ExplorerService } from '../src/renderer/src/explorer/ExplorerService'
-import { PinnedServerRow } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerRow, { PinnedServerRow, type RowActions } from '../src/renderer/src/explorer/ExplorerRow'
+import { RowKind, type TreeNode } from '../src/renderer/src/explorer/tree-model'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -106,6 +108,7 @@ async function mountExplorerPane(harness: ReturnType<typeof createExplorerHarnes
   return { host, root, tree: () => host.querySelector<HTMLDivElement>('[data-explorer-tree]')! }
 }
 
+const folderWire = (folder: string) => ({ ref: { type: 'folder', owner: { kind: 'server' }, folder }, kind: 'folder', folder, label: folder, icon: 'folder', hasChildren: true })
 const serverRowId = (workbench: ReturnType<typeof workbenchFixture>, label: string) =>
   workbench.explorer.settle().rows.nodes.find(node => node?.parent === 0 && node.label === label)!.id
 
@@ -324,10 +327,12 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     // Immediate live region announcement (0 ms delay, no timer advance needed).
     expect(host.querySelector('.explorer-tree-frame > [role="status"]')?.textContent).toContain('2 SQL Servers selected')
 
-    // 26 px selection bar, checkboxes, incompatible dimming + SQL only pill.
+    // The selection bar, which lies over the footer so that nothing above it moves, checkboxes, incompatible dimming + SQL only pill.
     const bar = host.querySelector<HTMLDivElement>('.oe-multi-bar')!
     expect(bar).toBeTruthy()
     expect(bar.textContent).toContain('2 SQL Servers selected')
+    expect(bar.parentElement!.classList.contains('explorer-footer')).toBe(true)
+    expect(stylesheetRules().find(rule => rule.selector === '.oe-multi-bar' && !rule.at.length)?.declarations).toEqual(expect.arrayContaining([{ property: 'position', value: 'absolute' }, { property: 'inset', value: '0' }]))
     expect(rowEl(sql1).querySelector('.oe-server-check')?.hasAttribute('data-checked')).toBe(true)
     expect(rowEl(bq1).classList.contains('dimmed')).toBe(true)
     expect(rowEl(bq1).classList.contains('engine-incompatible')).toBe(true)
@@ -452,6 +457,50 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(document.activeElement).toBe(tree())
   })
 
+  it('adds Reconnect All before the other header buttons, and names both engines while there are no connections', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness, { host } = await mountExplorerPane(harness)
+    const header = () => [...host.querySelectorAll('[role="toolbar"][aria-label="Object Explorer toolbar"] button')].map(button => button.getAttribute('aria-label'))
+    expect(header()).toEqual(['Connect Object Explorer', 'Refresh', 'Collapse All'])
+    expect(host.querySelector('.explorer-empty')!.textContent).toContain('Connect to SQL Server or BigQuery to browse databases and objects.')
+    expect(host.querySelector('.explorer-footer')!.textContent).toBe('No connections')
+    await act(async () => {
+      workbench.connectionTargets.restore({ version: 1, targets: [{
+        id: crypto.randomUUID(), options: { server: 'sql-a', database: 'master', authentication: 'windows', trustServerCertificate: false }, details: { autoReconnect: 'off' }, inExplorer: true, resumeWanted: true,
+        expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' }
+      }] })
+      workbench.explorer.settle()
+    })
+    expect(header()).toEqual(['Reconnect All', 'Connect Object Explorer', 'Refresh', 'Collapse All'])
+  })
+
+  it('says a disconnected server\'s domain before its state, so hosts of one name in two domains are told apart', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    for (const server of ['db01.east.contoso.com', 'db01.west.contoso.com']) {
+      const { targetId } = connectSql(workbench, server)
+      workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!)
+    }
+    workbench.explorer.settle()
+    const { host } = await mountExplorerPane(harness)
+    const rows = [...host.querySelectorAll<HTMLElement>('.explorer-row.server')]
+    expect(rows.map(row => ['.oe-label', '.oe-server-sub .oe-sublabel'].map(part => row.querySelector(part)!.textContent))).toEqual([
+      ['db01', 'east.contoso.com · Disconnected'], ['db01', 'west.contoso.com · Disconnected']
+    ])
+    expect(rows[0].querySelector<HTMLElement>('.oe-label')!.dataset.name).toBe('db01.east.contoso.com')
+  })
+
+  it('marks a pinned server selected, in its look and its name, apart from the section above the rows', async () => {
+    const harness = createExplorerHarness('win32'), { workbench, renderer } = harness
+    connectSql(workbench, 'pin-sql-1')
+    connectSql(workbench, 'pin-sql-2')
+    workbench.explorer.settle()
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
+    const band = (server: string, current: boolean, selected: boolean) => createElement(PinnedServerRow, { node: workbench.explorer.node(serverRowId(workbench, server))!, edge: 'top', current, selected, active: false, color: undefined, menu: false, jump: () => {} })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement('div', null, band('pin-sql-1', false, true), band('pin-sql-2', true, false)) })) })
+    const facts = [...host.querySelectorAll('button')].map(button => [button.hasAttribute('data-selected'), button.hasAttribute('data-current-section'), /, (selected|current section)$/.exec(button.getAttribute('aria-label')!)?.[1]])
+    expect(facts).toEqual([[true, false, 'selected'], [false, true, 'current section']])
+  })
+
   it('forwards mod+click and macOS grid.secondaryClick on PinnedServerRow without jumping or clearing multiSelected', async () => {
     const harness = createExplorerHarness('darwin')
     const { workbench, renderer } = harness
@@ -474,8 +523,8 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       root.render(createElement(WorkbenchProvider, {
         workbench: renderer,
         children: createElement('div', null,
-          createElement(PinnedServerRow, { node: node2, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump2 }),
-          createElement(PinnedServerRow, { node: node3, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump3 })
+          createElement(PinnedServerRow, { node: node2, edge: 'top', current: false, selected: false, active: false, color: undefined, menu: false, jump: jump2 }),
+          createElement(PinnedServerRow, { node: node3, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump3, selected: false })
         )
       }))
     })
@@ -647,7 +696,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       root.render(createElement(WorkbenchProvider, {
         workbench: renderer,
         children: createElement(PinnedServerRow, {
-          node: node2, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump2,
+          node: node2, edge: 'top', current: false, selected: true, active: false, color: undefined, menu: false, jump: jump2,
           multiSelected: true, inMultiSelect: true, incompatible: false
         })
       }))
@@ -830,7 +879,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       root.render(createElement(WorkbenchProvider, {
         workbench: renderer,
         children: createElement(PinnedServerRow, {
-          node: workbench.explorer.node(s2)!, edge: 'top', current: false, active: false, color: undefined, menu: false, jump,
+          node: workbench.explorer.node(s2)!, edge: 'top', current: false, selected: true, active: false, color: undefined, menu: false, jump,
           multiSelected: true, inMultiSelect: true, incompatible: false, onServerMouseDown
         })
       }))
@@ -921,7 +970,8 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
   })
 
   it('suppresses synthesized ServerTreeRow click after Ctrl+Click on .oe-server-check, plain mousedown + mid-click modifier, macOS Control+Cmd+Click, and LostActions click', async () => {
-    const harness = createExplorerHarness('win32')
+    // Servers with something below them, so each has an arrow.
+    const harness = createExplorerHarness('win32', () => ({ nodes: [folderWire('serverObjects')], elapsedMs: 1, total: 1 }) as unknown as ExplorerChildrenResult)
     const { workbench } = harness
     connectSql(workbench, 'click-sql-1')
     connectSql(workbench, 'click-sql-2')
@@ -1026,6 +1076,90 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(workbench.explorer.getSnapshot().multiSelected).toEqual([s1, s2])
   })
 
+  it('selects a row by any press on it but its own arrow: the empty slot of a row that does not expand, and a right-click anywhere', async () => {
+    const login = { ref: { type: 'object', object: { kind: 'login', name: 'app' } }, kind: 'login', label: 'app', icon: 'person', hasChildren: false }
+    for (const platform of ['win32', 'darwin'] as const) {
+      const harness = createExplorerHarness(platform, ({ node }) => ({
+        nodes: (node as { type: string }).type === 'object' ? [folderWire('serverSecurity'), folderWire('serverObjects')] : [login], elapsedMs: 1, total: 1
+      }) as unknown as ExplorerChildrenResult)
+      const { workbench } = harness
+      connectSql(workbench, 'press-sql')
+      const { host } = await mountExplorerPane(harness)
+      const root = serverRowId(workbench, 'press-sql')
+      await act(async () => { workbench.explorer.open(root) })
+      const byName = (name: string) => [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.getAttribute('aria-label')?.startsWith(name))!
+      await vi.waitFor(async () => { await act(async () => {}); expect(byName('serverObjects'), host.textContent!).toBeDefined() })
+      const id = (name: string) => Number(byName(name).dataset.rowId)
+      await act(async () => { workbench.explorer.open(id('serverSecurity')) })
+      await vi.waitFor(async () => { await act(async () => {}); expect(byName('app')).toBeDefined() })
+      const press = async (name: string, init: MouseEventInit, part = '.oe-twistie') => {
+        const target = byName(name).querySelector<HTMLElement>(part)!
+        await act(async () => { workbench.explorer.select(id('serverObjects')) })
+        await act(async () => { target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, ...init })) })
+        return workbench.explorer.getSnapshot().selected
+      }
+      // The arrow itself opens the row and leaves the selection where it is.
+      expect(await press('serverSecurity', { button: 0 })).toBe(id('serverObjects'))
+      expect(await press('press-sql', { button: 0 })).toBe(id('serverObjects'))
+      // A right-click opens the row's menu, so it selects the row, as Control+click does on macOS.
+      for (const secondary of [{ button: 2 }, ...platform === 'darwin' ? [{ button: 0, ctrlKey: true }] : []]) {
+        expect(await press('serverSecurity', secondary)).toBe(id('serverSecurity'))
+        expect(await press('press-sql', secondary)).toBe(root)
+      }
+      // A row without an arrow is selected by a press on the slot where one would be.
+      expect(await press('app', { button: 0 })).toBe(id('app'))
+    }
+  })
+
+  it('selects a row by a right-click on its star, Unpin, Reconnect or Remove button, and takes a click on an empty arrow slot as the row\'s', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    const { targetId } = connectSql(workbench, 'buttons-sql')
+    workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!)
+    workbench.explorer.settle()
+    const lost = workbench.explorer.node(serverRowId(workbench, 'buttons-sql'))!
+    const leaf: TreeNode = { ...lost, kind: 'login', ref: { type: 'object', object: { kind: 'login', name: 'app' } }, label: 'app', icon: 'person', level: 2, hasChildren: false, expanded: false, lost: false, connectionLifecycle: undefined }
+    const rows: TreeNode[] = [lost, { ...leaf, id: 901, kind: 'bqProject', ref: { type: 'object', object: { kind: 'bqProject', name: 'shop' } }, label: 'shop', bigQueryProjectRole: 'starred' }, { ...leaf, id: 902, label: 'pinned', pinnedItem: true }, { ...leaf, id: 903 }]
+    const actions = { select: vi.fn(), toggle: vi.fn(), click: vi.fn(), unpin: vi.fn(), toggleProjectStar: vi.fn(), reconnect: vi.fn(), remove: vi.fn() }
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: harness.renderer, children: rows.map(node => createElement(ExplorerRow, {
+      key: node.id, rowId: node.id, kind: RowKind.Node, top: 0, level: node.level, posinset: 1, setsize: 1, node, rev: 0, text: '', selected: false, draggable: false, active: false, color: undefined, actions: actions as unknown as RowActions, menuTarget: () => {}
+    })) })) })
+    for (const [id, name] of [[lost.id, 'Reconnect buttons-sql'], [lost.id, 'Remove buttons-sql from Explorer'], [901, 'Star shop'], [902, 'Unpin pinned']] as const) {
+      const button = host.querySelector(`[data-row-id="${id}"] button[aria-label="${name}"]`)!
+      actions.select.mockClear()
+      // The button's own press leaves the selection alone.
+      await act(async () => { button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })) })
+      expect(actions.select, name).not.toHaveBeenCalled()
+      await act(async () => { button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })) })
+      expect(actions.select.mock.calls, name).toEqual([[id]])
+    }
+    await act(async () => { host.querySelector('[data-row-id="903"] .oe-twistie')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1, ctrlKey: true })) })
+    expect(actions.click.mock.calls).toEqual([[903, expect.objectContaining({ ctrlKey: true })]])
+    expect(actions.toggle).not.toHaveBeenCalled()
+  })
+
+  it('gives a right-click on the Rename box\'s schema the box\'s own menu, so the row\'s cannot commit a half-typed name', async () => {
+    const table: ExplorerNode = { ref: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } }, label: 'dbo.Orders', icon: 'table', hasChildren: false }
+    const harness = createExplorerHarness('win32', () => ({ nodes: [table], elapsedMs: 1, total: 1 })), { workbench } = harness
+    connectSql(workbench, 'rename-sql')
+    const { host } = await mountExplorerPane(harness)
+    await act(async () => { workbench.explorer.open(serverRowId(workbench, 'rename-sql')) })
+    const orders = () => workbench.explorer.settle().rows.nodes.find(node => node?.label === 'dbo.Orders')
+    await vi.waitFor(async () => { await act(async () => {}); expect(orders()).toBeDefined() })
+    await act(async () => { expect(workbench.explorer.beginRename(orders()!.id)).toBe(true) })
+    const input = host.querySelector<HTMLInputElement>('.explorer-rename > input')!, schema = host.querySelector('.explorer-rename > bdi')!
+    await act(async () => {
+      input.value = 'Orders8'
+      schema.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 }))
+      workbench.menus.openFromEvent({ target: schema, clientX: 10, clientY: 10, preventDefault: () => {} })
+    })
+    const hit = workbench.menuTargets.targetFor(schema)!
+    expect([hit.target.kind, hit.focus === input]).toEqual(['input', true])
+    expect([document.activeElement === input, host.contains(input), workbench.explorer.renaming.getSnapshot()]).toEqual([true, true, orders()!.id])
+    expect(workbench.api.executeObjectAction).not.toHaveBeenCalled()
+  })
+
   it('prevents snapshot tearing between connections updates and deferred ExplorerService flushes', async () => {
     const harness = createExplorerHarness('win32')
     const { workbench, renderer } = harness
@@ -1125,9 +1259,12 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     const s2 = serverRowId(workbench, 'band-sql-2')
     await workbench.explorer.toggleOpen(s1, false)
     workbench.explorer.settle()
-    workbench.explorer.select(s2)
+    workbench.explorer.select(s1)
 
     const { host, tree } = await mountExplorerPane(harness)
+    // Every server is ruled off: the first under the pane's own line, one line between two servers.
+    const lines = (scope: string) => [...host.querySelectorAll(`${scope} .explorer-row.server`)].map(row => row.getAttribute('data-lines'))
+    expect(lines('.explorer-tree')).toEqual(['pane', 'above below'])
     // Scroll down so band-sql-1 becomes pinned in the top ExplorerPinnedBand.
     await act(async () => {
       const el = tree()
@@ -1136,12 +1273,31 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     })
     const pinnedBtn = host.querySelector<HTMLButtonElement>('.explorer-pin-band .explorer-pinned-server')
     expect(pinnedBtn).toBeTruthy()
+    // A single selection fills its pinned shortcut, and only that.
+    expect([lines('.explorer-pin-band'), pinnedBtn!.hasAttribute('data-selected')]).toEqual([['pane', 'above below'], true])
+    await act(async () => { workbench.explorer.select(s2) })
+    expect(pinnedBtn!.hasAttribute('data-selected')).toBe(false)
     await act(async () => {
       pinnedBtn!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true }))
       window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, ctrlKey: true }))
       pinnedBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true }))
     })
     expect(workbench.explorer.getSnapshot().multiSelected).toEqual([s2, s1])
+    // While servers are picked, each picked one is filled and named selected; one that is not picked, or is disconnected, is neither.
+    const targets = ['band-sql-3', 'band-sql-4'].map(server => connectSql(workbench, server).targetId)
+    await act(async () => {
+      workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targets[1], crypto.randomUUID())!)
+      workbench.explorer.settle()
+    })
+    const filled = () => [...host.querySelectorAll('.explorer-pin-band .explorer-pinned-server')].map(button => {
+      const name = button.getAttribute('aria-label')!
+      return [/band-sql-\d/.exec(name)![0], button.hasAttribute('data-selected'), /, selected\b/.test(name)]
+    })
+    const picked = [['band-sql-1', true, true], ['band-sql-2', true, true], ['band-sql-3', false, false], ['band-sql-4', false, false]]
+    for (const server of ['band-sql-1', 'band-sql-3', 'band-sql-4']) {
+      await act(async () => { workbench.explorer.select(serverRowId(workbench, server), { preserveMultiSelect: true }) })
+      expect(filled(), server).toEqual(picked)
+    }
   })
 
   it('coalesces rapid ExplorerTree scroll bursts into a single rAF update landing on the final scroll offset', async () => {

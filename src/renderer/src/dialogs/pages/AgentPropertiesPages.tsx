@@ -58,7 +58,7 @@ export function AgentGeneralPage({ open, editable }: PageProps) {
         { id: 'trace', label: 'Execution trace messages', value: ((settings.errorLoggingLevel ?? 0) & 4) !== 0 ? 'On' : 'Off', copyable: false }
       ]} />
     </section>
-    <p className="field-note">{agentPropertiesText.laterPagesNote}</p>
+    <p className="field-note">{agentPropertiesText.otherSettingsNote}</p>
   </div>
 }
 

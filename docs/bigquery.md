@@ -36,8 +36,8 @@ See [query hints](language-services.md#query-hints) for result navigation and wh
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
 last (across both libraries; SQL Server when there is none). The arrow keys only move between the two types; Enter, Space or a
-click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and the note under it
-offers **Undo** back to the previous type. Choosing a history row switches to its type. BigQuery has no Connection String
+click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and a note above the
+footer offers **Undo** back to the previous type until the first edit, Reset, attempt or switch back. Choosing a history row switches to its type. BigQuery has no Connection String
 tab, no Encrypt, TLS or SqlClient options and no Register server.
 
 | Field | What it does |
@@ -53,7 +53,10 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
 principal pin), with Labels & Custom Properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
-and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret.
+and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret. Typing a saved connection's project,
+dataset and sign-in fills in its Location and Maximum bytes billed unless you set them in the form; settings that name no
+other saved connection show the ones the form began with. Connect and Test Connection always use the values shown. Save from a
+dialog opened for an existing connection keeps a saved Location or cap that connection lacks, and then shows it.
 
 A federation configuration whose `credential_source` is a file: when it is picked, the dialog asks **Use
 this token file?**, naming the token file; a file source main cannot show as one full local path is refused. **Use It** records the confirmation (`connections-confirm-source`); main
@@ -331,11 +334,11 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   or `<no default dataset>` when Varia sends none) with **Reset**, which runs `SET @@dataset_project_id = NULL` and
   `SET @@dataset_id = NULL` in the session and reads them back
   (`bigquery.resetSessionDefaults`; also BigQuery: Reset Session Default Project and Dataset in the palette); the status
-  bar's Dataset segment follows. The **Session chip** beside the estimate counts what the session holds that a fresh run
-  would not (another project, a dataset, each temp table, an open or unknown transaction); its popover lists them, holds
-  the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped run can set the defaults
-  without Varia reading them. Reset after a stopped run first waits for the stopped job to finish, as the next Execute
-  would.
+  bar's Dataset segment follows. The **Session chip** beside the estimate counts, in place of its icon, what the session
+  holds that a fresh run would not (another project, a dataset, each temp table, an open or unknown transaction); its
+  popover lists them, holds the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped
+  run can set the defaults without Varia reading them. Reset after a stopped run first waits for the stopped job to
+  finish, as the next Execute would.
 - **Fresh each run.** A tab in this mode sends `noSession` with each Execute and Preview Rows: the job runs with no session id and creates
   none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
   runs go without the session too. Switching a tab to it (the Session chip, or BigQuery: Toggle Session Mode) ends the
@@ -807,7 +810,7 @@ Messages).
   script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
   positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
   with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
-  room for the project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  room for the estimate, project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
   `ARRAY<T>` lists (requiring at least one item or an explicit empty-array `[]` confirmation), an explicit empty string
   (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
@@ -845,7 +848,8 @@ Messages).
   3. **Non-leading clustering column filters** (filtering a secondary clustering column without filtering the first
      clustering column).
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
-  **Show cost as: Bytes only**) tracking billed bytes and on-demand estimates **since Varia started today (resets on
+  **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
+  tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
   reload)** (and resets automatically at local midnight, or via **Reset Today** in the popover / **BigQuery: Reset
   Today's Spend** in the Command Palette). It counts only top-level BigQuery jobs started by Varia since startup/reload
   across single-tab queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and
@@ -902,7 +906,7 @@ listers; nothing in it runs a job.
   punctuation (300 characters, STRUCT fields up to 15 deep). They hold on BigQuery's branches of the zod schemas and C#
   only; SQL Server's names keep their 128 characters.
 - **Copy and drag.** A node inserts its backtick-quoted path (`` `project.dataset.table` ``; a column each part quoted).
-- **Running jobs.** The connection node's status chip, "N jobs running", counts the connection principal's own pending and
+- **Running jobs.** The connection node's status chip, "N jobs", counts the connection principal's own pending and
   running jobs in the billing project: jobs.list with `stateFilter` pending and running, without `allUsers`, projection
   minimal, top-level jobs only (a running script counts once), through the rate limiter above. It is a free API call, never a
   query. Jobs other principals run in the project, and jobs in starred or session projects, are not counted; Job History's All users
@@ -979,7 +983,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   truncation if over 1,000,000 characters). Native, external, snapshot and clone tables (and routines with no stored body,
   such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
   a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
-  before reading the CREATE statement.
+  before reading the CREATE statement. Refresh clears the loaded statement; a reconnect, and Retry after a failed
+  read, keep it unless the object was modified since its metadata was last read.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,
   require partition filter, clustering, base table and snapshot time).

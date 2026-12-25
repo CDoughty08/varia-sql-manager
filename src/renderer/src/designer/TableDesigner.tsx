@@ -6,7 +6,9 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
+import InlineError from '../kit/InlineError'
 import { followPointerDrag } from '../kit/pointer-drag'
+import StateChipPopover from '../kit/StateChipPopover'
 import PropertyGrid, { type GridGroup, type GridRow } from '../settings/PropertyGrid'
 import DesignerGrid, { typeChoices } from './DesignerGrid'
 import { parameterRows, type DesignerRow, type DesignerState, type TableDesignerService } from './TableDesignerService'
@@ -53,8 +55,17 @@ export function columnGroups(state: Pick<DesignerState, 'identityExpanded'>, row
   return [{ label: 'General', rows: general }, { label: 'Table Designer', rows: identity }]
 }
 
-const Toolbar = memo(function Toolbar({ id, propertiesVisible }: { id: string; propertiesVisible: boolean }) {
-  const { commands: service } = useWorkbench()
+/** Why the design is as it is, for as long as it is: the table exists already, or the design waits for its server. */
+function StateChip({ label, icon, detail }: { label: string; icon: 'lock' | 'history'; detail: string }) {
+  const [open, setOpen] = useState(false)
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below" align="end" triggerClassName="table-designer-chip" triggerTitle={detail} popoverAriaLabel={label}
+    triggerContent={<><Icon name={icon} /><span>{label}</span></>}>
+    <p className="table-designer-chip-detail">{detail}</p>
+  </StateChipPopover>
+}
+
+const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice }: { id: string; propertiesVisible: boolean; phase: DesignerState['phase']; notice?: string }) {
+  const { commands: service, designers } = useWorkbench()
   const removable = useCommandsEnabled([{ id: 'tableDesigner.removePrimaryKey' }])[0]
   const ids: DesignerCommandId[] = designerToolbar.map(cmd => cmd === 'tableDesigner.setPrimaryKey' && removable ? 'tableDesigner.removePrimaryKey' : cmd)
   const enabled = useCommandsEnabled(ids.map(cmd => ({ id: cmd, args: { tabId: id } })))
@@ -65,12 +76,16 @@ const Toolbar = memo(function Toolbar({ id, propertiesVisible }: { id: string; p
     <span className="toolbar-divider" />
     <button className="icon-button" aria-label="Properties" aria-pressed={propertiesVisible} title={properties ? `Properties (${properties.text})` : 'Properties'}
       onClick={() => void service.execute('tableDesigner.properties', { tabId: id }, 'toolbar')}><Icon name="settings-gear" /></button>
+    <span className="table-designer-status" role="status">{phase === 'loading' ? designerStrings.reading : phase === 'saving' ? designerStrings.savingStatus : ''}</span>
+    {phase === 'saving' && <button className="ui-button" data-control-size="dense" data-control-variant="secondary"
+      onClick={() => { void service.execute('tableDesigner.stop', { tabId: id }, 'toolbar'); designers.focus(id) }}>Stop</button>}
+    {notice && <StateChip label={phase === 'saved' ? designerStrings.savedChip : designerStrings.restoredChip} icon={phase === 'saved' ? 'lock' : 'history'} detail={notice} />}
   </div>
 })
 
 /**
- * A table designer document: the toolbar strip, the error or saved bar, the column grid, the splitter, Column Properties,
- * and the Properties panel (F4) on the right. Choose Name and Save Change Script open over it.
+ * A table designer document: the toolbar strip with what is running and the design's state, the column grid, the splitter,
+ * Column Properties, and the Properties panel (F4) on the right. Outcomes are notifications, so nothing moves the grid. Choose Name and Save Change Script open over it.
  */
 export default function TableDesigner({ documentId }: { documentId: string }) {
   const workbench = useWorkbench()
@@ -130,15 +145,13 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
   }
   const prompt = state.prompt
   return <div className="table-designer" data-designer={state.id}>
-    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} />
-    {state.phase === 'loading' && <div className="table-designer-bar" role="status">Reading the database…</div>}
-    {state.phase === 'saving' && <div className="table-designer-bar" role="status">Saving the table… <button onClick={() => void workbench.commands.execute('tableDesigner.stop', { tabId: state.id }, 'toolbar')}>Stop</button></div>}
-    {state.error && <div className="table-designer-bar error" role="alert"><span>{state.error}</span>{state.phase !== 'loadFailed' && <button aria-label="Dismiss" onClick={() => service.dismissError(state.id)}><Icon name="close" /></button>}</div>}
-    {state.notice && <div className="table-designer-bar info" role="status"><Icon name="info" /><span>{state.notice}</span></div>}
+    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} phase={state.phase} notice={state.notice} />
     <div className="table-designer-main">
       <div className="table-designer-content" ref={content}>
         <div className="table-designer-top" style={{ flexBasis: `${split * 100}%` }}>
-          {state.phase !== 'loadFailed' && <DesignerGrid state={state} service={service} editable={editable} />}
+          {state.phase === 'loadFailed'
+            ? <div className="table-designer-problem"><InlineError message={state.error ?? designerStrings.loadFailed} /></div>
+            : <DesignerGrid state={state} service={service} editable={editable} />}
         </div>
         <div className="table-designer-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize Column Properties" aria-valuenow={Math.round(split * 100)} aria-valuemin={15} aria-valuemax={85}
           tabIndex={0} onPointerDown={drag} onKeyDown={splitterKey} />

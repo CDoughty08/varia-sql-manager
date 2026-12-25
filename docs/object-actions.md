@@ -163,18 +163,35 @@ values as shown (a checkbox as Yes or No, a field's default name where it shows 
 column headers when copying the results is on. With text selected in a field, Ctrl+C copies that text instead.
 
 A modal dialog with more than one page lists them beside the page (SSMS's "Select a page"); where the dialog is narrower
-than 720 px (a viewport under 768 CSS px, as when zoomed in: the window is at least 1024 px wide) the list becomes a row of tabs above the page (a `tablist` named "Select a page", arrow keys, Home and End). A
+than 720 px (a viewport under 768 CSS px, as when zoomed in: the window is at least 1024 px wide) the list becomes a row of tabs above the page (a `tablist` named "Select a page", arrow keys, Home and End).
+A dialog with one page has no list: the page takes the whole width, with Connection and Progress on a line above the buttons. A
 page marked kept mounted stays in the page once visited, hidden while another shows, so what it holds (a running list,
-a typed value) survives switching away. A dialog with a steps panel shows its plan as a list of steps, scrolling in at most 40 % of the column
+a typed value) survives switching away. A dialog with a steps panel lists the steps OK will run as the run starts, each pending; the
+reply then says in place how each ended (`plannedSteps` in `dialogs/definitions.ts`). A run of one step has no list, as the page and the
+message bar say how it went. The list scrolls in at most 40 % of the column
 (`kit/StepList.tsx`, Create Catalog's too), each pending, running, done, failed, cancelled, skipped or rolled back, with an optional
 progress bar under a running step.
 
 In a modal dialog, the Script button scripts to a new query window; its arrow lists Script Action to New Query Window, Script Action to File, Script Action to Clipboard. Script never runs anything.
 OK runs the action; Cancel reads Stop while it runs, and Stop cancels the statement in SQL Server.
 
+A dialog's messages (an error, a refusal, a notice) and a run's steps show under the page, so none of them moves its fields. When OK or
+Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
+New Login opens with the caret in Login name, and its notes keep the room of the longest, so no choice moves a field.
+A notice goes with the next edit. A run you stop is shown with a stop icon in the warning color, never as an error, here and in the documents.
+
+When the server disconnects, the page stays readable and locked. New Login and Attach Databases then offer **Reconnect**: once the
+server is connected again, from the dialog or by itself, the dialog moves to the new connection, reads the server's lists again and
+goes on with what was entered, except passwords (`resume` in `dialogs/definitions.ts`), with focus on the password it asks for again
+or else on the field the user was in. Reconnect waits, saying so, while the server connects already and until a lost SQL
+backend has restarted. The other dialogs are about an object that may have changed meanwhile, so they offer Close and say to
+reconnect and open them again. When the connection or the SQL backend goes while an action runs, or SQL Server does not confirm a Stop in
+time, the dialog says that the outcome is unknown, beside any later message (the server went, its lists could not be read, a
+password is missing) and also after a reconnect or an OK that ran nothing, until OK runs again.
+
 Delete Object for a database also offers "Delete backup and restore history information for databases" (checked,
-greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog is the only
-confirmation. OK names the database the dialog read (its database_id and create_date): a database renamed, dropped
+greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog, drawn in the danger
+color and run by Enter as in SSMS, is the only confirmation. OK names the database the dialog read (its database_id and create_date): a database renamed, dropped
 or replaced since, so that another now has the name, is refused before anything runs ("… is not the one Delete Object
 read"; close the dialog and open it again), rather than dropped on warnings and sessions the dialog never showed for it.
 Each statement it runs on the database by name (Close existing connections, the DROP, and the access it restores after a
@@ -219,8 +236,8 @@ VIEW SERVER STATE the Message says the sessions are unknown, and OK runs.
 the box is cleared the Status is Not ready and OK is disabled, with the reason beside it; Check Again counts them again.
 Checked, OK runs `SET OFFLINE WITH ROLLBACK IMMEDIATE` (about 3 s even on an idle database, probed). Either way the run
 can wait for locks, so Stop (focused once OK starts the run) cancels it in SQL Server and the database stays online; the
-row then asks to Check Again. A success keeps the dialog open on its steps with Close focused and Script greyed, as
-SSMS's progress dialog does.
+row then asks to Check Again. A success keeps the dialog open with Close focused and Script greyed, as
+SSMS's progress dialog does; the sessions and what dropping them rolls back are no longer shown.
 
 Tasks › Bring Online opens Bring Database Online - <name> and runs `SET ONLINE` at once, with nothing to confirm; Stop
 cancels a recovery that waits. The menu offers it on any state SQL Server lets `SET ONLINE` act on (offline, recovery
@@ -277,7 +294,7 @@ left so. SSMS's script leaves `@skipchecks` out when Update Statistics is cleare
 (the procedure's default); Varia's Script Action writes `'true'`, with a comment saying why, so the script does what the
 dialog does.
 
-A success keeps the dialog open on its steps with Close focused. The reply lists the files left on the server (`filesKept`),
+A success keeps the dialog open with Close focused. The reply lists the files left on the server (`filesKept`),
 the Databases folder is listed again, so the node goes, the database's Database Properties documents on that connection
 turn orphan ("This database no longer exists on <server>." with only Close), and a toast says "<name> was detached. Its
 files stay on the server.", counts the query windows that were using it, and offers Copy paths. The connection forgets
@@ -347,7 +364,10 @@ times), `sys.dm_os_file_exists` and `sys.dm_os_enumerate_fixed_drives`; SQL Serv
 nothing, so that listing (and a check) carries the `legacyEmpty` notice. The path is a parameter of constant
 statements, and the type filter runs in SQL before `TOP`, so a folder full of other files still lists its backups. A
 missing folder, a file, or a path that is not a full path on that server is `PATH_NOT_FOUND`. Azure SQL Database and
-Managed Instance are refused before connecting (`NOT_SUPPORTED`). Main's deadline for a listing is 15 s. Listings take
+Managed Instance are refused before connecting (`NOT_SUPPORTED`). A folder where Files of type leaves nothing to list says so and
+names All Files ("No *.mdf files here. Choose All Files to see everything."); with All Files it says the folder is empty, or that the
+server's account cannot list it. A folder reached by a typed path scrolls to the top of the tree, its contents under it. The footer
+counts the folder selected, or a file's folder, and says "Listing…" while it takes a moment. Main's deadline for a listing is 15 s. Listings take
 a gate of their own, one per server, so one stuck on an unreachable share never delays a dialog's describe.
 
 The picker's titles, Files of type entries and field names (Select the file, Select the folder, Selected path, Files of
@@ -435,9 +455,9 @@ Long actions: Restore Database…, Restore Files and Filegroups…, Start SQL Se
 Database Properties opens as a document tab, one per database and connection (Properties on a database whose
 document is open brings that tab forward). Its header names the server and the database, shows the database's
 state in SMO's words ("Normal", "Restoring, Standby", "Normal, Read-Only"), and offers Refresh, Discard Changes and
-Apply; Stop replaces them while the changes run. Its sections are SSMS's pages. General shows a Database Space
+Apply (`Apply · n` with pending edits); Stop replaces them while the changes run. Its sections are SSMS's pages. General shows a Database Space
 `RatioBar` (and a Memory-Optimized Objects `RatioBar` when allocated memory is reported) plus click-to-copy `FactGrid`
-groups for backups, name, status, owner, date created, size, space available, number of users, memory-optimized memory
+groups for backups, name, status, owner, created, size, space available, number of users, memory-optimized memory
 and collation. Files and Filegroups list the database's files and filegroups read-only in this version, as natural-height
 results grids (Database files; Rows, FILESTREAM and Memory Optimized Data filegroups): select, copy with headers, sort
 and Save Results As as in query results, with zero nested vertical scrolling; an empty list says so in its
@@ -575,7 +595,7 @@ Table Properties adds zero extra SQL round-trips:
 
 - **Overview**: Identity & Lifecycle (`FactGrid` with click-to-copy), signal-first Capabilities & Flags (`CapabilityChips`
   with `Notable (n/m) ↔ All`), Temporal and Ledger facts when applicable, and Editable Options (Lock escalation, Change
-  Tracking and Track Columns Updated, aligned on the same label rail, with `FieldHintStrip` under the page).
+  Tracking and Track Columns Updated as switches with True or False beside them, aligned on the same label rail, with `FieldHintStrip` under the page).
   SSMS's Quoted identifier is not shown: only `OBJECTPROPERTY` reports it, and the catalog lint refuses metadata functions.
 - **Definition**: Lazy-loaded read-only Monaco SQL editor (`ScriptPipeline` CREATE script) with `Copy` and `Open in New Query`.
 - **Storage & Layout**: Data vs. Index `RatioBar`, compression, filegroups, partitioning and space facts, plus a
@@ -658,7 +678,7 @@ so it takes the picker's gate, not the describe gates.
 Each database row has Attach As (its database name by default), Owner (`<default>`: the attaching login), Status and
 Message; its details list Original File Name, File Type, Current File Path (typed, or chosen with "…", and checked again
 on Enter or when the field is left) and Message ("Not found"). OK is disabled while a data file is not found or a typed
-one is not yet checked, and while Add… reads a file or a path is checked. Remove takes a log file out: with every log file
+one is not yet checked, and while Add… is choosing or reading a file or a path is checked. Remove takes a log file out: with every log file
 removed, SQL Server rebuilds the log (`FOR ATTACH_REBUILD_LOG`), which breaks the log backup chain, needs the database to
 have been shut down cleanly, and needs every data file.
 
@@ -685,7 +705,8 @@ Restore Database is a document tab ("Restore Database - <database>") with SSMS's
 (General, Files, Options), the Select backup devices and Backup Timeline sub-dialogs, and a Script
 drawer. The Databases folder's Restore Database… (R) and a user database's Tasks › Restore › Database… (D) open it, on
 SQL Server itself (not Azure SQL Database or Managed Instance); from a database, that database is the source. Its header
-verbs are Refresh and Restore, and Stop while it runs (catalogue commands, so the palette offers them too).
+verbs are Refresh and Restore, and Stop while it runs (catalogue commands, so the palette offers them too). Restore first reads the
+server again: the sections stay as they are, locked, and only a restore that runs turns them into one-line summaries.
 
 Its reads are `actions.describe` with `restoreDatabase`, the server as its target and a `restore` member, one of
 `history`, `devices`, `historyFiles`, `mediaFiles`:
@@ -1030,7 +1051,7 @@ the backend refuses before any statement ("Refresh Object Explorer and try again
 run, the preflight reads only the login's own rows, never what it owns, so another session's open change to other
 logins (a New Login in its transaction) holds back neither it nor Script Action.
 
-Rename uses Object Explorer's inline box, as for a table. A SQL Server login's name cannot hold a backslash: "A SQL Server login's name cannot contain a backslash."
+Rename uses Object Explorer's inline box, as for a table (where a schema in front of the name shows but stays as it is). A SQL Server login's name cannot hold a backslash: "A SQL Server login's name cannot contain a backslash."
 SQL Server would refuse it (15021). No login may take a name in SQL Server's own form: "Names that start and end with ## are reserved for SQL Server's own logins."
 SQL Server would accept it, and Varia would then take the login for one of SQL Server's own. The box stays open with
 either message, which leaves the banner when the box closes. The backend refuses a name another login or server role

@@ -6,10 +6,12 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import EditorStatus from '../src/renderer/src/EditorStatus'
+import { keepToastsClear } from '../src/renderer/src/kit/toast-clearance'
 import type { MemoryUsage } from '../src/renderer/src/results/memory'
 import type { IndexEntry, ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { LanguageLookupAnswer } from '../src/shared/language-lookup'
+import { computed } from './fixtures/css-cascade'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -162,6 +164,19 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     expect(document.activeElement).toBe(h.trigger)
   })
 
+  it('keeps the toasts clear of the panel while it is open', async () => {
+    const h = mountEditorStatus({ isBigQuery: false }), toasts = document.body.appendChild(document.createElement('section'))
+    const box = (name: 'offsetLeft' | 'offsetTop' | 'offsetWidth' | 'offsetHeight', panel: number, stack: number) =>
+      vi.spyOn(HTMLElement.prototype, name, 'get').mockImplementation(function (this: HTMLElement) { return this === toasts ? stack : this.classList.contains('intellisense-popover') ? panel : 0 })
+    const spies = [box('offsetLeft', 958, 1048), box('offsetTop', 627, 820), box('offsetWidth', 416, 380), box('offsetHeight', 251, 44)]
+    cleanups.push(() => spies.forEach(spy => spy.mockRestore()), keepToastsClear(toasts))
+    const up = () => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    await act(async () => { h.trigger.click() })
+    expect(up()).toBe(864 - 619)
+    await act(async () => { h.trigger.click() })
+    expect(up()).toBe(0)
+  })
+
   it('shows accurate SQL Server status badges when index is unbuilt, building, ready, paused, or Microsoft Entra ID', async () => {
     const unbuilt = mountEditorStatus({ isBigQuery: false, indexEntry: undefined })
     await act(async () => { unbuilt.trigger.click() })
@@ -224,6 +239,33 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     expect(document.body.querySelector('.intellisense-popover')?.textContent).not.toContain('SQL Tools Service')
     expect(document.body.querySelector('.intellisense-popover')?.textContent).not.toContain('Unavailable on Entra ID')
     act(() => { entra.trigger.click() })
+
+    // The script's own problems color their line, never the badge: IntelliSense itself works.
+    const line = () => { const issue = document.body.querySelector('.intellisense-popover-issue')!; return [issue.textContent, issue.getAttribute('data-tone')] }
+    for (const [label, tone] of [['SQL: 1 error, 2 warnings', 'error'], ['SQL: 2 warnings', 'warning'], ['SQL analysis incomplete', 'warning']] as const) {
+      const found = mountEditorStatus({
+        isBigQuery: false,
+        issues: { label, detail: 'Alt+F8 goes to the next issue.' },
+        indexEntry: {
+          connectionId: 'sql-1', done: 2, total: 2, objects: 180,
+          status: { state: 'ready', databases: 2, indexed: 2, objects: 180, modules: 0, cut: 0, skipped: [], definitions: true }
+        }
+      })
+      await act(async () => { found.trigger.click() })
+      expect([...document.body.querySelectorAll('.intellisense-popover-pill')].map(pill => [pill.textContent, pill.getAttribute('data-tone')])).toEqual(['success', 'success', label === 'SQL analysis incomplete' ? 'warning' : 'success'].map(pill => ['ScriptDom + Index', pill]))
+      expect(line()).toEqual([label, tone])
+      act(() => { found.trigger.click() })
+    }
+    for (const tone of ['error', 'warning']) expect(computed(['.intellisense-popover-issue', `[data-tone="${tone}"]`]).get('color')).toBe(`var(--varia-${tone}Foreground)`)
+    const bigQuery = mountEditorStatus({
+      isBigQuery: true,
+      issues: { label: 'SQL: 1 error', detail: 'Unrecognized name.' },
+      indexEntry: { connectionId: 'bq-1', done: 1, total: 1, objects: 12, status: { state: 'ready', databases: 1, indexed: 1, objects: 12, modules: 0, cut: 0, skipped: [], definitions: true } }
+    })
+    await act(async () => { bigQuery.trigger.click() })
+    expect(document.body.querySelector('.intellisense-popover-header .intellisense-popover-pill')!.getAttribute('data-tone')).toBe('success')
+    expect(line()).toEqual(['SQL: 1 error', 'error'])
+    act(() => { bigQuery.trigger.click() })
 
     const disconnectedErrors = mountEditorStatus({
       isBigQuery: false,

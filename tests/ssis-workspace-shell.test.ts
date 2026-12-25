@@ -548,6 +548,83 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     }
   })
 
+  it('keeps the menus, the switcher and the live connection count in their places in both workspaces', () => {
+    const fixture = workbenchFixture(), workbench = fixture as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const menus = () => [...host.querySelectorAll<HTMLButtonElement>('.title-bar-menus button')].map(button => [button.textContent, button.disabled])
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TitleBar, { title: 'Varia', switcher: createElement(WorkspaceSwitcher) }) })) })
+      const names = menus().map(([name]) => name)
+      expect(menus().some(([, disabled]) => disabled)).toBe(false)
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(menus()).toEqual(names.map(name => [name, name === 'Query']))
+      const count = host.querySelector('.workspace-switch-count')
+      expect([count?.textContent, count?.hasAttribute('data-empty'), count?.hasAttribute('aria-label')]).toEqual(['', true, false])
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
+  it('says on the SQL Workbench tab that a query runs, or has finished, behind SSIS Studio until it is shown', () => {
+    const fixture = workbenchFixture(), queries = new SnapshotStore<Readonly<Record<string, { readonly running?: { readonly gated?: true } }>>>({})
+    const publish = (value: Readonly<Record<string, { readonly running?: { readonly gated?: true } }>>) => act(() => { (queries as unknown as { publish(next: typeof value): void }).publish(value) })
+    const popped = new Set<string>(), open = new Set(['a', 'b'])
+    const workbench = { ...fixture, queries, documents: { ...fixture.documents, get: (id: string) => open.has(id) ? { id } : undefined }, editorGroups: { windowOf: (id: string) => popped.has(id) ? 'window-2' : undefined } } as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const state = () => [host.querySelector('.status-dot')?.getAttribute('data-run'), host.querySelector('#workspace-tab-sql .visually-hidden')?.textContent]
+    const running = ['running', '(query running)'], finished = ['finished', '(query finished)'], none = [null, undefined]
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
+      publish({ a: { running: {} }, b: { running: {} } })
+      expect(state()).toEqual(none)
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(running)
+      publish({ a: {}, b: { running: {} } })
+      expect(state()).toEqual(running)
+      publish({ a: {}, b: {} })
+      expect(state()).toEqual(finished)
+      // Seen once SQL Workbench shows, also when the user goes back; a run that ended in sight is not news.
+      act(() => { fixture.workspace.switchTo('sql') })
+      expect(state()).toEqual(none)
+      publish({ a: { running: {} } })
+      publish({ a: {} })
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(none)
+      popped.add('a')
+      publish({ a: { running: {} } })
+      expect(state()).toEqual(running)
+      publish({ a: {} })
+      expect(state()).toEqual(none)
+      // Closed with its window before its run settled: it is in no window any more, and SQL Workbench has nothing of it to show.
+      publish({ a: { running: {} } })
+      expect(state()).toEqual(running)
+      popped.delete('a')
+      open.delete('a')
+      publish({})
+      expect(state()).toEqual(none)
+      // Waiting at its own prompt, nothing has been sent: it neither runs nor, once declined or blocked, has finished.
+      publish({ b: { running: { gated: true } } })
+      expect(state()).toEqual(none)
+      publish({ b: {} })
+      expect(state()).toEqual(none)
+      publish({ b: { running: { gated: true } } })
+      publish({ b: { running: {} } })
+      expect(state()).toEqual(running)
+      publish({ b: {} })
+      expect(state()).toEqual(finished)
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('renders WorkspaceSwitcher inside macOS TitleBar with caption truncation hook and supports keyboard tab switching', () => {
     const fixture = workbenchFixture({ platform: 'darwin' })
     const workbench = { ...fixture, platform: 'darwin' as const } as unknown as Workbench
@@ -586,6 +663,21 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       })
       expect(fixture.workspace.active).toBe('ssis')
       expect(ssisTab?.getAttribute('aria-selected')).toBe('true')
+      // What App asks where the focus goes after a switch: the tab keeps it.
+      ssisTab!.blur()
+      expect(fixture.workspace.takeReturnFocus()?.()).toBe(true)
+      expect(document.activeElement).toBe(ssisTab)
+
+      // End on the open workspace's tab switches nothing, so no later switch has a focus to take; nor has a tab that is gone one.
+      act(() => { tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      expect(fixture.workspace.takeReturnFocus()).toBeUndefined()
+      act(() => { fixture.workspace.switchTo('sql') })
+      act(() => { tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      const focusTab = fixture.workspace.takeReturnFocus()!
+      ssisTab!.blur()
+      const gone = vi.spyOn(ssisTab!, 'focus').mockImplementation(() => {})
+      expect(focusTab()).toBe(false)
+      gone.mockRestore()
 
       // Home returns to SQL Workbench.
       act(() => {

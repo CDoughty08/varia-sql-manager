@@ -4,6 +4,7 @@ import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { ConnectionService } from '../services/connections'
+import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import { isBigQueryConnection } from '../services/connection-availability'
 
@@ -56,15 +57,21 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
   private readonly loadedGraphs = new Map<string, Map<string, CachedXmlEntry>>()
   private readonly providerRegistration: Disposable
   private readonly connectionSubscription: Disposable
+  private readonly documentSubscription: Disposable
+  private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
   constructor(
     private readonly documents: DocumentService,
     private readonly connections: ConnectionService,
     private readonly api: DeadlockApi,
-    private readonly notifications?: Pick<NotificationService, 'notify'>
+    private readonly notifications: Pick<NotificationService, 'notify'> | undefined,
+    /** A live connection's durable target: what lets a tab follow its server to a new connection. */
+    targetIdOf: FollowingDocumentTargetOptions['targetIdOf'],
+    focus?: (id: string) => void
   ) {
     super({ tabs: {} })
+    this.targetBindings = new CustomDocumentTargets({ targetIdOf })
     const provider: CustomDocumentProvider = {
       kind: 'deadlocks',
       inSaveAll: false,
@@ -72,10 +79,13 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       save: async () => true,
       canClose: () => undefined,
       revision: () => 0,
-      focus: () => {},
+      focus: id => focus?.(id),
       follows: () => false,
+      canFollowTarget: (id, targetId) => this.targetBindings.canFollowTarget(id, targetId),
+      coalesceTarget: (id, from, to) => this.targetBindings.coalesceTarget(id, from, to),
       closed: id => {
         this.cancelAllForTab(id)
+        this.targetBindings.forget(id)
         this.loadedGraphs.delete(id)
         const next = { ...this.getSnapshot().tabs }
         delete next[id]
@@ -86,6 +96,8 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     const subscribe = this.connections.subscribe?.bind(this.connections)
     const unsubscribe = subscribe ? subscribe(() => this.onConnectionsChanged()) : undefined
     this.connectionSubscription = { dispose: () => { unsubscribe?.() } }
+    const unfollow = this.documents.subscribe?.(() => this.followTabs())
+    this.documentSubscription = { dispose: () => { unfollow?.() } }
   }
 
   get(tabId: string): DeadlockTabState | undefined {
@@ -106,6 +118,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
 
     const server = connection.displayName || connection.server
     const doc = this.documents.openCustom('deadlocks', `Deadlocks — ${server}`, connectionId, '')
+    this.targetBindings.bind(doc.id, connectionId)
     const initial: DeadlockTabState = {
       id: doc.id,
       connectionId,
@@ -289,6 +302,18 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     }
   }
 
+  /** A reconnect moved a tab to a new connection of its server: read from that one. */
+  private followTabs(): void {
+    if (this.disposed) return
+    for (const tab of Object.values(this.getSnapshot().tabs)) {
+      const connectionId = this.documents.get(tab.id)?.connectionId
+      if (!connectionId || connectionId === tab.connectionId || !this.targetBindings.matchesConnection(tab.id, connectionId)) continue
+      this.cancelAllForTab(tab.id)
+      this.updateTab(tab.id, { connectionId })
+      void this.refresh(tab.id)
+    }
+  }
+
   private onConnectionsChanged(): void {
     if (this.disposed) return
     const liveIds = new Set(
@@ -348,6 +373,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     if (ids.length) void this.api.cancelActivity(ids).catch(() => {})
     this.loadedGraphs.clear()
     this.connectionSubscription.dispose()
+    this.documentSubscription.dispose()
     this.providerRegistration.dispose()
   }
 }

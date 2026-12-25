@@ -25,6 +25,7 @@ import { queryStoreChips } from '../src/shared/explorer/status'
 import {
   buildComparisonInput,
   buildQueryStorePlanAction,
+  focusQueryStorePage,
   formatQueryStoreMetricValue,
   formatQueryStoreNumericCell,
   QueryStoreService,
@@ -33,11 +34,12 @@ import {
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
 import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
 import { queryStoreContribution } from '../src/renderer/src/contributions/query-store'
-import PlanComparison from '../src/renderer/src/plans/PlanComparison'
+import PlanComparisonTab from '../src/renderer/src/query-store/PlanComparisonTab'
 import { MountedPlans } from '../src/renderer/src/plans/mounted-plans'
 import { rowName } from '../src/renderer/src/explorer/ExplorerRow'
 import { sortOrder } from '../src/renderer/src/grid/local-source'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { CustomDocumentProvider } from '../src/renderer/src/services/documents'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 
@@ -253,6 +255,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: (kind, name) => { const id = `doc-${nextId++}`; opened.push({ id, kind, name }); return { id } as never },
         activate: vi.fn(),
@@ -580,6 +583,20 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')
 
+    // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
+    // the focus to its View.
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(900)
+    await act(async () => { root.render(null) })
+    service.seedDocument({ ...service.getSnapshot().documents[docId], view: 'regressed', disconnected: true })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(host.querySelector('select, button')?.getAttribute('aria-label')).toBe('Scroll Query Store controls left')
+    focusQueryStorePage(docId)
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
+    width.mockRestore()
+
     await act(async () => { root.unmount() })
     host.remove()
     service.dispose()
@@ -620,6 +637,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-h4' }) as never,
         activate: vi.fn(),
@@ -696,6 +714,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: kind => { opened.push(kind); return { id: 'doc-' + opened.length } as never },
         activate: vi.fn(),
@@ -790,7 +809,8 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
       documents: Object.assign(new SnapshotStore({ documents: [], busy: false }), { getModel: () => undefined, isFilling: () => false, openText: vi.fn(), focusActive: vi.fn() }),
       planPreparation: { load: () => new Promise(() => {}), close: vi.fn(), evict: vi.fn(), mounted: new MountedPlans() },
       files: { open: vi.fn() },
-      connections: new SnapshotStore([])
+      connections: new SnapshotStore([]),
+      queryStore: new SnapshotStore({ documents: {}, comparisons: { 'tab-compare': { documentId: 'tab-compare', connectionId: connId, inputs: [leftInput, rightInput] } } })
     }
 
     const host = document.createElement('div')
@@ -799,10 +819,12 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: fakeWorkbench as never,
-        children: createElement(PlanComparison, { initialInputs: [leftInput, rightInput], active: true, close: vi.fn() })
+        children: createElement(PlanComparisonTab, { documentId: 'tab-compare' })
       }))
     })
 
+    // What the workbench finds the page by, to give it the focus.
+    expect(host.querySelector('[data-plan-comparison="tab-compare"] select')).not.toBeNull()
     expect(host.textContent).not.toContain('Input unavailable')
     expect(host.textContent).not.toContain('revision undefined')
     expect(host.textContent).toContain('Query #42 · Plan #107 (Forced)')
@@ -843,6 +865,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
 
   it('M5 & L3: exposes primary plan selector when plans > 12, resets confirmAction on plan switch, and escapes ] in ALTER DATABASE', async () => {
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m5' }) as never,
         activate: vi.fn(),
@@ -957,6 +980,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m6' }) as never,
         activate: vi.fn(),
@@ -982,6 +1006,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
   it('names the server in the tab, so the same database on two servers opens two tabs that differ', () => {
     const names: string[] = []
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: (_kind: unknown, name: string) => { names.push(name); return { id: name } as never },
         activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(), registerProvider: () => ({ dispose: () => {} })
@@ -1038,6 +1063,7 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-c1' }) as never,
         activate: vi.fn(),
@@ -1136,6 +1162,7 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m1' }) as never,
         activate: vi.fn(),
@@ -1181,9 +1208,130 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     service.dispose()
   })
 
+  it('follows its server to a new connection, with the comparisons opened from it, but never to another server', async () => {
+    class Store<T> extends SnapshotStore<T> { set(next: T): void { this.publish(next) } }
+    const targets: Record<string, string> = { [connId]: 'target-1', 'conn-new': 'target-1', 'conn-other': 'target-2' }
+    const live = (id: string, lost = false) => ({ id, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1', ...lost ? { lost: true } : {} }) as never
+    const connections = new Store([live(connId)]), tabs = new Store<Record<string, string>>({})
+    const providers = new Map<string, CustomDocumentProvider>(), asked: string[] = []
+    const plan = (planId: number) => ({ planId, isForcedPlan: false, executions: 1, avgDurationMs: 1 })
+    const api = {
+      queryStoreQuery: vi.fn(async (request: { operation: string; connectionId: string; planId?: number }) => {
+        asked.push(`${request.operation}@${request.connectionId}`)
+        if (request.operation === 'overview') return { ok: true, value: { operation: 'overview', options: { actualState: 2 }, capabilities: { canRead: true, canWrite: true } } }
+        if (request.operation === 'planXml') return { ok: true, value: { operation: 'planXml', plan: { queryId: 7, planId: request.planId, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } }
+        return { ok: true, value: { operation: 'ranked', rows: [] } }
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 0 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
+    } as unknown as QueryStoreBackendApi
+    let opened = 0
+    const focus = vi.fn()
+    const service = new QueryStoreService({
+      focus,
+      documents: {
+        openCustom: (_kind: string, _title: string, connectionId: string) => { const id = `tab-${++opened}`; tabs.set({ ...tabs.getSnapshot(), [id]: connectionId }); return { id } as never },
+        activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(),
+        get: (id: string) => ({ id, connectionId: tabs.getSnapshot()[id] }) as never, subscribe: listener => tabs.subscribe(listener),
+        registerProvider: provider => { providers.set(provider.kind, provider); return { dispose: () => {} } }
+      },
+      connections, targetIdOf: id => targets[id], api
+    })
+    const store = service.open(connId, 'SalesDb', 'regressed')
+    await vi.waitFor(() => { expect(asked).toContain(`ranked@${connId}`); expect(service.getSnapshot().documents[store].loadingRanked).toBe(false) })
+    service.seedDocument({ ...service.getSnapshot().documents[store], selectedQueryId: 7, detail: { queryId: 7, sqlText: 'SELECT 1', plans: [plan(1), plan(2)] } as never })
+    const comparison = (await service.comparePlans(store, 1, 2))!
+    expect(comparison).toBeDefined()
+    // Each page takes the focus its tab is given.
+    providers.get('queryStore')!.focus(store)
+    providers.get('planComparison')!.focus(comparison)
+    expect(focus.mock.calls).toEqual([[store], [comparison]])
+    // TargetService asks each page's provider before it moves the tab.
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-1')).toBe(true)
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-2')).toBe(false)
+    expect(providers.get('planComparison')!.canFollowTarget!(comparison, 'target-1')).toBe(true)
+
+    connections.set([live(connId, true), live('conn-new'), live('conn-other')])
+    expect(service.getSnapshot().documents[store].disconnected).toBe(true)
+    asked.length = 0
+    tabs.set({ [store]: 'conn-other', [comparison]: 'conn-other' })
+    expect(service.getSnapshot().documents[store]).toMatchObject({ connectionId: connId, disconnected: true })
+    tabs.set({ [store]: 'conn-new', [comparison]: 'conn-new' })
+    expect(service.getSnapshot().documents[store]).toMatchObject({ connectionId: 'conn-new', disconnected: false })
+    expect(service.getSnapshot().comparisons[comparison].connectionId).toBe('conn-new')
+    await vi.waitFor(() => expect(asked).toEqual(expect.arrayContaining(['overview@conn-new', 'ranked@conn-new'])))
+    expect(asked.every(call => call.endsWith('@conn-new'))).toBe(true)
+    // Its server turned out to be one that is open already: both pages are that target's now.
+    for (const [kind, page] of [['queryStore', store], ['planComparison', comparison]]) {
+      const provider = providers.get(kind)!
+      expect([provider.coalesceTarget!(page, 'target-2', 'target-3'), provider.coalesceTarget!(page, 'target-1', 'target-3')], kind).toEqual([false, true])
+      expect([provider.canFollowTarget!(page, 'target-1'), provider.canFollowTarget!(page, 'target-3')], kind).toEqual([false, true])
+    }
+    providers.get('queryStore')!.closed(store)
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-3')).toBe(false)
+    service.dispose()
+  })
+
+  it('drops what the old connection was reading, and its plans, when a page moves before that connection is marked lost', async () => {
+    class Store<T> extends SnapshotStore<T> { set(next: T): void { this.publish(next) } }
+    const live = (id: string) => ({ id, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1' }) as never
+    const connections = new Store([live(connId), live('conn-new')]), tabs = new Store<Record<string, string>>({})
+    let hold = false
+    const late: { readonly requestId: string; readonly answer: () => void }[] = [], plansRead: string[] = []
+    const row = (queryId: number) => ({ queryId, planCount: 1, executions: 1 })
+    const api = {
+      queryStoreQuery: vi.fn(async (request: { operation: string; connectionId: string; requestId: string; planId?: number }) => {
+        if (request.operation === 'overview') return { ok: true, value: { operation: 'overview', options: { actualState: 2 }, capabilities: { canRead: true, canWrite: true } } }
+        if (request.operation === 'planXml') {
+          plansRead.push(request.connectionId)
+          return { ok: true, value: { operation: 'planXml', plan: { queryId: 7, planId: request.planId, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } }
+        }
+        if (request.operation !== 'ranked') return { ok: false, error: 'Not read here.' }
+        if (hold && request.connectionId === connId) await new Promise<void>(resolve => late.push({ requestId: request.requestId, answer: resolve }))
+        return { ok: true, value: { operation: 'ranked', rows: request.connectionId === connId && hold ? [row(666)] : [] } }
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 1 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
+    } as unknown as QueryStoreBackendApi
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: (_kind: string, _title: string, connectionId: string) => { tabs.set({ page: connectionId }); return { id: 'page' } as never },
+        activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(),
+        get: (id: string) => ({ id, connectionId: tabs.getSnapshot()[id] }) as never, subscribe: listener => tabs.subscribe(listener),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections, targetIdOf: () => 'target-1', api
+    })
+    const page = service.open(connId, 'SalesDb', 'regressed'), state = () => service.getSnapshot().documents[page]
+    await vi.waitFor(() => { expect(api.queryStoreQuery).toHaveBeenCalledWith(expect.objectContaining({ operation: 'ranked' })); expect(state().loadingRanked).toBe(false) })
+    await service.loadPlanXml(page, 7, 1)
+    await service.loadPlanXml(page, 7, 1)
+    expect(plansRead).toEqual([connId])
+
+    hold = true
+    const shown: number[] = []
+    service.subscribe(() => shown.push(...state().rows.map(item => item.queryId)))
+    const reading = service.loadRanked(page)
+    await vi.waitFor(() => expect(late).toHaveLength(1))
+    expect(state()).toMatchObject({ disconnected: false, loadingRanked: true })
+    tabs.set({ page: 'conn-new' })
+    expect(state()).toMatchObject({ connectionId: 'conn-new', disconnected: false })
+    expect(api.cancelQueryStore).toHaveBeenCalledWith([late[0].requestId])
+    late[0].answer()
+    await reading
+    await vi.waitFor(() => {
+      expect(api.queryStoreQuery).toHaveBeenCalledWith(expect.objectContaining({ operation: 'ranked', connectionId: 'conn-new' }))
+      expect(state().loadingRanked).toBe(false)
+    })
+    expect(shown).toEqual([])
+    // The other connection's plan is read again, not taken from what the old one had answered.
+    await service.loadPlanXml(page, 7, 1)
+    expect(plansRead).toEqual([connId, 'conn-new'])
+    service.dispose()
+  })
+
   it('M2 & L3: surfaces refresh errors when stale rows exist and gates control reloads + Overview jump buttons when Query Store is Off', async () => {
     const querySpy = vi.fn(async () => ({ ok: true as const, value: { operation: 'ranked' as const, database: 'OffDb', elapsedMs: 1, rows: [] } }))
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m2' }) as never,
         activate: vi.fn(),
@@ -1294,6 +1442,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-r3-m1' }) as never,
         activate: vi.fn(),
@@ -1371,6 +1520,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const saveCopy = vi.fn(async () => undefined)
     const writeClipboardText = vi.fn(async () => ({ ok: false as const, error: 'Clipboard denied' }))
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-r3-l1' }) as never,
         activate: vi.fn(),
@@ -1456,6 +1606,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const newQuery = vi.fn()
     const notify = vi.fn()
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-trunc' }) as never,
         activate: vi.fn(),
@@ -1532,6 +1683,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const setConns = (next: typeof conns) => { conns = next; for (const fn of listeners) fn() }
     const executeObjectAction = vi.fn(async () => ({ ok: true as const, value: { steps: [{ status: 'done' as const, title: 'ok' }], messages: [], elapsedMs: 1 } }))
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-relabel' }) as never,
         activate: vi.fn(),
@@ -1610,6 +1762,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const ops: string[] = []
     const cancels: string[][] = []
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-no-dup' }) as never,
         activate: vi.fn(),
@@ -1678,6 +1831,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     ])
     let closedCallback: ((id: string) => void) | undefined
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: (_k, title) => ({ id: title }) as never,
         activate: vi.fn(),
@@ -1735,6 +1889,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
   it('PR #984 Nit #2 & #7: open() matches database names case-sensitively and queryStoreChips supports Enabled / Read-only database / Off', () => {
     let seq = 0
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: `doc-cs-${++seq}` }) as never,
         activate: vi.fn(),
@@ -1779,6 +1934,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const openCustomSet = new Set<string>()
     const activate = vi.fn()
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: kind => { const id = `${kind}-${++seq}`; openedCustom.push(id); openCustomSet.add(id); return { id } as never },
         activate,

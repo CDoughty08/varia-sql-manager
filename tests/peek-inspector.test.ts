@@ -305,7 +305,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       expect(peek.getSnapshot().open?.tab).toBe('columns')
       expect(dialog.querySelector('.inspector-pane-fill')).not.toBeNull()
       expect(dialog.querySelector('[data-peek-list="columns"]')?.getAttribute('data-fill')).toBe('true')
-      // Arrowing across tabs never triggers lazy Dependencies or Top rows.
+      // Arrowing across tabs never triggers lazy Dependencies or Preview Rows.
       const colsTab = dialog.querySelector<HTMLButtonElement>('[data-inspector-tab="columns"]')!
       act(() => { colsTab.focus() })
       act(() => { colsTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
@@ -669,6 +669,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       newId: () => 'bq-id'
     })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: api as never,
       documents: fixture.documents,
       connections: connectionsStore,
@@ -849,7 +850,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       results, billedGate: vi.fn(async () => ({ run: true as const })),
       timers: { setTimeout: () => 1, clearTimeout: () => {} }, newId: () => 'bq-id'
     })
-    const bigQueryProperties = new BigQueryPropertiesService({ api: api as never, documents: fixture.documents, connections: connectionsStore, results })
+    const bigQueryProperties = new BigQueryPropertiesService({ targetIdOf: () => undefined, api: api as never, documents: fixture.documents, connections: connectionsStore, results })
     const peekTabs = new PeekTabService({ peek, documents: fixture.documents, targetIdOf: () => 'target-bq', connections: connectionsStore, bigQueryProperties })
     const wb = Object.assign(fixture, { peek, peekTabs, bigQueryProperties, connections: connectionsStore, menus: { registerTarget: () => ({ dispose: () => {} }) } }) as unknown as Workbench
     const tableNode = (name: string, kind: 'bqTable' | 'bqView' = 'bqTable'): ExplorerMenuNode => ({
@@ -908,6 +909,9 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
     row.id = 'oe-1'
     row.getBoundingClientRect = () => ({ left: 0, top: 120, right: treeWidth, bottom: 142, width: treeWidth, height: 22, x: 0, y: 120, toJSON: () => ({}) })
     tree.appendChild(row)
+    const bar = tree.appendChild(document.createElement('div'))
+    bar.className = 'status-bar'
+    bar.getBoundingClientRect = () => ({ top: 500, height: 24 }) as DOMRect
     document.body.appendChild(tree)
 
     const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
@@ -934,6 +938,15 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       })
       const afterLeft = parseFloat(card().style.left)
       expect(afterLeft).toBeGreaterThan(beforeLeft + 100)
+
+      // The card ends above the status bar, beside a row and below a name in an editor.
+      const bottom = () => parseFloat(card().style.top) + parseFloat(card().style.height)
+      expect(bottom()).toBe(500 - 8)
+      act(() => { peek.close() })
+      mount(createElement(WorkbenchProvider, { workbench, children: createElement(PeekCard, { placement: 'editor' }) }))
+      act(() => { peek.peekAt(tableNode, { document, rect: () => ({ left: 400, top: 100, right: 460, bottom: 118 }), watch: () => () => {}, focus: () => {} }, 'keyboard') })
+      expect(parseFloat(card().style.top)).toBeGreaterThan(118)
+      expect(bottom()).toBeLessThanOrEqual(500 - 8)
     } finally {
       raf.mockRestore()
       if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth)

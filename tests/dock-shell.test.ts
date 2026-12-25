@@ -226,6 +226,67 @@ describe('DockShell shared outer dock', () => {
     })
   })
 
+  it('fits its panels into a window narrower than their least widths, and saves and gives back the widths they had', async () => {
+    const observed = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class { constructor(private readonly callback: () => void) {} observe(element: Element) { observed.set(element, this.callback) } unobserve() {} disconnect() {} })
+    cleanups.push(() => vi.unstubAllGlobals())
+    const { host, handleRef, saveLayouts } = mountSsisDockShell()
+    await flushMicrotasks()
+    const dock = handleRef.current!, api = dock.getApi()!, shell = host.querySelector('.ssis-studio-shell')!
+    const widths = () => ['solutionExplorer', 'editor', 'properties'].flatMap(id => api.getPanel(id)?.group.api.width ?? []), all = () => widths().reduce((sum, width) => sum + width, 0)
+    api.layout(1440, 800)
+    dock.reset()
+    await flushMicrotasks()
+    const own = widths()
+    expect([own.length, all()]).toEqual([3, 1440])
+    const resize = (width: number) => {
+      Object.defineProperty(shell, 'clientWidth', { configurable: true, value: width })
+      act(() => observed.get(shell)!())
+    }
+    resize(711)
+    expect([api.width, all()]).toEqual([711, 711])
+    await dock.flush()
+    const saved = (saveLayouts.mock.calls.at(-1) as unknown as [SsisLayoutState])[0].current!.grid
+    expect((saved.root.data as { data: { initialWidth?: number } }[]).map(({ data }) => data.initialWidth)).toEqual([own[0], undefined, own[2]])
+    expect(saved.width).toBe(711)
+    resize(1440)
+    expect(widths()).toEqual(own)
+    // Without Properties the others fit, each with its own least width again.
+    resize(711)
+    const least = () => ['solutionExplorer', 'editor'].map(id => api.getPanel(id)!.group.minimumWidth)
+    expect(least()).toEqual([182, 291])
+    dock.forceClose('properties')
+    await flushMicrotasks()
+    expect([least(), all()]).toEqual([[200, 320], 711])
+    resize(1440)
+    expect(widths()).toEqual([own[0], 1440 - own[0]])
+    // Closed or reopened while narrow, a panel still has its own width once there is room.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1440)
+    dock.reset()
+    placePanels(api)
+    for (const reopenAt of [1440, 868, 711]) {
+      resize(868)
+      await flushMicrotasks()
+      expect(widths()[2]).toBeLessThan(own[2]!)
+      dock.forceClose('properties')
+      await flushMicrotasks()
+      resize(reopenAt)
+      await flushMicrotasks()
+      act(() => dock.reveal('properties'))
+      await flushMicrotasks()
+      expect([reopenAt, all()]).toEqual([reopenAt, reopenAt])
+      resize(1440)
+      await flushMicrotasks()
+      expect([reopenAt, widths()]).toEqual([reopenAt, own])
+    }
+    dock.forceClose('properties')
+    await flushMicrotasks()
+    // A layout loaded into a narrow window fits at once.
+    api.layout(500, 800)
+    dock.reset()
+    expect([widths().length, all()]).toEqual([2, 500])
+  })
+
   it('uncovers the outer editor when a sibling was maximized before reveal', async () => {
     const { handleRef } = mountSsisDockShell()
     await flushMicrotasks()

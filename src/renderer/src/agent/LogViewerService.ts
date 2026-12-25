@@ -915,7 +915,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (confirm && !confirm.running) this.patch(id, { confirm: { ...confirm, ...patch, error: undefined } })
   }
   cancelDelete(id: string): void {
-    if (this.get(id)?.confirm && !this.get(id)?.confirm?.running) { this.patch(id, { confirm: undefined }); this.options.focus?.(id) }
+    if (this.get(id)?.confirm && !this.get(id)?.confirm?.running) this.patch(id, { confirm: undefined })
   }
 
   async confirmDelete(id: string): Promise<void> {
@@ -942,7 +942,6 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.say(id, outcome.line)
     // The selected run may outlive an older-than delete: read its message again (gone, if the delete took it).
     void this.readMessage(id)
-    this.options.focus?.(id)
     this.refresh(id)
   }
   /** Whether the removed runs' bar can open SQL Server Agent Properties (the document has a connection and the workbench wired it). */
@@ -1124,7 +1123,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.patch(id, { recycle: { running: false } })
   }
   cancelRecycle(id: string): void {
-    if (this.get(id)?.recycle && !this.get(id)?.recycle?.running) { this.patch(id, { recycle: undefined }); this.options.focus?.(id) }
+    if (this.get(id)?.recycle && !this.get(id)?.recycle?.running) this.patch(id, { recycle: undefined })
   }
 
   async confirmRecycle(id: string): Promise<void> {
@@ -1147,7 +1146,6 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (failed) { this.patch(id, { recycle: { running: false, error: failed } }); return }
     this.patch(id, { recycle: undefined, entry: undefined })
     this.say(id, recycleText.done)
-    this.options.focus?.(id)
     this.options.recycled?.(connectionId)
     if (this.live(id)) {
       this.handles.get(id)?.refresh()
@@ -1331,7 +1329,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.patch(id, { serverRecycle: { running: false } })
   }
   cancelServerRecycle(id: string): void {
-    if (this.get(id)?.serverRecycle && !this.get(id)?.serverRecycle?.running) { this.patch(id, { serverRecycle: undefined }); this.options.focus?.(id) }
+    if (this.get(id)?.serverRecycle && !this.get(id)?.serverRecycle?.running) this.patch(id, { serverRecycle: undefined })
   }
 
   async confirmServerRecycle(id: string): Promise<void> {
@@ -1354,7 +1352,6 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (failed) { this.patch(id, { serverRecycle: { running: false, error: failed } }); return }
     this.patch(id, { serverRecycle: undefined, serverEntry: undefined })
     this.say(id, serverRecycleText.done)
-    this.options.focus?.(id)
     this.options.serverRecycled?.(connectionId)
     if (this.live(id)) {
       this.serverErrorHandles.get(id)?.handle.refresh()

@@ -245,22 +245,29 @@ try {
   await expect(queryPlanMenu(page)).toBeVisible()
   await expect(queryPlanOption(page, 'Include Actual Plan')).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(planTrigger).toBeFocused()
+  // A choice leaves the keyboard in the query, so the bar is entered again for the next one.
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(planTrigger).toHaveText('Actual Plan')
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await expect(queryPlanOption(page, 'Include Actual Plan')).toHaveAttribute('aria-checked', 'true')
   await page.keyboard.press('Enter')
   await expect(planTrigger).toHaveText('Plan')
+  await expect(editorTextbox(page)).toBeFocused()
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(queryPlanOption(page, 'Include Live Plan')).toBeFocused()
   await page.keyboard.press('Space')
-  await expect(planTrigger).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(planTrigger).toHaveText('Live Plan')
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Space')
   await expect(planTrigger).toHaveText('Plan')
+  await expect(editorTextbox(page)).toBeFocused()
+  await planTrigger.focus()
   await page.keyboard.press('ArrowLeft')
   await expect(queryBarButton(page, 'Execute')).toBeFocused()
   await page.keyboard.press('ArrowRight')
@@ -923,8 +930,8 @@ try {
     const { actual, expected } = await badgeColor(name, key)
     expect(actual, name).toBe(expected)
   }
-  // M5: beside its chips a login's name stays whole up to 65 % of the row (65cqw: the row is the container), and the chips
-  // give way first; whatever the font, the chips show only once the name has that share, and the row's end stays inside it.
+  // M5: beside its chips a login's name stays whole up to 65 % of the row (65cqw: the row is the container), and more where
+  // the chips leave room, and the chips give way first; whatever the font, the chips show only once the name has that share, and the row's end stays inside it.
   const loginFit = async name => (await login(name)).evaluate((row, part) => {
     const width = element => element.getBoundingClientRect().width
     const unconstrained = element => {
@@ -938,7 +945,7 @@ try {
     const label = row.querySelector(part.explorerLabel), chips = row.querySelector(part.explorerChips), end = row.querySelector(part.explorerEnd), style = getComputedStyle(row)
     const content = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
     return {
-      label: width(label), needed: unconstrained(label), cap: 0.65 * content, chips: width(chips), endInside: end.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
+      label: width(label), needed: unconstrained(label), cap: 0.65 * content, chips: chips.getBoundingClientRect().top < row.getBoundingClientRect().bottom - 0.5 ? width(chips) : 0, endInside: end.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
       pills: [...chips.querySelectorAll(part.statusPill)].map(pill => ({ shown: width(pill), needed: unconstrained(pill) }))
     }
   }, part)
@@ -948,7 +955,7 @@ try {
     for (const name of ['##MS_PolicyTsqlExecutionLogin##', 'Denied', 'Retired']) {
       const fit = await loginFit(name), share = Math.min(fit.needed, fit.cap)
       const shown = `${name} at ${width ?? 'the default width'}: ${JSON.stringify(fit)}`
-      expect(fit.label, shown).toBeLessThanOrEqual(share + 0.5)
+      expect(fit.label, shown).toBeLessThanOrEqual(fit.needed + 0.5)
       if (fit.chips > 0.5) expect(fit.label, shown).toBeGreaterThanOrEqual(share - 0.5)
       expect(fit.endInside, shown).toBe(true)
       // In a wide pane every name and chip shows whole.
@@ -1057,6 +1064,10 @@ try {
   await selectOpenDocument(page, tabB)
   await expect(queryServer(page).getByRole('option', { selected: true })).toHaveText('server-b Disconnected')
   await expect(queryServer(page).getByRole('option', { selected: true })).toBeDisabled()
+  // The status bar says so once, beside a neutral dot for the backend.
+  await expect.poll(async () => (await queryStatus(page).innerText()).match(/Disconnected/g)?.length).toBe(1)
+  await expect(queryStatus(page)).toContainText('server-b')
+  await expect(backendReady(page, 'fake').locator(part.statusOnlineDot)).toHaveCount(0)
   // A disconnected query's Execute connects it first.
   await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))

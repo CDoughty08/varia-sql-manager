@@ -170,6 +170,18 @@ it('moves focus from a dismissed toast to a neighbouring toast, past the stack h
     dismiss(toastOf('First failed.'))
     expect(document.activeElement).toBe(toastOf('Second failed.'))
     expect(focusFallback).not.toHaveBeenCalled()
+    // An action goes back to the work it is about, past the toasts that stay.
+    const work = document.createElement('button')
+    holder.before(work)
+    act(() => { notifications.notify({ severity: 'info', message: 'Deleted.', actions: [{ label: 'Undo', run: () => {} }] }) })
+    work.focus()
+    const undo = [...toastOf('Deleted.').querySelectorAll('button')].find(button => button.textContent === 'Undo')!
+    undo.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: work }))
+    undo.focus()
+    act(() => undo.click())
+    expect(toastOf('Second failed.')).toBeDefined()
+    expect(document.activeElement).toBe(work)
+    work.remove()
   } finally { stop(); act(() => root.unmount()); notifications.dispose() }
 })
 

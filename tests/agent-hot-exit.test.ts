@@ -223,6 +223,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(second.jobDocuments.get(again.id)?.restored).toBe(true)
     second.api.describeObject.mockImplementation(read)
     second.jobDocuments.reload(again.id)
+    second.jobDocuments.confirmReload(again.id)
     await settled()
     expect(second.jobDocuments.get(again.id)?.restored).toBeUndefined()
     expect(second.jobDocuments.get(again.id)?.draft?.description).toBe('Loads the warehouse')
@@ -232,6 +233,9 @@ describe('hot exit for SQL Server Agent documents', () => {
     first.accept(uuid(50))
     const id = first.schedules.open(uuid(50), true)
     await settled()
+    // Untouched, a new schedule is nothing to keep.
+    expect(first.documents.keepCustom(id)).toBeUndefined()
+    first.schedules.update(id, { ...first.schedules.draft(id)!.fields, name: 'Weekend' })
     const draft = first.schedules.get(id)!.drafts
     const state = first.documents.keepCustom(id)!
     const f = bench()
@@ -381,6 +385,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     await settled()
     expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.conflicts('proxy'))
     f.proxyDocuments.reload(document.id)
+    f.proxyDocuments.confirmReload(document.id)
     expect(documentToast(f.notifications, document.id)).toBeUndefined()
     await settled()
     expect(f.proxyDocuments.get(document.id)?.draft?.description).toBe('Theirs')
@@ -435,6 +440,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     await settled()
     expect(reloaded.proxyDocuments.get(again.id)?.restored).toBe(true)
     reloaded.proxyDocuments.reload(again.id)
+    reloaded.proxyDocuments.confirmReload(again.id)
     await settled()
     expect(reloaded.proxyDocuments.get(again.id)?.restored).toBeUndefined()
     reloaded.proxyDocuments.updateDraft(again.id, { description: 'After reload' })
@@ -591,6 +597,7 @@ describe('hot exit for the alert, operator and notifications documents', () => {
     expect(f.documents.get(document.id)?.dirty).toBe(true)
     // Reload takes the alert as read now without those changes, so there is nothing left to check.
     f.alertDocuments.reload(document.id)
+    f.alertDocuments.confirmReload(document.id)
     expect(documentToast(f.notifications, document.id)).toBeUndefined()
     await settled()
     expect(f.alertDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { delay: 120 } })

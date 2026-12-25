@@ -793,6 +793,7 @@ export default function RemoteWinFormsModal({
             tabIndex={0}
             aria-label={`Remote WinForms surface for ${session.targetName}`}
             data-testid="ssis-rwf-canvas"
+            data-takes-keys={session.status === 'streaming' ? '' : undefined}
             onMouseMove={handleCanvasMouseMove}
             onMouseDown={handleCanvasMouseDown}
             onMouseUp={handleCanvasMouseUp}

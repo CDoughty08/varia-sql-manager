@@ -12,9 +12,13 @@ import {
   hiddenTabs, inspectorTabKey, offEdgeTabIds, resolveTabShortcutTarget, revealSelectedTab,
   revealSelectedTabOffset, stepScrollDelta, stripClipState, tabShortcutDigit, tabShortcutLabel
 } from '../src/renderer/src/kit/object-inspector'
+import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import PropertyField, { FieldHints, FieldHintStrip } from '../src/renderer/src/kit/PropertyField'
+import { VerbButton } from '../src/renderer/src/kit/DocumentFrame'
 import RatioBar, { ratioShares } from '../src/renderer/src/kit/RatioBar'
+import { selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
+import { dropDisabledFocus } from './fixtures/focus'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -84,6 +88,9 @@ describe('object inspector pure tab and overflow logic', () => {
     ]
     const metrics = { scrollLeft: 0, clientWidth: 250, scrollWidth: 400 }
     expect(stripClipState(metrics)).toEqual({ start: false, end: true, overflow: true })
+    // Tabs that fit the row once the overflow buttons leave it do not overflow, wherever the narrower strip was scrolled.
+    expect(stripClipState({ scrollLeft: 60, clientWidth: 400, scrollWidth: 500 }, 500)).toEqual({ start: false, end: false, overflow: false })
+    expect(stripClipState({ scrollLeft: 60, clientWidth: 400, scrollWidth: 500 }, 498)).toEqual({ start: true, end: true, overflow: true })
     expect([...offEdgeTabIds(metrics, tabs)]).toEqual(['t3', 't4'])
 
     // Already completely visible tab: scrollLeft does not change at all.
@@ -147,6 +154,102 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     })
     expect(full.querySelector('.inspector-kpi-strip')).toBeNull()
     expect(frame().hasAttribute('data-mod-held')).toBe(true)
+  })
+
+  it('gives the Vitals rail a close button of its own only where no other Close is beside it, in a full tab', () => {
+    const frame = (surface: 'full' | 'peek') => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', surface, tabs: makeTabs(2), activeTab: 'sec-1', onSelectTab: () => {}, vitals: 'Facts', vitalsOpen: true, onVitalsOpenChange: () => {}
+    })
+    const el = mount(frame('peek')), hides = () => [...el.querySelectorAll('[aria-label="Hide Vitals panel"]')].map(button => button.classList.contains('inspector-vitals-toggle') ? 'header' : 'rail')
+    expect([el.querySelector('.inspector-vitals-rail') !== null, hides()]).toEqual([true, ['header']])
+    act(() => { root!.render(frame('full')) })
+    expect(hides()).toEqual(['header', 'rail'])
+  })
+
+  it('keeps a tab\'s number and problem mark out of its label\'s centering, and lines up a fact with its label', () => {
+    const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    // They lie in the tab's trailing padding, which the leading one matches.
+    expect([declared('.inspector-tab-mark', 'position'), declared('.inspector-tab', 'position')]).toEqual(['absolute', 'relative'])
+    expect(declared('.inspector-tab', 'padding')).toBe('0 calc(var(--varia-space-4) + var(--varia-space-1))')
+    expect(declared('.fact-grid-row', 'align-items')).toBe('baseline')
+  })
+
+  it('keeps the selected tab in view when the strip narrows, leaves a strip the user scrolled, and marks the button that holds it', () => {
+    const observers: { cb: () => void; target?: Element }[] = []
+    class StubResizeObserver {
+      private readonly entry: { cb: () => void; target?: Element }
+      constructor(cb: () => void) { this.entry = { cb }; observers.push(this.entry) }
+      observe(target: Element) { this.entry.target = target }
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', StubResizeObserver)
+    const el = mount(createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', tabs: makeTabs(5), activeTab: 'sec-5', onSelectTab: () => {}, platform: 'win32'
+    }))
+    const strip = el.querySelector<HTMLElement>('.inspector-tab-strip')!
+    const resize = (width: number) => {
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, value: width })
+      act(() => { observers.filter(item => item.target === strip).forEach(item => item.cb()) })
+    }
+    const more = () => el.querySelector<HTMLElement>('.inspector-tab-more')!
+    setStripGeometry(strip, [100, 100, 100, 100, 100], 500)
+    resize(500)
+    expect(strip.scrollLeft).toBe(0)
+    resize(240)
+    expect(strip.scrollLeft).toBeGreaterThanOrEqual(260)
+    expect(more().hasAttribute('data-holds-selected')).toBe(false)
+    // A background document has no width: nothing moves, and the tab is still followed after it.
+    resize(0)
+    resize(200)
+    expect(strip.scrollLeft).toBeGreaterThanOrEqual(300)
+    // Scrolled back to the first tabs by the user: a resize leaves them there, and the button says where the current one is.
+    strip.scrollLeft = 0
+    act(() => { strip.dispatchEvent(new Event('scroll')) })
+    resize(180)
+    expect(strip.scrollLeft).toBe(0)
+    expect(more().hasAttribute('data-holds-selected')).toBe(true)
+    const marked = stylesheetRules().find(rule => rule.selector.split(/,\s*/).includes('.inspector-tab-more[data-holds-selected]'))?.declarations
+    expect(marked).toEqual(expect.arrayContaining([{ property: 'border-color', value: 'var(--varia-chip-activeBorder)' }, { property: 'background', value: 'var(--varia-chip-activeBackground)' }]))
+    expect(more().getAttribute('aria-label')).toMatch(/hidden, with the current one, .+\)$/)
+  })
+  it('keeps the selected tab in view when narrowing brings in the overflow buttons, which narrow the strip again', () => {
+    const observers: { cb: () => void; target?: Element }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { cb: () => void; target?: Element }
+      constructor(cb: () => void) { this.entry = { cb }; observers.push(this.entry) }
+      observe(target: Element) { this.entry.target = target }
+      disconnect() {}
+    })
+    const view = (tabs: readonly InspectorTab[]) => createElement(ObjectInspectorFrameView, { id: 'insp', title: 'Orders', tabs, activeTab: 'sec-5', onSelectTab: () => {}, platform: 'win32' })
+    const el = mount(view(makeTabs(5)))
+    const strip = el.querySelector<HTMLElement>('.inspector-tab-strip')!, more = () => el.querySelector<HTMLElement>('.inspector-tab-more')
+    const width = (value: number) => Object.defineProperty(strip, 'clientWidth', { configurable: true, value })
+    const observed = () => act(() => { observers.filter(item => item.target === strip).forEach(item => item.cb()) })
+    setStripGeometry(strip, [100, 100, 100, 100, 100], 500)
+    observed()
+    expect(more()).toBeNull()
+    width(400)
+    observed()
+    expect([strip.scrollLeft, more() !== null]).toEqual([100, true])
+    // The buttons take their room; the scroll event of the first reveal comes before the strip's next resize is told.
+    width(300)
+    act(() => { strip.dispatchEvent(new Event('scroll')) })
+    observed()
+    expect(strip.scrollLeft).toBe(200)
+    expect(more()!.hasAttribute('data-holds-selected')).toBe(false)
+    // A count that comes in on an earlier tab does not push it out either.
+    setStripGeometry(strip, [140, 100, 100, 100, 100], 300, 200)
+    act(() => { root!.render(view(makeTabs(5).map((tab, index) => index ? tab : { ...tab, count: 1000 }))) })
+    expect(strip.scrollLeft).toBe(240)
+    // Widened again to where the tabs just fit: the buttons, whose room the strip still lacks, go.
+    Object.defineProperty(el.querySelector('.inspector-tab-bar')!, 'clientWidth', { configurable: true, value: 540 })
+    width(438)
+    observed()
+    expect(more()).toBeNull()
+    width(540)
+    observed()
+    expect([more(), strip.scrollLeft]).toEqual([null, 0])
+    vi.unstubAllGlobals()
   })
 
   it('hides the Vitals rail, sash, and toggle below 680 px container width without mutating open state', () => {
@@ -271,7 +374,8 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
     expect(items).toHaveLength(5)
     expect(items[0].getAttribute('aria-checked')).toBe('true')
-    expect(items[4].textContent).toContain('off-edge')
+    // A tab out of view reads like the others: its name and its key.
+    expect([...items[4].children].map(part => part.className)).toEqual(['inspector-tab-menu-label', 'inspector-tab-menu-key'])
     expect(items[4].textContent).toContain('Ctrl+5')
 
     // Escape closes and restores focus to moreBtn.
@@ -303,7 +407,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
 
     const richTabs: InspectorTab[] = [
       { id: 'overview', title: 'Overview', layout: 'flow', count: 12, modified: true, content: createElement('div', null, 'Overview') },
-      { id: 'storage', title: 'Storage', layout: 'flow', count: 3, countLabel: '3 filegroups', problem: true, content: createElement('div', null, 'Storage') },
+      { id: 'storage', title: 'Storage', layout: 'flow', count: 3, countLabel: '3 filegroups', problem: 'error', content: createElement('div', null, 'Storage') },
       { id: 'indexes', title: 'Indexes', layout: 'fill', content: createElement('div', null, 'Indexes') }
     ]
     act(() => {
@@ -331,6 +435,111 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const menuItems = [...el.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
     expect(menuItems[0].textContent).toContain('(modified)')
     expect(menuItems[1].textContent).toContain('(needs attention)')
+  })
+
+  it('marks an error and a warning apart, in the tab\'s own padding, so no tab moves and its words stay in its middle', () => {
+    const tab = (id: string, extra: Partial<InspectorTab> = {}): InspectorTab => ({ id, title: id, layout: 'flow', content: null, ...extra })
+    const el = mount(createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', tabs: [tab('General'), tab('Steps', { problem: 'warning' }), tab('Schedules', { problem: 'error' })], activeTab: 'General', onSelectTab: () => {}
+    }))
+    const button = (id: string) => el.querySelector<HTMLElement>(`[data-inspector-tab="${id}"]`)!
+    const lead = (id: string) => button(id).querySelector<HTMLElement>('.inspector-tab-mark')!
+    expect(['General', 'Steps', 'Schedules'].map(id => lead(id).dataset.problem)).toEqual([undefined, 'warning', 'error'])
+    expect(['General', 'Steps', 'Schedules'].map(id => lead(id).querySelector('.codicon')?.className ?? '')).toEqual(['', expect.stringContaining('codicon-warning'), expect.stringContaining('codicon-error')])
+    expect(button('Steps').textContent).toContain('(has a warning)')
+    expect(button('Steps').title).toContain('Has a warning')
+    expect(button('Schedules').textContent).toContain('(needs attention)')
+    const rules = stylesheetRules(), value = (selector: string, property: string) =>
+      rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    // The digit of a held key takes the mark's place; the two are never drawn over each other.
+    expect(value('.inspector-tab-mark > *', 'grid-area')).toBe('1 / 1')
+    expect(value('.inspector-frame[data-mod-held] .inspector-tab-idx + .codicon', 'visibility')).toBe('hidden')
+    for (const problem of ['error', 'warning']) expect(value(`:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="${problem}"] > .codicon`, 'color')).toBe(`var(--varia-${problem}Foreground)`)
+    // Nothing that comes and goes on a tab takes part in the strip's layout.
+    expect(value('.inspector-tab > .inspector-tab-dot', 'position')).toBe('absolute')
+    expect(value('.inspector-tab-mark', 'position')).toBe('absolute')
+    // The dot is before the words and the mark after them, clear of the tab's edge, so the first tab's mark is not against the pane's.
+    expect(value('.inspector-tab', 'padding')).toBe('0 calc(var(--varia-space-4) + var(--varia-space-1))')
+    expect(value('.inspector-tab > .inspector-tab-dot', 'inset-inline-start')).toBe('calc(var(--varia-space-2) + var(--varia-space-0))')
+    expect([value('.inspector-tab-mark', 'inset-inline-end'), value('.inspector-tab-mark', 'width')]).toEqual(['var(--varia-space-1)', 'var(--varia-space-3)'])
+    // The first tab's words start on the document's own inset.
+    expect([value('.inspector-tab:first-child', 'padding-inline-start'), value('.inspector-tab:first-child', 'margin-left')]).toEqual(['var(--varia-space-4)', 'calc(-1 * var(--varia-space-4))'])
+    expect(value('.inspector-tab:first-child > .inspector-tab-dot', 'inset-inline-start')).toBe('calc(var(--varia-space-1) + var(--varia-space-0))')
+    // After them it has the padding and the mark of every other tab.
+    expect([value('.inspector-tab:first-child', 'padding'), value('.inspector-tab:first-child > .inspector-tab-mark', 'inset-inline-end')]).toEqual([undefined, undefined])
+  })
+
+  it('gives a field that a save turned off the focus back once it can be typed in again', () => {
+    const view = (disabled: boolean) => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', activeTab: 'general', onSelectTab: () => {},
+      tabs: [{ id: 'general', title: 'General', layout: 'flow', content: createElement('input', { id: 'field', disabled }) }]
+    })
+    const el = mount(view(false)), field = el.querySelector<HTMLInputElement>('#field')!
+    act(() => { field.focus() })
+    act(() => { root!.render(view(true)) })
+    expect(dropDisabledFocus()).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+    act(() => { root!.render(view(true)) })
+    expect(document.activeElement).toBe(document.body)
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(field)
+    // Not when the user went elsewhere meanwhile.
+    const other = document.createElement('button')
+    host!.append(other)
+    act(() => { root!.render(view(true)) })
+    dropDisabledFocus()
+    act(() => { other.focus() })
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(other)
+    // Another window taking the focus meanwhile leaves the field the document's active element.
+    act(() => { field.focus() })
+    act(() => { field.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })) })
+    act(() => { root!.render(view(true)) })
+    expect(dropDisabledFocus()).toBe(true)
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(field)
+    // Nor when they left the field before.
+    act(() => { field.focus() })
+    act(() => { field.blur() })
+    act(() => { root!.render(view(true)) })
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('keeps Save focusable while it saves, without running it again, also when another window takes the focus meanwhile', () => {
+    const view = (disabled: boolean) => createElement(VerbButton, { className: 'document-verb', verb: { label: 'Save', title: 'Save', disabled, run } })
+    const run = vi.fn(), el = mount(view(false)), save = el.querySelector('button')!
+    act(() => { save.focus() })
+    act(() => { save.click() })
+    expect(run).toHaveBeenCalledTimes(1)
+    act(() => { root!.render(view(true)) })
+    expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    // Held, it can be pressed, which must not run it a second time.
+    act(() => { save.click() })
+    expect(run).toHaveBeenCalledTimes(1)
+    act(() => { save.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })) })
+    expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    act(() => { save.blur() })
+    expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([true, null])
+  })
+
+  it('gives the focus of a field drawn anew to the one in its place, or to the section\'s tab when there is none', () => {
+    const view = (key: string, disabled: boolean, gone = false) => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Cred', activeTab: 'general', onSelectTab: () => {},
+      tabs: [{ id: 'general', title: 'General', layout: 'flow', content: gone ? null : createElement('input', { key, id: 'field', disabled }) }]
+    })
+    const el = mount(view('a', false)), field = () => el.querySelector<HTMLInputElement>('#field')!
+    act(() => { field().focus() })
+    act(() => { root!.render(view('a', true)) })
+    dropDisabledFocus()
+    act(() => { root!.render(view('b', true)) })
+    expect(document.activeElement).toBe(document.body)
+    act(() => { root!.render(view('b', false)) })
+    expect(document.activeElement).toBe(field())
+    act(() => { root!.render(view('b', true)) })
+    dropDisabledFocus()
+    act(() => { root!.render(view('b', false, true)) })
+    expect(document.activeElement).toBe(el.querySelector('[data-inspector-tab="general"]'))
   })
 
   it('supports Vitals sash pointer drag via followPointerDrag, double-click reset, and keyboard resize without clobbering clamped widths', () => {
@@ -652,8 +861,17 @@ describe('FactGrid, CapabilityChips, RatioBar and FieldHintStrip clearing', () =
     expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'grid-template-columns')?.value).toBe('minmax(156px, 28%) minmax(0, 1fr)')
     expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'column-gap')?.value).toBe('0')
     expect(decls('.varia-sash').find(d => d.property === 'touch-action')?.value).toBe('none')
+    // A problem's mark reads on a hovered tab and on every state of its row in the hidden tabs' menu, in every theme.
+    const paired = (foreground: string) => contrastPairs.filter(pair => pair.foreground === foreground).map(pair => pair.background.join(' > '))
+    for (const mark of ['errorForeground', 'warningForeground']) expect(paired(mark)).toEqual(expect.arrayContaining(
+      ['panelTitle.background', 'panelTitle.background > list.hoverBackground', 'menu.background', 'menu.background > list.hoverBackground', 'menu.background > list.inactiveSelectionBackground']))
+    expect(paired('chip.activeForeground')).toContain('panelTitle.background > chip.activeBackground')
     expect(decls('.inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle', '@container inspector-frame (max-width: 680px)').find(d => d.property === 'display')?.value).toBe('none')
     expect(decls('.page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled)', '@media (forced-colors: active)').find(d => d.property === 'background')?.value).toBe('Highlight')
+    // On the filled chosen tab the count and the problem mark take its text color, and the badges with a ground of their own keep theirs.
+    const forced = (part: string) => rules.filter(r => r.at.join() === '@media (forced-colors: active)' && selectorParts(r.selector).includes(part)).flatMap(r => r.declarations)
+    for (const part of ['.page-tab[aria-selected="true"] > .inspector-tab-count', '.page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon']) expect(forced(part), part).toContainEqual({ property: 'color', value: 'inherit' })
+    expect(forced('.page-tab[aria-selected="true"] .inspector-tab-idx')).toContainEqual({ property: 'forced-color-adjust', value: 'auto' })
     expect(decls('.ratio-bar-seg, .ratio-bar-swatch', '@media (forced-colors: active)').find(d => d.property === 'forced-color-adjust')?.value).toBe('none')
     expect(decls('.ratio-bar-seg[data-series="2"], .ratio-bar-swatch[data-series="2"]', '@media (forced-colors: active)').some(d => d.property === 'background')).toBe(true)
   })

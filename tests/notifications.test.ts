@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { autoHides, NotificationService, notificationLimits } from '../src/renderer/src/core/notifications'
 import Toasts, { ToastAnnouncements } from '../src/renderer/src/kit/Toasts'
+import { scriptLimits } from '../src/shared/scripting/catalog'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectFix } from '../src/renderer/src/connect-fix'
 import { FailureDetails } from '../src/renderer/src/ConnectDialog'
 import { advancedDefaults } from '../src/shared/connections'
@@ -270,6 +272,7 @@ describe('notification service', () => {
     notifications.notify({ ...notice, message: 'Could not format the statement.' })
     notifications.notify({ ...notice, actions: [{ label: 'Open Formatter Studio', run: () => {} }] })
     notifications.notify({ ...notice, key: 'format:t1' })
+    notifications.notify({ ...notice, whole: true })
     notifications.notify({ ...notice, onDismiss: () => {} })
     notifications.notify({ ...notice, priority: 'high' })
     notifications.notify({ ...notice, autoHide: false })
@@ -278,12 +281,12 @@ describe('notification service', () => {
     notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 1 } } })
     notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 2 } } })
     const snapshot = notifications.getSnapshot()
-    expect(snapshot.visible.length + snapshot.queued).toBe(11)
+    expect(snapshot.visible.length + snapshot.queued).toBe(12)
     expect(snapshot.visible.every(toast => toast.count === undefined)).toBe(true)
     // The same report counts up, and a queued repeat stays queued; so does a repeat in the same group.
     notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 2 } } })
     expect(notifications.notify({ ...notice, group: 'sql-formatting.failure' })).toBe(grouped)
-    expect(notifications.getSnapshot().queued).toBe(8)
+    expect(notifications.getSnapshot().queued).toBe(9)
     notifications.clear()
     expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0, tucked: false })
   })
@@ -386,6 +389,18 @@ describe('toast stack', () => {
     notifications.notify({ severity: 'error', message: 'x'.repeat(100_000) })
     expect(notifications.getSnapshot().visible.at(-1)!.full).toHaveLength(notificationLimits.fullMessage)
     expect(renderToStaticMarkup(createElement(Toasts, { snapshot: { visible: [toast!], queued: 0, tucked: false }, notifications: noop }))).toContain(`title="${message}"`)
+  })
+  it('shows a toast that must be read whole on its card, as long as a script\'s eight warnings', () => {
+    const { notifications } = service()
+    const message = `Scripted dbo.Orders with 8 warnings:\n${Array.from({ length: scriptLimits.warnings }, (_, index) => `${index}`.padEnd(scriptLimits.warningChars, 'w')).join('\n')}`
+    notifications.notify({ severity: 'warning', message, whole: true, autoHide: false })
+    const html = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
+    expect(html).toContain(`data-whole="">${message}</p>`)
+    expect(html).not.toContain('title="Scripted')
+    // What screen readers hear unasked keeps the short bound.
+    expect(notifications.getSnapshot().announcement!.text).toHaveLength(notificationLimits.message)
+    const css = stylesheetRules().find(rule => rule.selector === '.toast-message[data-whole]')!.declarations
+    expect(css).toEqual(expect.arrayContaining([{ property: 'overflow-y', value: 'auto' }, { property: 'white-space', value: 'pre-line' }]))
   })
   it('counts a repeated error up with its Copy details button, and keeps errors with different details apart', () => {
     const { notifications } = service()

@@ -89,7 +89,8 @@ only when a summary line stops being true.
     for the routes first (`usesNetworkRoutes`, `NetworkProxy.ensure`).
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
-    replies; Script writes `<password>`.
+    replies; Script writes `<password>`. A lost connection clears the slot and the fields: a dialog that resumes on the
+    new connection keeps the rest of its draft and asks for the password again.
   - **Local Query Execution History** ([query-history.md](query-history.md)). Main owns a dedicated 32-byte key in
     `query-history-key.json` (`src/main/query-history-key.ts`, atomic, `0600`, reusing `SecretCipher`'s fail-closed
     availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring
@@ -224,27 +225,33 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
   noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
   invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
-  intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
+  intent attach on the automatic pass, never custom-document sampling; a pass the user asked for (Reconnect, Reconnect All,
+  Connect Folder) also attaches the custom documents bound to that exact target. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
   (target-only sessions too) and revalidates it after async writes before final close/reload; main's
   `ConnectionSessionCheckpoint` checks the authentication pins' revision around the write and final close, credential
   settlement drains before approval, and no admission races an approved close. A renderer-only checkpoint comparison
   cannot prove that main's saved credential revision stayed current.
-- **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services and
-  owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts). Save and
-  transaction choices finish before cancellation, session completion or teardown; revisions, associations, management
-  blockers and generations are revalidated at mutation boundaries. A failed save, cancel, commit or disconnect closes no
-  tab, and completed session changes are reported, not called undone. Close Query Tabs closes only after successful
-  teardown, through normal close events; Keep Tabs keeps output and immutable `QueryState.provenance`. Custom providers
-  bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget` identity, reject replies from replaced
-  handles, and keep drafts with dependent operations disabled. A failed native disconnect restores the prior resume
-  preference. New work needs a connected lifecycle; a disconnecting handle may be inspected for transaction teardown, and
-  cached database lists stay for rollback without new metadata reads.
+- **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services
+  and owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts).
+  Several targets (`disconnectMany`) are one review: every question is asked once for all of them, and none disconnects
+  before the last answer. Save and transaction choices finish before cancellation, session completion or teardown;
+  revisions, associations, management blockers and generations are revalidated until the last answer. From then on only
+  a new execution, a blocker or a changed connection stops it, since a session that ended cannot come back; a query
+  edited since keeps its server's tabs open instead of closing them (what its own canceled run leaves in it, a database
+  or a session notice, is no edit). Connects still running (a target's own, Connect Folder's) are canceled inside the
+  document task, before the first teardown: one that has answered is adopted as soon as the task ends. A failed save,
+  cancel, commit or disconnect closes no tab, and completed session changes are reported, not called undone. Close Query
+  Tabs closes only after successful teardown, through normal close events; Keep Tabs keeps output and immutable
+  `QueryState.provenance`. Custom providers bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget`
+  identity, reject replies from replaced handles, and keep drafts with dependent operations disabled. A failed native
+  disconnect restores the prior resume preference. New work needs a connected lifecycle; a disconnecting handle may be
+  inspected for transaction teardown, and cached database lists stay for rollback without new metadata reads.
 
 ## Query editor and language services
 
-- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`); `tests/diff-editor-lint.test.ts` holds every diff editor to this.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
@@ -432,7 +439,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 - **Rows stay in the backend** (never on disk) under the result budget. Main forwards DATA pages undecoded as exact-size
   ArrayBuffers (`toExactArrayBuffer`); only the results worker decodes them (`decodePage`). Results-port messages from
-  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Top rows are no
+  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Preview Rows are no
   exception: Select Top Rows' script with N = 10 through `query.execute`, in Peek's own session and results entry
   (`PeekService`), released when its card or tab closes, moves on or refreshes, and on backend loss.
 - **A windowed BigQuery result keeps its rows in BigQuery** (docs/bigquery.md, Residence): its set holds no pages, only a
@@ -1345,6 +1352,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 
 ## UI structure
 
+- **Workspace of a button.** A component's commands are judged in the workspace it belongs to (`WorkspaceScope`), not in the
+  active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
+  `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
+  (`tests/window-workspace-scope.test.ts`).
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or
@@ -1469,12 +1480,13 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Tier 1 (Transient outcomes, one-shot errors & warnings):** Route through `NotificationService` (`src/renderer/src/core/notifications.ts`)
     into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
     and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
-    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `priority` and `autoHide`; no actions, whose callbacks may
-    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), show a stack header with the count and Clear all once more than one is
+    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `whole`, `priority` and `autoHide`; no actions, whose callbacks may
+    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), or show it whole on a scrolling card (`whole`, a script's warnings), show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
-    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
     its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
@@ -1510,6 +1522,34 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
+  - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
+    and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
+    Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens
+    for `pointerdown`; what closes or commits on blur (the quick input, a menu, a text box) is blurred for it, and focus goes
+    back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
+    (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
+    Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
+    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
+    BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
+    hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow
+    keys follow the order drawn. A label that does not fit beside the chip wraps out of sight, so it is whole or gone, and
+    no rule may shrink the room below the chip: a BigQuery estimate gives way first, and where the chip comes after the
+    buttons so does the estimate. The room is a container of its own, so a width rule for what is in it names the
+    container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on Execute
+    (`data-selection`) says that only the selection runs, and every group's bar reads its own editor's selection
+    (`EditorSelectionService`), not the active one's. In a status bar the transaction chip appears on the side of the
+    facts that has room; its popover's actions hold their place while one runs and after it fails, and an action that
+    ends with the session gone gives focus to the query. Select All never reaches Chromium's page-wide command, which
+    highlights the window's labels (`KeybindingService.claimSelectAll` takes its key before a dialog or a query's prompt
+    can stop it, except from the surfaces `handlesSelectAll` names, which have a handler for it): from a bar, or with
+    nothing focused, it takes the active query (`focusOnChrome`), from a pane of read-only text (`readOnlyText`: release
+    notes, a message) that text, and from any other pane that has none of its own, nothing. A refused run moves the
+    caret to the statement it refused only while the user is still with that query (`QueryService.followUser`, asked as
+    the run starts): in it, or idle since, wherever Execute left the focus. Until a run is sent, while it is checked or
+    waits at a question, it shows no running color or time (`useUnsentRunWaiting`, from `RunningQuery.gated`); one
+    update ends the gate and starts its time. What gives focus back after a wait (a commit) does so only in the window
+    the user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

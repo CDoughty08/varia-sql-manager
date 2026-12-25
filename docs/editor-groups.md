@@ -13,13 +13,30 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   Connected bars paint a `1 px` top hairline, soft leading wash and tinted connection-pill border from the connection's
   color (neutral when unset), and show the connection's friendly alias in the collapsed server box with full host
   details in the dropdown options and tooltip.
-- **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute** (paired with a muted **All** scope
-  pill) or, with text selected, **Run Selection** paired with a warning-tinted line-range pill (`Line N` / `Lines N–M`; a
-  click inside the selection clears it and places the caret). While that tab's query is running, the primary button
-  morphs in place into an error-tinted **Cancel** button with a live elapsed timer (`1.4s`), keeping keyboard focus across
-  the transition. One unified **Plan ▾** menu consolidates **Include Actual Plan**, **Include Live Plan**, and
-  **Display Estimated Plan** with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live Plan`, or
-  `Actual + Live`) (`QueryBar.tsx`).
+- **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute**, with **All** beside it as plain text.
+  With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
+  the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
+  Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
+  keyboard focus it had. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
+  question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
+  or what it waits for instead of **Executing**. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
+  Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
+  Plan`, or `Actual + Live`), and a choice from it returns focus to the query (`QueryBar.tsx`).
+- **Side by side.** Each bar says what its own Execute runs: a query you left with text selected still shows
+  **Run Selection** and its lines, and its Execute runs only those.
+- **Narrow query bars.** The bar keeps one row. The key hint on Execute and the words of **Parse**, **Client Statistics**
+  and **Read-Only** go first, while the room of the scope label shrinks; next an active plan's words. In a bar of 700 px or
+  less the scope label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows
+  only its time), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the
+  scope label goes at 860 px, so the estimate keeps its price. Wherever the label may be missing, a ring around Execute
+  says that only the selection runs.
+- **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:
+  the chip gives up its time first, and a label that does not fit whole beside it is left out. On a BigQuery query the
+  estimate is shortened before the chip is. In a bar too narrow for the label the chip comes after the buttons instead,
+  as a warning icon alone where there is little room, and only the server and database lists make way for it. On a BigQuery
+  query the estimate comes after the buttons there too, and shortens instead of the lists.
+- **Focus stays in the query.** Dividers, the query bar and the blank parts of the status bar leave the keyboard where it is.
+  In another group's bar, or on its output divider, a press makes that query active and moves the keyboard to it.
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab
   for this session. The **View** menu's zoom commands resize the whole workbench.
 - **Query output.** Results, Messages, Execution plan and Client Statistics belong to the query. Two groups
@@ -67,8 +84,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Editors.** Each group creates its editor (`editor/create-editor.ts`) the first time it shows a text document; the
   editor moves into the panel shown and goes with the group. `DocumentService.showIn` swaps models and keeps each
   document's view state. Custom documents (Table Designer, properties, monitors, Object Search) render their own views.
-- **Active document.** Editing commands and the status bar's line and column follow the active group's current
-  document. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
+- **Active document.** Editing commands follow the active group's current document, and each window's status bar
+  the current document of the group last active in that window. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
   an output activates that query while keeping focus in the output.
 - **Focus** follows a new or moved document: focus requested before the group's editor shows it waits, unless focus goes
   elsewhere first (`dropPendingFocus`). A group editor moving into another panel takes the keyboard only when it had it,
@@ -168,7 +185,13 @@ Last Query, or results while focus is in the results pane):
   (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
   independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar, which shows
-  the connection as the main window's does; under 620 px it leaves out the line endings and encoding.
+  the connection as the main window's does; at 620 px or less it leaves out the line endings and encoding, and at 480 px the login.
+  Beside an environment tag or an open transaction, whose chip then shrinks to its icon and count, the character position, `INS`
+  and the words of the SQL chip go at 620 px too (at 860 px beside both), and the login already at 520 px, to leave the
+  server and database room. A BigQuery query's spend chip shrinks to its icon at 940 px, and
+  the SQL chip and character position give way at 860 px. Without the login, a long database name can take the server's place too. The main window's
+  own status bar keeps describing the query that window shows, whichever window is active, and only Ready and memory
+  when every query is in a window of its own. A query window's commands do not depend on the workspace the main window shows.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
   Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.
 - **Closing.** Closing the last tab in a split group prefers a sibling split group in the same window (`EditorGroupService.successor`);

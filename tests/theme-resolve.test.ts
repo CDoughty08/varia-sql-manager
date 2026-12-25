@@ -38,7 +38,7 @@ editorHint.objectIndexes #d3b3f5 #633988|editorHint.objectPeek #89ccf5 #115381|e
 editorHint.scanCost #f7b791 #7e360c|editorHint.estimateDetails #e8c693 #5d4306
 foreground #d9dce3 #1c1f26|descriptionForeground #9298a4 #5c6370|disabledForeground #9298a4 #5c6370|errorForeground #f39a9a #b42229
 warningForeground #e4bb6a #875800|successForeground #74d19c #146f3b|infoForeground #8f9cff #4453d0|focusBorder #8f9cff #4453d0
-icon.foreground #a3a9b5 #4d5461|widget.shadow #00000085 #10182824|widget.border #3a404d #d4d8df|textPreformat.foreground #bcc1cb #3a404b
+icon.foreground #a3a9b5 #4d5461|widget.shadow #00000085 #10182824|widget.border #3a404d #d4d8df|textLink.foreground #8f9cff #4453d0|textLink.activeForeground #8f9cff #4453d0|textPreformat.foreground #bcc1cb #3a404b
 sash.hoverBorder #8f9cff #4453d0|scrollbarSlider.background #9298a466 #5c637066|scrollbarSlider.hoverBackground #9298a48c #5c63708c
 scrollbarSlider.activeBackground #9298a4b3 #5c6370b3|titleBar.activeBackground #111317 #f7f8fa|titleBar.activeForeground #9298a4 #5c6370
 titleBar.inactiveBackground #111317 #f7f8fa|titleBar.inactiveForeground #9298a4 #5c6370|titleBar.border #262a31 #e3e6eb
@@ -159,10 +159,10 @@ describe('built-in themes', () => {
       await expect(JSON.stringify(result.theme, null, 2) + '\n').toMatchFileSnapshot(`fixtures/themes/varia-${type}.resolved.json`)
     }
   })
-  it('have 106 slots, 367 keys and 16 scopes, with an acyclic and complete reference graph', () => {
+  it('have 106 slots, 369 keys and 16 scopes, with an acyclic and complete reference graph', () => {
     expect(paletteSlots).toHaveLength(106)
-    expect(colorKeys).toHaveLength(367)
-    expect(new Set(colorKeys).size).toBe(367)
+    expect(colorKeys).toHaveLength(369)
+    expect(new Set(colorKeys).size).toBe(369)
     expect(sqlScopes).toHaveLength(16)
     expect([...colorKeyOrder].sort()).toEqual([...colorKeys].sort())
     for (const key of colorKeys) {
@@ -177,7 +177,7 @@ describe('built-in themes', () => {
       expect(key.includes('-'), key).toBe(false)
       expect(cssVariable(key)).toBe('--varia-' + key.split('.').join('-'))
     }
-    expect(new Set(colorKeys.map(cssVariable)).size).toBe(367)
+    expect(new Set(colorKeys.map(cssVariable)).size).toBe(369)
     for (const value of Object.values(syntaxDefaults)) expect(isPaletteSlot(value!.slice(1))).toBe(true)
     for (const type of types) for (const slot of paletteSlots) {
       const value = builtinPalettes[type][slot]
@@ -279,7 +279,7 @@ describe('theme resolution', () => {
     for (const type of types) {
       const theme = resolveBuiltin(type)
       expect(isResolvedTheme(theme)).toBe(true)
-      expect(Object.keys(theme.colors)).toHaveLength(367)
+      expect(Object.keys(theme.colors)).toHaveLength(369)
       for (const key of colorKeys) expect(theme.colors[key]).toMatch(/^#[0-9a-f]{6}([0-9a-f]{2})?$/)
       for (const scope of sqlScopes) expect(theme.syntax[scope].foreground).toMatch(/^#[0-9a-f]{6}$/)
     }

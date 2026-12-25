@@ -53,7 +53,7 @@ function setup(options: { columns?: ApiResult<TableColumns> } = {}) {
   }
 }
 
-describe('Peek Top rows on the results grid', () => {
+describe('Peek Preview Rows on the results grid', () => {
   it('closes its card and refuses new reads while its server is disconnecting', () => {
     const { service, disconnecting, api } = setup()
     service.peek(node('procedure'), 'menu')

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { modifiedPane } from './fixtures/diff-pane'
 import { stylesheetRules } from './fixtures/css-rules'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
@@ -270,6 +271,7 @@ function makeFakeMonaco() {
         createCalls.push({ container: _container, options })
         return {
           createViewModel: () => ({ dispose: () => {} }),
+          getModifiedEditor: () => modifiedPane().editor,
           setModel: () => {},
           updateOptions: () => {},
           layout: layoutSpy,

@@ -1,13 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
-import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
+import { nameEnds, serverNameParts } from '../../../shared/server-name.ts'
+import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind, type ObjectSearchResult } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import { observeResize } from '../core/windows'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
 import { formatAge } from '../kit/format'
 import SearchField from '../kit/SearchField'
 import { indexKeyResetText } from '../results/memory-details'
@@ -29,6 +31,8 @@ const numbers = new Intl.NumberFormat('en-US')
 /** Lists with more than this many rendered items virtualize so 1,000–2,000 hits mount only the visible window + overscan. */
 export const searchVirtualThreshold = 60
 const virtualOverscan = 10
+/** How long Object Explorer's band stays closed for its first answer before it opens to say it is searching. */
+export const slowAnswerMs = 1000
 const defaultViewportHeight = 600
 const groupHeadHeight = 28
 const coldHeadHeight = 26
@@ -202,33 +206,44 @@ const dragEnds = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 /** The splitter's pane (Object Explorer's column) and the band's own box. */
 const paneBox = (band: HTMLElement) => band.parentElement?.getBoundingClientRect()
 
-/** `text` with [start, length] marked; names keep displayText's markers for hidden characters. An approximate (Fuzzy Match)
- *  name match is marked apart, with a dotted underline. */
-function Marked({ text, range, approximate }: { readonly text: string; readonly range?: readonly [number, number]; readonly approximate?: boolean }): ReactNode {
-  if (!range || range[1] <= 0) return displayText(text)
+const rightToLeft = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+/** `text` with [start, length] marked, on one line that keeps the match in view: what follows the match gives way first, then
+ *  the start of what precedes it. `before` and `after` are what surrounds the text on that line. Names keep displayText's
+ *  markers for hidden characters. An approximate (Fuzzy Match) name match is marked apart, with a dotted underline. */
+function Marked({ text, range, approximate, before = '', after }: { readonly text: string; readonly range?: readonly [number, number]; readonly approximate?: boolean; readonly before?: string; readonly after?: ReactNode }): ReactNode {
+  if (!range || range[1] <= 0) return <>{before}{displayText(text)}{after}</>
   const [start, length] = range
-  return <>{displayText(text.slice(0, start))}<mark data-approximate={approximate ? '' : undefined} title={approximate ? 'Approximate match' : undefined}>{displayText(text.slice(start, start + length))}</mark>{displayText(text.slice(start + length))}</>
+  const lead = before + displayText(text.slice(0, start)), rest = displayText(text.slice(start + length))
+  const mark = <mark data-approximate={approximate ? '' : undefined} title={approximate ? 'Approximate match' : undefined}>{displayText(text.slice(start, start + length))}</mark>
+  // Parts of their own would put the pieces of a right-to-left word in the wrong order, so such text stays one run.
+  if (rightToLeft.test(text)) return <>{lead}{mark}{rest}{after}</>
+  return <span className="object-search-match">
+    {lead && <span className="object-search-match-lead"><bdi dir="ltr">{lead}</bdi></span>}
+    {mark}
+    {(rest || after) && <span className="object-search-match-rest">{rest}{after}</span>}
+  </span>
 }
 const fuzzyLabel = 'Fuzzy Match'
 const fuzzyTitle = 'Fuzzy Match: names also match with typos or by sound (not with regular expressions)'
 const ignoreDeclarationLabel = 'Ignore object declaration'
 const ignoreDeclarationTitle = 'Ignore object declaration: skip the object’s own CREATE/ALTER name header when searching definitions'
 
-/**
- * Where a hit is, for its row: a server object's folders below the server (Security › Logins), a database's Databases folder,
- * and anything else its database and folder (Sales › Columns; the label names a child's parent).
- */
 export { searchHitLabel }
 
 /** How many databases (BigQuery: datasets) an index read, for Object Explorer's search band. */
 export const indexedCount = (index: ObjectIndexStatus): string => count(index.indexed, index.provider === 'bigquery' ? 'dataset' : 'database')
 
-export function searchHitPath(hit: ObjectSearchHit): string {
-  const object = hit.object
+/**
+ * Where a hit is, for its row: a server object's folders below the server (Security › Logins), a database's Databases folder,
+ * and anything else its database and folder (Sales › Columns; the label names a child's parent, or else `parent` does here:
+ * Sales › dbo.Orders › Columns).
+ */
+export function searchHitPath(hit: ObjectSearchHit, parent?: string): string {
+  const object = hit.object, below = parent ? [parent] : []
   if (object.project !== undefined) {
     // BigQuery: the project, its dataset and the folder (a dataset is listed by its project alone), then a column's type or a
     // sharded table's shards.
-    const where = [object.project, ...object.dataset === undefined ? [] : [object.dataset], ...hit.folder ? [folderSpecs[hit.folder].label] : []].join(' › ')
+    const where = [object.project, ...object.dataset === undefined ? [] : [object.dataset], ...below, ...hit.folder ? [folderSpecs[hit.folder].label] : []].join(' › ')
     const shards = hit.shards && `${count(hit.shards.count, 'shard')}, ${hit.shards.first}–${hit.shards.last}`
     return [where, hit.type, shards].filter(Boolean).join(' · ')
   }
@@ -263,7 +278,19 @@ export function searchHitPath(hit: ObjectSearchHit): string {
     for (let at: FolderId | undefined = hit.folder; at; at = folderSpecs[at].parent) labels.unshift(folderSpecs[at].label)
     return labels.join(' › ')
   }
-  return `${hit.object.database} › ${folderSpecs[hit.folder].label}`
+  return [object.database, ...below, folderSpecs[hit.folder].label].join(' › ')
+}
+
+/**
+ * A hit's two lines in Object Explorer's narrow band: a child (a column, a key, a parameter) by its own name, with its table or
+ * module in the path, so a long table name never pushes the name that matched out of view. A match that reaches into the
+ * parent's name keeps the whole label, which shows it.
+ */
+export function paneHitText(hit: ObjectSearchHit): { readonly label: ReturnType<typeof searchHitLabel>; readonly path: string } {
+  const label = searchHitLabel(hit), { name, parent, table } = hit.object
+  const cut = name && (parent || table) && label.text.endsWith('.' + name) ? label.text.length - name.length : 0
+  if (!cut || label.range && label.range[0] < cut) return { label, path: searchHitPath(hit) }
+  return { label: { text: name!, ...label.range ? { range: [label.range[0] - cut, label.range[1]] as const } : {} }, path: searchHitPath(hit, label.text.slice(0, cut - 1)) }
 }
 
 /** The engines of the servers a search asks. */
@@ -550,6 +577,9 @@ export function noMatchDetail(entries: readonly IndexEntry[], typed: boolean): s
 /** D15 note shown in Ctrl+Q and Object Explorer's search box when relevant index parts are on disk. */
 export const onDiskNote = (kind: ObjectSearchOnDiskKind): string => `Some ${kind} are on disk. Search Objects searches them.`
 
+/** Why the query itself cannot be searched for, on any server; a valid pattern that took too long on one is that server's own problem. */
+const refusedQuery = (result: ObjectSearchResult | undefined): string | undefined => result?.timedOut ? undefined : result?.problem
+
 /** A group's own note, beside its server's name: its results, or what kept them back, and whether its answer is on its way. */
 export function groupNote(group: ServerGroup, entry: IndexEntry | undefined): string {
   if (group.error) return group.error
@@ -583,7 +613,7 @@ export function allServersSummary(document: SearchDocumentState, indexes: Readon
         parts.push(`${group.label} still indexing (${numbers.format(entry.done)} of ${count(entry.total, unit)})`)
       }
     }
-    if (group.error) parts.push(`${group.label} could not be searched`)
+    if (group.error || group.result?.problem && !group.pending) parts.push(`${group.label} could not be searched`)
   }
   if (document.coldScanning) parts.push('scanning on disk…')
   if (result?.partial) parts.push('a search stopped early; narrow it to see everything')
@@ -672,7 +702,8 @@ export interface SearchHitRowProps {
 
 /** One search result row: memoized so typing in the search box or unrelated index progress ticks do not re-render unchanged hits. */
 export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, selected, tabbable, pane, registerHit, onSelect, onOpen }: SearchHitRowProps) {
-  const path = searchHitPath(hit), label = searchHitLabel(hit)
+  const { label, path } = pane ? paneHitText(hit) : { label: searchHitLabel(hit), path: searchHitPath(hit) }
+  const { definition } = hit, more = definition && moreMatches(definition)
   const elRef = useRef<HTMLElement | null>(null)
   const bindRef = useCallback((element: HTMLDivElement | null) => {
     const previous = elRef.current
@@ -682,16 +713,18 @@ export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, sel
   }, [index, registerHit])
   // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
   // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
+  // Its name is given whole: the parts Marked lays out would be read apart, in the middle of a word.
+  const name = [displayText(label.text), displayText(path), definition && `${definition.line}: ${definition.before ? '…' : ''}${displayText(definition.preview)}${definition.after ? '…' : ''}`, more && `(${more})`].filter(Boolean).join(' ')
   return <li data-anchor-key={rowKey} role="presentation" className="object-search-hit">
-    <div ref={bindRef} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected}
+    <div ref={bindRef} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected} aria-label={name}
       title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) onOpen(index); else onSelect(index) }} onDoubleClick={pane ? undefined : () => onOpen(index)}>
       <KindBadge kind={hit.object.kind} />
       <span className="object-search-name"><Marked text={label.text} range={label.range} approximate={hit.approximate} /></span>
       <span className="object-search-path">{displayText(path)}</span>
-      {hit.definition && <span className="object-search-line">
-        <span className="object-search-line-number">{hit.definition.line}:</span>
-        {hit.definition.before && '…'}<Marked text={hit.definition.preview} range={hit.definition.range} />{hit.definition.after && '…'}
-        {moreMatches(hit.definition) && <span className="object-search-more"> ({moreMatches(hit.definition)})</span>}
+      {definition && <span className="object-search-line">
+        <span className="object-search-line-number">{definition.line}:</span>
+        <Marked text={definition.preview} range={definition.range} before={definition.before ? '…' : ''}
+          after={(definition.after || more) && <>{definition.after && '…'}{more && <span className="object-search-more"> ({more})</span>}</>} />
       </span>}
     </div>
   </li>
@@ -846,7 +879,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     }
     let firstHitStop: number | undefined
     if (spanning) {
-      const groups = serverGroups(state)
+      // The query itself is wrong (an invalid regular expression): every server says the same, and the status line says it once.
+      const groups = refusedQuery(state.result) ? [] : serverGroups(state)
       const collapsedSet = new Set(state.collapsed ?? [])
       const groupLayouts: GroupLayout[] = []
       const headIds: string[] = []
@@ -1068,6 +1102,20 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   useEffect(() => {
     if (layout === 'tab' && state) searchDetails.show(searchId, selectedServer ?? state.connectionId, selectedHit)
   }, [layout, searchId, state?.connectionId, selectedServer, selectedHit, detailsHidden])
+  // Object Explorer's band opens with the first answer, so the tree below moves once; a slow one opens it to say it is searching.
+  // Once open it stays until the box is empty, at its height while another server is asked, so the row clicked holds still.
+  const searching = pane && !!state?.text.trim(), unanswered = searching && !state.result && !state.error
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!unanswered) { setOpen(searching); return }
+    if (open) return
+    const timer = setTimeout(() => setOpen(true), slowAnswerMs)
+    return () => clearTimeout(timer)
+  }, [searching, unanswered, open])
+  const answered = useRef(false), heldHeight = useRef<number>(undefined)
+  if (!unanswered) heldHeight.current = undefined
+  else if (answered.current && open) heldHeight.current ??= root.current?.offsetHeight
+  useLayoutEffect(() => { answered.current = searching && !unanswered || heldHeight.current !== undefined })
   if (!state) return null
   // The engines searched (every connected server's with All servers): their type chips show.
   const providers = searchProviders(connectionList.filter(connection => isLiveConnection(connection) && (!!state.allServers || connection.id === state.connectionId)))
@@ -1122,18 +1170,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       // M25: reach the selected hit, else first shown hit, else first collapsed group header in All-Servers mode.
       const selectedStop = current !== undefined ? layoutModel.stopByHit.get(current) : undefined
       const targetIndex = selectedStop ?? layoutModel.firstHitStop ?? 0
-      const target = layoutModel.stops[targetIndex]
-      if (target) {
-        objectSearch.markInteracted(searchId)
-        if (virtualized) scrollStopIntoView(target)
-        const dom = target.kind === 'hit' ? hitElements.current.get(target.index) : headElements.current.get(target.connectionId)
-        if (dom) {
-          pendingFocus.current = null
-          dom.focus({ preventScroll: virtualized })
-        } else {
-          pendingFocus.current = target.kind === 'hit' ? { kind: 'hit', index: target.index } : { kind: 'head', connectionId: target.connectionId }
-        }
-      }
+      moveToStop(layoutModel.stops[targetIndex])
     }
     else if (event.key === 'Escape' && state.text) set({ text: '' })
     else if (onLeave && (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'Enter')) onLeave()
@@ -1191,10 +1228,13 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const asked = !!(result && state.asked?.text)
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
   const landing = spanning && !!state.servers?.some(answer => answer.pending) && state.servers.some(answer => !answer.pending)
-  const summary = landing && !state.error ? allServersSummary(state, indexes)
+  const refused = refusedQuery(result)
+  // The box is marked only for the text in it, not for the last answer's once that is corrected.
+  const invalid = !!refused && !state.error && state.asked?.text === state.text && state.asked.regex === state.regex
+  const summary = landing && !state.error ? refused ?? allServersSummary(state, indexes)
     : state.requestId ? 'Searching…'
     : state.error ? state.error
-    : result?.problem ? result.problem
+    : refused || result?.problem && !spanning ? result!.problem!
     : spanning && result && asked ? allServersSummary(state, indexes)
     : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
@@ -1218,7 +1258,16 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
-  const showHits = !pane || !!state.text.trim()
+  const showHits = !pane || (searching && (!unanswered || open))
+  // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be. What is
+  // wrong with the query is no server's.
+  const liveServers = pane ? connectionList.filter(isLiveConnection) : []
+  const searched = liveServers.length > 1 && (!refused || state.requestId || state.error) ? workbench.connections.get(state.connectionId) : undefined
+  const briefName = (server: { readonly displayName?: string; readonly server: string }) => server.displayName || serverNameParts(server.server).name
+  // Beside a server of the same short name it is the whole address: only the domain tells the two apart.
+  const sharesName = searched && !searched.displayName && liveServers.some(server => server.server !== searched.server && briefName(server).toLowerCase() === briefName(searched).toLowerCase())
+  const searchedName = searched && (sharesName || searched.displayName ? { start: displayText(sharesName ? searched.server : searched.displayName!), end: '' } : nameEnds(displayText(briefName(searched))))
+  const searchedTitle = searched && [...new Set([searched.displayName || searched.server, searched.server])].map(displayText).join('\n')
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
   const sized = pane && showHits && paneSize !== undefined
   const share = () => {
@@ -1341,7 +1390,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     }
   }
   const pinHitIndex = focusInList.current ? current : undefined
-  const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
+  const hitsView = asked && !result!.problem && !(spanning && state.servers?.some(answer => answer.result?.problem)) && result!.hits.length === 0 && !state.requestId && !state.coldScanning
     ? <EmptyState icon="search" title="No objects match" detail={noMatchDetail(Object.values(indexes), state.types.length > 0)} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
@@ -1370,11 +1419,11 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       })
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
-  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : undefined}>
+  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : heldHeight.current ? { height: heldHeight.current } : undefined}>
     <div className="object-search-query">
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
-          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={text => set({ text })} onKeyDown={onInputKey}>
+          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={invalid || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>
@@ -1399,7 +1448,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
         {!pane && diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}
       </>}
       {pane ? <div className="object-search-pane-status">
-        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits ? paneSummary : ''}</p>
+        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status" style={searchedName?.end ? { '--kept-end': [...searchedName.end].length } as CSSProperties : undefined}>{showHits && paneSummary ? searchedName === undefined ? paneSummary : <>
+          <span className="object-search-scope-server" title={searchedTitle}><MiddleEllipsis {...searchedName} spoken /></span>
+          <span className="object-search-scope-summary"><span className="object-search-scope-dot"> · </span>{paneSummary}</span>
+        </> : ''}</p>
         {showHits && <SearchPopover label="Search and index details" title="Search details" icon="info" compact>
           <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}{summary && <p className="object-search-index">{summary}</p>}
         </SearchPopover>}

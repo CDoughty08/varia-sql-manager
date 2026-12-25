@@ -20,7 +20,7 @@ const quickInputHover: ColorKey[] = ['quickInput.background', 'list.hoverBackgro
 const treeActive: ColorKey[] = ['sideBar.background', 'list.activeSelectionBackground'], treeInactive: ColorKey[] = ['sideBar.background', 'list.inactiveSelectionBackground']
 const treeHover: ColorKey[] = ['sideBar.background', 'list.hoverBackground'], treeServer: ColorKey[] = ['sideBar.background', 'objectExplorer.activeConnectionBackground']
 const strip: ColorKey[] = ['documentTabs.background'], statusBar: ColorKey[] = ['statusBar.background']
-const statusBarStates: ColorKey[][] = [['statusBar.executingBackground'], ['statusBar.disconnectedBackground'], ['statusBar.errorBackground']]
+const statusBarStates: ColorKey[][] = [['statusBar.executingBackground'], ['statusBar.disconnectedBackground'], ['statusBar.errorBackground'], ['banner.warningBackground']]
 const statusBars: ColorKey[][] = [statusBar, ...statusBarStates, ['queryStatusBar.background'], ['queryStatusBar.executingBackground'], ['queryStatusBar.errorBackground']]
 const dockTabs = (tab: ColorKey): ColorKey[] => ['editorGroupHeader.tabsBackground', tab]
 /** A secondary button's hover fill over the surface it sits on. */
@@ -79,18 +79,23 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['memoryPanel.rawForeground'], ['menu.background', 'memoryPanel.rawBackground']),
   ...text(['memoryPanel.packedForeground'], ['menu.background', 'memoryPanel.packedBackground']),
   ...statusTones.flatMap(tone => text([toneKeys(tone).foreground], ['menu.background', toneKeys(tone).background])),
+  // The IntelliSense popover's count of the query's own errors or warnings.
+  ...text(['errorForeground', 'warningForeground'], ['menu.background']),
   ...text(['button.foreground'], ['menu.background', 'button.background'], ['menu.background', 'button.hoverBackground']),
   ...text(['button.secondaryForeground'], ['menu.background']),
   ...text(['button.secondaryHoverForeground'], hovered('menu.background')),
   ...restingOutline(['button.border'], ['menu.background']),
   ...graphic(['focusBorder', 'warningForeground', 'errorForeground'], ['menu.background', 'badge.background']),
   ...text(['input.foreground', 'input.placeholderForeground'], input),
+  // Selected text in a box, and the schema in front of a name being renamed in Object Explorer.
+  ...text(['input.foreground'], [...input, 'editor.selectionBackground']),
+  ...text(['descriptionForeground'], input),
   ...text(['badge.foreground', 'errorForeground'], ['panelTitle.background', 'badge.background']),
   // The kind badges of Search Objects results: the letters on each tone.
   ...text(['searchKind.foreground'], ['editor.background', 'searchKind.tableBackground'], ['editor.background', 'searchKind.viewBackground'], ['editor.background', 'searchKind.procedureBackground'], ['editor.background', 'searchKind.functionBackground'], ['editor.background', 'searchKind.columnBackground'], ['editor.background', 'searchKind.keyBackground'], ['editor.background', 'searchKind.securityBackground'], ['editor.background', 'searchKind.databaseBackground'], ['editor.background', 'searchKind.agentBackground'], ['editor.background', 'searchKind.scheduleBackground'], ['editor.background', 'searchKind.ssisBackground'], ['editor.background', 'searchKind.otherBackground']),
   ...text(['inputValidation.errorForeground'], ['editorWidget.background', 'inputValidation.errorBackground']),
   ...text(['banner.errorForeground'], ['editor.background', 'banner.errorBackground']),
-  ...text(['banner.warningForeground'], ['editor.background', 'banner.warningBackground']),
+  ...text(['banner.warningForeground'], ['editor.background', 'banner.warningBackground'], ['banner.warningBackground']),
   // A question on a warning banner (Stop Operation's) draws its destructive answer in the error colour, at rest and hovered.
   ...text(['errorForeground'], ['editor.background', 'banner.warningBackground'], hovered('editor.background', 'banner.warningBackground')),
   ...text(['statusBar.foreground'], statusBar),
@@ -107,6 +112,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['list.activeSelectionForeground', 'dialog.descriptionForeground'], activeSelection),
   ...text(['list.inactiveSelectionForeground'], inactiveSelection),
   ...text(['list.highlightForeground'], widget, sideBar),
+  ...text(['textLink.foreground', 'textLink.activeForeground'], widget),
   ...text(['quickInput.foreground'], quickInput),
   ...text(['quickInputList.focusForeground'], quickInputActive),
   // On the active row these parts take quickInputList.focusForeground (styles.css), as in VS Code: $textMuted and $accent
@@ -272,9 +278,11 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['icon.foreground', 'objectExplorer.chevronForeground', 'objectExplorer.folderIconForeground', 'objectExplorer.objectIconForeground'], sideBarHover),
   ...graphic(['objectExplorer.chevronForeground', 'objectExplorer.folderIconForeground', 'objectExplorer.objectIconForeground'], treeHover, treeServer),
   // A row icon's status badge sits on a disc of the row's own fill: disabled and errors in red, no access in amber.
-  ...graphic(['errorForeground', 'warningForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
+  ...graphic(['errorForeground', 'warningForeground', 'descriptionForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // A server's connection dot keeps its color on every row state; its shape (dot or ring) and the row's words say the same.
   ...graphic(['objectExplorer.connectedIndicator', 'objectExplorer.connectionErrorIndicator', 'objectExplorer.disconnectedIndicator'], sideBar, treeHover, treeServer, treeActive, treeInactive),
+  // A column's PK badge, on every row state.
+  ...text(['statusPill.neutralForeground'], ...[sideBar, treeHover, treeServer, treeActive, treeInactive].map(row => [...row, 'statusPill.neutralBackground'] as ColorKey[])),
   // So does the active query's server glyph, which is all that marks that row.
   ...graphic(['objectExplorer.activeConnectionForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // Characters a search hit marks, in bold: Object Explorer's search band sits on the side bar, its hovered hits on the tree's hover.
@@ -290,6 +298,9 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['resultsGrid.activeCellBorder'], panel, [...grid, 'resultsGrid.selectionOverlay'], [...striped, 'resultsGrid.hitOverlay', 'resultsGrid.selectionOverlay']),
   ...graphic(['resultsGrid.truncationForeground', 'resultsGrid.splitterBackground'], panel),
   ...graphic(['statusBar.onlineIndicator', 'statusBar.idleIndicator'], statusBar, ...statusBarStates),
+  // The backend's dot in the state it warns about, on the bar and on its open chip.
+  ...graphic(['warningForeground'], ['banner.warningBackground'], ['menu.selectionBackground']),
+  ...graphic(['errorForeground'], ['statusBar.errorBackground'], ['menu.selectionBackground']),
   // A bookmark is the only sign of itself in the indicator margin, and overview ruler marks show matching selections.
   ...graphic(['editorBookmark.foreground', 'editorLightBulb.foreground', 'editorLightBulbAutoFix.foreground', 'editorLightBulbAi.foreground', 'editorOverviewRuler.selectionHighlightForeground'], editor),
   ...graphic(['button.background'], widget),
@@ -339,6 +350,10 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['errorForeground'], hovered(...editor)),
   ...graphic(['panelTitle.activeBorder', 'errorForeground', 'focusBorder'], [...editor, 'list.inactiveSelectionBackground']),
   ...graphic(['sash.hoverBorder'], panel),
+  // An inspector's section tabs: a problem's mark on a tab at rest or hovered, and on its row in the menu of the tabs that do not fit (at rest,
+  // hovered or current); that menu's button while the current tab is one of them.
+  ...graphic(['errorForeground', 'warningForeground'], panelTitle, [...panelTitle, 'list.hoverBackground'], ['menu.background'], ['menu.background', 'list.hoverBackground'], ['menu.background', 'list.inactiveSelectionBackground']),
+  ...text(['chip.activeForeground'], [...panelTitle, 'chip.activeBackground']),
   // Property sheets in a document (Database Properties): a switch's outline and track, on and off, and its thumb in each
   // state; a segmented control's outline. The chosen segment is a chip's active state, checked with the chips above.
   ...restingOutline(['input.border'], editor),

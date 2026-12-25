@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { encryptedMessage, installScriptingStub, scriptingStubData, viewDefinitionWarning } from './fixtures/scripting-stub.mjs'
-import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, objectDiffEditor, objectDiffSide, objectDiffToolbar, explorerLabel, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, objectDiffEditor, objectDiffSide, objectDiffToolbar, explorerLabel, explorerName, seeToast, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -53,7 +53,7 @@ const closed = () => dialogClosed(options, 'Options')
 const option = label => dialog().getByLabel(label, { exact: true })
 const stored = () => readFile(settingsFile, 'utf8').then(JSON.parse, () => null)
 const scriptingKey = key => 'objectExplorer.scripting.' + key
-const weight = label => option(label).evaluate(element => getComputedStyle(element.getAttribute('role') === 'switch' ? element.nextElementSibling : element).fontWeight)
+const weight = label => option(label).evaluate(element => getComputedStyle(element.labels[0]).fontWeight)
 const disabledRows = () => dialog().locator(part.optionsRow + ' select:disabled, ' + part.optionsRow + ' input:disabled').evaluateAll(controls => controls.map(control => control.labels[0]?.textContent))
 /**
  * Opens Tools › Options… on its Scripting page: Alt+T, O on Windows and Linux (⌘, on macOS is a manual check), or the
@@ -166,7 +166,7 @@ try {
   // The version rows are greyed while Match script settings to source is True.
   expect(await disabledRows()).toEqual(['Script for database engine edition', 'Script for database engine type', 'Script for server version'])
   await expect(option('Script for server version')).toHaveValue('160')
-  expect(await weight('Script USE <database>')).toBe('400')
+  expect(await weight('Script USE <database>')).toBe('500')
   // A greyed row cannot take focus; pressing its label still shows its description (Playwright counts a disabled
   // control's label as disabled, so the press is forced).
   await dialog().locator('label', { hasText: 'Script for server version' }).click({ force: true })
@@ -183,7 +183,7 @@ try {
   await expect(option('Delimit individual statements')).toBeFocused()
   console.log('Scripting checks: Alt+T, O opens Tools › Options on the Scripting page, with the version rows greyed and their descriptions a click away that keeps Escape working.')
 
-  // 2. A changed value is bold and its description shows; Reset Page restores the draft only, and Escape discards it.
+  // 2. A changed row's name is bold and its description shows; Reset Page restores the draft only, and Escape discards it.
   await option('Script USE <database>').uncheck()
   await option('Script USE <database>').focus()
   await expect(optionsDescription(dialog())).toContainText('Starts the script with a USE statement')
@@ -194,7 +194,7 @@ try {
   await dialog().getByRole('button', { name: 'Reset Page', exact: true }).click()
   await expect(option('Script USE <database>')).toBeChecked()
   await expect(option('Script for server version')).toHaveValue('160')
-  expect(await weight('Script USE <database>')).toBe('400')
+  expect(await weight('Script USE <database>')).toBe('500')
   expect(await disabledRows()).toHaveLength(3)
   await option('Script owner').check()
   await option('Script owner').focus()
@@ -203,7 +203,7 @@ try {
   await closed()
   await expect(textbox()).toBeFocused()
   expect(await stored()).toBeNull()
-  console.log('Scripting checks: bold changed values, the description pane, Reset Page, and Escape discarding the draft.')
+  console.log('Scripting checks: bold names of changed rows, the description pane, Reset Page, and Escape discarding the draft.')
 
   // 3. Tab stays in the dialog; Enter on a select does not submit, and OK stores the options in the user data folder.
   await openOptions({ keyboard: false })
@@ -351,17 +351,29 @@ try {
   await commandBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   console.log('Scripting checks: an encrypted procedure\'s CREATE shows the backend\'s message in the banner.')
 
-  // 9. A slow script shows in the status bar with Cancel, which cancels it in main and opens nothing.
+  // 9. A slow script shows in the status bar with Cancel, right after the connection's text in either workspace, and Cancel
+  // cancels it in main and opens nothing.
   await scriptFrom(['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Slow'], 'Script Table as', 'CREATE To', 'New Query Editor Window')
   await expect(scriptStatus()).toContainText('Scripting dbo.Slow…')
   const slow = (await stubCalls('scripting.script')).at(-1)
   expect(slow.targets[0].name).toBe('Slow')
+  const gapBefore = () => scriptStatus().evaluate((status, text) => Math.round(status.querySelector(text).getBoundingClientRect().left - status.previousElementSibling.getBoundingClientRect().right), part.statusSegmentText)
+  const workspaceTab = name => page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name })
+  const gap = await gapBefore()
+  expect(gap).toBeGreaterThan(0)
+  expect(gap).toBeLessThan(40)
+  await workspaceTab('SSIS Studio').click()
+  await expect(scriptStatus()).toContainText('Scripting dbo.Slow…')
+  await expect.poll(gapBefore).toBe(gap)
+  await workspaceTab('SQL Workbench').click()
+  await explorerTree(page).focus()
   // From the keyboard: the button goes with its request, and focus returns to the tree it came from, not to the page.
   await expect(explorerTree(page)).toBeFocused()
   await scriptStatus().getByRole('button', { name: 'Cancel scripting', exact: true }).focus()
   await page.keyboard.press('Enter')
   await expect.poll(stubCancels).toEqual([slow.requestId])
   await expect(scriptStatus()).toHaveText('Scripting canceled.')
+  expect(await gapBefore()).toBe(gap)
   await expect(explorerTree(page)).toBeFocused()
   await expect(tabs()).toHaveCount(opened)
   await expect(commandBanner()).toHaveCount(0)
@@ -413,19 +425,14 @@ try {
     // A window already at that size (a screen that clamps it) has no resize event to wait for.
     return size[0] === 1024 && (size[0] === sizeBefore[0] && size[1] === sizeBefore[1] || resized?.[0] === size[0] && resized[1] === size[1])
   }).toBe(true)
-  // A long warning is cut in the middle of the status bar; the other segments keep their one line, and the page never
-  // scrolls. Enter on the notice shows the whole warning in the banner. (Before any new query opens here: its editor
-  // takes focus on a later frame, which would close a context menu.)
+  // A script's warning shows whole in a toast that waits to be dismissed, beside the status bar's notice, and the page never
+  // scrolls. (Before any new query opens here: its editor takes focus on a later frame, which would close a context menu.)
   await scriptFrom(['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Warned'], 'Script Table as', 'CREATE To', 'Clipboard')
-  await expect(scriptStatus()).toHaveText('Scripted dbo.Warned with a warning: ' + viewDefinitionWarning('dbo.Warned'))
-  expect(await statusLayout()).toEqual({ fits: true, overflow: false, cut: true })
-  await scriptStatus().getByRole('button').focus()
-  await page.keyboard.press('Enter')
-  // A warning, not a failure: the banner's polite variant, with no alert.
-  await expect(warningBanner()).toHaveText(viewDefinitionWarning('dbo.Warned'))
+  await expect(scriptStatus()).toHaveText('Script copied to the clipboard.')
+  expect(await statusLayout()).toEqual({ fits: true, overflow: false, cut: false })
+  // A warning, not a failure.
   await expect(commandBanner()).toHaveCount(0)
-  await warningBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
-  await expect(warningBanner()).toHaveCount(0)
+  await seeToast(page, 'Scripted dbo.Warned with a warning: ' + viewDefinitionWarning('dbo.Warned'))
   // A script's new query opens past the end of a full tab strip, which scrolls to show its tab.
   // From the editor, so New Query does not defer focus to a frame that a hidden window only renders for the screenshot.
   await textbox().focus()
@@ -514,7 +521,7 @@ try {
     await connect(process.env.VARIA_TEST_SQL_SERVER)
     const live = serverRows(page).first()
     await expect(live).toBeVisible(wait)
-    const server = await explorerLabel(live).textContent()
+    const server = await explorerName(live)
     // Each database is marked in the batch that creates it, so ScratchDatabase's sweep can drop it if this run cannot.
     const created = []
     try {
