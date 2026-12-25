@@ -537,7 +537,14 @@ describe('forced colors', () => {
     expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])
     // A disabled one of the buttons that stay in the tab order is gray, as the system's.
     expect(having('.qh-options-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
-    expect(having('.estimated-plan-popover-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
+    // The theme fades it at rest and under the pointer; both keep the full strength of that gray here.
+    const estimate = '.estimated-plan-popover-actions > .ui-button[aria-disabled="true"]'
+    for (const selector of [estimate, `${estimate}:hover`]) {
+      const own = forced.filter(rule => selectorAlternatives(rule.selector).includes(selector)).flatMap(({ declarations }) => declarations)
+      expect(own, selector).toEqual(expect.arrayContaining([{ property: 'color', value: 'GrayText' }, { property: 'opacity', value: '1' }]))
+    }
+    // Nor does its label take the hover color in the themes.
+    expect(value(`${estimate}, ${estimate}:hover`, 'color')).toBe('var(--varia-button-secondaryForeground)')
   })
 
   it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {

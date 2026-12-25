@@ -2750,8 +2750,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .estimated-plan-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .estimated-plan-popover p { margin: 0; overflow-wrap: anywhere; }
 .estimated-plan-popover-actions { display: flex; }
-.estimated-plan-popover-actions > .ui-button[aria-disabled="true"], .estimated-plan-popover-actions > .ui-button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; border-color: var(--varia-button-border); }
-@media (forced-colors: active) { .estimated-plan-popover-actions > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; } }
+.estimated-plan-popover-actions > .ui-button[aria-disabled="true"], .estimated-plan-popover-actions > .ui-button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
+@media (forced-colors: active) { .estimated-plan-popover-actions > .ui-button[aria-disabled="true"], .estimated-plan-popover-actions > .ui-button[aria-disabled="true"]:hover { color: GrayText; opacity: 1; } }
 .output-panel .plan-body { overflow-x: auto; }
 .output-panel .plan-canvas-shell { min-width: min(36%, 160px); }
 .output-panel .plan-outline { overflow: auto; }
