@@ -519,7 +519,7 @@ try {
   await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
   await expect(field('Include database name')).toBeVisible()
   await showPage('SQL Server Object Explorer', 'Commands')
-  expect(await controlShape(field('Value for Select Top <n> Rows command'))).toEqual(denseControl)
+  expect(await controlShape(field('Value for Select Top <n> Rows command'))).toEqual(standardControl)
   await showPage('Query Results', 'SQL Server', 'Results to Grid')
   // Searching a section's name finds its rows in unified Search Results and drills back into the page.
   await search().fill('execution plan')
