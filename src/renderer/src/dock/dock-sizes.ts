@@ -160,19 +160,35 @@ export function holdSavedWidths(api: DockviewApi, layout: SerializedDockview): v
 }
 
 /**
+ * The groups that only gave way when the user dragged a line: it sizes the two parts beside it, and takes what the nearer of
+ * them cannot give from the ones behind. A part that grew is beside the line, on the side of those that shrank.
+ */
+function pushedAside(node: DockTree, before: (id: string) => number, now: (id: string) => number): readonly string[] {
+  if (typeof node === 'string') return []
+  const ids = (part: DockTree): readonly string[] => typeof part === 'string' ? [part] : part.children.flatMap(ids)
+  const changes = node.children.map(child => widthOf(child, now) - widthOf(child, before))
+  const grown = changes.findIndex(change => change > 0), first = changes.findIndex(change => change < 0), last = changes.findLastIndex(change => change < 0)
+  const oneLine = node.axis === 'width' && first >= 0 && changes.filter(change => change > 0).length === 1 && (first > grown || last < grown)
+  const beside = first > grown ? grown + 1 : grown - 1
+  return node.children.flatMap((child, index) => changes[index] === 0 ? pushedAside(child, before, now) : oneLine && index !== grown && index !== beside ? ids(child) : [])
+}
+
+/**
  * Fits the panes into the dock's width. Each keeps the width the user gave it, and the editor gives and takes the room. In a
  * narrower dock, as in a small window zoomed in, the others give way too, down to their least widths, and below those all in
- * proportion; they have their own widths back with the room. A pane the user sizes meanwhile keeps that width instead.
+ * proportion; they have their own widths back with the room. A pane the user sizes meanwhile keeps that width
+ * instead, but not one that only gave way to it. Call it after each drag, or it cannot tell the two apart.
  */
 export function fitDock(api: DockviewApi, width = api.width): void {
   if (width <= 0 || api.hasMaximizedGroup()) return
   const groups = new Map(docked(api).map(group => [group.id, group]))
   if (!groups.size) return
-  const nesting = nestingOf(api, groups), least = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
+  const nesting = nestingOf(api, groups), tree = tidy(nesting), least = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
   const held = heldWidths.get(api), sameWidth = !held || held.total === api.width
+  const pushed = new Set(sameWidth && tree !== undefined ? pushedAside(tree, id => held?.groups.get(id)?.now ?? groups.get(id)!.api.width, id => groups.get(id)!.api.width) : [])
   const own = new Map([...groups].map(([id, { api: { width: now } }]) => {
     const was = held?.groups.get(id)
-    return [id, !was || sameWidth && was.now !== now ? now : was.own]
+    return [id, !was || sameWidth && was.now !== now && !pushed.has(id) ? now : was.own]
   }))
   const share = Math.min(1, width / widthOf(nesting, least))
   let changed = held?.total !== width || api.width !== width
@@ -182,7 +198,6 @@ export function fitDock(api: DockviewApi, width = api.width): void {
     group.api.setConstraints({ minimumWidth })
     changed = true
   }
-  const tree = tidy(nesting)
   if (changed && tree !== undefined) {
     // Dockview may have laid this width out with the least widths of before.
     api.layout(width, api.height, true)

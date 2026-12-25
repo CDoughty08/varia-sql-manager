@@ -75,6 +75,13 @@ describe('shared control styles', () => {
     expect([value('.ssis-props-header-title', 'min-width'), value('.ssis-props-header-lines', 'min-width'), value('.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child', 'min-width')]).toEqual(['0', '0', '0'])
   })
 
+  it('gives the buttons of a squeezed Solution Explorer a row of their own, so its search box keeps room for text', () => {
+    expect([value('.ssis-explorer-filter-row', 'flex-wrap'), value('.ssis-explorer-filter-row', 'height'), value('.ssis-explorer-filter-row', 'min-height')]).toEqual(['wrap', undefined, '36px'])
+    expect(parseInt(value('.ssis-explorer-search', 'min-width')!)).toBeGreaterThanOrEqual(72)
+    // In the narrowest one the four buttons shrink rather than reach past the edge.
+    expect([value('.ssis-explorer-filter-row > .explorer-toolbar', 'flex-shrink'), value('.ssis-explorer-filter-row > .explorer-toolbar .icon-button', 'flex')]).toEqual(['1', '0 1 auto'])
+  })
+
   it('keeps the room of the bell\'s count and of the switcher\'s before there is anything to count', () => {
     const room = 'calc(2ch + 2 * var(--varia-space-1))'
     expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])

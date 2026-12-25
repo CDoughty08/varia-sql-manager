@@ -349,6 +349,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-header { padding: 0 var(--varia-space-0) 0 var(--varia-space-2); }
   .explorer-header .icon-button { width: 22px; padding-inline: var(--varia-space-0); }
 }
+/* Squeezed below that, the title goes before it is a sliver of a letter. */
+@container explorer (width < 120px) { .explorer-header > .pane-title { visibility: hidden; } }
 .pane-menu { flex-shrink: 0; }
 .explorer-header .pane-menu { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }
@@ -7408,8 +7410,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-pane-actions .icon-button.has-badge { position: relative; }
 .ssis-icon-count { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); line-height: 14px; font-weight: 700; text-align: center; pointer-events: none; }
 
-.ssis-explorer-search { flex: 1; }
-.ssis-explorer-filter-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
+/* In a squeezed panel the buttons take a row of their own, so the box keeps room for its text. */
+.ssis-explorer-search { flex: 1 1 72px; min-width: 72px; }
+.ssis-explorer-filter-row > .explorer-toolbar { flex-shrink: 1; min-width: 0; margin-left: auto; }
+.ssis-explorer-filter-row > .explorer-toolbar .icon-button { flex: 0 1 auto; min-width: 0; }
+.ssis-explorer-filter-row { min-height: 36px; flex: none; flex-wrap: wrap; padding: var(--varia-space-0) var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
 
 /* 44px Solution Band matching Varia Calm Pro Server Header Band */
 .ssis-sol-band { position: relative; flex: none; min-height: 44px; padding: 4px var(--varia-space-2) 4px var(--varia-space-3); border-top: 1px solid var(--varia-focusBorder); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-tile-background); display: flex; flex-direction: column; justify-content: center; gap: 1px; }

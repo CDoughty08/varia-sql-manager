@@ -144,6 +144,42 @@ describe('dock pane sizes', () => {
     expect(widths()).toEqual([220, 888, 332])
   })
 
+  it('gives a pane that only made way for another its own width back, but not one whose own line was dragged', () => {
+    const wide: Layout = [['explorer', 278], ['editor', 822], ['properties', 600]]
+    const column: Layout = [['explorer', 278], ['editor', 822], [[['properties', 300], ['variables', 336]], 600]]
+    for (const [layout, last] of [[wide, 'properties'], [column, 'variables']] as const) {
+      const api = dock(layout, 1700), widths = () => ['explorer', 'editor', last].map(id => boxes(api)[id]!.width)
+      // What Dockview reports once the pointer lets go of a line.
+      const drag = (sizes: Record<string, number>) => { for (const [id, width] of Object.entries(sizes)) api.getPanel(id)!.group.api.setSize({ width }); fitDock(api) }
+      const resize = (width: number) => { api.layout(width, 636); fitDock(api) }
+      fitDock(api)
+      resize(1024)
+      expect(widths()).toEqual([278, 320, 426])
+      // The line beside Object Explorer, to the right: the editor has nothing left to give.
+      drag({ explorer: 330, editor: 320 })
+      expect(widths()).toEqual([330, 320, 374])
+      resize(1700)
+      expect(widths()).toEqual([330, 770, 600])
+      resize(1024)
+      expect(widths()).toEqual([330, 320, 374])
+      // And back, which gives the room to the editor alone.
+      drag({ explorer: 300, editor: 350 })
+      resize(1700)
+      expect(widths()).toEqual([300, 800, 600])
+      resize(1024)
+      // The line beside the last pane, to the right and then to the left past the editor.
+      drag({ explorer: 300, editor: 424 })
+      expect(widths()).toEqual([300, 424, 300])
+      resize(1700)
+      expect(widths()).toEqual([300, 1100, 300])
+      resize(1024)
+      drag({ explorer: 220, editor: 320 })
+      expect(widths()).toEqual([220, 320, 484])
+      resize(1700)
+      expect(widths()).toEqual([300, 916, 484])
+    }
+  })
+
   it('remembers the width the user gave a pane when it closes in a dock too narrow for it, and the room the editor had', () => {
     for (const id of ['explorer', 'editor', 'properties']) for (const reopenAt of [868, 1440]) {
       const api = dock(beside), group = () => api.getPanel(id)!.group

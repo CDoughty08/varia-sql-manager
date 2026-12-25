@@ -666,6 +666,8 @@ try {
   await resizeContent(application, page, 1024, 700)
   const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
   const restricted = statusBar(page).getByRole('button', { name: /Restricted Mode/ })
+  const solutionPanel = page.getByRole('complementary', { name: 'Solution Explorer', exact: true })
+  const solutionFilter = solutionPanel.getByRole('searchbox', { name: 'Filter solution items', exact: true }), solutionTools = solutionPanel.getByRole('toolbar', { name: 'Solution Explorer actions', exact: true })
   for (const [level, most] of [[2, 720], [4, 520], [5, 420]]) {
     await zoom(level)
     await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThan(most)
@@ -679,6 +681,11 @@ try {
       const title = bar.querySelector('strong'), { left, width } = title.getBoundingClientRect()
       return left + (getComputedStyle(title).overflowX === 'visible' ? title.scrollWidth : width) <= bar.querySelector('button').getBoundingClientRect().left
     })).toBe(true)
+    // Solution Explorer's search box keeps room for text, clear of the buttons after it, and they stay inside the panel.
+    const [box, tools, panel, ...buttons] = await Promise.all([solutionFilter, solutionTools, solutionPanel, ...await solutionTools.getByRole('button').all()].map(item => item.boundingBox()))
+    expect(box.width).toBeGreaterThanOrEqual(36)
+    expect(box.x + box.width <= tools.x || box.y + box.height <= tools.y).toBe(true)
+    expect(Math.max(...buttons.map(button => button.x + button.width))).toBeLessThanOrEqual(panel.x + panel.width)
   }
   await zoom(0)
   await resizeContent(application, page, 1600, 1000)

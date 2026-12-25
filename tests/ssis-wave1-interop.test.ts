@@ -327,8 +327,8 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
   })
 })
 
-describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQuery count exclusion', () => {
-  it('hides Query menu on Windows/Linux menubar and blocks Alt+Q in SSIS Studio', () => {
+describe('M-27: Query menu disabled in SSIS Studio, SSIS File > Save/Save All/Close, and BigQuery count exclusion', () => {
+  it('does not open the Query menu from the Windows/Linux menubar or with Alt+Q in SSIS Studio', () => {
     const fixture = workbenchFixture({ platform: 'win32' })
     cleanups.push(fixture.dispose)
     expect(fixture.menus.visibleMenubarIds()).toContain('query')
