@@ -25,8 +25,8 @@ interface SourceBookkeeping { entry?: { offset: number; revision: number }; pres
 // caret independent of graph selection is kept with the document's text model, for the document's lifetime.
 const bookkeeping = new WeakMap<object, SourceBookkeeping>()
 
-/** Keep the original text model for Save, recovery and an editable XML source view. */
-export default function PlanDocument({ documentId, source, onSource, openQueryTab }: { documentId: string; source: boolean; onSource(value: boolean): void; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
+/** Keep the original text model for Save, recovery and an editable XML source view. `place` names the editor group whose editor shows it. */
+export default function PlanDocument({ documentId, place: group, source, onSource, openQueryTab }: { documentId: string; place?: string; source: boolean; onSource(value: boolean): void; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
   const { documents, planPreparation, connections } = useWorkbench()
   const docContext = useOptionalSelector(documents, snapshot => {
     const item = snapshot.documents.find(entry => entry.id === documentId)
@@ -76,14 +76,14 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
   useLayoutEffect(() => {
     const view = source ? documents.editorOf(documentId) : undefined
     measureShownEditor(view)
-    // Back from the graph or another tab, the kept caret can be past what Monaco draws by itself.
+    // Back from the graph or another tab, or in another group's editor, the kept caret can be past what Monaco draws by itself.
     const place = view?.getSelection()
     if (view && place && drawAsFarAs(view, Math.max(place.startColumn, place.endColumn))) view.revealRangeInCenter(place)
-  }, [source, documents, documentId])
+  }, [source, documents, documentId, group])
   useLayoutEffect(() => () => {
     longLines.current?.updateOptions({ stopRenderingLineAfter: monacoLineLimit })
     longLines.current = undefined
-  }, [source, documentId])
+  }, [source, documentId, group])
   useLayoutEffect(() => {
     if (!source || !xmlTarget || !model || !locations || version === undefined || documents.isFilling(documentId) || xmlTarget.revision !== undefined && xmlTarget.revision !== model.getVersionId()) return
     const location = locateXml(locations(), xmlTarget), editor = documents.editorOf(documentId)

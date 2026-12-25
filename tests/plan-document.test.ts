@@ -180,3 +180,24 @@ it('measures an editor its tab hid and draws a long line as far as the element G
     expect(calls).toEqual(shown)
   } finally { await act(async () => root.unmount()); host.remove() }
 })
+
+it('sets up the editor of the group a plan moves to and gives the old one its limit back', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const host = document.createElement('div'), root = createRoot(host)
+  document.body.append(host)
+  const text = `<ShowPlanXML>${'x'.repeat(12_000)}</ShowPlanXML>`, model = { getValue: () => text, getVersionId: () => 1, onDidChangeContent: () => ({ dispose() {} }) }
+  const calls: string[] = [], place = { startLineNumber: 1, startColumn: 11_000, endLineNumber: 1, endColumn: 11_020 }
+  const editor = (name: string) => ({ layout: () => { calls.push(`${name} layout`) }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`${name} draw ${options.stopRenderingLineAfter}`) },
+    revealRangeInCenter: (value: typeof place) => { calls.push(`${name} reveal ${value.startColumn}`) }, getSelection: () => place })
+  const editors: Record<string, ReturnType<typeof editor>> = { left: editor('left'), right: editor('right') }
+  let group = 'left'
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => editors[group] }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
+  const show = (value: string) => act(async () => { group = value; root.render(createElement(WorkbenchProvider, { workbench, children: createElement(PlanDocument, { documentId: 'moved', place: value, source: true, onSource() {} }) })) })
+  try {
+    await show('left')
+    expect(calls).toEqual(['left layout', 'left draw 12020', 'left reveal 11000'])
+    calls.length = 0
+    await show('right')
+    expect(calls).toEqual(['left draw 10000', 'right layout', 'right draw 12020', 'right reveal 11000'])
+  } finally { await act(async () => root.unmount()); host.remove() }
+})

@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -255,7 +255,16 @@ try {
     await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('one-line.sqlplan')
     await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).first().click()
     await planViewer(page).getByRole('button', { name: 'Go to XML', exact: true }).click()
-    await expect(page.getByRole('code').getByText('"Index Scan"', { exact: true }).first()).toBeInViewport()
+    const element = page.getByRole('code').getByText('"Index Scan"', { exact: true }).first()
+    await expect(element).toBeInViewport()
+    // Each editor group has its own editor: the one the plan moves to draws the line as far and shows the same place.
+    const planTab = documentTabs(page).getByRole('tab', { name: 'one-line.sqlplan', exact: true })
+    for (const [item, groups] of [['Split Right', 2], ['Move to Previous Group', 1]]) {
+      await planTab.click({ button: 'right' })
+      await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: item, exact: true }).click()
+      await expect(editorGroups(page)).toHaveCount(groups)
+      await expect(element).toBeInViewport()
+    }
     await page.keyboard.press(`${mod}+w`)
     await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText('one-line.sqlplan')
     if (live) {
@@ -286,7 +295,7 @@ try {
       await properties.getByText('Missing indexes (1)', { exact: true }).click()
       await expect(properties).toContainText('INCLUDE')
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('cpu')
-      await expect(viewer.getByRole('treeitem').first()).toContainText('Sort · 18 ms')
+      await expect(viewer.getByRole('treeitem').first()).toContainText('Sort · Warning · 18 ms')
       await expect(viewer.getByRole('treeitem').nth(1)).toContainText('Index Seek · 0 ms')
       await viewer.getByRole('treeitem').first().click()
       await properties.getByText('Spill details (2)', { exact: true }).click()

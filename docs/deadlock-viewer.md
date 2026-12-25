@@ -20,7 +20,7 @@ Reconnect and Reconnect All move a Recent Deadlocks tab to the new connection to
 ## Canvas & docked inspector
 
 In narrow documents the event list moves above the graph. The inspector moves below it when there is too
-little room for two columns. The graph fits the available space as the document resizes until you pan or
+little room for two columns, and gets shorter in a short document so that the graph stays readable. The graph fits the available space as the document resizes until you pan or
 zoom. Choose **Fit to view** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
 controls and nodes.
 

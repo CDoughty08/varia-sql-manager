@@ -14996,7 +14996,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 }
 @container deadlock-viewer (width < 800px) {
   .deadlock-workspace { flex-direction: column; }
-  .deadlock-inspector { flex-basis: 38%; border-left: none; border-top: 1px solid var(--varia-panel-border); }
+  /* In a short document the graph keeps 220 px between its node strip and legend, enough to read a two-process deadlock. */
+  .deadlock-inspector { flex-basis: clamp(var(--varia-bar) * 3, 100% - var(--varia-bar) - 244px, 38%); border-left: none; border-top: 1px solid var(--varia-panel-border); }
+  .deadlock-inspector-body { padding-block: var(--varia-space-1); }
 }
 
 /* === QOL-20: Agent Run History Analytics, Cross-Server Job Compare & Destination Preflight === */

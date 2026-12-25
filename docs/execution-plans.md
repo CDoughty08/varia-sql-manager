@@ -59,7 +59,7 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is
   unavailable for live-only operators. It scrolls sideways to the operator when the plan's XML is one long line, drawing up
-  to 250,000 characters of it, also when you come back from the graph or another tab. Graph/XML switches keep the XML caret and the graph selection independently.
+  to 250,000 characters of it, also when you come back from the graph or another tab, or move the plan to another editor group. Graph/XML switches keep the XML caret and the graph selection independently.
   Moving the XML caret or editing XML lets Graph select the containing operator. The lookup runs only on navigation,
   reuses one XML location index per document revision while the tab is open, and handles namespaces, nested statements,
   comments, CDATA and repeated NodeIds.

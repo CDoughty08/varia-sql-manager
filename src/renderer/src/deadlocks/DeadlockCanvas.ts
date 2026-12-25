@@ -259,7 +259,8 @@ export class DeadlockCanvas {
   getCamera(): Camera { return { ...this.camera } }
 
   fit(): void {
-    this.setCamera(fit(this.options.layout.bounds, this.width, this.height), true)
+    // The layout's bounds have a margin around the cards already; a second one costs a short pane its readable text.
+    this.setCamera(fit(this.options.layout.bounds, this.width, this.height, 0), true)
   }
 
   zoom(factor: number): void {

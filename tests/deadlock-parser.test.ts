@@ -225,7 +225,8 @@ describe('deadlock graph layout geometry', () => {
     try {
       canvas.fit()
       const cam = canvas.getCamera()
-      const expected = fit(layout.bounds, 950, 600)
+      // The layout's bounds have the margin around the cards.
+      const expected = fit(layout.bounds, 950, 600, 0)
       expect(cam.scale).toBeCloseTo(expected.scale, 6)
       expect(cam.scale).toBeLessThan(0.15)
 
@@ -411,16 +412,20 @@ describe('DeadlockViewer UI rendering', () => {
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    await act(async () => {
+    const show = (place: string) => act(async () => {
       root.render(
         createElement(WorkbenchProvider, {
           workbench: fixture as unknown as Workbench,
-          children: createElement(DeadlockDocument, { documentId: 'doc-1', source: true, onSource })
+          children: createElement(DeadlockDocument, { documentId: 'doc-1', place, source: true, onSource })
         })
       )
     })
+    await show('left')
     // The editor was hidden behind the graph, where a one-line report's width reads as 0.
     expect(measured).toEqual(['reset', 'layout'])
+    // Another editor group shows it in an editor of its own.
+    await show('right')
+    expect(measured).toEqual(['reset', 'layout', 'reset', 'layout'])
     expect(getValueLength).toHaveBeenCalled()
     expect(getValue).not.toHaveBeenCalled()
 

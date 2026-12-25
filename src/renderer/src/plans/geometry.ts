@@ -14,9 +14,10 @@ export function union(items: readonly Rect[]): Rect {
   for (const item of items) { x = Math.min(x, item.x); y = Math.min(y, item.y); right = Math.max(right, item.x + item.width); bottom = Math.max(bottom, item.y + item.height) }
   return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) }
 }
-export function fit(rect: Rect, width: number, height: number): Camera {
-  // A small split can be shorter than the usual pair of 24 px margins.
-  const usable = (size: number) => size - Math.min(48, size / 4)
+/** `margin` is the space kept on every side, for a `rect` that brings none of its own. */
+export function fit(rect: Rect, width: number, height: number, margin = 24): Camera {
+  // A small split can be shorter than the usual pair of margins.
+  const usable = (size: number) => size - Math.min(margin * 2, size / 4)
   const scale = Math.max(0.00001, Math.min(1, usable(width) / Math.max(1, rect.width), usable(height) / Math.max(1, rect.height)))
   return { scale, x: (width - rect.width * scale) / 2 - rect.x * scale, y: (height - rect.height * scale) / 2 - rect.y * scale }
 }

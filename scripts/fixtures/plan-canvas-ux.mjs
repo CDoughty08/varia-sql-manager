@@ -50,7 +50,11 @@ export async function checkCanvasUx({ application, page, expect }) {
   await button('Back to graph').click()
   await expect(canvas.locator('canvas')).toHaveCount(1)
   await expect(selected()).toContainText('Index Seek')
+  // The minimap would cover too much of a narrow graph, so it needs a wider window than the one the caller sets.
   const minimap = button('Plan minimap')
+  await expect(minimap).toBeHidden()
+  await resizeContent(application, page, 1200, 850)
+  await expect(minimap).toBeVisible()
   await minimap.focus(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Home')
   await minimap.click({ position: { x: 80, y: 48 } })
   await button('Row flow').click()
