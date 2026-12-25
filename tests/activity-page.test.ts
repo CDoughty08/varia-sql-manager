@@ -202,7 +202,7 @@ describe('Activity Monitor page', () => {
   it('disables what a stopped monitor cannot do, says why, and counts no rows it lost', async () => {
     const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
     const fx = await monitor(live), { handle } = fx.liveViews.last
-    const table = { probe: 'activity.sessions', index: 0, mode: 'snapshot', descriptor: { rowsAvailable: 2 } } as unknown as ReturnType<typeof handle.table>
+    const table = { probe: 'activity.sessions', index: 0, mode: 'snapshot', descriptor: { columns: [], rowsAvailable: 2 } } as unknown as ReturnType<typeof handle.table>
     vi.spyOn(handle, 'table').mockImplementation(() => table)
     await fx.show(live(handle.getSnapshot()))
     const count = () => fx.host.querySelector('.activity-pane-status')!.textContent
@@ -226,7 +226,7 @@ describe('Activity Monitor page', () => {
 
   it('counts no rows in any pane once the monitor stopped, and says why once', async () => {
     const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' })), { handle } = fx.liveViews.last
-    vi.spyOn(handle, 'table').mockImplementation((probe, index) => ({ probe, index, mode: 'snapshot', descriptor: { resultId: 1, rowsAvailable: 2 } }) as unknown as ReturnType<typeof handle.table>)
+    vi.spyOn(handle, 'table').mockImplementation((probe, index) => ({ probe, index, mode: 'snapshot', descriptor: { resultId: 1, columns: [], rowsAvailable: 2 } }) as unknown as ReturnType<typeof handle.table>)
     const running = handle.getSnapshot()
     const views = [...activityPanes.filter(pane => pane !== 'tempdbMemory').map(pane => [pane, undefined] as const), ...(['tempdbSpace', 'tempdbSessions', 'memoryClerks'] as const).map(view => ['tempdbMemory', view] as const)]
     for (const [pane, view] of views) {
