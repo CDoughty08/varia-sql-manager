@@ -64,6 +64,8 @@ describe('validateShortcut', () => {
     expect(grid.conflicts.map(rule => rule.command)).not.toContain('query.execute')
     const free = removing('win32', ...grid.conflicts.map(rule => ({ command: rule.command, key: 'f5', remove: true as const })))
     expect(check({ command: 'file.new', key: 'f5', scope: 'resultsGrid' }, 'win32', free)).toMatchObject({ verdict: 'shadow', message: 'In the Results Grid this overrides Execute (Query Output).', conflicts: [] })
+    const outputOnly = defaultRules('win32').filter(rule => rule.chords.join(' ') !== 'f5' || scopeOfWhen(rule.whenSource).id === 'queryOutput')
+    expect(check({ command: 'file.new', key: 'f5' }, 'win32', outputOnly)).toMatchObject({ verdict: 'shadow', message: 'This overrides Execute (Query Output).' })
     expect(check({ command: 'file.new', key: 'f5' }).shadows.map(shadow => [shadow.rule.command, scopeOfWhen(shadow.rule.whenSource).id, shadow.overrides])).toContainEqual(['query.execute', 'queryOutput', true])
   })
   it('lets a command’s key reach a wider scope, but not repeat where it already works', () => {

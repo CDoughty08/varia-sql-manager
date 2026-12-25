@@ -961,6 +961,16 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     expect(execute).toHaveBeenCalledExactlyOnceWith('doc-m5', 'queryStoreRemovePlan', 42, 2)
     expect(question()).toBeNull()
     expect(host.contains(document.activeElement)).toBe(true)
+
+    // Script Instead writes the T-SQL for what was asked about, and runs nothing.
+    const preview = vi.spyOn(service, 'previewActionScript').mockResolvedValue(undefined)
+    execute.mockClear()
+    await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === 'Remove Plan')!.click() })
+    await act(async () => { [...question()!.querySelectorAll('button')].find(b => b.textContent === 'Script Instead')!.click() })
+    expect(preview).toHaveBeenCalledExactlyOnceWith('doc-m5', 'queryStoreRemovePlan', 42, 2)
+    expect(execute).not.toHaveBeenCalled()
+    expect(question()).toBeNull()
+    preview.mockRestore()
     execute.mockRestore()
 
     // L3: when Query Store is Off, ALTER DATABASE escapes ] as ]]
@@ -1773,7 +1783,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
     await act(async () => { forceBtn!.click() })
     expect(executeObjectAction).not.toHaveBeenCalled()
-    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('is a production database')
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(' SalesDb is a production database.')
 
     await act(async () => { root.unmount() })
     host.remove()

@@ -66,6 +66,9 @@ describe('shared control styles', () => {
     // An operator's second line starts under its name, past the icon.
     expect(value('.plan-operator-item small', 'padding-left')).toBe('calc(var(--varia-glyph-md) + var(--varia-space-1))')
   })
+  it('draws no ring around a whole query output, which takes the focus when it is clicked', () => {
+    expect(value('.output-panel', 'outline')).toBe('none')
+  })
   it('leaves the minimap visible under the pointer', () => {
     const own = base.find(rule => rule.selector.startsWith('.plan-minimap-control:hover'))!
     expect(own.declarations).toContainEqual(expect.objectContaining({ property: 'background', value: 'transparent' }))

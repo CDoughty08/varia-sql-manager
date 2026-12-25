@@ -105,7 +105,9 @@ export default function ShortcutTable({ groups, platform, selected, onSelect, on
       </td>
       const cells = byPlatform
         ? allPlatforms.map(item => {
-          const keys = byPlatform[item].get(row.id)?.bindings.filter(entry => entry.source !== 'removed') ?? []
+          // This view names no scopes, so a key the command has in two of them shows once: the first, as the user's own come first.
+          const bound = byPlatform[item].get(row.id)?.bindings.filter(entry => entry.source !== 'removed') ?? []
+          const keys = bound.filter((entry, index) => bound.findIndex(other => other.label.text === entry.label.text) === index)
           return <td key={item} data-copy={keys.map(entry => entry.label.text).join(', ')}>{keys.length ? keys.map((entry, index) => <KeyCaps key={index} label={entry.label} source={entry.source} />) : <span className="shortcuts-muted" title="Not bound on this platform">—</span>}</td>
         })
         : [<td key="keys" data-copy={binding?.label.text ?? ''}>{binding ? <KeyCaps label={binding.label} source={binding.source} /> : <span className="shortcuts-muted">—</span>}</td>,

@@ -148,6 +148,9 @@ describe('Shortcuts draft', () => {
     const incoming = file([{ command: 'file.saveAs', key: 'mod+shift+e' }, { command: 'file.closeAll', key: 'mod+shift+e' }, { command: 'file.saveAs', key: 'mod+shift+e' }, { command: 'edit.copy', key: 'mod+c', remove: true }, { command: 'file.new', key: 'f12', remove: true }])
     const summary = importSummary(emptyShortcutFile, incoming, 'win32')
     expect([summary.added, summary.clashes, summary.ignored]).toEqual([4, 1, 2])
+    // Execute has F5 in the editor and the output, not in the grid.
+    const removal = (scope: 'queryOutput' | 'resultsGrid') => importSummary(emptyShortcutFile, file([{ command: 'query.execute', key: 'f5', scope, remove: true }]), 'win32').ignored
+    expect([removal('queryOutput'), removal('resultsGrid')]).toEqual([0, 1])
     expect(mergeImport(emptyShortcutFile, incoming, 'win32').bindings.filter(binding => binding.command === 'file.saveAs')).toHaveLength(1)
   })
   it('checks either mode against main\'s limits, Replace keeping the draft\'s unreadable records', () => {
@@ -609,6 +612,17 @@ describe('Shortcuts page', () => {
     await click([...host.querySelectorAll('label')].find(item => item.textContent === 'Show other platforms')!.querySelector('input'))
     expect(row('file.saveAs', 0)?.getAttribute('aria-selected')).toBe('true')
     expect(q('section')?.getAttribute('aria-label')).toBe('Shortcuts for Save As…')
+  })
+  it('shows a key the command has in two scopes once for each platform, as the user\'s when one of them is', async () => {
+    // F5 is the editor's and the output's; the user has added Ctrl/⌘+Enter for the grid.
+    await render(file([{ command: 'query.execute', key: 'mod+enter', scope: 'resultsGrid' }]))
+    await search('query.execute')
+    await click([...host.querySelectorAll('label')].find(item => item.textContent === 'Show other platforms')!.querySelector('input'))
+    const cells = [...row('query.execute')!.querySelectorAll<HTMLElement>('td[data-copy]')].slice(1)
+    const drawn = cells.map(cell => [...cell.querySelectorAll('.shortcuts-keys')].map(keys => `${keys.textContent} ${keys.getAttribute('data-source')}`))
+    expect(cells.slice(0, 2).map(cell => cell.dataset.copy)).toEqual(Array(2).fill('Ctrl+Enter, F5, Ctrl+E'))
+    expect(drawn.slice(0, 2)).toEqual(Array(2).fill(['Ctrl+Enter user', 'F5 default', 'Ctrl+E default']))
+    expect([cells.length, drawn[2].filter(keys => keys === 'F5 default').length, drawn[2].filter(keys => keys.endsWith(' user')).length]).toEqual([3, 1, 1])
   })
   it('records keys without the search text it hides', async () => {
     // #228

@@ -62,7 +62,7 @@ export const focusSamples: readonly { readonly name: string; readonly keys: Part
 ]
 
 export interface Conflict {
-  /** `shadow`: a narrower preset scope's rule and a Global one share a key; the narrower wins (`workbenchRules` lists it first). */
+  /** `shadow`: rules in scopes of different rank share a key; the higher rank wins (`shadowing`). */
   readonly kind: 'overlap' | 'shadow' | 'reserved' | 'typing' | 'modal'
   readonly chord: string
   readonly commands: readonly CommandId[]
@@ -143,8 +143,8 @@ function shadowing(a: ResolvedRule, b: ResolvedRule): ResolvedRule | undefined {
  * Problems with workbench keybindings on `platform`: two commands that can both match one key press, reserved chords (clipboard and editor keys only where text or the editor can have focus),
  * typing keys that are not limited to `!textInputFocus`, and keys on commands that also run while a modal is open
  * unless the key is marked `modal` (a dialog's own keys must win otherwise), or a `modal` key on a command that does
- * not. A preset scope's rule that overlaps a Global one is a `shadow`, which the narrower wins. Native rules belong to
- * Monaco and are not checked.
+ * not. An overlap of rules in scopes of different rank is a `shadow` (`shadowing`). Native rules belong to Monaco and are
+ * not checked.
  */
 const defaultConflictsByPlatform = new Map<Platform, readonly Conflict[]>()
 
@@ -184,7 +184,7 @@ export function findConflicts(rules: readonly ResolvedRule[], platform: Platform
 }
 
 /**
- * Whether a `findConflicts` result makes a rule set wrong. Shadows are how a narrower scope overrides a Global shortcut,
+ * Whether a `findConflicts` result makes a rule set wrong. Shadows are how one scope overrides another (`shadowing`),
  * and Linux reports AltGr as its own key, so a user's Ctrl+Alt+letter there (which `validateShortcut` only warns about)
  * is allowed; the catalogue itself still keeps those keys free.
  */
@@ -200,7 +200,7 @@ export interface ShortcutShadow { readonly rule: ResolvedRule; readonly override
 /**
  * What assigning a shortcut would do. `refused`: Assign is disabled, for `reason`. `conflict`: the key already runs
  * `conflicts` where the candidate would; the user may reassign it (staging their removal), use one of `narrowerScopes`,
- * or cancel. `shadow`: allowed; a narrower scope and a Global shortcut share the key and the narrower wins there.
+ * or cancel. `shadow`: allowed; the key is shared with a scope of another rank, and the higher rank wins there.
  * `warning`: allowed, with `warnings`. Shadows and warnings are also listed under a worse verdict.
  */
 export interface ShortcutVerdict {
@@ -225,8 +225,7 @@ const ruleScopeTitle = (rule: ResolvedRule) => scopeOfRule(rule).title
 
 /**
  * Whether `candidate` may join `draft` (the effective rules being edited) on `platform`; runs live in the capture box
- * and again in main on save. Never throws. Effective rules keep zero overlap, except a preset scope shadowing a Global
- * shortcut.
+ * and again in main on save. Never throws. Effective rules keep zero overlap, except the shadows `shadowing` allows.
  */
 export function validateShortcut(draft: readonly ResolvedRule[], candidate: ShortcutDraft, platform: Platform, options: { readonly narrowerScopes?: boolean } = {}): ShortcutVerdict {
   return validate(draft, candidate, platform, options.narrowerScopes ?? true)

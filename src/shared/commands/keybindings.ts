@@ -233,8 +233,9 @@ export const nativeChordPrefixes = (platform: Platform, rules: readonly Resolved
 
 /**
  * Workbench (non-native) one-chord rules by chord: the dispatcher's lookup table, where the first rule whose `when`
- * holds wins. Narrower scopes (`scopeOfWhen`'s rank) come first, so a narrower scope shadows a Global shortcut, the only
- * overlap `validateShortcut` allows; otherwise each list keeps the order of `rules`.
+ * holds wins. Scopes with a higher rank (`scopeOfWhen`) come first, so a narrower scope shadows a Global shortcut, and
+ * either of them the query output's own key: the only overlaps `validateShortcut` allows. Otherwise each list keeps the
+ * order of `rules`.
  */
 export function workbenchRules(rules: readonly ResolvedRule[]): ReadonlyMap<string, readonly ResolvedRule[]> {
   const table = new Map<string, ResolvedRule[]>()
