@@ -1870,10 +1870,10 @@ export const commandCatalog = {
   // A group's Pivot is out of date once its Table's filters differ from those its last build read; Update builds it again
   // from its own recipe over the Table as filtered now, replacing it atomically (the old one stays until the new one is
   // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu's Pivot submenu
-  // after Pivot Results….
+  // after Pivot Results…, except on a column's header: alone there it would mostly be a dimmed submenu that cannot open.
   'output.updatePivot': {
     title: 'Update Pivot', category: 'Query', icon: 'refresh', keywords: ['pivot', 'update', 'rebuild', 'refresh', 'outdated', 'stale', 'filters', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
   },
   // Transposed is a way a grid is drawn, kept with the view and stored nowhere (ResultsService.setOrientation): the result's
   // columns as rows and its first limits.transpose.maxRows rows as columns, following its sort and filters. Transpose

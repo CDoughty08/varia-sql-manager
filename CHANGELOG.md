@@ -209,7 +209,7 @@
   **Compare Results**, **Choose Columns** and **Results as Tabs** now read the same in the toolbar, the menus and the
   command palette. The grid's menu fits the smallest window: **Copy Raw** moved into
   **Copy Special**, the display switches into **View**, the two commands that sort by a further column
-  into **Then Sort**, and **Pivot Results** and **Update Pivot** into **Pivot**. BigQuery items no longer show for SQL Server results.
+  into **Then Sort**, and **Pivot Results** and **Update Pivot** into **Pivot**, which shows on cells and not on a column header. BigQuery items no longer show for SQL Server results.
 - **Clearer results icons:** **Close Results**, **Hide output** and **Choose Columns** each have an icon of their own, so
   the X only closes a result's tab. **Highlight** in the grid's menu shows each color beside its name on Windows and Linux.
 

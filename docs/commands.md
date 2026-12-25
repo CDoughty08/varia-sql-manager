@@ -1418,7 +1418,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Com**p**are Results… | `output.compare` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_sort` | Pin as **B**aseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
-| `2_sort` | Pivot › | Submenu: Query Output context menu › Pivot | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Pivot › | Submenu: Query Output context menu › Pivot | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `2_width` | Col**u**mns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
@@ -1491,7 +1491,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_pivot` | **P**ivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
-| `1_pivot` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
+| `1_pivot` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 
 #### Query Output context menu › Columns
 
@@ -2133,7 +2133,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputToolsBigQuery` | boolean | target | The results toolbar's menu is for a query that can return BigQuery results: a BigQuery query, one that also runs on a BigQuery connection, or one whose selected result is windowed in BigQuery. |
-| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, and the commands for the whole result that More results tools also has. |
+| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, Update Pivot, and the commands for the whole result that More results tools also has. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |
 | `comparisonExactText` | boolean | state | That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle). |
 | `comparisonOneRow` | boolean | state | That comparison shows one row per entry (its Layout is One row). |

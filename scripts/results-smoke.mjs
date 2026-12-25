@@ -1183,7 +1183,7 @@ try {
   const columnMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   // A header's menu is about its column: cells and the whole result have theirs in the cells' menu and the toolbar's.
   const headerItems = await menuItemNames(columnMenu)
-  for (const item of ['Preview Cell', 'Compare Results…', 'Export All Results to Excel…', 'Close Results']) expect(headerItems).not.toContain(item)
+  for (const item of ['Preview Cell', 'Compare Results…', 'Pivot', 'Export All Results to Excel…', 'Close Results']) expect(headerItems).not.toContain(item)
   await columnMenu.getByRole('menuitem', { name: 'View', exact: true }).click()
   expect(await menuItemNames(page.getByRole('menu', { name: 'View', exact: true }))).toEqual(['Column Profile'])
   await columnMenu.getByRole('menuitem', { name: 'Copy Column Name', exact: true }).click()

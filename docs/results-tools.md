@@ -54,7 +54,7 @@ where a `SELECT *` stood stops naming for the rest of the batch.
 
 Right-click a header or cell, or press Shift+F10 in the grid. The grid menu and **More results tools** keep the
 query and result you chose when you opened the menu. If you rerun the query or replace the result, reopen the menu
-on the new result. A header's menu is shorter than a cell's: it leaves out **Preview Cell**, and **Compare Results…**, **Pin as
+on the new result. A header's menu is shorter than a cell's: it leaves out **Preview Cell** and **Update Pivot**, and **Compare Results…**, **Pin as
 Baseline…**, **Pivot Results…**, the **View** switches other than **Column Profile**, **Export All Results to Excel…** and
 **Close Results**, which **More results tools** also has. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
 to column commands in Tools > Options > Environment > Shortcuts.
@@ -334,7 +334,7 @@ When its result's filters change (added, removed, replaced, Keep Selected Rows),
 shows "Out of date" with **Update** (in Tabs, on the row above its grid, plus a dot on its tab) and its strip says so.
 Sorting, or re-applying the same values, does not mark it.
 
-**Update** (also **Pivot › Update Pivot** in the grid menu, and in the palette) rebuilds from the Pivot's own
+**Update** (also **Pivot › Update Pivot** in the menu on a cell, and in the palette) rebuilds from the Pivot's own
 build settings (not unbuilt builder edits) over the result as now filtered, replacing it as Build Pivot does; **Cancel**
 shows on the caption meanwhile, and a failure leaves the old Pivot with the reason in the toolbar. It waits for the query
 and the result's sort or filter, and is not offered once the backend has stopped.

@@ -157,10 +157,10 @@ describe('command catalogue', () => {
     // Preview Cell acts on a cell; the switch beside it says that it is a panel.
     expect([grid.get('output.previewCell'), grid.get('output.toggleCellPreview')]).toEqual(['Preview Cell', 'Cell Preview Panel'])
   })
-  it('leaves out of a column header\'s menu only what More results tools or a cell offers', () => {
+  it('leaves out of a column header\'s menu only what More results tools, a cell or a Pivot\'s caption offers', () => {
     const hidden = commandIds.filter(id => (commandDescriptor(id).menus ?? []).some(placement => gridMenus.includes(placement.menu) && placement.when?.includes('!outputGridHeader')))
     expect(hidden.length).toBeGreaterThan(8)
-    expect(hidden.filter(id => !(commandDescriptor(id).menus ?? []).some(placement => placement.menu === 'output.tools'))).toEqual(['output.previewCell'])
+    expect(hidden.filter(id => !(commandDescriptor(id).menus ?? []).some(placement => placement.menu === 'output.tools'))).toEqual(['output.updatePivot', 'output.previewCell'])
   })
   it('names icons of the registry', () => {
     // tests/icons.test.ts checks the registry against the bundled codicon font.

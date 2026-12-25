@@ -190,8 +190,8 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   // The results grid's Then Sort submenu: the column as a further sort key, either way. With Pivot below, it keeps the menu
   // whole under the title bar of the smallest window.
   'output.thenSort': { providers: bothProviders, title: 'Then Sort', nativeId: 'output.thenSort', placements: [{ menu: 'output.context', group: '2_sort', order: 3, mnemonic: 't', when: "outputView == 'grid' || outputLiveSortable" }] },
-  // The results grid's Pivot submenu: the builder, and an out-of-date Pivot's update, the only one a column header's menu has.
-  'output.pivotMenu': { providers: bothProviders, title: 'Pivot', nativeId: 'output.pivotMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 11, when: "outputView == 'grid' && !outputGridBare" }] },
+  // The results grid's Pivot submenu: the builder, and an out-of-date Pivot's update. A column header's menu has neither.
+  'output.pivotMenu': { providers: bothProviders, title: 'Pivot', nativeId: 'output.pivotMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 11, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }] },
   // The results grid's Columns submenu: pin/unpin columns on the left, hide/show columns, or open the Column Visibility & Jump Picker.
   'output.columnsMenu': { providers: bothProviders, title: 'Columns', nativeId: 'output.columnsMenu', placements: [{ menu: 'output.context', group: '2_width', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }] },
   // The results grid's View submenu: the marks and panels it shows, which would otherwise make the menu taller than a small window. A column header's has only Column Profile.
