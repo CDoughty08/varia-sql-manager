@@ -121,7 +121,7 @@ import { searchContribution } from '../../src/renderer/src/contributions/search'
 import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
-import { JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
+import { focusJobActivity, JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
 import { SsisCandidateService } from '../../src/renderer/src/agent/SsisCandidateService'
 import { LaunchCapacity } from '../../src/renderer/src/services/launch-capacity'
 import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
@@ -139,7 +139,8 @@ import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentServ
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
 import { agentObjectsContribution } from '../../src/renderer/src/contributions/agent-objects'
-import { SchedulesService } from '../../src/renderer/src/agent/SchedulesService'
+import { findInWindows, listFocus } from '../../src/renderer/src/core/focus'
+import { focusSchedules, SchedulesService } from '../../src/renderer/src/agent/SchedulesService'
 import { ProxyDocumentService } from '../../src/renderer/src/agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../../src/renderer/src/agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../../src/renderer/src/contributions/bigquery-jobs'
@@ -335,7 +336,9 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
+export function workbenchFixture(options: { placeFocus?: (place: () => void) => void; ssisHost?: SsisShellHost; launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
+  // The app places the focus on the next frame, once the change is drawn; here at once, unless a test holds it back.
+  const placeFocus = options.placeFocus ?? (place => place())
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -614,7 +617,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusJobActivity(id) }, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
     api, documents, panes, groups: editorGroups, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) }
@@ -622,7 +625,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const agentRuns = new AgentRunService({
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
     notify: toast => { notifications.notify(toast) },
-    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName),
+    focus: id => { if (typeof document !== 'undefined') listFocus(findInWindows(`[data-agent-run="${CSS.escape(id)}"]`))?.focus() }
   })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
   const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, notices: notifications, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
@@ -630,7 +634,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('alert', id) } })
   const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('operator', id) } })
   const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('operators', id) } })
-  const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
+  const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) }, focus: (id, target) => { if (typeof document !== 'undefined') placeFocus(() => focusSchedules(id, target)) } })
   const proxyDocuments = new ProxyDocumentService({ ...agentObjectOptions, focus: id => { focusAgentObject('proxy', id) } })
   const credentialDocuments = new CredentialDocumentService({ ...agentObjectOptions, focus: id => { focusAgentObject('credential', id) } })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
@@ -929,7 +933,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
-    jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
+    jobCategoryContribution({ commands, documents, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),

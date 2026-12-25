@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   queryStoreLimits,
   queryStoreMetricSpecs,
@@ -25,12 +25,13 @@ import InlineError from '../kit/InlineError'
 import ScriptDrawer from '../kit/ScriptDrawer'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import { useHeldFocus } from '../kit/held-focus'
 import SearchField from '../kit/SearchField'
 import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
-import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
+import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreFocus, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -95,6 +96,9 @@ function buildOverviewOptionsTable(doc: QueryStoreDocumentState): LocalTableData
 export default function QueryStoreDocument({ documentId }: { readonly documentId: string }) {
   const { queryStore, documents } = useWorkbench()
   const doc = useServiceSelector(queryStore, s => s.documents[documentId])
+  const root = useRef<HTMLDivElement>(null)
+  // Query Store being off and a refused or failed read take the list away: the View has the focus then.
+  const heldFocus = useHeldFocus(root, () => queryStoreFocus(root.current))
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [truncationPopoverOpen, setTruncationPopoverOpen] = useState(false)
@@ -179,7 +183,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const qsOff = doc.options?.actualState === 0
 
   return (
-    <div className="qs-root document-frame" data-query-store={documentId}>
+    <div ref={root} className="qs-root document-frame" data-query-store={documentId} {...heldFocus}>
       {/* Single-row zero-shift toolbar */}
       <ScrollStrip className="qs-toolbar" label="Query Store controls" end={<>
         <StateChipPopover

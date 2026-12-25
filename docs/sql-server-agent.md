@@ -135,7 +135,11 @@ keep their place.
 - **A document takes the focus as it opens**: on its section's tab or a header button until its first read lands, then
   where its keys belong (`useFocusWhenRead`), unless the user has pressed something meanwhile: the Name of a new alert,
   operator, proxy or credential, the operators grid's cell, Agent Overview's first check or tile, a job comparison's
-  section tab.
+  section tab, a run's steps. It does so wherever it is opened from: menus, search hits, the status bar, Agent Overview's
+  and other documents' buttons (`DocumentService.focusActive` after the open). Moving on after a read stays inside the
+  window (`focusAfterRead`), so it never brings Varia in front of another application.
+- A list that a refused or failed first read takes away passes the focus to a header button (`listFocus`) in Job Activity
+  Monitor and its Fleet version, as in the Log File Viewer.
 - Only an error with no content to show, the choice a save against a changed object asks for, and the Log File Viewer's
   line about removed last runs are in the document.
 

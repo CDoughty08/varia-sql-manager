@@ -24,7 +24,7 @@ import { liveProbes } from '../../../shared/live/catalog'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
-import { findInWindows } from '../core/focus'
+import { findInWindows, listFocus } from '../core/focus'
 import { windows } from '../core/windows'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
@@ -120,14 +120,11 @@ export interface ErrorLogEntry { readonly key: string; readonly date: string; re
 export interface ServerLogEntry { readonly key: string; readonly date: string; readonly source: string; readonly processInfo: string; readonly message: string }
 export interface LogViewerSnapshot { readonly documents: Readonly<Record<string, LogViewerState>> }
 
-/** What takes the keyboard in a viewer: its first list, or the header's first button while there is none (no job checked, no access, a failed read). */
-export const logViewerFocus = (root: ParentNode | null | undefined): HTMLElement | null | undefined =>
-  root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('.document-actions button:not(:disabled)')
-export function focusLogViewer(id: string): void { logViewerFocus(findInWindows(`[data-lfv="${CSS.escape(id)}"]`))?.focus() }
+export function focusLogViewer(id: string): void { listFocus(findInWindows(`[data-lfv="${CSS.escape(id)}"]`))?.focus() }
 
 export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'executeObjectAction' | 'agentProfile' | 'agentHistoryMessage' | 'agentErrorLogs'>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'focusActive'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'focusActive' | 'focusAfterRead'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
@@ -272,7 +269,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       const now = this.get(id)
       if (now?.pendingJob !== undefined && input === windows.inputRevision) return
       stop()
-      if (now && input === windows.inputRevision && this.options.documents.getSnapshot().activeId === id) this.options.documents.focusActive()
+      if (now && input === windows.inputRevision) this.options.documents.focusAfterRead(id)
     })
     return id
   }

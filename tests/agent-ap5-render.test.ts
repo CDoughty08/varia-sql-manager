@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { notifyEmail, type AgentAlertDocumentModel } from '../src/shared/actions/agent-alert'
 import type { AgentOperatorDocumentModel, AgentOperatorsModel } from '../src/shared/actions/agent-operator'
@@ -137,6 +137,15 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(host.querySelector('.varia-split-rail')?.hasAttribute('role')).toBe(false)
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Open Operator')
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Send test e-mail')
+    // What it opens takes the focus.
+    const focused: (string | undefined)[] = [], focus = vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    const press = (name: string) => act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === name)!.click() })
+    await press('Open Operator')
+    await act(async () => { tabs[1].click() })
+    await press('Open job')
+    await act(async () => { tabs[0].click(); fixture.documents.activate(id) })
+    focus.mockRestore()
+    expect(focused).toEqual(['agentOperator', 'agentJob'])
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Delete & reassign…')
 
     const cell = host.querySelector<HTMLButtonElement>('[data-cell="0:1"]')!

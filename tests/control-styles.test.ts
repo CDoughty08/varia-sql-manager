@@ -258,6 +258,9 @@ describe('shared control styles', () => {
     // So does every other pill, group of pills or toggle, beside the title or below it.
     expect(value('.help-ssis-card-head > :last-child:not(:first-child)', 'margin-inline-start')).toBe('auto')
     expect(value('.help-ssis-card-head > .help-ssis-legend', 'justify-content')).toBe('flex-end')
+    // In a step, which stacks its parts, a pill is as wide as its text.
+    expect(value('.help-ssis-step-box > .help-ssis-pill', 'align-self')).toBe('flex-start')
+    expect(value('.help-ssis-branch > .help-ssis-pill', 'align-self')).toBe('center')
   })
 
   it('gives the guides\' home page the header of the guides it opens', () => {

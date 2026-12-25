@@ -6,6 +6,7 @@ import { agentLimits } from '../src/shared/agent/catalog'
 import { agentHistoryProbe } from '../src/shared/agent/history'
 import { agentJobsProbe } from '../src/shared/agent/jobs'
 import { liveProbes } from '../src/shared/live/catalog'
+import AgentRun from '../src/renderer/src/agent/AgentRun'
 import AgentStartReviews from '../src/renderer/src/agent/AgentStartReviews'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -80,6 +81,27 @@ async function mount(current = false) {
   return { fixture, service, id, host, list, history, button }
 }
 
+describe('a run in its own tab', () => {
+  it('takes the focus on a header button, then on its steps once read', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.agentRuns.open('c1', { job, instance: 40 }, name)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(AgentRun, { documentId: id }) })))
+    fixture.documents.focusActive()
+    expect(document.activeElement?.textContent).toBe('View activity')
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-run:' + id)!
+    await sample(handle, 1, { 0: [run(40, true)], 1: [step(39, 40), step(40, 40, true)] })
+    await act(async () => { await vi.waitFor(() => expect(fixture.agentRuns.get(id)).toMatchObject({ status: 'finished' })) })
+    expect(document.activeElement).toBe(host.querySelector('[role="grid"]'))
+  })
+})
+
 describe('Job Activity Monitor run drawer', () => {
   it('routes a dismissed watch through View activity and Open Job to obtain the server time', async () => {
     const { fixture, service, id, button } = await mount()
@@ -143,8 +165,10 @@ describe('Job Activity Monitor run drawer', () => {
     expect(host.textContent).toContain('Verified original text')
     expect(host.textContent).not.toContain('New occurrence')
     const open = vi.spyOn(fixture.agentRuns, 'open').mockReturnValue('tab')
+    const focus = vi.spyOn(fixture.documents, 'focusActive')
     await act(async () => button('Open in tab').click())
     expect(open).toHaveBeenCalledWith('c1', { job, instance: 11 }, name, 11)
+    expect(focus).toHaveBeenCalledOnce()
     await act(async () => button('View latest').click())
     expect(host.textContent).toContain('New occurrence')
     expect(host.textContent).not.toContain('Verified original text')

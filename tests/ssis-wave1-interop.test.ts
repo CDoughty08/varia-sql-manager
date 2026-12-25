@@ -1002,10 +1002,11 @@ describe('C-04, H-03 & M-36: Unload guard, status bar SQL switching, and hidden 
 
     workspace.active = 'ssis'
     workspace.switchTo.mockClear()
-    const openJobActivity = vi.fn()
-    openAgentJobActivity(workspace, { open: openJobActivity }, reportError, 'conn-2')
+    const openJobActivity = vi.fn(), focusActive = vi.fn()
+    openAgentJobActivity(workspace, { open: openJobActivity }, { focusActive }, reportError, 'conn-2')
     expect(workspace.switchTo).toHaveBeenCalledWith('sql')
     expect(openJobActivity).toHaveBeenCalledWith('conn-2')
+    expect(focusActive).toHaveBeenCalledOnce()
     expect(reportError).not.toHaveBeenCalled()
   })
 

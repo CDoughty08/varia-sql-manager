@@ -166,7 +166,7 @@ import { SsisPlacesService } from '../ssis/SsisPlacesService'
 import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
-import { JobActivityService } from '../agent/JobActivityService'
+import { focusJobActivity, JobActivityService } from '../agent/JobActivityService'
 import { SsisCandidateService } from '../agent/SsisCandidateService'
 import { LaunchCapacity } from '../services/launch-capacity'
 import { AgentRunService } from '../agent/AgentRunService'
@@ -184,7 +184,7 @@ import { agentContribution } from '../contributions/agent'
 import { AgentOverviewService, focusAgentOverview } from '../agent/AgentOverviewService'
 import { createAgentOverviewFixes } from '../agent/agent-overview-fixes'
 import { agentObjectsContribution } from '../contributions/agent-objects'
-import { SchedulesService } from '../agent/SchedulesService'
+import { focusSchedules, SchedulesService } from '../agent/SchedulesService'
 import { ProxyDocumentService } from '../agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
@@ -211,7 +211,7 @@ import { NotificationService } from './notifications'
 import { ContextKeyService } from './contextkeys'
 import { onUnexpectedError } from './errors'
 import { EventBus } from './events'
-import { domFocusAdapter, findInWindows, isNode, promptHoldsTab } from './focus'
+import { domFocusAdapter, findInWindows, isNode, listFocus, promptHoldsTab } from './focus'
 import { InputModeService } from './input-mode'
 import { KeybindingService } from './keybindings'
 import { ProfilePeekService } from '../results/ProfilePeekService'
@@ -940,7 +940,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, connections, live, targetIdOf, owner: id => documentOwner(id, documents, panes, editorGroups), settings: () => settings.getSnapshot().values,
     focus: id => focusLater(() => findInWindows(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
     // AG-16: a session's Agent job link opens the job's document at its History (created below; called only later).
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history'); documents.focusActive() },
     // QOL-16: View Live Plan / View Cached Plan opens Showplan XML directly in Varia's Pixi Execution Plan tab.
     openPlan: (xml, title, connectionId, database) => {
       documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
@@ -1028,8 +1028,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('operators') })
   // The Schedules document (AG-6c): Manage Schedules, and New › Schedule… with a new schedule in its editor.
   const schedules = new SchedulesService({
-    api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) },
-    focus: (id, target) => focusLater(() => findInWindows(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus())
+    api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name); documents.focusActive() },
+    focus: (id, target) => focusLater(() => { focusSchedules(id, target) })
   })
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('proxy') })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('credential') })
@@ -1043,7 +1043,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
-    focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => { focusJobActivity(id) }),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const ssisCandidates = new SsisCandidateService({
@@ -1053,16 +1053,16 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const agentRuns = new AgentRunService({
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
-    focus: id => focusLater(() => findInWindows(`[data-agent-run="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => listFocus(findInWindows(`[data-agent-run="${CSS.escape(id)}"]`))?.focus()),
     notify: toast => { notifications.notify(toast) },
     viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
     starts,
-    focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    focus: id => focusLater(() => listFocus(findInWindows(`[data-agent-fleet="${CSS.escape(id)}"]`))?.focus())
   })
-  const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
+  const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, documents, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
     api, documents, panes, groups: editorGroups, live, connections, notices: notifications, targetIdOf,
     focus: id => focusLater(() => { focusLogViewer(id) }),
@@ -1805,7 +1805,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
-    jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
+    jobCategoryContribution({ commands, documents, explorer, jobActivity, quickInput, categories: jobCategories }),
     followCategories,
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),

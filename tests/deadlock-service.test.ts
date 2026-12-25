@@ -593,7 +593,7 @@ describe('deadlocks.recent command contribution targeting', () => {
     const host = document.createElement('div')
     const root = createRoot(host)
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RecentDeadlocksDocument, { documentId }) })) })
-    const focus = vi.spyOn(fixture.documents, 'focusActive')
+    const focus = vi.spyOn(fixture.documents, 'focusAfterRead')
     const input = pressed ? vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1) : undefined
     await act(async () => { land(); await flushMicrotasks() })
     expect(fixture.deadlocks.get(documentId)?.listResult?.state).toBe('empty')

@@ -3,7 +3,7 @@
 // Create that says what it still needs. With it, the shared field rows and their one value column.
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { agentAlertText, notifyEmail, notifyPager } from '../src/shared/actions/agent-alert'
 import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { agentOperatorText, withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
@@ -150,6 +150,16 @@ describe('a document a command opens', () => {
     expect(window.document.activeElement).toBe(rowOf(host, 'Name').querySelector('input'))
     const pressed = await openAndRead(open, document, () => vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1))
     expect(window.document.activeElement).toBe(pressed.before)
+  })
+  it('takes the focus without bringing its window in front of the application the user has gone to', async () => {
+    const { document, open } = cases.find(({ title }) => title === 'New Alert')!
+    let raised: MockInstance<typeof window.focus> | undefined
+    const { host } = await openAndRead(open, document, () => {
+      vi.spyOn(window.document, 'hasFocus').mockReturnValue(false)
+      raised = vi.spyOn(window, 'focus')
+    })
+    expect(window.document.activeElement).toBe(rowOf(host, 'Name').querySelector('input'))
+    expect(raised).not.toHaveBeenCalled()
   })
   it('Operators and notifications goes to the matrix, whose arrow keys then work', async () => {
     await openAndRead(f => f.operatorsDocuments.open('c1', { kind: 'agent' }), OperatorsDocument)

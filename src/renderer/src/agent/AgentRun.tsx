@@ -10,6 +10,7 @@ import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
+import { useFocusWhenRead } from '../kit/held-focus'
 import StatusPill from '../kit/StatusPill'
 import type { GridViewState } from '../results/ResultsService'
 import type { AgentRunDetail as RunDetail, AgentRunState } from './AgentRunService'
@@ -83,8 +84,10 @@ function status(state: AgentRunState): { tone: StatusTone; label: string } {
 }
 
 export default function AgentRun({ documentId: id }: { readonly documentId: string }) {
-  const { agentRuns } = useWorkbench()
+  const { agentRuns, documents } = useWorkbench()
   const state = useServiceSelector(agentRuns, snapshot => snapshot.documents[id])
+  // A run let go while its tab was hidden is read again when shown: only its first read moves the focus.
+  useFocusWhenRead(documents, id, !!state?.detail || !!state?.grid.sized)
   if (!state) return null
   const { detail, status: phase } = state
   const who = detail && invokedBy(detail.run.message)
@@ -109,7 +112,7 @@ export default function AgentRun({ documentId: id }: { readonly documentId: stri
       }} detail={detail} selected={state.selected} message={state.message} grid={state.grid}
         onSelect={instance => agentRuns.selectStep(id, instance)} onCopy={() => void agentRuns.copyMessage(id)} />
     : phase === 'duplicate'
-      ? <EmptyState title="This run is already open" actions={[{ label: 'Focus run', primary: true, run: () => agentRuns.focusRun(id) }]} />
+      ? <EmptyState title="This run is already open" actions={[{ label: 'Focus run', primary: true, run: () => { agentRuns.focusRun(id); documents.focusActive() } }]} />
       : phase === 'unavailable' ? <EmptyState title="Run unavailable" detail={state.reason} />
       : phase === 'disconnected' ? <EmptyState title="Reconnect to read this run" />
       : paused ? <EmptyState title="Resume to read this run" /> : <EmptyState title="Reading run…" />

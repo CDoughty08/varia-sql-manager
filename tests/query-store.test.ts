@@ -514,6 +514,35 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     }, '<ShowPlanXML/>').provenance).toContain('SalesDb')
   })
 
+  it.each([
+    ['refused', { overviewError: { code: 'PERMISSION_DENIED', message: 'denied', retryable: true } }, 'denied'],
+    ['off', { options: { actualState: 0, actualStateDesc: 'OFF', desiredState: 0, desiredStateDesc: 'OFF', readonlyReason: 0, currentStorageSizeMb: 0, maxStorageSizeMb: 100, flushIntervalSeconds: 900, intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200, queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO' } }, 'Query Store is Off']
+  ] as const)('keeps the focus in the page when its first read ends without a list (%s)', async (_what, end, said) => {
+    const { service } = createHarness(), documentId = 'qs-first-read'
+    const seed = {
+      documentId, connectionId: connId, serverLabel: 'sql01', database: 'SalesDb', view: 'regressed' as const, window: '1h' as const, metric: 'duration' as const, statistic: 'avg' as const, searchText: '',
+      loadingOverview: true, loadingRanked: true, loadingDetail: false, loadingPlanXml: false, executingAction: false, rows: [], rowsTruncated: false,
+      script: { open: false, size: 0.28, content: { state: 'idle' as const, message: '' } }
+    }
+    service.seedDocument(seed)
+    const fakeWorkbench = {
+      queryStore: service, documents: { newQuery: vi.fn(), focusActive: vi.fn() }, commands: { execute: vi.fn() }, platform: 'win32', settings: new SnapshotStore({ values: {} }),
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: resolveBuiltin('dark'), fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 })
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId }) })) })
+    focusQueryStorePage(documentId)
+    expect(document.activeElement?.getAttribute('role')).toBe('grid')
+    await act(async () => { service.seedDocument({ ...seed, loadingOverview: false, loadingRanked: false, ...end }) })
+    expect(host.textContent).toContain(said)
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
+    await act(async () => { root.unmount() })
+    host.remove()
+  })
+
   it('renders QueryStoreDocument cleanly with controls, overview, and SQL 2016 waitTime hidden', async () => {
     const { service } = createHarness()
     const docId = 'qs-render-1'

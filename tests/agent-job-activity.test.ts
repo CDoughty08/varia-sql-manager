@@ -817,6 +817,32 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
 })
 
 describe('JobActivityMonitor UI (AP-3)', () => {
+  it.each([
+    ['refused', { status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'denied', ticks: 0, elapsedMs: 1 } }, 'No access to SQL Server Agent'],
+    ['failed', { status: 'live', probes: { 'agent.jobs.list': { state: 'failing', intervalMs: 5000, effectiveIntervalMs: 5000, error: { probe: 'agent.jobs.list', code: 'SQL_ERROR', message: 'Deadlock victim.', terminal: false } } } }, 'Deadlock victim.'],
+    ['unavailable', { status: 'live', probes: { 'agent.jobs.list': { state: 'unavailable', intervalMs: 5000, effectiveIntervalMs: 5000, note: 'Not on this server.' } } }, 'Not on this server.']
+  ])('keeps the focus in the page when its first read is %s, and takes it there when opened again', async (_what, end, said) => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.jobActivity.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) })) })
+    fixture.documents.focusActive()
+    expect(document.activeElement?.getAttribute('role')).toBe('grid')
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.jobs' && item.spec.probes.some(probe => probe.probe === 'agent.jobs.list'))!
+    await act(async () => { handle.set(end as never); await settled() })
+    expect(host.textContent).toContain(said)
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    const refresh = document.activeElement as HTMLElement
+    expect(refresh.closest('.document-actions')).not.toBeNull()
+    refresh.blur()
+    await fixture.commands.execute('agent.jobActivity', undefined, 'palette')
+    expect(document.activeElement).toBe(refresh)
+  })
   it('renders the five start outcomes once and routes activity links to the reviewed Fleet job', async () => {
     const host = document.createElement('div'), root = createRoot(host)
     cleanups.unshift(() => { act(() => root.unmount()) })
@@ -992,8 +1018,8 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const openJobBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Open Job'))!
     const logViewerBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Log File Viewer'))!
     const focus = vi.spyOn(fixture.documents, 'focusActive')
-    await act(async () => { openJobBtn.click(); focus.mockClear(); logViewerBtn.click() })
-    expect(focus).toHaveBeenCalledOnce()
+    await act(async () => { openJobBtn.click(); logViewerBtn.click() })
+    expect(focus).toHaveBeenCalledTimes(2)
     expect(openJobSpy).toHaveBeenCalledWith('c1', { id: nightly, name: 'Nightly' }, false)
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })

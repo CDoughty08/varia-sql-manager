@@ -120,7 +120,7 @@ function SidePane({ state, model, operator, service, onDelete }: { readonly stat
       { id: 'jobs', label: 'Jobs', value: String(uses.jobs), copyable: false }
     ]} />
     <p className="agent-operators-side-actions">
-      <button type="button" disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => operatorDocuments.open(connectionId, { kind: 'agentOperator', name: operator.name }), 'The operator could not be opened.') }}><Icon name="go-to-file" />Open Operator</button>
+      <button type="button" disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { operatorDocuments.open(connectionId, { kind: 'agentOperator', name: operator.name }); documents.focusActive() }, 'The operator could not be opened.') }}><Icon name="go-to-file" />Open Operator</button>
       <button type="button" title={testBlocked} disabled={!!testBlocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, operator)}><Icon name="mail" />Send test e-mail</button>
       {model.sysadmin && <button type="button" className="danger" disabled={!service.canReload(state.id) || !!deleteBlocked(state.changes, model)} title={deleteBlocked(state.changes, model)} onClick={onDelete}><Icon name="trash" />Delete &amp; reassign…</button>}
     </p>
@@ -196,7 +196,7 @@ function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: read
           : <table className="agent-table borderless">
             <thead><tr><th scope="col">Job</th><th scope="col">E-mail</th><th scope="col">Page</th><th scope="col"><span className="visually-hidden">Open</span></th></tr></thead>
             <tbody>{jobs.map(job => <tr key={job.id}><th scope="row">{job.name}</th><td>{job.email || '—'}</td><td>{job.page || '—'}</td>
-              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => jobDocuments.openJob(connectionId, job.name), 'The job could not be opened.') }}>Open job</button></td>
+              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { jobDocuments.openJob(connectionId, job.name); documents.focusActive() }, 'The job could not be opened.') }}>Open job</button></td>
             </tr>)}</tbody>
           </table>}
       </section>

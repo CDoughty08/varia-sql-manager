@@ -506,7 +506,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
     if (!connection || !model.job || !valid() || openReason) return
     try {
       if (beside) agentRuns.openBeside(state.id, connection, run.key, model.job.name, valid, view.step)
-      else agentRuns.open(connection, run.key, model.job.name, view.step)
+      else { agentRuns.open(connection, run.key, model.job.name, view.step); documents.focusActive() }
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Could not open this run.') }
   }
   const view = history.get(state.id)!

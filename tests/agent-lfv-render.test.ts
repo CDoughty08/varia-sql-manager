@@ -155,7 +155,10 @@ describe('LogFileViewer Option A', () => {
     const jobs = history.tables.get(`${agentHistoryProbe}:2`)!
     // The app moves the focus on the frame after, once the change is drawn.
     const focusActive = fixture.documents.focusActive.bind(fixture.documents), frames: (() => void)[] = []
+    const focusAfterRead = fixture.documents.focusAfterRead.bind(fixture.documents)
     vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { frames.push(focusActive) })
+    vi.spyOn(fixture.documents, 'focusAfterRead').mockImplementation(tab => { frames.push(() => focusAfterRead(tab)) })
+    const raised = vi.spyOn(window, 'focus')
     const drawn = () => { act(() => { frames.splice(0).forEach(frame => frame()) }) }
     // Twice, as someone who sees nothing happen does: the later one counts.
     history.tables.delete(`${agentHistoryProbe}:2`)
@@ -170,6 +173,10 @@ describe('LogFileViewer Option A', () => {
     expect(host.querySelector('[role="grid"]')).toBeNull()
     expect(waiting?.closest('.document-actions')).not.toBeNull()
     if (pressed) revision.mockReturnValue(3)
+    // Another application is in front by then: the window stays behind it.
+    const away = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    cleanups.push(() => { away.mockRestore(); raised.mockRestore() })
+    raised.mockClear()
     await act(async () => {
       history.tables.set(`${agentHistoryProbe}:2`, jobs)
       history.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
@@ -181,6 +188,7 @@ describe('LogFileViewer Option A', () => {
     const grid = host.querySelector('.lfv-grid [role="grid"]')
     expect(grid).not.toBeNull()
     expect(document.activeElement).toBe(pressed ? waiting : grid)
+    expect(raised).not.toHaveBeenCalled()
   })
 
   it('keeps the focus in the viewer when a refused read takes its list away', async () => {

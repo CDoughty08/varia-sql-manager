@@ -17,6 +17,7 @@ import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
+import { listFocus } from '../core/focus'
 import { useHeldFocus } from '../kit/held-focus'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
@@ -29,7 +30,7 @@ import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { NoticeChip } from './DocumentState'
 import { JobToolbarMenu, type JobMenuItem } from './JobToolbar'
-import { logViewerFocus, removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
+import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const serverLogSpec = liveProbes[serverErrorLogProbe]
@@ -714,7 +715,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const prevSourcesOpenRef = useRef(true)
   const bodyRef = useRef<HTMLDivElement>(null)
   // A list that a refused or failed read takes away passes the focus on.
-  const heldFocus = useHeldFocus(bodyRef, () => logViewerFocus(bodyRef.current?.closest('[data-lfv]')))
+  const heldFocus = useHeldFocus(bodyRef, () => listFocus(bodyRef.current?.closest('[data-lfv]')))
   const messageKey = state?.message?.key
   const activeMessageKeyRef = useRef(messageKey)
   useEffect(() => {

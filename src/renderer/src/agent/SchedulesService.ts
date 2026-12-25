@@ -16,6 +16,8 @@ import type { TimelineSpan } from '../../../shared/agent/timeline.ts'
 import { defaultSchedule, msdbTrim, scheduleMatches, scheduleProblems, scheduleSavable, type AgentMoment, type AgentScheduleFields, type ScheduleProblem, type ScheduleServer } from '../../../shared/agent/schedule.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
+import { windows } from '../core/windows'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveConnection } from '../services/connections'
@@ -75,9 +77,14 @@ export interface SchedulesState {
 }
 export interface SchedulesSnapshot { readonly documents: Readonly<Record<string, SchedulesState>> }
 
+/** Puts the focus in the document: in a new schedule's Name, on the selected schedule, or in the filter box. */
+export function focusSchedules(id: string, target?: 'name' | 'selected'): void {
+  findInWindows(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus()
+}
+
 export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'describeObject' | 'executeObjectAction' | 'cancelObjectActions'> & Partial<Pick<VariaApi, 'agentProfile'>>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'setDirty' | 'activate' | 'getSnapshot'> & Partial<Pick<DocumentService, 'openKeptCustom' | 'subscribe' | 'update'>>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'setDirty' | 'activate' | 'getSnapshot' | 'focusActive'> & Partial<Pick<DocumentService, 'openKeptCustom' | 'subscribe' | 'update'>>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   /** Where what the last action did, or why it failed, is said. */
   readonly notices?: DocumentNotices
@@ -202,7 +209,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   /** Each schedule's jobs read under way (below sysadmin), by document and schedule. */
   private readonly jobReads = new Map<string, Promise<void>>()
   /** A schedule name asked for before the first describe lands (Search Objects › Open in Schedules). */
-  private readonly pendingNames = new Map<string, string>()
+  private readonly pendingNames = new Map<string, { readonly name: string; readonly input: number }>()
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -223,6 +230,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
 
   /** Manage Schedules: the connection's Schedules document, brought forward if open. With `create`, a new schedule in its editor.
    *  With `scheduleName` (Search Objects), selects that schedule once loaded. */
+  /** With `scheduleName` the document takes the focus: on that schedule, once it is read. */
   open(connectionId: string, create = false, scheduleName?: string): string {
     if (this.disposed) throw new Error('The Schedules document is not available.')
     const connection = this.options.connections.getSnapshot().find(item => item.id === connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected'))
@@ -234,6 +242,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
         this.pendingNames.delete(existing.id)
         this.newSchedule(existing.id)
       } else if (scheduleName) {
+        this.options.documents.focusActive()
         if (existing.model) {
           this.pendingNames.delete(existing.id)
           const match = existing.model.schedules.find(record => record.name === scheduleName) ?? existing.model.schedules.find(record => record.name.toLowerCase() === scheduleName.toLowerCase())
@@ -242,7 +251,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
             this.select(existing.id, String(match.id))
             this.options.focus?.(existing.id, 'selected')
           }
-        } else this.pendingNames.set(existing.id, scheduleName)
+        } else this.pendingNames.set(existing.id, { name: scheduleName, input: windows.inputRevision })
       } else this.pendingNames.delete(existing.id)
       return existing.id
     }
@@ -250,7 +259,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     this.targetBindings.bind(document.id, connection.id)
     this.put({ id: document.id, server: connection.displayName || connection.server, phase: 'loading', view: 'all', filter: '', drafts: {}, revision: 0 })
     if (create) this.newSchedule(document.id)
-    else if (scheduleName) this.pendingNames.set(document.id, scheduleName)
+    else if (scheduleName) { this.pendingNames.set(document.id, { name: scheduleName, input: windows.inputRevision }); this.options.documents.focusActive() }
     void this.describe(document.id)
     return document.id
   }
@@ -285,8 +294,8 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     }
     const ids = new Set(model.schedules.map(record => String(record.id)))
     const drafts = Object.fromEntries(Object.entries(current.drafts).filter(([key]) => key === newScheduleKey || ids.has(key)))
-    const wantedName = this.pendingNames.get(id)
-    if (wantedName !== undefined) this.pendingNames.delete(id)
+    const wanted = this.pendingNames.get(id), wantedName = wanted?.name
+    this.pendingNames.delete(id)
     const chosen = select?.(model)
     const matched = chosen === undefined && wantedName !== undefined
       ? model.schedules.find(record => record.name === wantedName) ?? model.schedules.find(record => record.name.toLowerCase() === wantedName.toLowerCase())
@@ -305,7 +314,8 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (reread && this.isDirty(id)) this.feedback.say(id, namedNotice(this.noticeName(id), gone ? keptAgentText.schedulesOthers : keptAgentText.reread('schedules')))
     if (notice) this.feedback.say(id, notice)
     this.dirtyChanged(id)
-    if (matched) this.options.focus?.(id, 'selected')
+    // The user may have gone on to something else while it was read.
+    if (matched && wanted?.input === windows.inputRevision) this.options.focus?.(id, 'selected')
     if (current.operatorRole && this.roleReads.get(id) !== connectionId) this.patch(id, { operatorRole: undefined })
     if (!model.sysadmin && this.roleReads.get(id) !== connectionId) void this.readRole(id, connectionId)
     // Opened on a new schedule: its Name is drawn only once the first read is in, so the caret goes there now, and an untouched draft

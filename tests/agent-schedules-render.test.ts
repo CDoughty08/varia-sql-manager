@@ -8,6 +8,7 @@ import JobSchedules from '../src/renderer/src/agent/JobSchedules'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
 import { scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
@@ -53,6 +54,39 @@ describe('The Schedules grid', () => {
     expect(box()?.disabled).toBe(true)
     await act(async () => { answer({ ok: true, value: { elapsedMs: 1, profile } }); for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) })
     expect(box()?.disabled).toBe(false)
+  })
+
+  it.each([false, true])('opened for a schedule by its name goes to that schedule once read, unless the user has pressed something (%s)', async pressed => {
+    const places: (() => void)[] = [], drawn = () => { act(() => { places.splice(0).forEach(place => place()) }) }
+    const fixture = workbenchFixture({ placeFocus: place => { places.push(place) } })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    let land = () => {}
+    const reading = new Promise<void>(resolve => { land = resolve })
+    fixture.api.describeObject.mockImplementation(async () => { await reading; return { ok: true, value: { agentSchedules: { ...model, schedules: [record(1, 'Nightly', 'sa'), ...model.schedules] }, elapsedMs: 1 } as ActionDescribeResult } })
+    const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { fixture.schedules.open('c1', false, 'Off'); await settle() })
+    drawn()
+    const box = host.querySelector('input[type="search"]')
+    expect(document.activeElement).toBe(box)
+    const input = pressed ? vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1) : undefined
+    await act(async () => { land(); await settle() })
+    input?.mockRestore()
+    drawn()
+    expect(host.querySelector('button[aria-current]')?.textContent).toContain('Off')
+    expect(document.activeElement).toBe(pressed ? box : host.querySelector('button[aria-current]'))
+    // Read already: at once, from anywhere.
+    await act(async () => { fixture.schedules.open('c1', false, 'Nightly'); await settle() })
+    drawn()
+    expect(document.activeElement?.textContent).toContain('Nightly')
   })
 
   it('says that no schedule matches, and Clear filters shows them all and returns to the filter box', async () => {

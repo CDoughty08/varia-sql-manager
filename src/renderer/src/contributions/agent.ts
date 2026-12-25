@@ -421,7 +421,9 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
         const group = fleetOf(args) ? fleetJobActivity.selectedServer() : undefined
         if (!group) return
         try {
-          const refused = await jobActivity.openForm(jobActivity.open(group.connectionId), verb, group.jobs.map(fleetSelectedJob))
+          const opened = jobActivity.open(group.connectionId)
+          documents.focusActive()
+          const refused = await jobActivity.openForm(opened, verb, group.jobs.map(fleetSelectedJob))
           if (refused) commands.reportError(refused)
         } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
       }

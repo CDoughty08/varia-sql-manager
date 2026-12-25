@@ -55,14 +55,14 @@ export function useFocusNext(): (find: () => HTMLElement | null | undefined) => 
 
 /**
  * For a document that opens before its first read, with the focus on a tab or a header button until then: the document puts it where it belongs
- * once `read`, unless the user has pressed something meanwhile or is in another document.
+ * once `read`, unless the user has pressed something meanwhile or is in another document. Its window stays where it is, behind another application too.
  */
-export function useFocusWhenRead(documents: Pick<DocumentService, 'getSnapshot' | 'focusActive'>, documentId: string, read: boolean): void {
+export function useFocusWhenRead(documents: Pick<DocumentService, 'focusAfterRead'>, documentId: string, read: boolean): void {
   const waiting = useRef<number | undefined>(read ? undefined : windows.inputRevision)
   useLayoutEffect(() => {
     if (!read || waiting.current === undefined) return
     const untouched = waiting.current === windows.inputRevision
     waiting.current = undefined
-    if (untouched && documents.getSnapshot().activeId === documentId) documents.focusActive()
+    if (untouched) documents.focusAfterRead(documentId)
   }, [documentId, documents, read])
 }
