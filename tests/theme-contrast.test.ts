@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chartSeriesColors, chartStatusColors, chartSurfaces } from '../src/shared/theme/charts'
 import { composite, contrast, hexColor, type Rgba } from '../src/shared/theme/color'
+import { connectionColorNames } from '../src/shared/theme/connection-colors'
 import { contrastExemptions, contrastPairs, hoverPairs, type ContrastPair } from '../src/shared/theme/contrast-pairs'
 import { parseThemeSource } from '../src/shared/theme/format'
 import { colorKeys, cssVariable, sqlScopes, type ColorKey, type SqlScope } from '../src/shared/theme/registry'
@@ -82,6 +83,11 @@ describe('built-in theme contrast', () => {
       ...['focusBorder', 'notificationsErrorIcon.foreground', 'notificationsWarningIcon.foreground', 'notificationsInfoIcon.foreground', 'notificationsSuccessIcon.foreground'].map(key => ({ ...toast(key), minimum: 3 }))
     ]
     for (const pair of expected) expect(contrastPairs).toContainEqual(pair)
+  })
+  it('holds a server\'s color mark, the neutral one included, to 3:1 on every query tab fill, the target button and the target list', () => {
+    const surfaces = [['documentTabs.background'], ...['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground'].map(fill => ['documentTabs.background', fill]),
+      ['input.background'], ['editor.background', 'button.secondaryHoverBackground'], ['panel.background'], ['editorWidget.background']]
+    for (const name of ['default', ...connectionColorNames]) for (const background of surfaces) expect(contrastPairs).toContainEqual({ foreground: `connection.${name}`, background, minimum: 3 })
   })
   it('checks the object dialog\'s narrow tab text and a step\'s progress fill on its track, wherever StepList draws', () => {
     expect(contrastPairs).toContainEqual({ foreground: 'list.inactiveSelectionForeground', background: ['editorWidget.background'], minimum: 4.5 })
