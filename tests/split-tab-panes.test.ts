@@ -140,6 +140,12 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
       root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench,
         children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} }) }))
     })
+    // A press on its text or a blank part focuses the nearest element that takes the focus: the output itself.
+    const pane = host.querySelector<HTMLElement>('.output-status, .run-summary, .output-toolbar')!.closest<HTMLElement>('[tabindex]')!
+    pane.focus()
+    expect(document.activeElement).toBe(pane)
+    expect(focusFacts(document.activeElement, undefined).activePanel).toBe('output')
+    expect(focusedOutputOwner(document.activeElement)).toBe(tab.id)
     for (let again = 0; again < 2; again++) {
       await act(async () => run.finish())
       await act(async () => f.output.show(tab.id, 'plan'))

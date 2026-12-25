@@ -321,8 +321,21 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const viewer = useRef<HTMLElement>(null)
   const root = useRef<HTMLDivElement>(null), canvas = useRef<PlanCanvas | undefined>(undefined), tree = useRef<HTMLDivElement>(null)
   const outlineButton = useRef<HTMLButtonElement>(null), filterInput = useRef<HTMLInputElement>(null)
+  /** Statement SQL replaces the graph, and high contrast hides it for the outline, which may be closed. */
+  const focusGraph = () => {
+    for (const element of [showSql ? null : root.current, outline ? tree.current : null, outlineButton.current]) {
+      element?.focus({ preventScroll: true })
+      if (element && element.ownerDocument.activeElement === element) return
+    }
+  }
+  // A control that turns itself off (Expand all), or is turned off while it has the focus (Minimap in a shrinking pane), would
+  // leave the focus on the page, where F5 and the plan's keys reach nothing. Read before the browser takes the focus away.
   useLayoutEffect(() => {
-    if (!showSql && returnToGraph.current) { returnToGraph.current = false; (root.current?.getClientRects().length ? root.current : tree.current)?.focus() }
+    const active = viewer.current?.ownerDocument.activeElement
+    if (active?.matches(':disabled') && viewer.current!.contains(active)) focusGraph()
+  })
+  useLayoutEffect(() => {
+    if (!showSql && returnToGraph.current) { returnToGraph.current = false; focusGraph() }
   }, [showSql])
   useEffect(() => {
     const element = viewer.current, surface = root.current
@@ -471,8 +484,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     }
     if (target === 'graph' && !filterActive) {
       pendingPillFocus.current = undefined
-      if (!showSql && root.current) root.current.focus({ preventScroll: true })
-      if (!root.current || showSql || root.current.ownerDocument.activeElement !== root.current) outlineButton.current?.focus({ preventScroll: true })
+      focusGraph()
     }
   }, [outline, filterActive, showSql])
   const matchedIds = useMemo(() => filterActive ? new Set(matches.map(match => match.node.id)) : undefined, [filterActive, matches])

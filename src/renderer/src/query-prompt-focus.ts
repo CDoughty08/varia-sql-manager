@@ -81,7 +81,8 @@ function setAsideOverlays(host: HTMLElement, tabId: string, more: readonly HTMLE
 function focusableAgain(target: HTMLElement): HTMLElement | null {
   if (!target.matches(':disabled')) return target
   const owner = target.closest<HTMLElement>('[data-output-owner]')
-  return owner?.hasAttribute('tabindex') ? owner : owner?.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]') ?? null
+  // The output itself takes the focus too, but shows no ring: its tab goes first. A popover has none.
+  return owner?.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]') ?? (owner?.hasAttribute('tabindex') ? owner : null)
 }
 
 /** What a query's prompt queue keeps for its open prompts (`TabPromptQueue`, `CostPromptService`): whether focus was in

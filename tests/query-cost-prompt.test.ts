@@ -49,7 +49,7 @@ function QueryHarness({ tabId }: { readonly tabId: string }) {
     createElement('div', { className: 'query-split', inert: asking ? true : undefined },
       createElement('textarea', { 'aria-label': `Editor ${tabId}` }),
       createElement('div', { popover: 'manual', 'aria-label': `Output progress ${tabId}` }),
-      createElement('div', { 'data-output-panel': 'results', 'data-output-owner': tabId },
+      createElement('div', { 'data-output-panel': 'results', 'data-output-owner': tabId, tabIndex: -1 },
         createElement('button', { 'data-output-tab': '', 'aria-selected': 'true' }, 'Results'))),
     createElement(QueryCostPrompt, { tabId, name: `Query ${tabId}`, host }))
 }

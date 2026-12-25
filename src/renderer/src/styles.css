@@ -1680,7 +1680,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The editor's slot clips like a dock shell (.workbench): a scrolled slot puts the editor's first lines under the query bar. */
 .editor-container { flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .editor-loading { padding: 30px; color: var(--varia-emptyState-foreground); }
-.output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }
+.output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); outline: none; }
 .document-view.query-document { overflow: clip; }
 .query-split-host { position: relative; flex: 1; min-height: 0; min-width: 0; container: query-document / inline-size; }
 /* A query's own prompt (BigQuery cost, safety confirmation, Run Mode) covers its editor and output only: the Query Bar's

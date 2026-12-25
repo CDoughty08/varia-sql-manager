@@ -401,6 +401,14 @@ describe('DeadlockViewer UI rendering', () => {
       expect(document.body.textContent).not.toContain(notice)
       await act(async () => chip.click())
       expect(document.querySelector('[aria-label="Deadlock notices"]')?.textContent).toBe(notice)
+      // Part of the deadlock is missing from the graph: a warning, not a remark.
+      const process = /<process [\s\S]*?<\/process>/.exec(sampleDeadlockXml)![0]
+      const capped = parseDeadlockXml(sampleDeadlockXml.replace(process, Array.from({ length: deadlockLimits.maxProcesses + 1 }, (_, index) => process.replace(/ id="[^"]*"/, ` id="many${index}"`)).join('')))
+      if (!capped.ok) throw new Error('The capped sample did not parse.')
+      expect(capped.graph.notices).toEqual([expect.stringContaining('Process list capped')])
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockViewer, { graph: capped.graph }) })))
+      expect(container.querySelector<HTMLElement>('.deadlock-toolbar button[aria-label="1 Deadlock Notice, warning"]')?.dataset.tone).toBe('warning')
     } finally { await act(async () => root.unmount()); fixture.dispose() }
   })
 

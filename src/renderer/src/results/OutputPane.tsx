@@ -591,7 +591,8 @@ function OutputPane(props: Props) {
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   const title = 'Query output — ' + name
-  return <section className="output-panel" ref={root} aria-label={title} data-output-panel={pane} data-output-owner={tabId}
+  // tabIndex: a press on its text or a blank part keeps the focus in the output, so F5 there runs the query.
+  return <section className="output-panel" ref={root} tabIndex={-1} aria-label={title} data-output-panel={pane} data-output-owner={tabId}
     data-tab-id={tabId} data-query-id={tab?.queryId} onFocusCapture={activate} onPointerDownCapture={activate}>
     <div className="output-toolbar" role="toolbar" aria-label={title}>
       {views.length > 0 && <div className="output-views" role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>

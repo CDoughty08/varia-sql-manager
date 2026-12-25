@@ -1035,6 +1035,14 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     await act(async () => button('Collapse inputs')!.click())
     const collapsed = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
     expect(usable()).toEqual(collapsed)
+    // It turns itself off, which would drop the focus on the page and leave F5 to nobody.
+    button('Expand all')!.focus()
+    await act(async () => button('Expand all')!.click())
+    expect(button('Expand all')!.disabled).toBe(true)
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query plan canvas')
+    button('Collapse inputs')!.focus()
+    await act(async () => button('Collapse inputs')!.click())
+    expect(document.activeElement).toBe(button('Expand inputs'))
     await act(async () => button('Statement SQL')!.click())
     expect(usable()).toEqual([])
     expect(button('Outline')!.disabled).toBe(false)
@@ -1079,6 +1087,10 @@ it('says at the Minimap button why the minimap is hidden, and keeps the focus wh
     expect([tool().getAttribute('aria-pressed'), settings.values['queryResults.plan.minimap']]).toEqual(['true', true])
     await drawn('shown')
     expect(tool().disabled).toBe(false)
+    tool().focus()
+    await drawn('small')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query plan canvas')
+    await drawn('shown')
     // Leaving the minimap draws again, so it can go when the whole plan is in view.
     mocks.preferences.mockClear()
     control()!.focus(); await act(async () => control()!.blur())
