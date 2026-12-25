@@ -135,6 +135,8 @@ describe('Query Hints in Tools › Options', () => {
   const field = (key: string) => host.querySelector<HTMLInputElement>(`[data-setting="${key}"]`)
   const button = (label: string) => [...host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!
   const click = async (target: HTMLElement) => { await act(async () => target.click()) }
+  /** As a pointer or the keyboard does it, the button having the focus; answers what has it afterwards. */
+  const press = async (target: HTMLElement) => { await act(async () => target.focus()); await click(target); return document.activeElement }
   const page = (id: string) => click(host.querySelector<HTMLElement>(`[data-page="textEditor.queryHints.${id}"]`)!)
   const enter = async (input: HTMLInputElement, value: string) => {
     await act(async () => {
@@ -410,7 +412,7 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#aabbcc', [resultsLight]: '' })
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output type · Dark theme color')
-    await click(button('Keep my changes'))
+    expect(await press(button('Keep my changes'))).toBe(button('OK'))
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#8899aa', [resultsLight]: '' })
   })
@@ -427,10 +429,10 @@ describe('Query Hints in Tools › Options', () => {
     expect(field(light)?.value).toBe('')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: background }, { [dark]: '' })
-    await click(button('Reset Dark theme color'))
+    expect(await press(button('Reset Dark theme color'))).toBe(field(dark))
     expect(swatch.value).toBe(queryHintColors.outputType.dark.toLowerCase())
     expect(field(font)?.value).toBe('22')
-    await click(button('Reset Output type appearance'))
+    expect(await press(button('Reset Output type appearance'))).toBe(picker())
     expect(field(font)?.value).toBe('inherit')
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [dark]: null, [font]: null }, { [dark]: background, [font]: '22' })
@@ -486,8 +488,7 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Modified (1)'))
     expect(field(length)).toBeNull()
     expect(host.textContent).toContain('Ordinal column references · Maximum expression length · 48 (pending while hidden)')
-    await click(button('Revert Ordinal column references · Maximum expression length'))
-    expect(button('Modified (0)')).toBeDefined()
+    expect(await press(button('Revert Ordinal column references · Maximum expression length'))).toBe(button('Modified (0)'))
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
   })
@@ -575,7 +576,7 @@ describe('Query Hints in Tools › Options', () => {
     expect(alert()?.textContent).not.toContain('Output type · Visibility')
     expect(alert()?.textContent).toContain('Ordinal column references · Visibility')
     await enter(field(output)!, 'smart')
-    await click(button('Use saved values'))
+    expect(await press(button('Use saved values'))).toBe(button('OK'))
     expect(field(output)?.value).toBe('smart')
     expect(field(ordinal)?.value).toBe('onDemand')
     await click(button('Apply'))

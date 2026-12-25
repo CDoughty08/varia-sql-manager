@@ -1050,6 +1050,64 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('calls the rules of a report what the page calls them', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const prevVaria = window.varia
+    const report = { ...makeFormatResult('').report, conflicts: [{ rule: 'maxLineWidth', message: 'Too narrow.' }], inactiveRules: [{ rule: 'anchorSpacing', reason: 'disabledByDependency' as const }] }
+    ;(window as unknown as { varia: unknown }).varia = { formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;', { report }) })) }
+    try {
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'tsql', onDialectChange: vi.fn(), options: defaultSqlFormatStyleOptions, enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings), baseVersion: 1, profileName: 'Calm Pro', hoveredRule: null
+        }))
+      })
+      const trigger = host.querySelector<HTMLButtonElement>('[data-sql-fmt-report-trigger="true"]')!
+      await vi.waitFor(() => { expect(trigger.textContent).toBe('Report · 2 issues') })
+      await act(async () => { trigger.click() })
+      expect([...document.querySelectorAll('.sql-fmt-report-list li')].map(item => item.textContent)).toEqual(['Max line width: Too narrow.', 'Anchor spacing · disabledByDependency'])
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it.each([
+    ['names the profile', { profileId: 'mine' }, true],
+    ['has rules of its own on top of the profile', { inlineConfig: { name: 'Repo', extends: 'mine', baseVersion: 1, overrides: { indentSize: 2 } } }, true],
+    ['has rules of its own on top of another profile', { inlineConfig: { name: 'Repo', extends: 'varia-calm', baseVersion: 1, overrides: { indentSize: 2 } } }, false],
+    ['is not trusted', { trusted: false, profileId: 'mine' }, false]
+  ] as const)('counts a profile as in use when the active file\'s trusted folder formats with it: the folder %s', async (_, folder, used) => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const prevVaria = window.varia
+    const mine: SqlFormatProfile = { id: 'mine', name: 'Mine', baseVersion: 1, extends: 'varia-calm', overrides: {} }
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;') })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [mine], defaults: defaultScopedDefaults } })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: { found: true, trusted: true, configDir: 'C:\\repo', configPath: 'C:\\repo\\.varia-format.json', folderName: 'repo', ...folder } }))
+      }
+    }
+    try {
+      await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
+      const select = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      await vi.waitFor(() => { expect([...select.options].map(option => option.value)).toContain('mine') })
+      await act(async () => { select.value = 'mine'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+      expect(select.value).toBe('mine')
+      expect([...host.querySelectorAll('.sql-fmt-meta-pill')].some(pill => pill.textContent === 'Not in use')).toBe(!used)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
   it('SqlFormattingStudio enforces per-dialect split disablement, auto-clone split cache migration, and safe profile import (M1, M5)', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)

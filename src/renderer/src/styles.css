@@ -947,13 +947,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Tools › Options › Environment › Shortcuts: a table of the shortcuts of every command above SSMS's inspector. */
 .shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px var(--varia-space-4) 10px; }
 .shortcuts-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-/* The basis leaves room for the notice chip, which shrinks rather than wrapping the row when it appears. */
+/* The basis leaves room for the notice chip, which alone shrinks when it appears: the row does not wrap, nor does its heading. */
 .shortcuts-head-main { flex: 1 1 540px; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .shortcuts-head-main > .state-chip-trigger { flex: 0 1 auto; min-width: 28px; }
 .shortcuts-notice-chip > .chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .shortcuts-notice { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); overflow-wrap: anywhere; }
 .shortcuts-notice > ul { margin: 0; padding-left: 16px; }
-.shortcuts-title { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
+.shortcuts-title { flex: none; white-space: nowrap; margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .shortcuts-muted { color: var(--varia-descriptionForeground); }
 .shortcuts-scheme, .shortcuts-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .shortcuts-scheme select { min-width: 170px; }

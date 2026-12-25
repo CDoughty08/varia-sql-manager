@@ -10,6 +10,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import * as optionsFormMod from '../src/renderer/src/settings/options-form'
+import { SsisRemoteHostSection } from '../src/renderer/src/settings/SsisRemoteHostSection'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { SettingsPatch } from '../src/shared/settings/schema'
@@ -350,6 +351,21 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => { proxy.focus(); setInputValue(proxy, 'http://u@x'); proxy.blur() })
     const beside = document.getElementById(proxy.getAttribute('aria-errormessage')!)!
     expect(beside.parentElement!.className).toBe('options-row-title')
+
+    // The tab style page draws this field itself; it is checked like the rows, with one wording for the field and the panel.
+    await act(async () => { treeItem('textEditor').click() })
+    await act(async () => { treeItem('textEditor.editorTabAndStatusBar').click() })
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('.options-page [role="radio"]')].find(item => item.textContent === 'Custom')!.click() })
+    const color = host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.indicatorCustomColor"]')!
+    const panelProblem = () => host.querySelector('.options-description .options-field-error')?.textContent
+    await act(async () => { color.focus(); setInputValue(color, 'abc') })
+    expect(panelProblem()).toBeUndefined()
+    await act(async () => { color.blur() })
+    expect(color.getAttribute('aria-invalid')).toBe('true')
+    expect(panelProblem()).toBe('Must be a #rrggbb hex color such as #5da9e9.')
+    expect(document.getElementById(color.getAttribute('aria-errormessage')!)?.textContent).toBe(panelProblem())
+    await act(async () => { setInputValue(color, '#aabbcc') })
+    expect([color.getAttribute('aria-invalid'), panelProblem()]).toEqual([null, undefined])
   })
 
   it('keeps the mark of a wrong value when another page is reset or its hints change, until the value itself is reset', async () => {
@@ -463,6 +479,21 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     }
   })
 
+  it('chooses the run mode of the Remote Execution Host with the arrow keys, and asks for the account only a service has', async () => {
+    // Without its IPC the section shows the fallback policy, which runs in the user's session.
+    await act(async () => { root.render(createElement(SsisRemoteHostSection, { platform: 'win32' })) })
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Host run mode"] [role="radio"]')]
+    const checked = () => cards().map(card => card.getAttribute('aria-checked'))
+    expect(checked()).toEqual(['true', 'false'])
+    expect(host.querySelector('#ssis-rhost-account')).toBeNull()
+    cards()[0].focus()
+    await act(async () => { cards()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })) })
+    expect(checked()).toEqual(['false', 'true'])
+    expect(document.activeElement).toBe(cards()[1])
+    expect(cards()[1].textContent).toContain('Windows Service')
+    expect(host.querySelector('#ssis-rhost-account')).not.toBeNull()
+  })
+
   it('keeps the focus near Apply, Revert, Reset and the links between results and a page', async () => {
     await mountOptions('environment.autoRecover')
     const field = (name: string) => host.querySelector<HTMLInputElement>(`input[data-setting="environment.autoRecover.${name}"]`)!
@@ -491,6 +522,22 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const back = await press(crumb()) as HTMLElement
     expect(back.textContent).toBe('Back to all search results')
     expect(await press(back)).toBe(crumb())
+  })
+
+  it('gives the focus to the link above a result when the only one is greyed once reset', async () => {
+    await mountOptions('objectExplorer.scripting')
+    const control = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[data-setting="objectExplorer.scripting.${name}"]`)!
+    const match = control<HTMLInputElement>('matchSourceSettings')
+    if (match.checked) await act(async () => { match.click() })
+    const version = control<HTMLSelectElement>('targetServerVersion')
+    await act(async () => { version.value = '130'; version.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { match.click() })
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Script for server version') })
+    expect([...host.querySelectorAll('.options-page [data-setting]')]).toEqual([control('targetServerVersion')])
+    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for server version"]')!
+    await act(async () => { reset.focus() })
+    await act(async () => { reset.click() })
+    expect(document.activeElement).toBe(host.querySelector('.options-search-crumb'))
   })
 
   it('gives the focus to the nearest row when the row it resets is greyed', async () => {

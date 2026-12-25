@@ -706,7 +706,10 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   /** Some scope (or the active file's trusted folder) formats with the selected profile, directly or through one that extends it. */
   const inUse = useMemo(() => {
     const { global, dialect, connections } = profilesState.defaults
-    const chosen = [global ?? 'varia-calm', dialect.tsql, dialect.bigquery, ...Object.values(connections), folderResolution?.found && folderResolution.trusted ? folderResolution.profileId : null]
+    const folder = folderResolution?.found && folderResolution.trusted ? folderResolution : null
+    // A folder file with rules of its own formats with them on top of the profile it extends, or the built-in one when that is gone.
+    const base = folder?.inlineConfig && (allProfiles.some(profile => profile.id === folder.inlineConfig?.extends) ? folder.inlineConfig.extends : 'varia-calm')
+    const chosen = [global ?? 'varia-calm', dialect.tsql, dialect.bigquery, ...Object.values(connections), base ?? folder?.profileId]
     return [...new Set(chosen)].some(id => {
       if (!id) return false
       try { return resolveProfile(id, allProfiles).inheritanceChain.includes(selectedProfile.id) } catch { return false }

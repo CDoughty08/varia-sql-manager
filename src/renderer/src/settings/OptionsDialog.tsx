@@ -964,7 +964,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 </div>}
                 {isHintPage(form.page.id) && form.groups.length > 1 && <HintPicker groups={form.groups} value={section} onChange={setSection} />}
                 {form.page.id === formattingPage && <SqlFormattingStudio draft={draft} theme={themeState?.active} onDescribeRule={describeRule} />}
-                {form.page.id === editorTabPage && <EditorTabOptionsPreview draft={draft} theme={themeState?.active} errors={errors} onChange={change} onReset={resetOneSetting} onFocusKey={setFocused} onHoverKey={hoverStudioRow} />}
+                {form.page.id === editorTabPage && <EditorTabOptionsPreview draft={draft} theme={themeState?.active} errors={errors} onChange={change} onReset={resetOneSetting} onFocusKey={setFocused} onBlurKey={checkRow} onHoverKey={hoverStudioRow} />}
                 {form.page.id === hintAppearancePage ? <>
                   {groups([{ label: 'Label defaults', rows: visibleRows.filter(defaultHintText) }])}
                   <QueryHintAppearance id={appearanceId} hints={hints} draft={draft} errors={errors} onChange={change}

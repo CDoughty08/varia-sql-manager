@@ -1,10 +1,9 @@
-import { useState, type CSSProperties } from 'react'
+import { useState, type CSSProperties, type FocusEvent } from 'react'
 import { settingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import {
   activeTabTitleContrast,
   calmTabAccentSwatches,
-  defaultTabCustomColor,
   tabEmphasisInputFromSettings,
   tabEmphasisPresentation,
   tabStyleSpecs,
@@ -18,7 +17,7 @@ import RadioCards from '../kit/RadioCards'
 import Segmented from '../kit/Segmented'
 import Switch from '../kit/Switch'
 import { controlId } from './PropertyGrid'
-import type { OptionsDraft } from './options-form'
+import { valueProblem, type OptionsDraft } from './options-form'
 
 interface Props {
   readonly draft: OptionsDraft
@@ -27,6 +26,8 @@ interface Props {
   readonly onChange: (key: SettingKey, text: string) => void
   readonly onReset: (key: SettingKey) => void
   readonly onFocusKey: (key: string) => void
+  /** A typed value's field lost the focus: the dialog checks it, as it does its own rows. */
+  readonly onBlurKey?: (key: SettingKey) => void
   readonly onHoverKey: (key: string | undefined) => void
 }
 
@@ -203,6 +204,7 @@ export default function EditorTabOptionsPreview({
   onChange,
   onReset,
   onFocusKey,
+  onBlurKey,
   onHoverKey
 }: Props) {
   const [selectedDenseIdx, setSelectedDenseIdx] = useState(2)
@@ -215,7 +217,7 @@ export default function EditorTabOptionsPreview({
   const activeTheme = theme ?? fallbackDarkTheme
   const rawCustomColor = String(draft['textEditor.editorTab.indicatorCustomColor'] ?? presentation.customColor)
   const customColorError = errors?.get('textEditor.editorTab.indicatorCustomColor')
-    ?? (/^#[0-9a-fA-F]{6}$/.test(rawCustomColor) ? undefined : `Enter a 6-digit hex color like ${defaultTabCustomColor}.`)
+    ?? valueProblem(settingDef('textEditor.editorTab.indicatorCustomColor'), rawCustomColor)
 
   const tintHexForContrast = presentation.colorMode === 'custom'
     ? presentation.customColor
@@ -279,7 +281,9 @@ export default function EditorTabOptionsPreview({
   </span>
 
   const rowHover = (key: SettingKey) => ({
-    onFocus: () => onFocusKey(key),
+    'data-studio-row': key,
+    // The custom color's row is inside the color mode's: a field speaks for the row nearest to it.
+    onFocus: (event: FocusEvent<HTMLElement>) => { if (event.target.closest('[data-studio-row]') === event.currentTarget) onFocusKey(key) },
     onPointerEnter: () => onHoverKey(key),
     onPointerLeave: () => onHoverKey(undefined)
   })
@@ -499,6 +503,7 @@ export default function EditorTabOptionsPreview({
                   aria-errormessage={customColorError ? `${controlId('textEditor.editorTab.indicatorCustomColor')}-error` : undefined}
                   onChange={event => onChange('textEditor.editorTab.indicatorCustomColor', event.target.value)}
                   onFocus={() => onFocusKey('textEditor.editorTab.indicatorCustomColor')}
+                  onBlur={() => onBlurKey?.('textEditor.editorTab.indicatorCustomColor')}
                 />
                 {customColorError && (
                   <span className="options-field-error" id={`${controlId('textEditor.editorTab.indicatorCustomColor')}-error`}>

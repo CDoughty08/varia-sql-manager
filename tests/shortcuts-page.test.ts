@@ -17,6 +17,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { stylesheetRules } from './fixtures/css-rules'
+import { deferred } from './fixtures/documents'
 
 const shortcutsPageId = 'environment.shortcuts'
 import * as gestureRowsModule from '../src/renderer/src/settings/shortcuts/gesture-rows'
@@ -389,6 +390,23 @@ describe('Shortcuts page', () => {
     await click(reset)
     expect(document.activeElement).toBe(reset.closest('tr')!.querySelector('select'))
     expect(reset.disabled).toBe(true)
+
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'command', initial }) })))
+    await search('file.saveAs')
+    expect(await press('Reset command')).toBe(q('#shortcuts-scope'))
+    expect(button('Reset command')!.disabled).toBe(true)
+    // A disabled button would drop the focus while the system's file dialog is open.
+    for (const [name, method, cancelled] of [['Import…', 'importFile', { ok: true, value: { cancelled: true } }], ['Export…', 'exportFile', { ok: true, value: { cancelled: true } }]] as const) {
+      const pending = deferred<typeof cancelled>()
+      const call = vi.spyOn(service, method).mockReturnValue(pending.promise as never)
+      expect(await press(name)).toBe(button(name))
+      for (const other of ['Import…', 'Export…']) expect([button(other)!.getAttribute('aria-disabled'), button(other)!.disabled], other).toEqual(['true', false])
+      await click(button(name))
+      expect(call).toHaveBeenCalledTimes(1)
+      await act(async () => { pending.resolve(cancelled) })
+      expect(button(name)!.getAttribute('aria-disabled')).toBeNull()
+      expect(document.activeElement).toBe(button(name))
+    }
   })
   it('refuses a key Assign may not take, and opens the conflict sheet for one in use', async () => {
     await render()
@@ -526,6 +544,12 @@ describe('Shortcuts page', () => {
     const value = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
     expect(value('.shortcuts-table table, .mouse-view', 'border-collapse')).toEqual(['separate'])
     for (const header of ['.shortcuts-table thead th', '.mouse-view thead th']) expect([value(header, 'position'), value(header, 'border-bottom')[0]]).toEqual([['sticky'], expect.stringMatching(/^1px solid /)])
+  })
+  it('shortens only the notice chip in the heading\'s row, so the table keeps its place when a notice goes', () => {
+    const has = (selector: string, property: string, value: string) => stylesheetRules().some(rule => !rule.at.length && rule.selector === selector && rule.declarations.some(item => item.property === property && item.value === value))
+    expect(has('.shortcuts-title', 'flex', 'none')).toBe(true)
+    expect(has('.shortcuts-title', 'white-space', 'nowrap')).toBe(true)
+    expect(has('.shortcuts-head-main > .state-chip-trigger', 'flex', '0 1 auto')).toBe(true)
   })
   it('keeps the inspector\'s command highlighted when Show other platforms keeps one row a command', async () => {
     // #223
@@ -798,6 +822,14 @@ describe('Options dialog over the shortcuts service', () => {
     const revision = service.stored().revision
     await ok()
     expect([service.stored().file, service.stored().revision]).toEqual([theirs, revision])
+  })
+  it('says in the footer what was exported, until another page is opened', async () => {
+    await mount(createFakeShortcutsService())
+    const outcome = () => host.querySelector('.options-outcome')!.textContent
+    await act(async () => { button('Export…').click() })
+    expect(outcome()).toBe('Exported 0 shortcuts and 0 gestures, without the defaults')
+    await act(async () => { host.querySelector<HTMLElement>('[data-page="environment"]')!.click() })
+    expect(outcome()).toBe('')
   })
   it('wires onOpenPage from OptionsDialog into ShortcutsPage Mouse view for linked settings', async () => {
     const service = createFakeShortcutsService()
