@@ -8,7 +8,7 @@ import { outputTarget } from '../src/renderer/src/menus/targets'
 import ResultPlans from '../src/renderer/src/plans/ResultPlans'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
-import EstimatedPlans from '../src/renderer/src/plans/EstimatedPlans'
+import EstimatedPlans, { EstimatedPlanChip } from '../src/renderer/src/plans/EstimatedPlans'
 import ClientStatisticsPane from '../src/renderer/src/statistics/ClientStatisticsPane'
 import type { PaneService } from '../src/renderer/src/services/panes'
 import type { EstimatedPlanState } from '../src/renderer/src/services/queries'
@@ -83,7 +83,6 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(host.textContent).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
     await act(async () => fixture.documents.update(tab.id, { connectionId: undefined }))
     expect(host.textContent).toContain('connected SQL Server query outside Multi-Server mode')
-    expect(host.querySelector<HTMLButtonElement>('.estimated-plan-context button')?.disabled).toBe(true)
     expect(host.textContent).not.toContain('Display Estimated Execution Plan')
     expect(estimate).not.toHaveBeenCalled()
     await draw({ requestId: 'other', error: 'Compilation failed.' })
@@ -191,7 +190,7 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     other.dispose()
   })
 
-  it('EstimatedPlans targets its tabId rather than documents.active and updates disabled state reactively', async () => {
+  it('the estimate\'s chip targets its tabId rather than documents.active and updates disabled state reactively', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
     fixture.connect(connectionInfo('c1'))
@@ -206,16 +205,23 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: fixture as unknown as Workbench,
-        children: createElement(EstimatedPlans, { state, tabId: tabA.id, visible: true })
+        children: createElement(EstimatedPlanChip, { state, tabId: tabA.id })
       }))
     })
 
-    const btn = () => host.querySelector<HTMLButtonElement>('.estimated-plan-context button')!
+    const chip = () => host.querySelector<HTMLButtonElement>('[data-estimated-plan-mode]')!
+    const btn = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Estimate in query session')!
+    expect(chip().textContent).toBe('Estimated · Isolated')
+    expect(btn()).toBeUndefined()
+    await act(async () => { chip().click() })
+    expect(document.body.textContent).toContain('Submitted SQL is compiled without execution')
     expect(btn().disabled).toBe(false)
 
     // Clicking Estimate in Tab A's pane must estimate tabA, NOT active tabB.
     await act(async () => { btn().click() })
     expect(estimateSpy).toHaveBeenCalledWith(tabA.id, 'session')
+    expect(btn()).toBeUndefined()
+    await act(async () => { chip().click() })
 
     // Disconnecting Tab A's connection disables Tab A's button reactively even though Tab B is active.
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: undefined }) })

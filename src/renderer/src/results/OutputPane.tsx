@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { dismissOutput, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
 import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
@@ -16,7 +16,7 @@ import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsLeast, tabsNeed } from '../grid/ResultsTabs'
 import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
-import EstimatedPlans from '../plans/EstimatedPlans'
+import EstimatedPlans, { EstimatedPlanChip } from '../plans/EstimatedPlans'
 import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
@@ -301,6 +301,25 @@ export function useLayoutFocus(tabs: boolean, focused: () => string | undefined)
   return { mainRef, switching }
 }
 
+/**
+ * A new run, or the view it opens, replaces what had the focus (F5 in a grid, in Messages or on a plan), which would leave
+ * the focus on the page and the next F5 to nobody. The shown view's tab takes it, unless something else has by then.
+ * Read while rendering, before the commit removes the focused element.
+ */
+export function useRunFocus(root: RefObject<HTMLElement | null>, shown: string) {
+  const drawn = useRef(shown), held = useRef(false)
+  if (drawn.current !== shown) held.current ||= !!root.current?.contains(root.current.ownerDocument.activeElement)
+  useLayoutEffect(() => {
+    const had = held.current, element = root.current
+    drawn.current = shown
+    held.current = false
+    if (!had || !element) return
+    const active = element.ownerDocument.activeElement
+    // A tab that held it follows the view: a run can show Messages first and then its results.
+    if (!active || active === element.ownerDocument.body || element.contains(active) && active.matches('[data-output-tab]')) element.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]')?.focus({ preventScroll: true })
+  }, [root, shown])
+}
+
 /** Measure the local split or popout, including after moving a query to another window. */
 function useOutputSize(foldBelow: number) {
   const [element, setElement] = useState<HTMLDivElement | null>(null)
@@ -487,6 +506,7 @@ function OutputPane(props: Props) {
   // One view at a time under tabs, or every view stacked (queryResults.grid.layout). Peek's bare runs are never drawn here.
   const tabs = layoutTabs && !tab?.bare
   const summaryActive = isSummaryActive(tab)
+  useRunFocus(root, `${tab?.queryId ?? ''}|${pane}`)
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
   const planCount = estimated ? estimated.result?.plans.length ?? 0 : plans.length
@@ -576,7 +596,7 @@ function OutputPane(props: Props) {
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} />}
       {pane === 'plan' && <PlanHistoryButton />}
-      {pane === 'plan' && estimated ? <span className="output-status">Estimated{estimated.loading ? ' · Compiling…' : estimated.released ? ' · Released' : estimated.error ? ' · Unavailable' : ''}</span>
+      {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />
         : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
       {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}
       <OutputTools {...props} tab={tab} pane={pane} />

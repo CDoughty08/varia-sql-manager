@@ -1278,6 +1278,9 @@ export const messagesStrip = page => outputPane(page).getByRole('button', { name
 export const messagesSash = page => outputPane(page).getByRole('separator', { name: 'Resize messages', exact: true })
 /** The Execution plan view's unified graph and its accessible operator outline. */
 export const planViewer = page => documentScope(page).getByRole('region', { name: 'Execution plan viewer', exact: true })
+/** The output header's chip that names how the estimate was compiled; it opens the popover that explains and changes it. */
+export const estimateChip = page => outputPane(page).getByRole('button', { name: /^Estimated · / })
+export const estimateDetails = page => page.getByRole('dialog', { name: 'How this plan was estimated', exact: true })
 export const planCanvas = page => planViewer(page).getByRole('region', { name: 'Query plan canvas', exact: true })
 /** The stack's splitters, each named by the result above it ("Resize Result 2", "Resize Open orders"). */
 export const resultSplitters = page => outputPane(page).locator(part.resultStack).getByRole('separator', { name: /^Resize / })

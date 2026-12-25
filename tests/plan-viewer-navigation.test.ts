@@ -64,7 +64,7 @@ function mount() {
   return { host, render }
 }
 afterAll(async () => { await act(async () => { for (const entry of mounted) entry.unmount() }); for (const entry of mounted) entry.host.remove(); cache.dispose(); vi.unstubAllGlobals() })
-const button = (host: Element, text: string) => Array.from(host.querySelectorAll('button')).find(entry => entry.textContent === text)!
+const button = (host: Element, text: string) => Array.from(host.querySelectorAll('button')).find(entry => (entry.getAttribute('aria-label') ?? entry.textContent) === text)!
 /** happy-dom has no layout: give the outline a 320px viewport (ten rows) and a real scroll offset. */
 function viewport(tree: HTMLElement) {
   let top = 0

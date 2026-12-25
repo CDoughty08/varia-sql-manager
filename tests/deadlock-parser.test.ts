@@ -377,6 +377,8 @@ describe('DeadlockViewer UI rendering', () => {
     const fixture = workbenchFixture()
     vi.spyOn(fixture.documents, 'getModel').mockReturnValue(fakeModel as never)
     vi.spyOn(fixture.documents, 'isFilling').mockReturnValue(false)
+    const measured: string[] = []
+    vi.spyOn(fixture.documents, 'editorOf').mockReturnValue({ resetLineWidthCaches: () => measured.push('reset'), layout: () => measured.push('layout') } as never)
     const onSource = vi.fn()
 
     const container = document.createElement('div')
@@ -390,6 +392,8 @@ describe('DeadlockViewer UI rendering', () => {
         })
       )
     })
+    // The editor was hidden behind the graph, where a one-line report's width reads as 0.
+    expect(measured).toEqual(['reset', 'layout'])
     expect(getValueLength).toHaveBeenCalled()
     expect(getValue).not.toHaveBeenCalled()
 

@@ -3,7 +3,7 @@ import type { Disposable } from '../core/types'
 import type { DocumentService } from '../services/documents'
 import { comparisonChoices, documentInput, snapshotInput, type ComparisonInput } from './comparison-inputs'
 import { PlanReservation } from './mounted-plans'
-import type { Camera } from './geometry'
+import type { PlanCamera } from './geometry'
 import type { PlanPreparationCache, SavedPlanView } from './preparation'
 import type { RetainedPlansService } from './RetainedPlansService'
 
@@ -20,7 +20,7 @@ type Pair = [string | undefined, string | undefined]
 /** Only small viewer state and IDs survive unmount. Panning updates the camera refs without publishing a render. */
 export class ComparisonNavigation {
   readonly sides = [{ current: undefined as SavedPlanView | undefined }, { current: undefined as SavedPlanView | undefined }]
-  readonly cameras = { current: [undefined, undefined] as [Camera | undefined, Camera | undefined] }
+  readonly cameras = { current: [undefined, undefined] as [PlanCamera | undefined, PlanCamera | undefined] }
   readonly lastSide = { current: 0 }
   selected: [string, string] = ['', '']
   statement?: Pair

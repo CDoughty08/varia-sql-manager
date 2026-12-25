@@ -2727,27 +2727,32 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .retained-plan-metadata dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; }
 .retained-plan-metadata dd { margin: 0; }
 .retained-plan-metadata pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.plan-document-tools, .plan-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
-.plan-tools button, .plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
+.plan-document-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
+.plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
+.plan-tools { container: plan-tools / inline-size; height: var(--varia-bar); }
+.plan-tools-group { display: inline-flex; align-items: center; gap: 2px; }
+.plan-tools .toolbar-divider { height: 16px; margin: 0; }
 :is(.plan-tools, .plan-document-tools) .segmented-option { padding: 0 var(--varia-space-2); }
-.plan-tools label { display: flex; align-items: center; gap: 4px; }
-.plan-tools select { min-width: 80px; max-width: 180px; font-size: var(--varia-size-xs); text-overflow: ellipsis; }
-.plan-tools-fact { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.plan-filter-pill { display: inline-flex; align-items: center; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
+/* One width whatever the statements, so nothing beside the list moves as a plan loads. */
+.plan-tools select { width: 180px; font-size: var(--varia-size-xs); text-overflow: ellipsis; }
+.plan-tools-fact { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-tools-fact[data-last] { margin-left: auto; }
+/* What only shows once the plan is read gives way first, so it never pushes the controls into scrolling. */
+@container plan-tools (max-width: 959px) { .plan-tools-fact[data-last] { display: none; } }
+@container plan-tools (max-width: 819px) { .plan-missing-index-word { display: none; } }
+.plan-filter-pill { display: inline-flex; align-items: stretch; height: var(--varia-control); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
 .plan-tools .plan-filter-pill-open { padding: 2px 6px 2px 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .plan-tools .plan-filter-pill-clear { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px 2px 4px; border: 0; border-left: 1px solid var(--varia-panel-border); border-radius: 0; background: transparent; color: inherit; }
 .plan-tools .plan-filter-pill-open:hover, .plan-tools .plan-filter-pill-clear:hover { background: var(--varia-list-hoverBackground); }
 .plan-tools button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
-/* Wrapped controls must leave a visible graph in short query splits. Keep the estimate action next to its context. */
-.estimated-plan-context { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; padding: 2px 8px; max-height: 30%; overflow: auto; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
-.estimated-plan-context > span { min-width: 0; overflow-wrap: anywhere; }
-.estimated-plan-context > button { flex-shrink: 0; max-width: 40%; white-space: normal; }
+.estimated-plan-status { display: flex; justify-content: flex-end; }
+.estimated-plan-status > .state-chip-trigger { flex: 0 1 auto; min-width: 0; }
+.estimated-plan-status .codicon { margin-right: 0; }
+.estimated-plan-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.estimated-plan-popover p { margin: 0; overflow-wrap: anywhere; }
+.estimated-plan-popover-actions { display: flex; }
 .plan-notices { display: contents; }
 .output-panel .plan-viewer { container: output-plan / size; }
-.output-panel .plan-tools { max-height: 40%; overflow: auto; }
-@container output-plan (height < 160px) {
-  .output-panel .plan-tools { max-height: min(35px, 45%); }
-}
 .output-panel .plan-body { overflow-x: auto; }
 .output-panel .plan-canvas-shell { min-width: min(36%, 160px); }
 .output-panel .plan-outline { overflow: auto; }
@@ -2761,7 +2766,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .plan-minimap-control { position: absolute; right: 12px; bottom: 12px; width: 160px; height: 96px; padding: 0; border: 0; background: transparent; cursor: crosshair; touch-action: none; }
 .plan-minimap-control:hover { background: transparent; }
 .plan-canvas-shell { container-type: size; }
-@container (max-width: 239px) { .plan-minimap-control { display: none; } }
+@container (max-width: 399px) { .plan-minimap-control { display: none; } }
 @container (max-height: 159px) { .plan-minimap-control { display: none; } }
 .plan-operator-item .icon { display: inline-block; margin-right: 4px; vertical-align: middle; }
 .plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 6px 0 0; }
@@ -14488,8 +14493,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 
 /* QOL-05 */
 .plan-tools .plan-missing-index-chip {
-  height: auto;
-  padding: 3px var(--varia-space-2);
+  height: var(--varia-control);
+  padding: 0 var(--varia-space-2);
   border: 1px solid var(--varia-notificationsWarning-border);
   border-radius: var(--varia-radius-pill);
   font-size: var(--varia-size-xs);

@@ -298,7 +298,8 @@ describe('contextual references', () => {
   it.each<Platform>(['win32', 'linux', 'darwin'])('uses effective rules in lesson focus on %s', platform => {
     const rules = defaultRules(platform)
     expect(lessonShortcut('query.execute', 'queryEditor', platform, rules)).toBe('F5')
-    expect(lessonShortcut('query.execute', 'resultsGrid', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('query.execute', 'resultsGrid', platform, rules)).toBe('F5')
+    expect(lessonShortcut('query.executeStatementAtCaret', 'resultsGrid', platform, rules)).toBeUndefined()
     expect(lessonShortcut('output.copy', 'resultsGrid', platform, rules)).toBe(platform === 'darwin' ? '⌘C' : 'Ctrl+C')
     expect(lessonShortcut('output.goToResult1', 'resultsGrid', platform, rules)).toBe(platform === 'darwin' ? '⌘1' : 'Ctrl+1')
     expect(lessonShortcut('output.goToLastResult', 'resultsGrid', platform, rules)).toBe(platform === 'darwin' ? '⌘9' : 'Ctrl+9')

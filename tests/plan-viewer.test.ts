@@ -78,7 +78,7 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(parse).toHaveBeenCalledTimes(1)
   expect(mocks.worker).toHaveBeenCalledTimes(1)
   expect(mocks.canvas).toHaveBeenCalledTimes(1)
-  expect(Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Statement SQL')!.disabled).toBe(true)
+  expect(Array.from(host.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === 'Statement SQL')!.disabled).toBe(true)
   const camera = { x: 25, y: 30, scale: 0.8 }
   await act(async () => mocks.canvas.mock.calls[0][0].cameraChanged(camera))
   expect(controller.current?.getCamera()).toEqual(camera)
@@ -144,7 +144,7 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   await act(async () => host.querySelector<HTMLElement>('[role="treeitem"]')!.click())
   expect(controller.current?.getSelectedOperator()).toBe('document:n')
   expect(selectedEvents.filter(id => id === 'document:n')).toHaveLength(1)
-  const button = (text: string) => Array.from(host.querySelectorAll('button')).find(button => button.textContent === text)!
+  const button = (text: string) => Array.from(host.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === text)!
   const canvasesBeforeCollapse = mocks.canvas.mock.calls.length
   await act(async () => button('Collapse inputs').click())
   expect(mocks.canvas).toHaveBeenCalledTimes(canvasesBeforeCollapse)
@@ -328,7 +328,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench,
       children: createElement(PlanViewer, { sources, identity: 'query:q', visible, live: state, prepared }) })))
   }
-  const button = (name: string) => Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === name)!
+  const button = (name: string) => Array.from(localHost.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === name)!
   mocks.canvas.mockClear(); mocks.dispose.mockClear(); mocks.setLayout.mockClear()
   try {
     await show(live)
@@ -422,7 +422,7 @@ it.each(['captured SQL', 'captured SQL with operator', 'captured paused SQL', 'c
       expect(selection.current?.getSelectedOperator()).toBe(selectedOperator())
       return
     }
-    await act(async () => Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === 'Statement SQL')!.click())
+    await act(async () => Array.from(localHost.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === 'Statement SQL')!.click())
     const sql = localHost.querySelector<HTMLElement>('.plan-sql-view pre')!
     const graph = localHost.querySelector<HTMLElement>('.plan-canvas')!
     const rects = [new DOMRect(0, 0, 300, 100)] as unknown as DOMRectList
@@ -659,7 +659,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
 
     // Collapsing Outline keeps graph filtering active and surfaces the compact filter pill + Clear control.
-    const outlineBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Outline')!
+    const outlineBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Outline')!
     await act(async () => outlineBtn.click())
     const pill = localHost.querySelector('.plan-filter-pill')!
     expect(pill).not.toBeNull()
@@ -682,13 +682,13 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
 
     // Collapse reuses the idle worker from the initial layout.
     await act(async () => localController.current?.selectOperator('s1:0'))
-    const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Collapse inputs')!
+    const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Collapse inputs')!
     await act(async () => collapseBtn.click())
     expect(createdWorkers).toBe(1)
     expect(terminatedWorkers).toBe(0)
     expect(posted).toHaveLength(2)
     // Expand while collapse is still running. The cache hit cancels the busy worker immediately.
-    const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Expand all')!
+    const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => (btn.getAttribute('aria-label') ?? btn.textContent) === 'Expand all')!
     await act(async () => expandAllBtn.click())
     expect(lastWorker?.onmessage).toBeNull()
     expect(terminatedWorkers).toBe(1)
@@ -750,7 +750,7 @@ it('uses a single Load action for live plus actual and restores a finished query
     { ...original, id: 'partial', sourceKey: 'live', partial: true }
   ] } }
   const resumed = vi.fn(), paused = vi.fn(() => resumed)
-  const button = (text: string) => Array.from(localHost.querySelectorAll('button')).find(b => b.textContent === text)!
+  const button = (text: string) => Array.from(localHost.querySelectorAll('button')).find(b => (b.getAttribute('aria-label') ?? b.textContent) === text)!
   try {
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
       children: createElement(PlanViewer, { identity: 'q', sources: [input], live, onPause: paused }) })))
@@ -963,4 +963,32 @@ it.each([4, 16])('bounds layout workers across %i simultaneous viewers and ignor
     localHost.remove()
   }
   expect({ peakWorkers, peakPosted, alive }).toEqual({ peakWorkers: 2, peakPosted: 2, alive: 0 })
+})
+
+it('names every icon button of its one-row toolbar, and offers only what the shown view can use', async () => {
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  const statement = { ...model.statements[0], sourceKey: input.key, text: 'select 1' }
+  const button = (name: string) => localHost.querySelector<HTMLButtonElement>(`.plan-tools button[aria-label="${name}"]`)
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
+      children: createElement(PlanViewer, { sources: [input], identity: 'tools', prepared: { statements: [statement], notices: [] } }) })))
+    await act(async () => mocks.observe?.(true))
+    expect(localHost.querySelector('.plan-tools')?.getAttribute('aria-label')).toBe('Plan navigation')
+    const graphTools = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
+    for (const name of [...graphTools, 'Outline', 'Properties', 'Statement SQL']) {
+      expect(button(name), name).not.toBeNull()
+      expect(button(name)!.title, name).toContain(name)
+    }
+    // Not "1 statements".
+    expect(localHost.querySelector('.plan-tools-fact[data-last]')?.textContent).toMatch(/^1 statement\b(?!s)/)
+    const usable = () => graphTools.filter(name => !button(name)!.disabled)
+    expect(usable()).toContain('Row flow')
+    await act(async () => button('Statement SQL')!.click())
+    expect(usable()).toEqual([])
+    expect(button('Outline')!.disabled).toBe(false)
+    await act(async () => button('Statement SQL')!.click())
+    expect(usable()).toContain('Minimap')
+  } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })

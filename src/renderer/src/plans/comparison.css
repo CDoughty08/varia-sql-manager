@@ -13,7 +13,6 @@
 .comparison-viewers > section { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--varia-panel-border); }
 .comparison-side-note { flex: none; padding: var(--varia-space-1) var(--varia-space-2); color: var(--varia-descriptionForeground); }
 .comparison-viewers .plan-outline { flex-basis: 140px; min-width: 100px; }
-.comparison-viewers .plan-tools { max-height: 30%; overflow: auto; }
 .comparison-viewers .plan-inspector { flex-basis: 160px; }
 .comparison-viewers [data-comparison-change] { border-left: 3px solid var(--varia-warningForeground); }
 .comparison-pairing { flex: none; max-height: 25%; overflow: auto; }

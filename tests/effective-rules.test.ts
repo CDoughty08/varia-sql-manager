@@ -31,7 +31,9 @@ describe('scope presets', () => {
   })
   it('name the scope of a catalogue rule, or Custom when its clause is no preset', () => {
     const scopes = new Map(defaultRules('win32').map(rule => [`${rule.command} ${rule.chords.join(' ')}`, scopeOfWhen(rule.whenSource).id]))
-    expect(scopes.get('query.execute f5')).toBe('queryEditor')
+    expect(scopes.get('query.execute ctrl+enter')).toBe('queryEditor')
+    // F5's second rule, in the query's output, is no preset.
+    expect(scopes.get('query.execute f5')).toBe('custom')
     expect(scopes.get('output.saveResultsAs ctrl+s')).toBe('resultsGrid')
     expect(scopes.get('explorer.refresh f5')).toBe('objectExplorer')
     expect(scopes.get('file.close delete')).toBe('documentTabs')
@@ -51,12 +53,12 @@ describe('effective rules', () => {
     expect(shortcutSchemes.map(scheme => scheme.id)).toEqual(['default'])
     expect(findConflicts(effective.rules, platform)).toEqual([])
   })
-  it('remove a default by command and key, and add user shortcuts that labels and menus show first', () => {
+  it('remove a default by command and key wherever it works, and add user shortcuts that labels and menus show first', () => {
     const user = file([{ command: 'query.execute', key: 'f5', remove: true }, { command: 'query.execute', key: 'mod+shift+e', scope: 'queryEditor' }])
     for (const platform of platforms) {
       const { rules, userRules, removed, problems } = effectiveRules(platform, user)
       expect(problems, platform).toEqual([])
-      expect(removed.map(rule => rule.chords.join(' ')), platform).toEqual(['f5'])
+      expect(removed.map(rule => rule.chords.join(' ')), platform).toEqual(['f5', 'f5'])
       expect(userRules.map(rule => [rule.chords[0], rule.whenSource]), platform).toEqual([[platform === 'darwin' ? 'shift+meta+e' : 'ctrl+shift+e', 'editorFocus || queryBarFocus']])
       expect(rules.some(rule => rule.command === 'query.execute' && rule.chords[0] === 'f5'), platform).toBe(false)
       expect(primaryRule('query.execute', platform, rules)).toBe(userRules[0])

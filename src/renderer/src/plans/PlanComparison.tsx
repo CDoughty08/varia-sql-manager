@@ -345,9 +345,10 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
               lastSide.current = index
               const next = comparison.pairs.findIndex(pair => (index === 0 ? pair.left : pair.right) === id)
               if (next >= 0) { setPairIndex(next); setOperatorIndex(-1); setPage(0); setSelected(previous => linked ? ['', ''] : index === 0 ? ['', previous[1]] : [previous[0], '']) }
-            }, cameraChanged: camera => {
-              lastSide.current = index
+            }, cameraChanged: (camera, resized) => {
               camerasRef.current[index] = camera
+              if (resized) return
+              lastSide.current = index
               if (linkedRef.current) {
                 camerasRef.current[1 - index] = camera
                 viewerRefs[1 - index].current?.restoreCamera(camera)

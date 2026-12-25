@@ -1,6 +1,8 @@
+import type { editor } from 'monaco-editor'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { planLimits } from '../../../shared/plans'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { measureShownEditor } from '../editor/shown-editor'
 import Segmented from '../kit/Segmented'
 import PlanHistoryButton from './PlanHistoryButton'
 import PlanViewer from './PlanViewer'
@@ -14,6 +16,9 @@ function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: 
   const read = () => store?.getSnapshot ? select(store.getSnapshot()) : fallback
   return useSyncExternalStore(subscribe, read, read)
 }
+
+/** How many characters of a line Monaco draws unless told otherwise, and the most a plan's XML element makes it draw. */
+const monacoLineLimit = 10_000, longestDrawnLine = 250_000
 
 interface SourceBookkeeping { entry?: { offset: number; revision: number }; preserve: boolean }
 // The editor area unmounts a plan document whose tab is not showing, so the XML entry position that keeps the
@@ -59,12 +64,24 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
   // An explicit XML target handed to a remounting document is a navigation, like Go to XML: it replaces kept bookkeeping.
   useEffect(() => { if (xmlTarget) { kept.preserve = false; kept.entry = undefined; onSource(true) } }, [])
   useEffect(() => { if (source && kept.preserve && !kept.entry) kept.entry = xmlPosition() }, [source])
+  useLayoutEffect(() => { if (source) measureShownEditor(documents.editorOf(documentId)) }, [source, documents, documentId])
+  // The editor belongs to the group, whose other documents keep Monaco's own limit.
+  const longLines = useRef<editor.IStandaloneCodeEditor | undefined>(undefined)
+  useLayoutEffect(() => () => {
+    longLines.current?.updateOptions({ stopRenderingLineAfter: monacoLineLimit })
+    longLines.current = undefined
+  }, [source, documentId])
   useLayoutEffect(() => {
     if (!source || !xmlTarget || !model || !locations || version === undefined || documents.isFilling(documentId) || xmlTarget.revision !== undefined && xmlTarget.revision !== model.getVersionId()) return
     const location = locateXml(locations(), xmlTarget), editor = documents.editorOf(documentId)
     if (!location || !editor) return
     const start = model.getPositionAt(location.start), end = model.getPositionAt(location.openEnd)
     const range = { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column }
+    // A saved plan is often one long line, and Monaco draws only its start. Draw as far as the element, within reason.
+    if (range.endColumn > monacoLineLimit) {
+      editor.updateOptions({ stopRenderingLineAfter: Math.min(range.endColumn + 1_000, longestDrawnLine) })
+      longLines.current = editor
+    }
     editor.setSelection(range); editor.revealRangeInCenter(range); editor.focus()
     setXmlTarget(undefined)
   }, [source, xmlTarget, version, model, locations, documents, documentId])

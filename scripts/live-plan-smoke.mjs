@@ -4,7 +4,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { checkLargePlan } from './fixtures/large-plan.mjs'
 import { checkCaptureRecovery } from './fixtures/capture-recovery.mjs'
-import { backendReady, clickQueryPlanOption, documentTabs, gridCell, localGrid, outputPane, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, documentTabs, estimateChip, gridCell, localGrid, outputPane, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
@@ -113,7 +113,7 @@ try {
   const editor = editorTextbox(page)
   await editor.focus(); await page.keyboard.press('Control+A'); await page.keyboard.insertText('SELECT 1 AS estimated_after_live;')
   await clickQueryPlanOption(page, 'Display Estimated Plan')
-  await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
+  await expect(estimateChip(page)).toHaveText('Estimated · Isolated')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await expect(planViewer(page).getByRole('radio', { name: 'Live', exact: true })).toHaveCount(0)
   await expect(queryPlanButton(page)).toHaveText('Live Plan')
@@ -121,6 +121,7 @@ try {
   await expect(outputStatus(page)).toContainText(/^Completed/)
   await outputView(page, /^Execution plan/).click()
   await expect(outputPane(page).locator('[data-estimated-plan]')).toHaveCount(0)
+  await expect(estimateChip(page)).toHaveCount(0)
   await expect(planViewer(page).getByRole('radio', { name: 'Actual', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(1)
   expect(errors).toEqual([])

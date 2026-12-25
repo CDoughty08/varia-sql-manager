@@ -17,8 +17,8 @@ After upgrading, the workbench removes the old output panels from SQL layouts. I
 open **Details** to check affected layouts and **Results guide** for the new controls. To put output on a
 second monitor, move the query there.
 
-- **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F6** moves focus between
-  that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
+- **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F5** in the output runs its query again.
+  **F6** moves focus between that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
   An ordinary run opens output when it starts. If you hide output during the run, it opens again on completion
   without changing your active tab or window.
 - **Output hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in

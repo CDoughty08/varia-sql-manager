@@ -3,9 +3,9 @@
 // layout draws for the focused view takes it back. Whether a grid had it is read at the switch, so a grid removed some
 // other way (a re-run, Close Results) leaves nothing behind for a later switch to act on.
 import { afterEach, describe, expect, it } from 'vitest'
-import { act, createElement } from 'react'
+import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { useLayoutFocus } from '../src/renderer/src/results/OutputPane'
+import { useLayoutFocus, useRunFocus } from '../src/renderer/src/results/OutputPane'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -73,5 +73,45 @@ describe('the focus across a results layout switch', () => {
         other.remove()
       })
     })
+  })
+})
+
+/** An output whose run and view replace what it shows, beside a field of the editor's. */
+function Output({ run, view = 'results' }: { run: string; view?: string }) {
+  const pane = useRef<HTMLElement>(null)
+  useRunFocus(pane, `${run}|${view}`)
+  return createElement('section', { ref: pane },
+    ['results', 'messages'].map(name => createElement('button', { key: name, 'data-output-tab': name, 'aria-selected': name === view })),
+    createElement('div', { key: `${run}|${view}`, 'data-content': '', tabIndex: 0 }))
+}
+
+describe('the focus across a new run', () => {
+  const shown = () => { container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+    return (run: string, view?: string) => act(() => { root!.render(createElement(Output, { run, view })) }) }
+  const content = () => container!.querySelector<HTMLElement>('[data-content]')!
+
+  it('stays in the output, so F5 there runs the query again and again', () => {
+    const draw = shown()
+    draw('q1')
+    content().focus()
+    draw('q2')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
+    // The run opens another view than the one it was started from.
+    content().focus()
+    draw('q3', 'messages')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('messages')
+    draw('q3', 'results')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
+  })
+  it('is not taken from anywhere else', () => {
+    const draw = shown(), field = document.createElement('input')
+    draw('q1')
+    container!.append(field)
+    field.focus()
+    draw('q2')
+    expect(document.activeElement).toBe(field)
+    field.blur()
+    draw('q3')
+    expect(document.activeElement).toBe(document.body)
   })
 })

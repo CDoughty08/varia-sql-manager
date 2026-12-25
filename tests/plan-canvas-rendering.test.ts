@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 import { Window as HappyWindow } from 'happy-dom'
 import { layoutPlans } from '../src/renderer/src/plans/layout'
@@ -62,7 +63,8 @@ vi.mock('pixi.js', async original => {
 
 vi.mock('../src/renderer/src/core/windows', () => ({ observeResize: () => ({ dispose() {} }), observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window, windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) } }))
-import { PlanCanvas } from '../src/renderer/src/plans/PlanCanvas'
+import { PlanCanvas, minimapRoom } from '../src/renderer/src/plans/PlanCanvas'
+import { fit } from '../src/renderer/src/plans/geometry'
 
 it('restores a linked camera during initialization without emitting camera changes', async () => {
   const root = document.createElement('div'), changed = vi.fn(), frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
@@ -613,4 +615,42 @@ it('M1: dims non-matching operator labels and highlights matching operators when
     canvas.dispose()
     frames.mockRestore()
   }
+})
+
+it('fits the plan again as its pane is resized, until it is panned or zoomed', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), changed = vi.fn(), layout = layoutPlans([largePlan(20), largePlan(6)])
+  let width = 600, height = 100
+  Object.defineProperty(root, 'clientWidth', { get: () => width }); Object.defineProperty(root, 'clientHeight', { get: () => height })
+  const canvas = new PlanCanvas({ root, statements: [], layout, colors, select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  const resize = (nextWidth: number, nextHeight: number) => { width = nextWidth; height = nextHeight; canvas.resize() }
+  try {
+    await Promise.resolve(); await Promise.resolve()
+    expect(canvas.getCamera()).toEqual({ ...fit(layout.bounds, 600, 100), fitted: 'batch' })
+    resize(900, 500)
+    expect(canvas.getCamera()).toEqual({ ...fit(layout.bounds, 900, 500), fitted: 'batch' })
+    // A fitted statement stays that statement.
+    canvas.fit(1)
+    resize(700, 300)
+    expect(canvas.getCamera()).toEqual({ ...fit(layout.statements[1], 700, 300), fitted: 1 })
+    canvas.pan(10, 0)
+    const panned = canvas.getCamera()
+    expect(panned.fitted).toBeUndefined()
+    changed.mockClear()
+    // Moved by hand, the plan keeps its scale and the point in the middle; a linked viewer is told only its size changed.
+    resize(900, 500)
+    expect(canvas.getCamera()).toEqual({ scale: panned.scale, x: panned.x + 100, y: panned.y + 100 })
+    expect(changed).toHaveBeenCalledExactlyOnceWith(canvas.getCamera(), true)
+    canvas.fit()
+    canvas.zoom(1.5)
+    const scale = canvas.getCamera().scale
+    resize(600, 100)
+    expect(canvas.getCamera().scale).toBe(scale)
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('hides the minimap control in the same small canvases as the minimap', () => {
+  const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+  expect(css).toContain(`@container (max-width: ${minimapRoom.width - 1}px) { .plan-minimap-control { display: none; } }`)
+  expect(css).toContain(`@container (max-height: ${minimapRoom.height - 1}px) { .plan-minimap-control { display: none; } }`)
 })

@@ -127,3 +127,37 @@ it('reads the XML once per revision across Go to XML and caret-to-graph navigati
     expect(reads).toBe(2)
   } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
 })
+
+it('measures an editor its tab hid and draws a long line as far as the element Go to XML names', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const host = document.createElement('div'), root = createRoot(host)
+  document.body.append(host)
+  let operators = 0
+  const relOp = () => `<RelOp NodeId="${operators++}" />`
+  const text = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><StmtSimple>${relOp()}${`<Filler Value="${'x'.repeat(200)}" />`.repeat(80)}${relOp()}</StmtSimple></ShowPlanXML>`
+  const model = { getValue: () => text, getVersionId: () => 1, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: { column: number }) => value.column - 1,
+    onDidChangeContent: () => ({ dispose() {} }) }
+  const calls: string[] = []
+  const editor = { resetLineWidthCaches: () => { calls.push('reset') }, layout: () => { calls.push('layout') }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`draw ${options.stopRenderingLineAfter}`) },
+    setSelection() {}, revealRangeInCenter: () => { calls.push('reveal') }, focus() {}, getPosition: () => ({ lineNumber: 1, column: 1 }), getSelection: () => undefined }
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => editor }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
+  function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'oneline', source, onSource: setSource }) }
+  const go = (operator: number) => act(async () => captured.viewer.mock.lastCall?.[0].navigateXml({ statement: 0, operator, nodeId: String(operator) }))
+  try {
+    await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Document) })))
+    expect(calls).toEqual([])
+    // Line widths read while the editor was hidden are 0, which would leave the reveal nowhere to scroll.
+    await go(0)
+    expect(calls).toEqual(['reset', 'layout', 'reveal'])
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('button')[0].click())
+    calls.length = 0
+    await go(1)
+    const end = text.indexOf('<RelOp NodeId="1"') + '<RelOp NodeId="1" />'.length + 1
+    expect(end).toBeGreaterThan(10_000)
+    expect(calls).toEqual(['reset', 'layout', `draw ${end + 1_000}`, 'reveal'])
+    // The editor's other documents get Monaco's own limit back.
+    calls.length = 0
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('button')[0].click())
+    expect(calls).toEqual(['draw 10000'])
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
