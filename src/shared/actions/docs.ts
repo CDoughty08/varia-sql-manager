@@ -228,7 +228,7 @@ function databaseStateDocs(): string[] {
     'Checked, OK runs `SET OFFLINE WITH ROLLBACK IMMEDIATE` (about 3 s even on an idle database, probed). Either way the run',
     'can wait for locks, so Stop (focused once OK starts the run) cancels it in SQL Server and the database stays online; the',
     'row then asks to Check Again. A success keeps the dialog open with Close focused and Script greyed, as',
-    'SSMS\'s progress dialog does.',
+    'SSMS\'s progress dialog does; the sessions and what dropping them rolls back are no longer shown.',
     '',
     'Tasks › Bring Online opens Bring Database Online - <name> and runs `SET ONLINE` at once, with nothing to confirm; Stop',
     'cancels a recovery that waits. The menu offers it on any state SQL Server lets `SET ONLINE` act on (offline, recovery',
