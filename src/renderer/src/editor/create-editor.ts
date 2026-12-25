@@ -169,6 +169,9 @@ function makeFindRoom(monaco: Workbench['monaco'], instance: editor.IStandaloneC
   const reveal = instance.revealRangeInCenterIfOutsideViewport
   instance.revealRangeInCenterIfOutsideViewport = (range, scrollType) => {
     if (state.isRevealed) {
+      // A smooth scroll still running would carry a match that is clear now under the box. It stops here, so the match is
+      // measured, by Monaco too, where the view stays.
+      if (instance.hasPendingScrollAnimation()) instance.setScrollTop(instance.getScrollTop(), monaco.editor.ScrollType.Immediate)
       const { height, contentWidth, horizontalScrollbarHeight } = instance.getLayoutInfo(), line = instance.getOption(monaco.editor.EditorOption.lineHeight)
       const lowest = height - (instance.getScrollWidth() > contentWidth ? horizontalScrollbarHeight : 0) - line
       const matchTop = instance.getTopForPosition(range.startLineNumber, range.startColumn), offset = matchTop - instance.getScrollTop()
