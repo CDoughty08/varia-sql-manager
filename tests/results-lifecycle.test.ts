@@ -140,6 +140,25 @@ describe('closing one result', () => {
     await end('q3', 3, 204)
     expect(room()).toEqual(usual)
   })
+  it('keeps room for the server count of a run on several servers, while it runs and while it runs again', async () => {
+    const { client, results } = fixture()
+    const targets = Array.from({ length: 1200 }, (_, index) => ({ targetKey: `s${index}`, connectionId: `c${index}`, provider: 'sqlserver' as const, label: `server-${index}` }))
+    const room = () => summaryRoom(results.getSnapshot().t1)
+    const long = ['Completed with errors', ' · 1,200/1,200 servers · 1,203,299 rows']
+    const begin = (id: string) => results.begin('t1', id, undefined, { multi: { mode: 'fireAndForget', targets } })
+    begin('q1')
+    const set = descriptor(1, { rowsRead: 1_203_299, rowsStored: 1_203_299, rowsAvailable: 1_203_299 })
+    client.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    expect(room()).toEqual(['Running', ' · 0/1,200 servers · 1,203,299 rows'])
+    await results.finish('t1', 'q1', { multiSummary: {
+      status: 'completedWithErrors', mode: 'fireAndForget', resultSets: [set], discardedResultSets: 0, messages: [], messagesTruncated: false, elapsedMs: 5,
+      targets: targets.map(({ targetKey, provider, label }) => ({ targetKey, provider, label, status: 'succeeded' as const, batchesCompleted: 1, batchesTotal: 1, rowsAffected: 0, elapsedMs: 5, resultSetIds: [] })),
+      budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }, completedAt: '2026-11-26T18:30:00.0000000+00:00'
+    } })
+    expect(room()).toEqual(long)
+    begin('q2')
+    expect(room()).toEqual(long)
+  })
   it('counts only the query\'s own rows in the run total: a derived result adds none', async () => {
     const { results, pivot, run, tab } = fixture()
     const keys = run(2, 'q1', 1, { rowsRead: 7, rowsStored: 7, rowsAvailable: 7 })

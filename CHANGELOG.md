@@ -180,7 +180,8 @@
 #### Results and output
 
 - **A results toolbar that holds still:** Running a query again keeps **Results** and its toolbar in place, disabled until
-  the first rows arrive, instead of taking them away and bringing them back. Typing in the results search no longer
+  the first rows arrive, instead of taking them away and bringing them back. If the run returns no rows to show, the
+  keyboard focus moves from them to **Messages**. Typing in the results search no longer
   pushes the other tools sideways. A short search text stays whole beside its count, and long totals are shortened
   (`1 of 103K`, `1 of 8` for columns), with the whole count in the tooltip.
 - **Steadier columns on a re-run:** When a query returns the same columns again, its grid opens at the widths the last

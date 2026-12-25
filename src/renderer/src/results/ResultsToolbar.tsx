@@ -15,6 +15,7 @@ import { visibleColumnCount } from '../grid/hidden-columns'
 import ColumnPickerPopover, { columnPickerRequests, type ColumnPickerRequest } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
+import { useFocusLost } from '../kit/focus-lost'
 import { heldReason } from './operations'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
@@ -655,7 +656,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
  * Compare Results, Transposed, Results as Tabs, Close Results and ⋯ tools. The controls follow the ARIA toolbar pattern: one Tab stop, Left and Right
  * (Home, End) move between them; the search box is a Tab stop of its own.
  */
-export default function ResultsToolbar({ tabId }: { tabId: string }) {
+export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; onFocusLost?: () => void }) {
   const { commands, results, pivot, compare } = useWorkbench()
   const [openMenu, setOpenMenu] = useState<'space' | 'sort' | null>(null)
   const [columnsOpen, setColumnsOpen] = useState<ColumnPickerRequest | null>(null)
@@ -777,7 +778,9 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     items[next].focus()
   }
   const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}|${pinnedCount}`)
-  return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
+  const box = useFocusLost<HTMLDivElement>(onFocusLost)
+  const mounted = useCallback((element: HTMLDivElement | null) => { box.current = element; fold(element) }, [box, fold])
+  return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled && !waiting} waiting={waiting} />
     <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />

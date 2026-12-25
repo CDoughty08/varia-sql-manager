@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import { focusOutput } from '../src/renderer/src/contributions/output-focus'
 import DiscardStatus from '../src/renderer/src/results/DiscardStatus'
 import OutputPane, { DiscardNotice, discardNotice, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
 import { ResultOperations } from '../src/renderer/src/results/operations'
@@ -373,6 +374,43 @@ describe('discard results after execution', () => {
     // Closed results are no wait: their text shows at once.
     act(() => { f.results.closeResults(tab.id) })
     expect(empty()?.classList.contains('output-waiting')).toBe(false)
+  })
+
+  it('moves the focus from the held Results tab or tools to Messages when a query that runs again ends without a result set', async () => {
+    const f = workbenchFixture(), tab = f.documents.create('query.sql', 'SELECT 1', 'master')
+    const none = { entries: [] }
+    const workbench = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => none } } as unknown as Workbench
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host), release = f.output.mount(tab.id, document)
+    // happy-dom lays nothing out: every element counts as drawn.
+    const sizes = (['offsetWidth', 'offsetHeight'] as const).map(name => vi.spyOn(HTMLElement.prototype, name, 'get').mockReturnValue(10))
+    const outside = document.body.appendChild(document.createElement('button'))
+    onTestFinished(() => { act(() => root.unmount()); host.remove(); outside.remove(); release(); f.dispose(); for (const size of sizes) size.mockRestore() })
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: tab.id, name: tab.name, axis: 'below', cross: false, activate: () => {} }) })) })
+    const focusAfter = async (held: string | HTMLElement, id: string) => {
+      act(() => { f.results.begin(tab.id, id) })
+      await act(async () => { await f.results.finish(tab.id, id, { summary: summaryOf([descriptor(1)]) }) })
+      act(() => { f.output.show(tab.id, 'results'); f.results.begin(tab.id, id + '-again') })
+      const element = typeof held === 'string' ? host.querySelector<HTMLElement>(held)! : held
+      element.focus()
+      expect(document.activeElement).toBe(element)
+      await act(async () => { await f.results.finish(tab.id, id + '-again', { summary: summaryOf([]) }) })
+      expect(host.querySelector('.results-toolbar')).toBeNull()
+      return document.activeElement
+    }
+    for (const [index, held] of ['.results-toolbar input', '.results-more', '[data-output-tab="results"]'].entries()) {
+      expect((await focusAfter(held, `q${index}`))?.getAttribute('data-output-tab'), held).toBe('messages')
+    }
+    // Someone who works elsewhere stays there.
+    expect(await focusAfter(outside, 'elsewhere')).toBe(outside)
+    // A command that goes from the tools to the messages keeps its own place for the focus.
+    act(() => { f.results.begin(tab.id, 'kept') })
+    await act(async () => { await f.results.finish(tab.id, 'kept', { summary: summaryOf([descriptor(1)]) }) })
+    host.querySelector<HTMLElement>('.results-more')!.focus()
+    await act(async () => {
+      f.output.show(tab.id, 'messages')
+      focusOutput(workbench, tab.id)
+      await vi.waitFor(() => expect(document.activeElement?.closest('[data-pane-focus="messages"]')).toBeTruthy())
+    })
   })
 
   it('omits the .output-views tablist box before a query has any output views', () => {

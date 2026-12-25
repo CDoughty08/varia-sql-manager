@@ -1,5 +1,5 @@
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { dismissOutput, focusQuery } from '../contributions/output-focus'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { dismissOutput, focusOutput, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
 import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
 export { hasResultsView, outputViewOf } from './output-view'
@@ -21,6 +21,7 @@ import EstimatedPlans from '../plans/EstimatedPlans'
 import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
+import { useFocusLost } from '../kit/focus-lost'
 import { SplitSash } from '../kit/ResizableSplit'
 import CellPreviewPanel from './CellPreviewPanel'
 import ColumnProfilePanel, { profiledEntry, profileTarget, profileWidthBounds } from './ColumnProfilePanel'
@@ -458,9 +459,14 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   </div>
 }
 
+function ViewTab({ onFocusLost, ...props }: ComponentProps<'button'> & { onFocusLost(): void }) {
+  return <button {...props} ref={useFocusLost<HTMLButtonElement>(onFocusLost)} />
+}
+
 function OutputPane(props: Props) {
   const { tabId, name, activate } = props
-  const { results, panes, queries, queryPlans, settings, pivot, compare, output, documents, connections, resultVisibility } = useWorkbench()
+  const workbench = useWorkbench()
+  const { results, panes, queries, queryPlans, settings, pivot, compare, output, documents, connections, resultVisibility } = workbench
   // Panel width changes should only redraw the panel, even with many results mounted.
   const pane = useServiceSelector(output, () => output.get(tabId).view ?? 'results')
   const paneVisible = useServiceSelector(output, () => output.get(tabId).visible)
@@ -559,6 +565,13 @@ function OutputPane(props: Props) {
     output.show(tabId, view)
     root.current?.querySelector<HTMLElement>('[data-output-tab="' + view + '"]')?.focus({ preventScroll: true })
   }
+  // A run that ends without a result set takes the held Results tab and its tools away: the focus goes to the view shown
+  // instead. Not when the whole pane goes, as to another window: whoever moves it places the focus.
+  const focusLost = () => { if (root.current) focusOutput(workbench, tabId, 'fallback') }
+  // Tools that only wait behind another view were left by a command, which places the focus itself.
+  const hasTools = useRef(false)
+  hasTools.current = shown || waiting
+  const toolsFocusLost = () => { if (!hasTools.current) focusLost() }
   const tabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!views.length || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const at = Math.max(0, views.indexOf(pane))
@@ -590,7 +603,7 @@ function OutputPane(props: Props) {
   const planBadge = useRef(false)
   if (views.includes('plan')) planBadge.current = planCount > 0
   const planRoom = !views.includes('plan') && !!tab?.heldViews?.includes('plan')
-  const viewTab = (view: OutputViewName) => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</button>
+  const viewTab = (view: OutputViewName) => <ViewTab key={view} {...tabProps(view)} onFocusLost={focusLost} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</ViewTab>
   // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
   // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
   const view = tab ? results.viewState(tabId) : undefined
@@ -613,7 +626,7 @@ function OutputPane(props: Props) {
         {planRoom && <button type="button" className="output-tab-room" disabled aria-hidden="true"><span className="output-tab-label tab-label" data-label={viewNames.plan}>{viewNames.plan}</span>{planBadge.current && <span className="badge" />}</button>}
         {views.includes('statistics') && viewTab('statistics')}
       </div>}
-      {showTools && <ResultsToolbar tabId={tabId} />}
+      {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
       {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <span className="output-status">Estimated{estimated.loading ? ' · Compiling…' : estimated.released ? ' · Released' : estimated.error ? ' · Unavailable' : ''}</span>
         : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}

@@ -433,7 +433,11 @@ describe('column filter popover', () => {
       const matches = [...actionsOf(view).querySelectorAll('[role="option"]')].slice(0, 3)
       expect(matches.map(option => option.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
       matches.forEach(option => click(option))
-      expect(view.tickRequests).toHaveLength(0)
+      for (const key of ['Home', 'Enter', 'ArrowDown', 'Enter', 'ArrowDown', ' ']) act(() => { actionsOf(view).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      // Ticks are sent in turn, after this one ends.
+      await view.settle()
+      expect(tickCalls(view)).toEqual([])
+      expect(foot()).toBe('0 of 10,000 values match. 10,000 ticked.')
       view.unmount()
     } finally { vi.useRealTimers() }
   })
