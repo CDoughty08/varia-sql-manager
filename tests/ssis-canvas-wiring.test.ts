@@ -24,13 +24,16 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[] }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     items: readonly Placed[]
     selected: ReadonlySet<string> = new Set()
     readonly cameras: Camera[] = []
+    runReveals = 0
+    revealPending = false
+    runActive = false
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       engines.push(this)
@@ -40,7 +43,10 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
+    revealNextRunningTask() { this.runReveals++; this.revealPending = true }
+    cancelRunReveal() { this.revealPending = false }
     zoomToFit() {}
+    setRunActive(active: boolean) { this.runActive = active }
     update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
     updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
     hitTestClient() { return { kind: 'canvas' } }
@@ -118,7 +124,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
   const workbench = {
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
-    connections: constant([]), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
+    connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
     ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage, packages: more.sessions },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
   } as unknown as Workbench
@@ -164,6 +170,139 @@ const designers = [
   { designer: 'Data Flow', toolbox: 'Data Flow Toolbox', minimap: 'Toggle Data Flow Minimap', kind: '[data-ssis-df-toolbox-kind="Sort"]' }
 ] as const
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+describe('a run of the package designer', () => {
+  const execution = (status: string, more: object = {}) => ({
+    executionsByPackage: { [packageId]: { runId: 'run-1', packageId, packageName: 'Nightly', scope: 'package', status, targetBand: '16.0', startedAtMs: 1, nodeStatuses: {}, pathRowCounts: {}, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, skippedExecutableIds: [], ...more } }
+  })
+  const viewer = {
+    runId: 'run-1', viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows', state: 'released', iterationIndex: 1, columns: [], rows: [], totalRowsSeen: 0, rowsSampled: 0, truncatedCells: 0, optimizedOutCount: 0,
+    columnsTruncated: false, rowsCapped: false, bytesCapped: false, omittedRows: 0, paused: false, endOfRowset: false, lastSeq: 0
+  }
+
+  it('shows the first task it reaches when it opens the output, and only then', async () => {
+    const startLocalExecution = vi.fn(async () => ({ supported: true, runId: 'run-1' }))
+    const { engine, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution } })
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(engine.runReveals).toBe(1)
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(2))
+    expect(engine.runReveals).toBe(1)
+  })
+
+  it.each([
+    ['is refused', async () => ({ supported: false, reason: 'host-unavailable', message: 'No host.' })],
+    ['fails to start', async () => { throw new Error('No host.') }]
+  ])('leaves the diagram alone later when it %s', async (_name, start) => {
+    const startLocalExecution = vi.fn(start)
+    const { engine, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution } })
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(engine.runReveals).toBe(1)
+    await vi.waitFor(() => expect(engine.revealPending).toBe(false))
+  })
+
+  it('leaves the diagram alone later when it ended before the canvas saw a task running', async () => {
+    const { engine, press, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution: async () => ({ supported: true, runId: 'run-1' }) } })
+    await press('Run Package')
+    await vi.waitFor(() => expect(engine.runReveals).toBe(1))
+    changeStudio(execution('running'))
+    expect(engine.revealPending).toBe(true)
+    changeStudio(execution('succeeded'))
+    expect(engine.revealPending).toBe(false)
+  })
+
+  it('gives its viewers its final state', async () => {
+    const { host, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: viewer } } } })
+    const shown = () => host.querySelector('[data-testid="ssis-dv-status"]')?.textContent
+    const reserved = () => [...host.querySelectorAll('.ssis-dv-bar [role="status"] [data-reserve], .ssis-dv-tabs [data-reserve]')].map(part => part.getAttribute('data-reserve'))
+    const before = reserved()
+    expect(before).toEqual(expect.arrayContaining(['50,000', 'Ready', 'Streaming', 'Succeeded', 'Canceled']))
+    await vi.waitFor(() => expect(shown()).toBe('Ended'))
+    changeStudio(execution('failed'))
+    expect(shown()).toBe('Failed')
+    changeStudio(execution('cancelled'))
+    expect(shown()).toBe('Canceled')
+    // So the buttons after them stay, and as many of them, whatever the viewer's state.
+    expect(reserved()).toEqual(before)
+  })
+
+  it('lets a viewer be paused only while it is live, in a run that goes on too', async () => {
+    const streaming = { ...viewer, state: 'streaming' }, shown = (value: object) => ({ liveViewersByPackage: { [packageId]: { dv: value } } })
+    const { button, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, ...shown(streaming) } })
+    const detach = () => [...document.querySelectorAll<HTMLButtonElement>('.ssis-dv-bar button')].find(item => item.textContent === 'Detach')!
+    await vi.waitFor(() => expect(button('Pause').disabled).toBe(false))
+    expect(detach().title).toMatch(/live tap/)
+    changeStudio(shown(viewer))
+    expect(button('Pause').disabled).toBe(true)
+    // What is left to detach is the attachment for the next run.
+    expect(detach().title).toMatch(/^Remove/)
+  })
+
+  it('starts the columns of a viewer as wide as their type, however short the first rows are', async () => {
+    const width = async (length: number) => {
+      const live = { ...viewer, state: 'streaming', columns: [{ name: 'C', dataType: 'DT_WSTR', length, lineageId: '1' }], rows: [['ab']], totalRowsSeen: 1, rowsSampled: 1 }
+      const { host, unmount } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: live } } } })
+      const header = await vi.waitFor(() => host.querySelector<HTMLElement>('.ssis-dv-body [role="columnheader"][aria-colindex="2"]') ?? expect.fail(host.querySelector('.ssis-dv-body')?.innerHTML ?? 'No viewer'))
+      const value = parseFloat(header.style.width)
+      unmount()
+      return value
+    }
+    const short = await width(2)
+    expect(short).toBeGreaterThan(0)
+    expect(await width(50)).toBeGreaterThan(short * 1.5)
+  })
+
+  it('says under the rows of a viewer how many are missing, and that it shows only the first', async () => {
+    const live = { ...viewer, state: 'completed', columns: [{ name: 'C', dataType: 'DT_I4', lineageId: '1' }], rows: [['1'], ['2']], totalRowsSeen: 60_000, rowsSampled: 2, rowsCapped: true, omittedRows: 3 }
+    const { host } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('succeeded'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: live } } } })
+    const strip = await vi.waitFor(() => host.querySelector<HTMLElement>('.ssis-dv-body .rg-strip') ?? expect.fail(host.querySelector('.ssis-dv-body')?.innerHTML ?? 'No viewer'))
+    expect(strip.textContent).toContain('3 rows could not be shown')
+    expect(strip.textContent).toContain('Showing the first')
+  })
+
+  it('says in the output how many older messages were left out', async () => {
+    const { host, press, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution: async () => ({ supported: true, runId: 'run-1' }) } })
+    await press('Run Package')
+    const log = [{ seq: 1, timestampMs: 1, level: 'info', source: 'Package', message: 'Started' }]
+    changeStudio(execution('running', { logs: log, trimmedCount: 1_234 }))
+    await vi.waitFor(() => expect(host.querySelector('.ssis-exec-log-note')?.textContent).toBe(`${(1_234).toLocaleString()} older messages left out.`))
+  })
+
+  it('tells the canvases of its Control Flow and Data Flow that it runs before the output opens, until the run is over', async () => {
+    let flowEngine: FakeEngine | undefined
+    const seen: (boolean | undefined)[] = []
+    const startLocalExecution = vi.fn(async () => { seen.push(engine.runActive, flowEngine?.runActive); return { supported: true, runId: 'run-1' } })
+    const { engine, host, press, changeStudio } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3, { studio: { startLocalExecution } })
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => /^Data Flow/.test(tab.getAttribute('aria-label') ?? tab.textContent ?? ''))!.click() })
+    flowEngine = await vi.waitFor(async () => { await act(async () => {}); return engines.find(item => item.options.dataFlow) ?? expect.fail('No Data Flow canvas.') })
+    expect([engine.runActive, flowEngine.runActive]).toEqual([false, false])
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(seen).toEqual([true, true])
+    changeStudio(execution('running'))
+    expect([engine.runActive, flowEngine.runActive]).toEqual([true, true])
+    // The tooltip is in the user's words, whatever is sent to the host.
+    expect([...host.querySelectorAll('.ssis-studio-run-bar button')].find(item => /^Stop/.test(item.getAttribute('title') ?? ''))?.getAttribute('title')).toBe('Stop active local SSIS execution')
+    changeStudio(execution('succeeded'))
+    expect([engine.runActive, flowEngine.runActive]).toEqual([false, false])
+  })
+
+  it('names the process of its target in the Paused popup', async () => {
+    await mountDesigner('Control Flow', nightly, 2, { snapshot: execution('paused', { ssisHostPid: 4242, targetKind: 'localCrossPlatform' }) })
+    expect(document.querySelector('.ssis-attach-pid-label')?.textContent).toBe('Varia.Ssis.Runner (.NET):')
+  })
+
+  it('names an imported run on the Heat Map button, and no run of its own', async () => {
+    const perf = (source: string) => ({ perfByPackage: { [packageId]: { packageId, packageName: 'Nightly', source, executionId: 77, status: 'succeeded', totalDurationMs: 5, criticalPathMs: 5, criticalPathNodeIds: [], peakParallelism: 1, matchedNodeCount: 0, nodes: [], spans: [], heatMapByNodeId: {} } } })
+    const { host, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: perf('ssisdb') })
+    const heat = () => [...host.querySelectorAll('.ssis-studio-run-bar button')].find(button => button.textContent?.includes('Heat Map'))!
+    expect(heat().querySelector('.ssis-sub-tab-count')?.textContent).toContain('77')
+    changeStudio(perf('local'))
+    expect(heat().querySelector('.ssis-sub-tab-count')).toBeNull()
+  })
+})
 
 describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap, kind }) => {
   it('brings an item added from the Toolbox into view, selected', async () => {
@@ -254,9 +393,9 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
 
   it('zooms to fit clear of the minimap', async () => {
     const { engine, button } = await mountDesigner(designer)
-    expect(engine.options.minimapSize!()).toEqual({ width: 198, height: 152 })
+    expect(engine.options.overlays!().minimap).toEqual({ width: 198, height: 152 })
     act(() => button(minimap).click())
-    expect(engine.options.minimapSize!()).toBeUndefined()
+    expect(engine.options.overlays!().minimap).toBeUndefined()
   })
 
   it('opens its Toolbox and shows its minimap only where there is room, and says so', async () => {
@@ -427,6 +566,16 @@ describe('what the designers pass on', () => {
     refreshMetadata.mockClear()
     await press('Run Metadata Refresh')
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
+  })
+
+  it('opens an empty Data Flow in a view of its own, not in that of the one shown before', async () => {
+    const other = task('{55555555-5555-4555-8555-555555555555}', 'Empty', 'DataFlow')
+    const studio = { loadDataFlow: async ({ taskId }: { taskId: string }) => taskId === other.id ? { ...flow, taskId: other.id, taskRefId: other.refId, taskName: 'Empty', components: [], taskLayout: { nodes: {}, annotations: [] } } : flow }
+    const { engine, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio, view: { dataFlowTasks: [loadTask, other] } })
+    engine.cameras.length = 0
+    changeView({ activeTaskId: other.id })
+    await vi.waitFor(async () => { await act(async () => {}); expect(engine.items).toHaveLength(0) })
+    expect(engine.cameras).toEqual([{ x: 0, y: 0, scale: 1 }])
   })
 
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {

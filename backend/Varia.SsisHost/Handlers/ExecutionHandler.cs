@@ -501,6 +501,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 ref skippedIds)).ConfigureAwait(false);
 
             batcher.FlushFinal();
+            DataViewerSessionRegistry.ReportReleases(runId);
 
             var finalStatus = session.IsCancelled
                 ? "cancelled"

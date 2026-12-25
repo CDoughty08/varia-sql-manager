@@ -752,12 +752,12 @@ export function SsisRunAndGanttVisual() {
   const ganttSources = ['local', 'ssisdb'] as const
   const ganttBarsOf = (source: typeof ganttSources[number]) => source === 'ssisdb'
     ? [
-        { name: 'DF_Orders', container: 'Seq_LoadWarehouse', duration: '48.2s', rate: '184k rows/s', delta: '+42% vs avg', tone: 'is-critical', barClass: 'is-wide is-hot' },
+        { name: 'DF_Orders', container: 'Seq_LoadWarehouse', duration: '48.2s', rate: '184k rows/s', delta: '+42% vs avg', tone: 'is-warning', barClass: 'is-wide is-hot' },
         { name: 'DF_Customers', container: 'Seq_LoadWarehouse', duration: '11.4s', rate: '92k rows/s', delta: '-4% vs avg', tone: 'is-success', barClass: 'is-med is-cool' },
         { name: 'SQL_RefreshAggs', container: 'Post-Load', duration: '6.1s', rate: 'Critical Path', delta: '+3% vs avg', tone: 'is-info', barClass: 'is-tail is-accent' }
       ]
     : [
-        { name: 'DF_Orders', container: 'Seq_LoadWarehouse · Local (.NET)', duration: '31.6s', rate: '210k rows/s', delta: 'Live Heat: High', tone: 'is-warning', barClass: 'is-wide is-warm' },
+        { name: 'DF_Orders', container: 'Seq_LoadWarehouse · Local (.NET)', duration: '31.6s', rate: '210k rows/s', delta: 'Live Heat: High', tone: 'is-warning', barClass: 'is-wide is-hot' },
         { name: 'ACE_ExcelExtract', container: 'Seq_LoadWarehouse · [Remote: WIN-ETL-01]', duration: '10.8s', rate: 'Hybrid Leaf', delta: 'Remote Win', tone: 'is-info', barClass: 'is-med is-cool' },
         { name: 'SQL_RefreshAggs', container: 'Post-Load · Local (.NET)', duration: '5.4s', rate: 'In-Memory Run', delta: 'Succeeded', tone: 'is-success', barClass: 'is-tail is-accent' }
       ]
@@ -767,9 +767,9 @@ export function SsisRunAndGanttVisual() {
       <div className="help-ssis-runbar" aria-label="Miniature SSIS Run Bar">
         <div className="help-ssis-runbar-group">
           <span className="help-ssis-pill is-success"><Icon name="play" /> Run: Package</span>
-          <span className="help-ssis-pill is-warning"><Icon name="debug-pause" /> Pause at Start · PID 18420</span>
+          <span className="help-ssis-pill is-warning"><Icon name="debug-pause" /> Paused</span>
           <span className="help-ssis-pill is-info"><Icon name="eye" /> 1 Data Viewer</span>
-          <span className="help-ssis-pill is-critical"><Icon name="pulse" /> Heat Map: On</span>
+          <span className="help-ssis-pill is-info"><Icon name="pulse" /> Heat Map: On</span>
         </div>
         <span className="help-ssis-runbar-note">Unified Telemetry · Local Windows, Local .NET, Remote &amp; Hybrid</span>
       </div>
@@ -790,7 +790,7 @@ export function SsisRunAndGanttVisual() {
               Next Buffer
             </button>
             <span className="help-ssis-pill is-neutral"><Icon name="debug-disconnect" /> Detach</span>
-            <span className="help-ssis-pill is-neutral"><Icon name="export" /> Export CSV</span>
+            <span className="help-ssis-pill is-neutral"><Icon name="export" /> Export</span>
           </div>
           <Variants of={buffers} shown={bufferIndex - 1}>{rows => <table className="help-ssis-mini-table" aria-label="Fictional Data Viewer rows">
             <thead>
@@ -844,7 +844,7 @@ export function SsisRunAndGanttVisual() {
             <p className="help-muted">
               {source === 'ssisdb'
                 ? 'Imported historical SSISDB execution compared against 30-run baseline medians (works on Windows, Linux and macOS).'
-                : 'Live coalesce-safe spans captured from Local Windows, Local .NET, Remote Windows, or Hybrid Split runs; clicking any bar pans straight to that node on the canvas.'}
+                : 'Task times of a Local Windows, Local .NET, Remote Windows or Hybrid Split run, live while it runs; clicking any bar pans straight to that node on the canvas.'}
             </p>
           </>}</Variants>
         </div>

@@ -238,6 +238,7 @@ export function buildFinalFallbackPerfSnapshot(
     nodeStats,
     spansTruncated: tracker.spansTruncated,
     totalSpanCount: tracker.totalSpanCount,
-    pathRowCounts
+    pathRowCounts,
+    partialTotals: true
   })
 }

@@ -905,6 +905,9 @@ internal static class ExecutionHandlerChecks
 
     private sealed class MockManagedDtsNamespaceMarker { }
 
+    /// <summary>The in-memory mock runtime, for checks elsewhere that run a package.</summary>
+    internal static IManagedDtsLocator MockLocator() => new MockExecDtsLocator(SyntheticManagedDtsBuilder.BuildAssembly());
+
     private sealed class MockExecDtsLocator : IManagedDtsLocator
     {
         private readonly Assembly? assembly;
@@ -1094,6 +1097,7 @@ internal static class SyntheticManagedDtsBuilder
             o4Il.Emit(OpCodes.Ret);
             projBuilder.CreateType();
 
+            DataViewerTapChecks.SyntheticPipelineHostBuilder.DefineTypes(mod);
             cached = asmBuilder;
             return cached;
         }

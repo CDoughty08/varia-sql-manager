@@ -1216,7 +1216,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(updMount.host.textContent).toContain('+3 added')
   })
 
-  it('M-21: DataViewerPanel resets exportConfirmOpen and bannerNotice on viewer tab switch', () => {
+  it('M-21: DataViewerPanel resets exportConfirmOpen and bannerNotice on viewer tab switch', async () => {
     const mkViewer = (id: string, name: string) => ({
       viewerId: id,
       runId: 'run-1',
@@ -1236,6 +1236,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       rowsCapped: false,
       columnsTruncated: false,
       bytesCapped: false,
+      omittedRows: 0,
       optimizedOutCount: 0
     })
     const fakeWorkbench = {
@@ -1244,6 +1245,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       theme: { subscribe: () => () => {}, getSnapshot: () => null },
       menus: { openForElement: vi.fn() }
     }
+    const onExport = vi.fn(async () => null)
     const { host } = mount(createElement(WorkbenchProvider, {
       workbench: fakeWorkbench as never,
       children: createElement(DataViewerPanel, {
@@ -1254,7 +1256,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
         attachedSpecs: [],
         liveViewers: { v1: mkViewer('v1', 'PathA'), v2: mkViewer('v2', 'PathB') },
         onControl: vi.fn(async () => {}),
-        onExport: vi.fn(async () => null),
+        onExport,
         onClose: vi.fn()
       })
     }))
@@ -1263,6 +1265,14 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Export')!
     act(() => { exportBtn.click() })
     expect(host.textContent).toContain('Sensitive Data Notice')
+
+    // The format is chosen in the notice, which a folded Export button (More actions) opens too.
+    const press = (role: string, name: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>(`.ssis-dv-notice ${role}`)].find(b => b.textContent?.includes(name))!.click() })
+    await press('[role="radio"]', 'JSON')
+    expect(host.querySelector('.ssis-dv-notice')!.textContent).toContain('Export writes plaintext JSON')
+    await press('button', 'Choose File')
+    expect(onExport).toHaveBeenCalledWith(expect.objectContaining({ viewerId: 'v1', format: 'json' }))
+    act(() => { exportBtn.click() })
 
     // Switch tab to PathB -> confirmation banner resets
     const tabB = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('PathB'))!

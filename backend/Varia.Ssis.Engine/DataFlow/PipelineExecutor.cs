@@ -1,3 +1,4 @@
+using System.Globalization;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.DataFlow;
 using Varia.Ssis.Core.Expressions;
@@ -268,7 +269,7 @@ public sealed class PipelineExecutor
                     catch (OperationCanceledException oce) when (pipelineCts.IsCancellationRequested)
                     {
                         compStatus = "cancelled";
-                        foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
+                        foreach (var s in activeViewerSessions) s.Release();
                         foreach (var co in node.ConnectedOutputs) co.Channel.Complete(oce, cancelled: true);
                         throw;
                     }
@@ -286,7 +287,7 @@ public sealed class PipelineExecutor
                             firstError ??= failure;
                         }
                         // Unblock paused Data Viewers and fail-fast downstream/upstream stages cleanly.
-                        foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
+                        foreach (var s in activeViewerSessions) s.Release();
                         try { pipelineCts.Cancel(); } catch { }
                         foreach (var co in node.ConnectedOutputs) co.Channel.Complete(failure);
                         throw;
@@ -321,6 +322,24 @@ public sealed class PipelineExecutor
                 }
                 cancellationToken.ThrowIfCancellationRequested();
                 throw;
+            }
+            finally
+            {
+                foreach (var s in activeViewerSessions) s.ReportRelease();
+
+                // Under the task's own name, so its log group shows what moved along each path, also when it stopped early.
+                foreach (var output in nodes.SelectMany(node => node.ConnectedOutputs))
+                {
+                    var moved = output.Channel.TotalRows;
+                    telemetry.EmitLog(
+                        "rows",
+                        taskContext.Executable.ObjectName,
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{output.Channel.SourceComponentName} to {output.Channel.DestComponentName}: {moved:N0} {(moved == 1 ? "row" : "rows")}"),
+                        rows: moved,
+                        hostOrigin: taskContext.LocalHostOrigin);
+                }
             }
 
             // Return sum of destination rows (or max rows across components if pipeline has no destination).

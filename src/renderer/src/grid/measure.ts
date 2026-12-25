@@ -33,7 +33,8 @@ export function typeHintChars(column: Pick<ResultColumn, 'dataType' | 'maxLength
  * The column's SQL type as a header shows it, SSMS's way of writing it: nvarchar(50), varchar(max), decimal(18,2),
  * datetimeoffset(7), int. Types SQL Server reports without a length (xml, text, CLR types) are their names.
  */
-export function sqlTypeLabel(column: Pick<ResultColumn, 'dataType' | 'maxLength' | 'precision' | 'scale'>): string {
+export function sqlTypeLabel(column: Pick<ResultColumn, 'dataType' | 'typeLabel' | 'maxLength' | 'precision' | 'scale'>): string {
+  if (column.typeLabel) return column.typeLabel
   const type = column.dataType.toLowerCase()
   if (characters.has(type) || binaries.has(type)) return `${type}(${column.maxLength ?? 'max'})`
   if (type === 'decimal' || type === 'numeric') return column.precision !== undefined ? `${type}(${column.precision},${column.scale ?? 0})` : type

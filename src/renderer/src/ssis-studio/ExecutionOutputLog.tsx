@@ -3,11 +3,14 @@
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts),
 // zero navigator.clipboard calls (uses window.varia.writeClipboardText via preload, tests/keyboard-lint.test.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type {
-  SsisExecutionLogEntry,
-  SsisExecutionLogLevel,
-  SsisExecutionStatus,
-  SsisNodeExecutionStatus
+import {
+  ssisExecutionLimits,
+  ssisRunIsOver,
+  ssisRunStatusLabels,
+  type SsisExecutionLogEntry,
+  type SsisExecutionLogLevel,
+  type SsisExecutionStatus,
+  type SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import {
   formatPerfDuration,
@@ -17,8 +20,12 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
+import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import BarChoice from './BarChoice'
+import ToolbarOverflow, { overflowItem, overflowLabel } from './ToolbarOverflow'
 
 export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
 export type OutputViewMode = 'grouped' | 'flat'
@@ -66,6 +73,7 @@ export interface ExecutionOutputLogProps {
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
+  readonly trimmedCount?: number
   readonly summary?: string
   readonly nodeStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   readonly perfSnapshot?: SsisPerfSnapshot | null
@@ -93,8 +101,17 @@ export function formatHostOriginBadge(origin: string): string {
   return trimmed
 }
 
+const countRows = (rows: number) => `${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}`
+
+/** An entry's row count, unless its message says it already, in whatever way the host groups digits. */
+export function logEntryRows({ rows, message }: SsisExecutionLogEntry): string | undefined {
+  if (rows === undefined) return undefined
+  const said = [...message.matchAll(/(\d[\d.,'\u2019\u00a0\u202f]*) rows?\b/gi)].some(match => match[1]!.replace(/\D/g, '') === String(rows))
+  return said ? undefined : countRows(rows)
+}
+
 export function formatLogEntryForCopy(entry: SsisExecutionLogEntry): string {
-  const rowsSuffix = entry.rows !== undefined ? ` (${entry.rows.toLocaleString()} rows)` : ''
+  const rows = logEntryRows(entry), rowsSuffix = rows ? ` (${rows})` : ''
   const originPrefix = entry.hostOrigin ? `${formatHostOriginBadge(entry.hostOrigin)} ` : ''
   return `${formatLogTime(entry.timestamp)}\t${entry.level.toUpperCase()}\t${entry.source}\t${originPrefix}${entry.message}${rowsSuffix}`
 }
@@ -600,10 +617,10 @@ function groupStatusMeta(status: OutputGroupStatus): {
   readonly cls: string
 } {
   switch (status) {
-    case 'running': return { icon: 'loading', spin: true, label: 'Running', cls: 'is-running' }
-    case 'succeeded': return { icon: 'pass', label: 'Succeeded', cls: 'is-succeeded' }
-    case 'failed': return { icon: 'error', label: 'Failed', cls: 'is-failed' }
-    case 'cancelled': return { icon: 'circle-slash', label: 'Canceled', cls: 'is-cancelled' }
+    case 'running': return { icon: 'loading', spin: true, label: ssisRunStatusLabels.running, cls: 'is-running' }
+    case 'succeeded': return { icon: 'pass', label: ssisRunStatusLabels.succeeded, cls: 'is-succeeded' }
+    case 'failed': return { icon: 'error', label: ssisRunStatusLabels.failed, cls: 'is-failed' }
+    case 'cancelled': return { icon: 'circle-slash', label: ssisRunStatusLabels.cancelled, cls: 'is-cancelled' }
     default: return { icon: 'info', label: 'Info', cls: 'is-info' }
   }
 }
@@ -631,6 +648,11 @@ const GROUP_HEADER_HEIGHT_PX = 28
 const VIRTUAL_OVERSCAN_ROWS = 20
 const VIRTUALIZE_THRESHOLD_ROWS = 80
 
+const viewModes = [
+  { value: 'grouped', label: 'Grouped', title: 'Group streaming events by Executable / Task with status, duration, and row counts' },
+  { value: 'flat', label: 'Flat', title: 'Show flat chronological event stream' }
+] as const satisfies readonly { readonly value: OutputViewMode; readonly label: string; readonly title: string }[]
+
 export default function ExecutionOutputLog({
   status,
   packageName,
@@ -638,6 +660,7 @@ export default function ExecutionOutputLog({
   errorCount,
   warningCount,
   droppedCount,
+  trimmedCount = 0,
   summary,
   nodeStatuses,
   perfSnapshot = null,
@@ -654,6 +677,7 @@ export default function ExecutionOutputLog({
   const [follow, setFollow] = useState(true)
   const [manualOverrides, setManualOverrides] = useState<Readonly<Record<string, boolean>>>({})
   const [searchOverrides, setSearchOverrides] = useState<Readonly<Record<string, boolean>>>({})
+  const [openedKeys, setOpenedKeys] = useState<ReadonlySet<string>>(new Set())
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null)
   const [scrollState, setScrollState] = useState<{ readonly top: number; readonly height: number }>({ top: 0, height: 0 })
@@ -666,7 +690,10 @@ export default function ExecutionOutputLog({
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef(true)
   const lastScrollTopRef = useRef(0)
+  const lastScrollHeightRef = useRef(0)
   const programmaticScrollRef = useRef(false)
+  const scrollingDownRef = useRef(false)
+  const draggingRef = useRef(false)
   const scrollRafRef = useRef<number | null>(null)
   const scrollRafViewRef = useRef<(Window & typeof globalThis) | null>(null)
   const prevLastEntryKeyRef = useRef(lastEntryKey)
@@ -729,6 +756,16 @@ export default function ExecutionOutputLog({
     }
     return { errors, warnings, info, rows }
   }, [entries])
+  const more = (shown: number, total: number, noun: string) => total > shown ? `${shown.toLocaleString()} buffered ${noun} (${total.toLocaleString()} total observed)` : undefined
+  // Each has room for the count of a full log, so the bar and what folds in it stay the same while the log fills.
+  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} (${count})`, widest: `${name} (${ssisExecutionLimits.maxLogEntries})` })
+  const filters = [
+    counted('all', 'All', entries.length),
+    counted('error', 'Errors', bufferedCounts.errors, more(bufferedCounts.errors, errorCount, 'errors')),
+    counted('warning', 'Warnings', bufferedCounts.warnings, more(bufferedCounts.warnings, warningCount, 'warnings')),
+    counted('info', 'Info', bufferedCounts.info),
+    counted('rows', 'Row Counts', bufferedCounts.rows)
+  ]
 
   // Stage 1: O(entries) grouping decoupled from live perfSnapshot & nodeStatuses ticks.
   const baseGrouped = useMemo(
@@ -757,6 +794,15 @@ export default function ExecutionOutputLog({
     [entries, perfSnapshot]
   )
 
+  // A group opened because its task runs stays open until the run ends: the tasks of a loop start and end many times a
+  // second, and closing their groups each time would throw the view about.
+  if (ssisRunIsOver(status)) {
+    if (openedKeys.size > 0) setOpenedKeys(new Set())
+  } else {
+    const started = groups.filter(group => group.status === 'running' && !openedKeys.has(group.key))
+    if (started.length > 0) setOpenedKeys(new Set([...openedKeys, ...started.map(group => group.key)]))
+  }
+
   const searchActive = search.trim().length > 0
   const filterActive = filter !== 'all'
 
@@ -768,10 +814,11 @@ export default function ExecutionOutputLog({
       return manualOverrides[group.key]!
     }
     return group.status === 'running'
+      || openedKeys.has(group.key)
       || group.totalErrorCount > 0
       || group.totalWarningCount > 0
       || filterActive
-  }, [searchActive, searchOverrides, manualOverrides, filterActive])
+  }, [searchActive, searchOverrides, manualOverrides, openedKeys, filterActive])
 
   const toggleGroup = useCallback((group: ExecutionOutputGroup) => {
     const next = !isGroupExpanded(group)
@@ -802,6 +849,7 @@ export default function ExecutionOutputLog({
     programmaticScrollRef.current = true
     el.scrollTop = el.scrollHeight
     lastScrollTopRef.current = el.scrollTop
+    lastScrollHeightRef.current = el.scrollHeight
     if (el.clientHeight > 0) {
       setScrollState(prev => (prev.top === el.scrollTop && prev.height === el.clientHeight
         ? prev
@@ -860,9 +908,14 @@ export default function ExecutionOutputLog({
     const scrolledDown = el.scrollTop > lastScrollTopRef.current
     const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1
     lastScrollTopRef.current = el.scrollTop
-    if (follow && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
+    // A group that opens or closes moves the view too; that is not the user scrolling away, who is noticed by the wheel,
+    // a key or the press on the scroll bar. In a full log the lines above come and go at the same height, which can take
+    // the view to its end, so only the user's own move there resumes.
+    const resized = lastScrollHeightRef.current > 0 && el.scrollHeight !== lastScrollHeightRef.current
+    lastScrollHeightRef.current = el.scrollHeight
+    if (follow && !resized && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
       setFollow(false)
-    } else if (!follow && scrolledDown && distanceFromBottom <= SCROLL_RESUME_THRESHOLD_PX && el.scrollHeight > el.clientHeight) {
+    } else if (!follow && scrolledDown && (scrollingDownRef.current || draggingRef.current) && distanceFromBottom <= SCROLL_RESUME_THRESHOLD_PX && el.scrollHeight > el.clientHeight) {
       setFollow(true)
     }
   }, [follow])
@@ -900,14 +953,14 @@ export default function ExecutionOutputLog({
 
   return <div className="ssis-exec-log-view">
     <div className="ssis-exec-log-toolbar" role="toolbar" aria-label="Execution output controls">
-      <Segmented id={modeId} label="Output view mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={[
-        { value: 'grouped', label: 'Grouped', title: 'Group streaming events by Executable / Task with status, duration, and row counts' },
-        { value: 'flat', label: 'Flat', title: 'Show flat chronological event stream' }
-      ]} />
+      <BarChoice label="Output view mode" value={viewMode} options={viewModes} onChange={next => setViewMode(next as OutputViewMode)}>
+        <Segmented id={modeId} label="Output view mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={viewModes} />
+      </BarChoice>
 
       {viewMode === 'grouped' && <>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button icon-button ssis-exec-tool-icon"
           title="Expand all task groups"
           aria-label="Expand all groups"
@@ -918,6 +971,7 @@ export default function ExecutionOutputLog({
         </button>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button icon-button ssis-exec-tool-icon"
           title="Collapse all task groups"
           aria-label="Collapse all groups"
@@ -928,61 +982,23 @@ export default function ExecutionOutputLog({
         </button>
       </>}
 
-      <span className="ssis-bar-sep" aria-hidden="true" />
+      <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
 
-      <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'all'}
-          className={`ssis-exec-filter-btn${filter === 'all' ? ' is-active' : ''}`}
-          onClick={() => setFilter('all')}
-        >
-          All ({entries.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'error'}
-          className={`ssis-exec-filter-btn${filter === 'error' ? ' is-active' : ''}`}
-          title={errorCount > bufferedCounts.errors
-            ? `${bufferedCounts.errors.toLocaleString()} buffered errors (${errorCount.toLocaleString()} total observed)`
-            : undefined}
-          onClick={() => setFilter('error')}
-        >
-          Errors ({bufferedCounts.errors})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'warning'}
-          className={`ssis-exec-filter-btn${filter === 'warning' ? ' is-active' : ''}`}
-          title={warningCount > bufferedCounts.warnings
-            ? `${bufferedCounts.warnings.toLocaleString()} buffered warnings (${warningCount.toLocaleString()} total observed)`
-            : undefined}
-          onClick={() => setFilter('warning')}
-        >
-          Warnings ({bufferedCounts.warnings})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'info'}
-          className={`ssis-exec-filter-btn${filter === 'info' ? ' is-active' : ''}`}
-          onClick={() => setFilter('info')}
-        >
-          Info ({bufferedCounts.info})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'rows'}
-          className={`ssis-exec-filter-btn${filter === 'rows' ? ' is-active' : ''}`}
-          onClick={() => setFilter('rows')}
-        >
-          Row Counts ({bufferedCounts.rows})
-        </button>
-      </div>
+      <BarChoice label="Output event filters" value={filter} options={filters} onChange={next => setFilter(next as OutputFilter)}>
+        <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
+          {filters.map(({ value, label, widest, title }) => <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={filter === value}
+            className={`ssis-exec-filter-btn${filter === value ? ' is-active' : ''}`}
+            title={title}
+            onClick={() => setFilter(value)}
+          >
+            <ReservedLabel text={label} options={[widest]} />
+          </button>)}
+        </div>
+      </BarChoice>
 
       <div className="ssis-bar-spacer" />
 
@@ -992,17 +1008,19 @@ export default function ExecutionOutputLog({
         type="button"
         className={`ssis-exec-action-btn ssis-exec-follow-btn${follow ? ' is-following' : ' is-paused'}`}
         aria-pressed={follow}
+        aria-label={follow ? 'Follow' : 'Jump to latest'}
         title={follow
           ? 'Auto-scroll follow active — click to pause auto-scroll'
           : 'Auto-scroll paused — click to jump to latest events and resume following'}
         onClick={handleToggleFollow}
       >
         <Icon name={follow ? 'pinned' : 'arrow-down'} />
-        <span>{follow ? 'Follow' : 'Jump to latest'}</span>
+        <span {...overflowLabel(1)}><ReservedLabel text={follow ? 'Follow' : 'Jump to latest'} options={['Follow', 'Jump to latest']} /></span>
       </button>
 
       <button
         type="button"
+        {...overflowItem}
         className={`ssis-exec-action-btn${copiedAll ? ' is-copied' : ''}`}
         title="Copy all visible execution output (tab-separated)"
         aria-label={copiedAll ? 'Copied visible execution output' : 'Copy visible execution output'}
@@ -1010,11 +1028,12 @@ export default function ExecutionOutputLog({
         onClick={() => { void handleCopyVisible() }}
       >
         <Icon name={copiedAll ? 'check' : 'copy'} />
-        <span>{copiedAll ? 'Copied' : 'Copy'}</span>
+        <ReservedLabel text={copiedAll ? 'Copied' : 'Copy'} options={['Copied', 'Copy']} />
       </button>
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button ssis-exec-tool-icon"
         title="Clear execution output"
         aria-label="Clear execution output"
@@ -1023,6 +1042,7 @@ export default function ExecutionOutputLog({
       >
         <Icon name="clear-all" />
       </button>
+      <ToolbarOverflow />
     </div>
 
     <div
@@ -1031,19 +1051,34 @@ export default function ExecutionOutputLog({
       role="log"
       aria-live="polite"
       onScroll={handleBodyScroll}
+      onWheel={ev => {
+        if (ev.deltaY !== 0) scrollingDownRef.current = ev.deltaY > 0
+        if (ev.deltaY < 0 && ev.currentTarget.scrollTop > 0) setFollow(false)
+      }}
+      // The scroll event of the key tells whether it moved the view: a height that changed before the key is not its doing.
+      onKeyDown={ev => {
+        if (['ArrowUp', 'PageUp', 'Home'].includes(ev.key) || ev.shiftKey && (ev.key === 'Tab' || ev.key === ' ')) {
+          scrollingDownRef.current = false
+          lastScrollHeightRef.current = ev.currentTarget.scrollHeight
+        } else if (['ArrowDown', 'PageDown', 'End', 'Tab', ' '].includes(ev.key)) scrollingDownRef.current = true
+      }}
+      // The scroll bar takes the release of the button, so the next move without a button tells of it.
+      onPointerMove={ev => { if (ev.buttons === 0) draggingRef.current = false }}
+      onPointerDown={ev => {
+        draggingRef.current = true
+        scrollingDownRef.current = false
+        if (ev.target === ev.currentTarget && ev.nativeEvent.offsetX >= ev.currentTarget.clientWidth) setFollow(false)
+      }}
     >
-      {droppedCount > 0 && <div className="ssis-exec-log-row is-warning">
-        <span className="ssis-exec-log-ts">--:--:--</span>
-        <span className="ssis-exec-log-lvl">WARN</span>
-        <span className="ssis-exec-log-src">Varia.SsisHost</span>
-        <span className="ssis-exec-log-msg">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</span>
-      </div>}
+      {droppedCount > 0 && <div className="ssis-exec-log-note is-warning">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</div>}
+      {trimmedCount > 0 && <div className="ssis-exec-log-note" aria-live="off">{trimmedCount.toLocaleString()} older {trimmedCount === 1 ? 'message' : 'messages'} left out.</div>}
 
-      {visibleEntries.length === 0 ? <div className="ssis-exec-output-empty">
-        {entries.length === 0
-          ? (summary || (status === 'idle' ? 'Run the package or selected tasks to stream live IDTSEvents and Data Flow row counts here.' : 'Waiting for execution events…'))
-          : 'No execution events match the active filter.'}
-      </div> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
+      {visibleEntries.length === 0 ? entries.length > 0
+        ? <EmptyState icon="filter" title="No matching events" detail="No event of this run matches the filter." />
+        : status === 'idle'
+          ? <EmptyState icon="output" title="No output yet" detail="Run the package or selected tasks to see their messages and row counts here." />
+          // Also after Clear, so neither says that the run had no events.
+          : <EmptyState icon="output" title={ssisRunIsOver(status) ? 'No messages to show' : 'Waiting for events…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
         {(() => {
           let totalExpandedRows = 0
           const expandedFlags = groups.map(group => {
@@ -1098,7 +1133,7 @@ export default function ExecutionOutputLog({
                       {formatPerfDuration(group.durationMs)}
                     </span>}
                     {group.rowsProcessed !== undefined && <span className="ssis-exec-group-pill is-rows" title="Rows processed">
-                      {group.rowsProcessed.toLocaleString()} rows
+                      {countRows(group.rowsProcessed)}
                     </span>}
                     {group.executionCount !== undefined && <span className="ssis-exec-group-pill is-iter" title={`${group.executionCount} loop iterations`}>
                       {group.executionCount} runs
@@ -1160,7 +1195,7 @@ export default function ExecutionOutputLog({
                             {formatHostOriginBadge(entry.hostOrigin)}
                           </span>}
                           {entry.message}
-                          {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                          {logEntryRows(entry) && <span className="ssis-exec-log-rows">{logEntryRows(entry)}</span>}
                         </span>
                         <button
                           type="button"
@@ -1224,7 +1259,7 @@ export default function ExecutionOutputLog({
                     {formatHostOriginBadge(entry.hostOrigin)}
                   </span>}
                   {entry.message}
-                  {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                  {logEntryRows(entry) && <span className="ssis-exec-log-rows">{logEntryRows(entry)}</span>}
                 </span>
                 <button
                   type="button"

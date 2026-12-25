@@ -54,6 +54,7 @@ import type {
 import type { SsisDiffMode } from '../../../../shared/ssis-studio/diff'
 import type { SsisPerfSnapshot } from '../../../../shared/ssis-studio/perf'
 import type {
+  SsisExecutionTargetKind,
   SsisExecutionTargetsSnapshot,
   SsisPortabilityReport
 } from '../../../../shared/ssis-studio/portability'
@@ -109,6 +110,7 @@ export interface SsisPackageExecutionState {
   readonly scope: SsisExecutionScope
   readonly status: SsisExecutionStatus
   readonly targetBand?: SsisHostTargetBand
+  readonly targetKind?: SsisExecutionTargetKind
   readonly startedAtMs: number
   readonly finishedAtMs?: number
   readonly elapsedMs?: number
@@ -121,8 +123,14 @@ export interface SsisPackageExecutionState {
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
+  /** Older lines left out of `logs` to keep it within its limit. */
+  readonly trimmedCount?: number
   readonly summary?: string
 }
+
+/** Whether a package's latest run is still going, also while it starts or is paused. */
+export const isExecutionActive = (exec: Pick<SsisPackageExecutionState, 'status'> | undefined): boolean =>
+  exec?.status === 'running' || exec?.status === 'paused' || exec?.status === 'starting'
 
 export interface SsisPackageDiagnosticsState {
   readonly packageId: string

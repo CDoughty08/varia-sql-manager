@@ -5599,8 +5599,7 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .help-ssis-gantt-bar.is-wide { left: 0; width: 78%; }
 .help-ssis-gantt-bar.is-med { left: 4%; width: 32%; }
 .help-ssis-gantt-bar.is-tail { left: 78%; width: 22%; }
-.help-ssis-gantt-bar.is-hot { background: var(--varia-tile-criticalBorder); }
-.help-ssis-gantt-bar.is-warm { background: var(--varia-tile-warningBorder); }
+.help-ssis-gantt-bar.is-hot { background: var(--varia-warningForeground); }
 .help-ssis-gantt-bar.is-cool { background: var(--varia-charts-green); }
 .help-ssis-gantt-bar.is-accent { background: var(--varia-charts-blue); }
 .help-ssis-gantt-stat { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
@@ -7919,7 +7918,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 180px; }
 .workspace-switcher { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: var(--varia-space-0); background: var(--varia-input-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
 .workspace-switch-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-descriptionForeground); background: transparent; }
-.workspace-switch-btn > .icon { font-size: var(--varia-glyph-sm); }
+.workspace-switch-btn > .icon, .workspace-switch-btn > .codicon { font-size: var(--varia-glyph-sm); }
 .workspace-switch-btn:hover:not(:disabled, .active) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
 .workspace-switch-btn > .status-dot { position: relative; }
@@ -7955,7 +7954,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .title-bar:not([data-platform="darwin"]) .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 }
 @container title-bar (max-width: 479px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions > .header-toolbar { display: none; } }
-@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] :is(.title-bar-brand, .workspace-switch-btn > [data-icon], .workspace-switch-count) { display: none; } }
+/* The workspaces' own marks stay: they say that a query or a package runs. */
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] :is(.title-bar-brand, .workspace-switch-count) { display: none; } }
+/* At the largest zoom the menus sit closer together, or Search would lie under the window's own buttons. */
+@container title-bar (max-width: 389px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] .title-bar-menus button { padding: 0 var(--varia-space-0); } }
 /* Without the switcher (SSIS Studio turned off) there is room for the same toolbar in a narrower title bar. */
 @container title-bar (max-width: 509px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="1"] { display: none; } }
 @container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="2"] { display: none; } }
@@ -8272,6 +8274,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .reserved-label > [data-reserve] { visibility: hidden; }
 .reserved-label > [data-reserve]::after { content: attr(data-reserve); }
 button > .reserved-label > [data-reserve] { font-weight: 600; }
+:is(.ssis-run-btn, .ssis-dv-pause) > span > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-clean-git-status { display: inline-flex; align-items: center; margin-right: 4px; flex: none; }
 /* The design surfaces become icons while the fullest bar still fits, also with wider fonts, which leaves room for the
    buttons. Once every button that can has moved to More actions, the save state becomes a dot (its border, which forced
@@ -8308,6 +8311,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-selection-overflow-item:disabled { opacity: 0.45; cursor: default; }
 /* A toolbar button folded into its toolbar's More actions menu (ToolbarOverflow.tsx). */
 [data-overflowed] { display: none !important; }
+/* A figure that found no room, and the run's state, are still read out. */
+:is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill, .ssis-run-status-chip > span)[data-overflowed] { display: inline !important; position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
 .ssis-toolbar-overflow { display: contents; }
 .ssis-selection-overflow-item > span:not([data-icon], .ssis-selection-overflow-icon-slot) { flex: 1; min-width: 0; text-align: start; }
 .ssis-selection-overflow-check { margin-inline-start: auto; }
@@ -8410,7 +8415,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 
 /* A small canvas keeps its zoom buttons and room for the cards; the minimap would cover them. */
 @container (max-width: 439px) { .ssis-minimap { display: none; } }
-@container (max-height: 239px) { .ssis-minimap { display: none; } }
+@container (max-height: 319px) { .ssis-minimap { display: none; } }
 
 /* Event Handlers Sub-Tab */
 .ssis-eh-view { container: ssis-eh-view / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -9327,17 +9332,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-studio-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
 .ssis-studio-run-bar::-webkit-scrollbar { display: none; }
 .ssis-run-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); gap: 4px; white-space: nowrap; flex: none; }
-@container ssis-designer (max-width: 919px) {
-  .ssis-run-compactable > .ssis-run-compact-label,
-  .ssis-run-source-badge { display: none; }
-}
-@container ssis-designer (max-width: 759px) {
-  .ssis-run-compactable-md > .ssis-run-compact-label-md { display: none; }
-}
-/* With every button that can in More actions, the status keeps its icon and tooltip, and in half a window so does Run Package. */
+/* With every button that can in More actions, the time gives way before the target. Where the status is
+   only an icon, the time is only its figure. In half a window Run Package is an icon too. */
+.ssis-studio-run-bar > .ssis-bar-sep[data-overflowed] ~ .ssis-run-timer > [data-icon] { display: none; }
 .ssis-studio-run-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
-  & > .ssis-bar-sep, & > .ssis-run-timer > [data-icon] { display: none; }
-  & > .ssis-run-status-chip > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  & > .ssis-run-timer { flex-shrink: 10000; min-width: 0; overflow: hidden; }
+  & > .ssis-port-split-pill, & .ssis-port-target-btn, & .ssis-port-target-label-compact { flex-shrink: 1; min-width: 0; }
 }
 @container ssis-designer (max-width: 299px) {
   .ssis-studio-run-bar { padding-inline: var(--varia-space-1); }
@@ -9347,15 +9347,17 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @container ssis-designer (max-width: 239px) {
   .ssis-designer-bar > [aria-label="Toggle SSIS Toolbox"] { display: none; }
   .ssis-bar-spacer { min-width: 0; }
-  .ssis-studio-run-bar > .ssis-run-status-chip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-studio-run-bar > .ssis-run-status-chip:not(.ssis-attach-chip) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @container ssis-designer (max-width: 439px) { .ssis-run-package > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-run-status-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
 .ssis-run-timer { display: inline-flex; align-items: center; gap: 4px; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); }
+.ssis-run-timer > :last-child { min-width: 7ch; }
 .ssis-sub-tab-count.is-warn { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 
-.ssis-attach-chip { height: 22px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; border: 1px solid var(--varia-notificationsWarning-border); }
+/* The border is part of the padding: as wide as the status chip it takes the place of. */
+.ssis-attach-chip { height: 22px; padding: 0 calc(var(--varia-space-2) - 1px); font-size: var(--varia-size-xs); font-weight: 600; border: 1px solid var(--varia-notificationsWarning-border); }
 .state-chip-popover.ssis-attach-banner { max-width: min(440px, calc(100vw - 16px)); font-size: var(--varia-size-xs); }
 .ssis-attach-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .ssis-attach-icon { display: inline-flex; align-items: center; flex: none; }
@@ -9369,11 +9371,41 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-attach-action-btn { height: 22px; padding: 0 9px; font-size: var(--varia-size-xs); }
 
 .ssis-exec-output-dock { flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); }
-.ssis-exec-output-bar { flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-exec-output-bar { container: ssis-dock-head / inline-size; flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-exec-output-title { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; }
-.ssis-exec-output-pkg { font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-exec-output-pkg { flex-shrink: 10000; min-width: 0; font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The button that hides the panel stays in reach: the process id goes, then the names of the tabs, which stay in their tooltips.
+   The names need up to 465px in the wider fonts of Linux. */
+@container ssis-dock-head (max-width: 539px) { .ssis-exec-meta-pid { display: none; } }
+@container ssis-dock-head (max-width: 479px) { .ssis-dock-tab > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-exec-log-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.ssis-exec-log-toolbar { flex: none; min-height: 30px; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; padding: 3px 8px 3px 10px; background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; }
+/* The bars of the Output, Problems and Timeline tabs and of the Data Viewers are one row of one height, so what is under
+   them starts at the same place. Buttons move to More actions before anything else gives way. */
+.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar { flex: none; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; height: 34px; min-width: 0; padding: 0 var(--varia-space-2); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > * { flex-shrink: 0; }
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-exec-search-box { min-width: 56px; }
+/* No wider than its row's gaps, so a button folds only where it has no room. */
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-dv-bar) > .ssis-bar-spacer { min-width: 0; }
+/* With every button in More actions, and once each row of choices is a list, the filters and the search box share what room is left, before the view's list is cut. Follow, More actions and Close keep theirs. */
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) {
+  & > .ssis-problem-config-pill { flex-shrink: 10000; min-width: 0; overflow: hidden; }
+  &:not(:has(> .ssis-bar-choice:not([data-overflowed]))) {
+    & > .ssis-bar-choice-list, & > .ssis-exec-search-box { flex-shrink: 100; min-width: 40px; }
+    & > .ssis-bar-choice-list[aria-label="Output view mode"] { flex-shrink: 1; }
+  }
+}
+/* The Timeline's figures grow during a run, so they give way before a button folds: buttons that went by them would come
+   and go. The last figures go first, so the ones that stay can be read. */
+.ssis-gantt-summary {
+  & > .ssis-gantt-kpi { flex-shrink: 1; min-width: 0; }
+  & > .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 100; }
+  & > .ssis-gantt-kpi ~ .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 10000; }
+}
+/* A row of choices, and the list that stands in for it where the bar is too narrow (BarChoice.tsx). */
+.ssis-bar-choice { display: inline-flex; }
+.ssis-bar-choice-list { display: none; height: 22px; max-width: 140px; padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-bar-choice[data-overflowed] + .ssis-bar-choice-list { display: inline-block; }
 .ssis-exec-tool-icon { flex: none; height: 22px; width: 22px; padding: 0; }
 .ssis-exec-action-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; }
 .ssis-exec-action-btn:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
@@ -9382,13 +9414,18 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-follow-btn.is-following { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-exec-follow-btn.is-paused { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
 .ssis-exec-filter-group { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.ssis-exec-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
+.ssis-exec-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .ssis-exec-filter-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-exec-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
-.ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
-.ssis-exec-search-box { width: 184px; flex: none; }
+.ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
-.ssis-exec-output-empty { padding: 14px 12px; color: var(--varia-descriptionForeground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); }
+.ssis-exec-output-body:has(> .empty-state) { display: flex; flex-direction: column; }
+/* The panel under the canvas can be a few rows high. */
+.ssis-exec-output-dock .empty-state { flex: 1 0 auto; padding: var(--varia-space-1) var(--varia-space-4); font-family: var(--varia-font-ui); }
+.ssis-exec-output-dock .empty-state-detail { max-width: 100ch; }
+.ssis-exec-output-dock .empty-state-icon { margin-bottom: 0; }
+.ssis-exec-output-dock .empty-state-actions { margin-top: var(--varia-space-1); }
+.ssis-gantt-dock > .empty-state { flex: 1; overflow: auto; justify-content: safe center; }
 .ssis-exec-groups { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 6px; }
 .ssis-exec-group { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); overflow: hidden; }
 .ssis-exec-group.is-failed { border-left: 2px solid var(--varia-errorForeground); }
@@ -9427,6 +9464,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-flat-list { display: flex; flex-direction: column; }
 .ssis-exec-log-row { display: grid; grid-template-columns: 64px 56px 168px minmax(0, 1fr) 24px; gap: 8px; padding: 2px 10px 2px 8px; align-items: start; border-left: 2px solid transparent; }
 .ssis-exec-log-row.is-grouped-entry { grid-template-columns: 64px 56px minmax(0, 1fr) 24px; padding-left: 26px; }
+.ssis-exec-log-note { padding: 2px 10px; font-family: var(--varia-font-ui); color: var(--varia-descriptionForeground); }
+.ssis-exec-log-note.is-warning { color: var(--varia-warningForeground); }
 .ssis-exec-log-row:hover { background: var(--varia-list-hoverBackground); }
 .ssis-exec-log-ts { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ssis-exec-log-lvl { font-weight: 700; font-size: var(--varia-size-xs); letter-spacing: 0.03em; color: var(--varia-descriptionForeground); white-space: nowrap; }
@@ -9448,10 +9487,15 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* PR 7G: Unified Output & Problems Dock + ProblemsPanel */
 .ssis-dock-tabs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .ssis-dock-tab { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); cursor: pointer; white-space: nowrap; }
+/* Over the upper corner of the button's icon, to which it is aligned at the right, however many digits it has. */
+.ssis-run-btn, .ssis-dock-tab { position: relative; }
+.ssis-corner-count { position: absolute; top: -3px; right: calc(100% - 26px); display: flex; border-radius: var(--varia-radius-pill); background: var(--varia-editor-background); box-shadow: 0 0 0 1px var(--varia-editor-background); }
+.ssis-dock-tab > .ssis-corner-count { right: calc(100% - 28px); }
+.ssis-corner-count.is-dot { top: 1px; }
+.ssis-corner-count > .ssis-sub-tab-count { min-width: 14px; padding: 0 3px; line-height: 13px; text-align: center; }
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.ssis-problems-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); min-width: 0; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
 .ssis-problems-banners { flex: none; display: flex; flex-direction: column; gap: 1px; border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-problem-banner { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: var(--varia-size-xs); }
@@ -10828,23 +10872,24 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 
 /* ── SSIS Studio Interactive Live Data Viewers (PR 7B) ──────────────────────── */
 .ssis-dv-panel {
+  container: ssis-dv / inline-size;
   display: flex;
   flex-direction: column;
   background: var(--varia-editor-background);
   flex-shrink: 0;
 }
-.ssis-dv-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  min-height: 34px;
-  border-bottom: 1px solid var(--varia-editorGroup-border);
-  background: var(--varia-editorGroupHeader-tabsBackground);
-  flex-wrap: wrap;
+.ssis-dv-bar { gap: 4px; border-bottom-color: var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
+/* The counts give way first, then the title and the label of Pause, then buttons fold, and only then are the tabs cut below their share. */
+.ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 10000; }
+.ssis-dv-bar > .ssis-dv-iteration { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
+.ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
+  & > .ssis-dv-tabs { flex-shrink: 1; min-width: 92px; }
 }
-.ssis-dv-bar > * { flex-shrink: 0; }
-.ssis-dv-bar > .ssis-bar-spacer { flex: 1 1 0; min-width: 0; }
+@container ssis-dv (max-width: 319px) {
+  .ssis-dv-bar:has([data-overflow-item]) > .ssis-dv-title { display: none; }
+  .ssis-dv-bar > .ssis-pill[role="status"] > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .ssis-dv-title {
   display: inline-flex;
   align-items: center;
@@ -10863,7 +10908,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   scrollbar-width: none;
 }
 .ssis-dv-tabs::-webkit-scrollbar { display: none; }
-.ssis-dv-tab-name { display: block; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+/* A name is cut before its row count is; with several viewers the tabs scroll from there. */
+.ssis-dv-tabs > .ssis-sub-tab { flex: 0 1 auto; min-width: 88px; }
+.ssis-dv-tabs .ssis-sub-tab-count { flex: none; }
+.ssis-dv-tab-name { display: block; min-width: 0; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
 .ssis-dv-metrics {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
@@ -10875,18 +10923,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   text-overflow: ellipsis;
 }
 .ssis-dv-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); white-space: nowrap; }
-.ssis-dv-export-group { display: inline-flex; align-items: center; gap: 4px; }
-.ssis-dv-format-select {
-  height: 24px;
-  padding: 0 6px;
-  font-size: var(--varia-size-xs);
-  border-radius: var(--varia-radius-sm);
-  border: 1px solid var(--varia-input-border);
-  background: var(--varia-input-background);
-  color: var(--varia-input-foreground);
-}
 .ssis-dv-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
@@ -10898,7 +10937,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dv-notice.is-warn { background: var(--varia-banner-warningBackground); }
 .ssis-dv-notice.is-err { background: var(--varia-banner-errorBackground); }
 .ssis-dv-notice.is-ok { background: var(--varia-sideBar-background); }
-.ssis-dv-notice > span { flex: 1; min-width: 0; }
+.ssis-dv-notice > span:not(.codicon) { flex: 1 1 200px; min-width: 0; }
+/* The choices of an export stay together: beside the text, or below it at the end where the text would be a narrow column. */
+.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon) { flex-basis: min(320px, calc(100% - var(--varia-glyph-md) - 8px)); }
+.ssis-dv-notice-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .ssis-dv-find-bar {
   display: flex;
   align-items: center;
@@ -11905,17 +11947,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 
 /* PR 7F — Execution Performance Heat Map & Parallel Container Gantt Timeline (Calm Pro Dark & Light tokens) */
-.ssis-heatmap-pill.is-heat-active {
-  background: var(--varia-statusPill-warningBackground);
-  color: var(--varia-statusPill-warningForeground);
-  border-color: var(--varia-warningForeground);
-}
-.ssis-sub-tab-count.is-live {
-  background: var(--varia-statusPill-runningBackground);
-  color: var(--varia-statusPill-runningForeground);
-  font-weight: 700;
-}
 .ssis-gantt-dock {
+  container: ssis-gantt / inline-size;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -11924,75 +11957,33 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   color: var(--varia-foreground);
   overflow: hidden;
 }
-.ssis-gantt-empty {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 18px;
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-}
-.ssis-gantt-empty-copy {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.ssis-gantt-empty-copy > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ssis-gantt-empty-copy strong {
-  color: var(--varia-settings-headerForeground);
-  font-size: var(--varia-size-sm);
-}
-.ssis-gantt-summary {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 6px;
-  padding: 4px 10px;
-  background: var(--varia-sideBar-background);
-  border-bottom: 1px solid var(--varia-panel-border);
-  font-size: var(--varia-size-xs);
-}
+.ssis-gantt-summary { font-size: var(--varia-size-xs); }
 .ssis-gantt-source-badge {
   font-weight: 600;
 }
-.ssis-gantt-live-badge {
-  font-weight: 700;
-  border: 1px solid var(--varia-focusBorder);
-}
-@keyframes ssis-gantt-live-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-.ssis-gantt-live-badge > .codicon {
-  animation: ssis-gantt-live-pulse var(--varia-motion-pulse) ease-in-out infinite;
-}
-:root.varia-reduced-motion .ssis-gantt-live-badge > .codicon {
-  animation: none;
-}
 .ssis-gantt-kpi {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--varia-descriptionForeground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.ssis-gantt-kpi > [data-icon] { display: inline-block; margin-inline-end: var(--varia-space-1); vertical-align: text-bottom; }
 .ssis-gantt-kpi strong {
   color: var(--varia-settings-headerForeground);
   font-family: var(--varia-font-mono);
 }
-.ssis-gantt-kpi.is-critical {
-  color: var(--varia-errorForeground);
+/* As wide as they get ("12m 59s", "12m 59s (100%)"), so a figure that grows moves nothing after it. */
+.ssis-gantt-kpi strong.is-duration { display: inline-block; min-width: 7ch; }
+.ssis-gantt-share { display: inline-block; min-width: 14ch; }
+/* By the panel's width alone, never by its figures, so a run changes no button. The Run Bar shows the same icons. */
+@container ssis-gantt (max-width: 1099px) {
+  .ssis-gantt-wide-label { display: none; }
 }
-.ssis-gantt-kpi.is-critical strong {
-  color: var(--varia-errorForeground);
+@container ssis-gantt (max-width: 559px) {
+  .ssis-gantt-filter-label { display: none; }
+  /* The icons and tooltips still tell these, and the length of the critical path fits without them. */
+  .ssis-gantt-source-label, .ssis-gantt-figure-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .ssis-gantt-warning-strip {
   flex: none;
@@ -12002,7 +11993,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   padding: 4px 10px;
   background: var(--varia-banner-warningBackground);
   color: var(--varia-banner-warningForeground);
-  border-bottom: 1px solid var(--varia-panel-border);
+  border-top: 1px solid var(--varia-panel-border);
   font-size: var(--varia-size-xs);
 }
 .ssis-gantt-warning-list {
@@ -12093,8 +12084,19 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   cursor: pointer;
 }
 .ssis-gantt-ruler-track {
+  container: ssis-gantt-ruler / inline-size;
   cursor: default;
   overflow: hidden;
+}
+/* The end label stands left of its own mark, so the one before it goes first, sooner where a label is long ("12m 30s"). */
+@container ssis-gantt-ruler (max-width: 359px) {
+  .ssis-gantt-tick:nth-child(4) { display: none; }
+}
+@container ssis-gantt-ruler (max-width: 439px) {
+  .has-long-ticks > .ssis-gantt-tick:nth-child(4) { display: none; }
+}
+@container ssis-gantt-ruler (max-width: 259px) {
+  .ssis-gantt-tick:nth-child(2) { display: none; }
 }
 .ssis-gantt-tick {
   position: absolute;
@@ -12263,22 +12265,19 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   background: var(--varia-statusPill-infoBackground);
   border-color: var(--varia-charts-blue);
 }
-.ssis-gantt-bar.tier-hot {
+.ssis-gantt-bar:is(.tier-hot, .tier-critical) {
   background: var(--varia-statusPill-warningBackground);
-  border-color: var(--varia-charts-orange);
-}
-.ssis-gantt-bar.tier-critical {
-  background: var(--varia-statusPill-criticalBackground);
-  border-color: var(--varia-errorForeground);
+  border-color: var(--varia-warningForeground);
 }
 .ssis-gantt-bar.is-container-bar {
   top: 9px;
   height: 9px;
   border-radius: var(--varia-radius-sm);
 }
+/* Red in this chart is a failure; the critical path is a heavier, neutral outline around the bar's own colour. */
 .ssis-gantt-bar.is-critical {
   border-width: 2px;
-  border-color: var(--varia-errorForeground);
+  border-color: var(--varia-settings-headerForeground);
 }
 .ssis-gantt-bar.is-failed {
   background: var(--varia-banner-errorBackground);
@@ -12294,8 +12293,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   border-right-width: 3px;
 }
 .ssis-gantt-bar.is-running.is-critical {
-  border-color: var(--varia-errorForeground);
-  border-right-width: 3px;
+  border-color: var(--varia-settings-headerForeground);
+  border-right-color: var(--varia-focusBorder);
 }
 .ssis-gantt-running-tag {
   padding: 0 5px;
@@ -12318,9 +12317,11 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   font-weight: 600;
 }
+/* Slow, not failed: red says that something went wrong. */
 .ssis-gantt-delta.is-regression {
-  background: var(--varia-statusPill-criticalBackground);
-  color: var(--varia-statusPill-criticalForeground);
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .ssis-gantt-delta.is-slower {
   background: var(--varia-statusPill-warningBackground);
@@ -12342,8 +12343,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .ssis-gantt-crit-tag {
   padding: 0 5px;
   border-radius: var(--varia-radius-pill);
-  background: var(--varia-statusPill-criticalBackground);
-  color: var(--varia-statusPill-criticalForeground);
+  background: var(--varia-statusPill-neutralBackground);
+  color: var(--varia-statusPill-neutralForeground);
   font-size: var(--varia-size-xs);
   font-weight: 700;
 }
@@ -13211,17 +13212,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
 }
-@container ssis-designer (max-width: 919px) {
-  .ssis-port-target-prefix { display: none; }
-}
-@container ssis-designer (max-width: 759px) {
-  .ssis-port-target-label { display: none; }
-  .ssis-port-target-label-compact { display: inline; }
-}
-@container ssis-designer (max-width: 559px) {
-  .ssis-port-badge-label { display: none; }
-  .ssis-port-badge-compact-count { display: inline; }
-}
+/* The bar takes its labels away by its own room (ToolbarOverflow.tsx); the short forms stand in for two of them. */
+.ssis-port-target-label[data-overflowed] + .ssis-port-target-label-compact,
+.ssis-port-badge-label[data-overflowed] + .ssis-port-badge-compact-count { display: inline; }
 
 /* PR 8B-2: Remote Execution Host Options, Pairing & Host Management Modal, Tier 1 Reflected Extension Editor */
 .ssis-port-target-menu-footer {
@@ -16028,7 +16021,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
-    & :not(.connection-swatch, .connect-live-dot, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & :not(.connection-swatch, .connect-live-dot, .live-dot, .ssis-corner-count, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & .live-dot { background: HighlightText; }
+    /* It covers the icon under it in the fill of the button. */
+    & .ssis-corner-count { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
   }
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   /* The buttons over the end of a row's name cover it in the row's fill. */

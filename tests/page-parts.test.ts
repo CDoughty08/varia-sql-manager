@@ -25,7 +25,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     zoom = diffEngine.zoom; resetZoom = diffEngine.resetZoom; zoomToFit = diffEngine.zoomToFit
     constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera> }) { diffEngine.camera = options.onCameraChanged }
-    update() {} updateDataFlow() {} colors() {} dispose() {}
+    update() {} updateDataFlow() {} setRunActive() {} colors() {} dispose() {}
   }
 }))
 

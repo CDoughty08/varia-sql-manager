@@ -1254,7 +1254,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const css = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
     expect(css).toContain('button.ssis-exec-filter-btn.is-active:hover:not(:disabled)')
     expect(css).not.toContain('.ssis-shared-script-row .ssis-inline-pill.is-hover-only { display: none; }')
-    expect(css).toContain('.ssis-problems-toolbar { flex: none; display: flex; flex-wrap: wrap;')
     expect(css).toContain('.ssis-vault-confirm-all')
     expect(css).toContain('.ssis-vault-confirm-label')
 
@@ -1453,7 +1452,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     await act(async () => { vi.advanceTimersByTime(450) })
     expect(tlMounted.host.textContent).toContain('1.4')
     // Swap to a new snapshot (totalDurationMs: 2000) -> first frame must show 2.00s, NOT 2.45s
-    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, totalDurationMs: 2000 }
+    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, capturedAt: new Date().toISOString(), totalDurationMs: 2000 }
     act(() => { tlMounted.root.render(createElement(ExecutionTimelineDock, { snapshot: snap2 })) })
     expect(tlMounted.host.textContent).toContain('2.00s')
     expect(tlMounted.host.textContent).not.toContain('2.4')

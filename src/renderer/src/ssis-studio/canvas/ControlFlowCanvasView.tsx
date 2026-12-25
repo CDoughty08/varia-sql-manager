@@ -48,6 +48,10 @@ export interface ControlFlowCanvasHandle {
   panToNode(nodeId: string): boolean
   /** Pans just enough to show the given nodes clear of what floats over the canvas, once they are in the scene. */
   revealNodes(nodeIds: readonly string[]): void
+  /** Brings the first task a starting run reaches into view, once. */
+  revealNextRunningTask(): void
+  /** Takes that back when the run did not start or is over. */
+  cancelRunReveal(): void
 }
 
 export interface ControlFlowCanvasViewProps {
@@ -59,6 +63,8 @@ export interface ControlFlowCanvasViewProps {
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+  /** The package runs, or is about to. */
+  readonly runActive?: boolean
   readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
@@ -182,7 +188,8 @@ export default function ControlFlowCanvasView({
   renamingNodeId = null,
   onCommitRename,
   onCancelRename,
-  topHud
+  topHud,
+  runActive = false
 }: ControlFlowCanvasViewProps) {
   const { platform, gestures } = useWorkbench()
   const palette = useSsisCanvasColors()
@@ -471,6 +478,9 @@ export default function ControlFlowCanvasView({
     if (nextCam) eng.setCamera(nextCam, true)
   }, [active, failed, renamingNodeId, renameTarget, engineReadyTick])
 
+  // Before the browser lays out the output that a starting run opens over the canvas.
+  useLayoutEffect(() => { engineRef.current?.setRunActive(runActive) }, [runActive, engineReadyTick])
+
   // Shows nodes just added, once the scene has them; a scene without them (a collapsed container) drops the request.
   const applyPendingReveal = useCallback((current: ControlFlowScene) => {
     const pending = pendingRevealRef.current, eng = engineRef.current
@@ -509,7 +519,7 @@ export default function ControlFlowCanvasView({
         resolveTaskIcon: cur.resolveTaskIcon,
         renamingNodeId: cur.renamingNodeId,
         fitTopInset: CANVAS_TOP_INSET,
-        minimapSize: () => measureCanvasOverlays(element).minimap,
+        overlays: () => measureCanvasOverlays(element),
         ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -692,7 +702,9 @@ export default function ControlFlowCanvasView({
         const current = latestRef.current.scene
         pendingRevealRef.current = { ids: nodeIds, from: current }
         applyPendingReveal(current)
-      }
+      },
+      revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),
+      cancelRunReveal: () => engineRef.current?.cancelRunReveal()
     }
     return () => { canvasHandleRef.current = null }
   }, [canvasHandleRef, applyPendingReveal])

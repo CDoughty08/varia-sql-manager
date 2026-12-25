@@ -60,6 +60,10 @@ describe('shared control styles', () => {
     })
     expect(mac.map(([part]) => part)).toEqual(['.title-bar-caption', '[data-fold="1"]', '[data-fold="2"]', '.workspace-switch-name > .tab-label'])
     for (const [index, need] of [483, 459, 394, 338].entries()) expect(mac[index]![1], mac[index]![0]).toBeGreaterThanOrEqual(need)
+    // The marks of the workspaces' tabs, which say that something runs, stay in the narrowest bar.
+    const hidden = rules.filter(({ selector, at, declarations }) => /workspace-switch|title-bar-left/.test(selector) && at.some(rule => rule.startsWith('@container title-bar')) && declarations.some(({ property, value }) => property === 'display' && value === 'none')).map(({ selector }) => selector).join('\n')
+    expect(hidden).toContain('.workspace-switch-count')
+    expect(hidden).not.toMatch(/data-icon|\.icon|\.codicon|status-dot/)
     // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
     const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
     expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
@@ -697,10 +701,14 @@ describe('forced colors', () => {
   it('keeps the bars and color dots inside a selected row, in colors that show on its fill', () => {
     const cleared = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'background-color' && value === 'transparent !important'))
     expect(cleared).toHaveLength(1)
-    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.ssis-sol-color-dot', '.agent-step-track > i']))
+    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.live-dot', '.ssis-corner-count', '.ssis-sol-color-dot', '.agent-step-track > i']))
     const marks = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.map(({ value }) => value)
     expect(marks('.agent-job-history-legend, .agent-step-track')).toEqual(['CanvasText', 'Canvas'])
     expect(marks('.agent-job-history-steps tr[aria-selected="true"] .agent-step-track')).toEqual(['HighlightText', 'Highlight'])
+    // Over the icon of a chosen button: the dot of a live run, and the disc that parts a dot or a count from the icon.
+    const inside = (mark: string) => forced.find(({ selector }) => selector.includes('.ssis-dock-tab.is-active') && selector.includes('.ssis-run-btn.is-pressed') && selector.endsWith(` ${mark}`))?.declarations.map(({ value }) => value)
+    expect(inside('.live-dot')).toEqual(['HighlightText'])
+    expect(inside('.ssis-corner-count')).toEqual(['Highlight', '0 0 0 1px Highlight'])
   })
 
   it('never takes the ring of a button that keeps its own colors from the theme', () => {

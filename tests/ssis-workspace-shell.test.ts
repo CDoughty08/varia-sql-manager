@@ -521,6 +521,36 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     workspace.dispose()
   })
 
+  it('marks SSIS Studio in the switcher while packages run, in the place of its icon', () => {
+    const fixture = workbenchFixture({ platform: 'win32' })
+    const listeners = new Set<() => void>()
+    let executionsByPackage: Record<string, { status: string }> = {}
+    const ssisStudio = { getSnapshot: () => ({ executionsByPackage }), subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } } }
+    const workbench = { ...fixture, ssisStudio } as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
+      const marks = () => [...host.querySelectorAll('#workspace-tab-ssis > [data-icon]')].map(icon => [icon.getAttribute('data-icon'), icon.getAttribute('aria-label')])
+      const tip = () => host.querySelector<HTMLElement>('#workspace-tab-ssis')!.title
+      const run = (next: typeof executionsByPackage) => act(() => { executionsByPackage = next; for (const cb of listeners) cb() })
+      expect(marks()).toEqual([['ssis-package', null]])
+      run({ a: { status: 'running' }, b: { status: 'succeeded' } })
+      expect(marks()).toEqual([['loading', '1 package running']])
+      expect(tip()).toContain('Switch to SSIS Studio (1 package running)')
+      run({ a: { status: 'running' }, b: { status: 'paused' } })
+      expect(marks()).toEqual([['loading', '2 packages running']])
+      run({ a: { status: 'cancelled' }, b: { status: 'failed' } })
+      expect(marks()).toEqual([['ssis-package', null]])
+      expect(tip()).toContain('Switch to SSIS Studio (author,')
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('keeps the menus, the switcher and the live connection count in their places in both workspaces', () => {
     const fixture = workbenchFixture(), workbench = fixture as unknown as Workbench
     const host = document.createElement('div')

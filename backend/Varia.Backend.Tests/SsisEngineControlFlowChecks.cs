@@ -1310,6 +1310,31 @@ internal static class SsisEngineControlFlowChecks
         check(eventsSeen.All(e => !e.Message.Contains(secretVal, StringComparison.Ordinal)),
             "Sensitive variable values never appear in telemetry events");
 
+        // The log names every task and container a run reached, with its outcome; a finish line is never an error line.
+        var outcomeEvents = new List<ExecutionEventEntry>();
+        var outcomeRes = await executor.ExecutePackageAsync(new DtsxPackage
+        {
+            ObjectName = "OutcomePkg",
+            DtsId = "{90000000-0000-0000-0000-000000000002}",
+            Executables =
+            {
+                new DtsxExecutable
+                {
+                    ObjectName = "Steps",
+                    RefId = "Package\\Steps",
+                    DtsId = "{90000000-0000-0000-0000-000000000003}",
+                    CreationName = "STOCK:SEQUENCE",
+                    Executables = { MakeExpressionTask("Fails", "@[User::Missing] = 1") },
+                },
+            },
+        }, new SsisExecutionOptions { TelemetrySink = new TestTelemetrySink(outcomeEvents, [], []) });
+        bool Logged(string source, string start) => outcomeEvents.Any(e => e.Level == "info" && e.Source == source && e.Message.StartsWith(start, StringComparison.Ordinal));
+        check(!outcomeRes.Succeeded
+            && Logged("Steps", "Started 'Steps'.") && Logged("Steps", "Finished 'Steps' (failed, ")
+            && Logged("Fails", "Started 'Fails'.") && Logged("Fails", "Finished 'Fails' (failed, ")
+            && outcomeEvents.Any(e => e.Level == "error" && e.Source == "Fails"),
+            "The execution log has a start and a finish line with the outcome for each task and container");
+
         // Fail-closed DPAPI UserKey rejection!
         var userKeyPkg = new DtsxPackage
         {

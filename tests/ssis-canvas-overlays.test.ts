@@ -5,9 +5,10 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
-import { buildDataFlowScene, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
 import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
 import { toolboxFits, toolboxHasRoom } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
@@ -26,7 +27,7 @@ const corner = (width: number, height: number): Rect => ({ x: width - minimap.wi
 describe('zoom to fit and the minimap', () => {
   it('leaves content alone that does not reach the minimap', () => {
     const bounds = { x: 0, y: 0, width: 300, height: 120 }
-    expect(computeFitCamera(bounds, 1200, 800, CANVAS_TOP_INSET, minimap)).toEqual(computeFitCamera(bounds, 1200, 800, CANVAS_TOP_INSET))
+    expect(computeFitCamera(bounds, 1200, 800, { top: CANVAS_TOP_INSET, minimap })).toEqual(computeFitCamera(bounds, 1200, 800, { top: CANVAS_TOP_INSET }))
   })
 
   it.each([
@@ -34,9 +35,69 @@ describe('zoom to fit and the minimap', () => {
     ['wide content goes above it', { x: 0, y: 0, width: 1600, height: 260 }, 700, 460],
     ['large content still clears it', { x: 0, y: 0, width: 2000, height: 1500 }, 900, 640]
   ] as const)('%s', (_name, bounds, width, height) => {
-    expect(meets(onScreen(bounds, computeFitCamera(bounds, width, height, CANVAS_TOP_INSET)), corner(width, height))).toBe(_name !== 'wide content goes above it')
-    const camera = computeFitCamera(bounds, width, height, CANVAS_TOP_INSET, minimap)
+    expect(meets(onScreen(bounds, computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET })), corner(width, height))).toBe(_name !== 'wide content goes above it')
+    const camera = computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, minimap })
     expect(meets(onScreen(bounds, camera), corner(width, height))).toBe(false)
+  })
+})
+
+describe('zoom to fit and the zoom buttons', () => {
+  const content = { x: 40, y: 40, width: 560, height: 326 }, bounds = { x: 0, y: 0, width: 640, height: 406 }
+  const buttons = (height: number) => ({ x: 0, y: height - nav.height, ...nav })
+  const plain = (width: number, height: number) => computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET }, content)
+  const fitted = (width: number, height: number, over = {}) => computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, nav, ...over }, content)
+
+  it('moves content clear of them, and makes it smaller only where it has to', () => {
+    const [low, before] = [fitted(414, 208), plain(414, 208)]
+    expect(meets(onScreen(content, before), buttons(208))).toBe(true)
+    expect(meets(onScreen(content, low), buttons(208))).toBe(false)
+    expect(onScreen(content, low).y).toBeGreaterThanOrEqual(CANVAS_TOP_INSET)
+    expect(low.scale).toBe(before.scale)
+    // Its margin was over them, and nothing else.
+    expect(fitted(1200, 700)).toEqual(plain(1200, 700))
+    for (const [width, height] of [[605, 408], [700, 330]] as const) {
+      const camera = fitted(width, height, { minimap }), shown = onScreen(content, camera)
+      expect(meets(shown, buttons(height)), `${width}x${height}`).toBe(false)
+      expect(meets(shown, corner(width, height)), `${width}x${height}`).toBe(false)
+    }
+  })
+
+  it('stays large where they would cost most of the size', () => {
+    const wide = { x: 0, y: 0, width: 360, height: 1200 }
+    expect(computeFitCamera(wide, 200, 200, { top: CANVAS_TOP_INSET, nav: { width: 190, height: 120 } }, wide)).toEqual(computeFitCamera(wide, 200, 200, { top: CANVAS_TOP_INSET }, wide))
+  })
+})
+
+describe('zoom to fit in a low canvas', () => {
+  // Two components side by side with a run's row count above them, in the strip an open output and Data Viewer leave.
+  const content = { x: 40, y: 20, width: 560, height: 104 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
+  const width = 760, height = 126, bar = 44
+
+  it('keeps the content under the selection bar while it shows, and out of the zoom buttons', () => {
+    const camera = computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, bar, nav }, content), shown = onScreen(content, camera)
+    expect(shown.y).toBeGreaterThanOrEqual(bar - 1)
+    expect(shown.y + shown.height).toBeLessThanOrEqual(height + 1)
+    expect(meets(shown, { x: 0, y: height - nav.height, ...nav })).toBe(false)
+    expect(camera.scale).toBeGreaterThan(0.75)
+    // Nothing is selected: all of the height is the diagram's.
+    expect(computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, nav }, content).scale).toBe(1)
+  })
+
+  it('gives up some size to clear the zoom buttons, but not most of it', () => {
+    const covers = (canvas: number) => meets(onScreen(content, computeFitCamera(bounds, canvas, height, { top: CANVAS_TOP_INSET, bar, nav }, content)), { x: 0, y: height - nav.height, width: nav.width - 1, height: nav.height })
+    expect([600, 480, 360].map(covers)).toEqual([false, false, true])
+  })
+
+  it('keeps tall content readable and starts it under the bar', () => {
+    const tall = { x: 0, y: 0, width: 260, height: 300 }
+    const camera = computeFitCamera(tall, width, height, { top: CANVAS_TOP_INSET, bar }), shown = onScreen(tall, camera)
+    expect(camera.scale).toBe(MIN_READABLE_SCALE)
+    expect(shown.y).toBe(bar)
+  })
+
+  it('brings an item out from behind the bar', () => {
+    const next = computeRevealCamera({ x: 200, y: 4, width: 228, height: 30 }, { x: 0, y: 0, scale: 1 }, { width, height }, { top: CANVAS_TOP_INSET, bar })!
+    expect(next.y + 4).toBeGreaterThanOrEqual(bar)
   })
 })
 
@@ -72,6 +133,46 @@ describe('bringing added items into view', () => {
     expect(2000 + next.y).toBeLessThan(CANVAS_TOP_INSET + 40)
   })
 
+  it('does not push something wide out of the canvas to clear the zoom buttons', () => {
+    const wide = { x: 0, y: 40, width: 540, height: 40 }
+    const shown = onScreen(wide, computeRevealCamera(wide, { x: -30, y: 0, scale: 1 }, { width: 605, height: 126 }, { top: CANVAS_TOP_INSET, bar: 44, nav })!)
+    expect(shown.x).toBeGreaterThanOrEqual(0)
+    expect(shown.x + shown.width).toBeLessThanOrEqual(605)
+  })
+
+  it('zooms out only for what a pan would hide more of than before', () => {
+    const items = [card(40, 100), card(620, 100)], before = { width: 900, height: 600 }, low = { top: CANVAS_TOP_INSET, bar: 44, nav }
+    expect(computeKeepInViewCamera(items, camera, before, { width: 900, height: 500 }, low)).toBeNull()
+    expect(computeKeepInViewCamera(items, camera, before, { width: 600, height: 500 }, low)!.scale).toBeLessThan(1)
+    // So also where the second one was cut off a little at the edge, but not where it only just reached into the canvas.
+    expect(computeKeepInViewCamera(items, { ...camera, x: 100 }, before, { width: 600, height: 500 }, low)!.scale).toBeLessThan(1)
+    expect(computeKeepInViewCamera(items, { ...camera, x: 240 }, before, { width: 600, height: 500 }, low)!.scale).toBe(1)
+    // Nor for one that stays cut off as it was.
+    const edge = [card(-20, 100), card(300, 100)]
+    expect(computeKeepInViewCamera(edge, camera, { width: 520, height: 600 }, { width: 520, height: 500 }, low)?.scale ?? 1).toBe(1)
+    // The empty corner of the rectangle around the items is under the minimap, and none of them is.
+    expect(computeKeepInViewCamera([card(20, 60), card(20, 500), card(640, 60)], camera, before, { width: 899, height: 600 }, { ...overlays, nav: undefined })?.scale ?? 1).toBe(1)
+  })
+
+  it('keeps both ends of a path readable in a low canvas that already cut one of them off', () => {
+    const ends = [{ x: 10, y: 190, width: 180, height: 90 }, { x: 236, y: 190, width: 180, height: 90 }], now = { width: 414, height: 126 }, low = { top: CANVAS_TOP_INSET, nav }
+    const next = computeKeepInViewCamera(ends, { x: 0, y: 0, scale: 1.02 }, { width: 414, height: 461 }, now, low)!
+    expect(next.scale).toBeGreaterThanOrEqual(MIN_READABLE_SCALE)
+    for (const end of ends) {
+      const shown = onScreen(end, next)
+      expect(shown.x).toBeGreaterThanOrEqual(0)
+      expect(shown.y).toBeGreaterThanOrEqual(0)
+      expect(shown.x + shown.width).toBeLessThanOrEqual(now.width)
+      expect(shown.y + shown.height).toBeLessThanOrEqual(now.height)
+      expect(meets({ ...shown, height: shown.height / 3 }, { x: 0, y: now.height - nav.height, ...nav })).toBe(false)
+    }
+  })
+
+  it('shows the first of several items that do not fit, where the corner of the rectangle around them is empty', () => {
+    const next = computeRevealItemsCamera([card(3000, 0), card(0, 2000)], { x: 0, y: -900, scale: 1 }, view, overlays)!
+    expect(meets(onScreen(card(3000, 0), next), { x: 0, y: CANVAS_TOP_INSET, ...view })).toBe(true)
+  })
+
   it('takes several items as one rectangle', () => {
     expect(unionRect([])).toBeNull()
     expect(unionRect([card(0, 0), card(300, 100)])).toEqual({ x: 0, y: 0, width: 528, height: 164 })
@@ -87,6 +188,12 @@ describe('bringing added items into view', () => {
     expect(measureCanvasOverlays(surface).minimap).toEqual({ width: 172, height: 148 })
     size(map, { offsetWidth: 0, offsetHeight: 0, offsetLeft: 0, offsetTop: 0 })
     expect(measureCanvasOverlays(surface).minimap).toBeUndefined()
+    expect(measureCanvasOverlays(surface).bar).toBeUndefined()
+    const hud = document.createElement('div')
+    hud.className = 'ssis-canvas-hud-top'
+    shell.append(hud)
+    size(hud, { offsetTop: 8, offsetHeight: 36 })
+    expect(measureCanvasOverlays(surface)).toMatchObject({ top: CANVAS_TOP_INSET, bar: 44 })
   })
 })
 
@@ -106,7 +213,7 @@ describe('Reset Zoom', () => {
   const card = (x: number, y: number): Rect => ({ x, y, width: 228, height: 64 })
   const nodes = [card(100, 100), card(100, 220)], bounds = { x: 60, y: 60, width: 320, height: 264 }
   const shown = (camera: Camera, items: readonly Rect[]) => items.some(item => meets(onScreen(item, camera), { x: 0, y: CANVAS_TOP_INSET, width: view.width, height: view.height - CANVAS_TOP_INSET }))
-  const reset = (camera: Camera, items: readonly Rect[] = nodes, content: Rect = bounds) => computeResetCamera(camera, view, items, content, CANVAS_TOP_INSET, minimap)
+  const reset = (camera: Camera, items: readonly Rect[] = nodes, content: Rect = bounds) => computeResetCamera(camera, view, items, content, { top: CANVAS_TOP_INSET, minimap })
 
   it('keeps the middle of the canvas in place while something is in view', () => {
     expect(reset({ x: 200, y: 100, scale: 0.5 })).toEqual({ x: -50, y: -100, scale: 1 })
@@ -116,7 +223,7 @@ describe('Reset Zoom', () => {
 
   it('brings the content back when none of it would be in view', () => {
     const back = reset({ x: 0, y: -2_000, scale: 1 })
-    expect(back).toEqual(computeFitCamera(bounds, view.width, view.height, CANVAS_TOP_INSET, minimap))
+    expect(back).toEqual(computeFitCamera(bounds, view.width, view.height, { top: CANVAS_TOP_INSET, minimap }))
     expect(back.scale).toBe(1)
     // A sliver at the edge, or a card behind the selection bar, is not in view.
     expect(shown(reset({ x: 0, y: -260, scale: 1 }), nodes)).toBe(true)
@@ -250,15 +357,22 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-designer-headers')).toContain('container: ssis-designer / inline-size;')
     expect(rule('.ssis-designer-bar')).not.toContain('overflow-x')
     expect(css).toMatch(/@container ssis-designer \(max-width: 759px\) \{\s*\.ssis-sub-tab > \.tab-label \{/)
-    expect(css).toMatch(/@container ssis-designer \(max-width: 919px\) \{\s*\.ssis-run-compactable/)
-    expect(css).not.toMatch(/@media \(max-width: \d+px\) \{\s*\.ssis-(?:run-compactable|port-)/)
+    expect(css).not.toMatch(/@(?:media|container)[^{]*\{\s*\.ssis-port-target-(?:prefix|label)/)
     expect(rule('.ssis-params-tab')).toContain('container: ssis-params / inline-size;')
     // In half a window the run bar keeps its icons.
     expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-designer-bar > .ssis-bar-sep')
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-studio-run-bar { padding-inline: var(--varia-space-1); }')
-    expect(inContainer('ssis-designer (max-width: 239px)')).toMatch(/\[aria-label="Toggle SSIS Toolbox"\] \{ display: none; \}\s*\.ssis-bar-spacer \{ min-width: 0; \}\s*\.ssis-studio-run-bar > \.ssis-run-status-chip \{ position: absolute;/)
+    // The timer is there from the start: with every button folded it gives way before More actions does, whatever the width.
+    expect(css).toMatch(/\.ssis-studio-run-bar:not\([^{]*\{[^@]*& > \.ssis-run-timer \{ flex-shrink: 10000; min-width: 0; overflow: hidden; \}/)
+    expect(readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')).toMatch(/\{\.\.\.overflowFigure\}\s*className="ssis-run-timer"/)
+    expect(inContainer('ssis-designer (max-width: 239px)')).toMatch(/\[aria-label="Toggle SSIS Toolbox"\] \{ display: none; \}\s*\.ssis-bar-spacer \{ min-width: 0; \}\s*\.ssis-studio-run-bar > \.ssis-run-status-chip:not\(\.ssis-attach-chip\) \{ position: absolute;/)
     expect(toolboxHasRoom(239)).toBe(false)
+  })
+
+  it('centers the empty view of the Output and Timeline tabs in the height of the panel', () => {
+    expect(rule('.ssis-exec-output-body:has(> .empty-state)')).toContain('display: flex; flex-direction: column;')
+    expect(rule('.ssis-gantt-dock > .empty-state')).toMatch(/flex: 1;.*justify-content: safe center;/)
   })
 
   it('keeps More actions in the Data Flow bar of the narrowest half', () => {
@@ -278,6 +392,161 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-params-tab > .ssis-studio-toolbar')).toContain('overflow-x: visible;')
     expect(inContainer('ssis-params (max-width: 639px)')).toMatch(/\.ssis-params-add-label, \.ssis-params-tab \.reserved-label \{ position: absolute;/)
     expect(inContainer('ssis-params (max-width: 419px)')).toContain('flex-wrap: wrap;')
+  })
+
+  it('keeps the bars of the Output, Problems and Timeline tabs and of the Data Viewers one row of one height', () => {
+    const row = rule('.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar')
+    expect(row).toContain('flex-wrap: nowrap;')
+    expect(row).toMatch(/[^-]height: 34px;/)
+    expect(row).not.toContain('overflow')
+    // Name, bar and the actions that fold; what is not listed never does.
+    for (const [file, bar, folding] of [
+      ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand all groups', 'Collapse all groups', 'Copy visible execution output', 'Clear execution output']],
+      ['ProblemsPanel', 'ssis-problems-toolbar', ['Re-lint', "'Validate'}", 'Clear live validation results']],
+      ['ExecutionTimelineDock', 'ssis-gantt-summary', ['aria-label="Critical Path"', 'aria-label="Heat Map"', 'aria-label="Import SSISDB Run"', 'aria-label="Clear performance telemetry"']],
+      ['DataViewerPanel', 'ssis-dv-bar', ['>Next Buffer<', '>Detach<', 'Find in Data Viewer"', '>Transpose<', "'Export'}"]]
+    ] as const) {
+      const source = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8'), from = source.indexOf(`className="${bar}"`)
+      const body = source.slice(from, source.indexOf('\n    </div>', from))
+      expect(body.slice(0, body.indexOf('>')), bar).toContain('role="toolbar"')
+      expect(body, bar).toContain('<ToolbarOverflow />')
+      const buttons = body.split('<button').slice(1).filter(button => button.includes('{...overflowItem}'))
+      expect(buttons.length, bar).toBe(folding.length)
+      for (const [index, text] of folding.entries()) expect(buttons[index], text).toContain(text)
+    }
+  })
+
+  it('keeps every filter, row count and time label of those bars whole in a narrow pane', () => {
+    expect(rule('.ssis-bar-choice[data-overflowed] + .ssis-bar-choice-list')).toContain('display: inline-block;')
+    for (const [file, count] of [['ExecutionOutputLog', 2], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
+    expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
+    // Separators, the spacer, the title of the Data Viewers and the label of Pause give their room before a button folds.
+    // A style that took them away only once every button is folded would leave a gap with room for a button.
+    expect(rule(':is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-dv-bar) > .ssis-bar-spacer')).toContain('min-width: 0;')
+    for (const [file, count] of [['ExecutionOutputLog', 1], ['ProblemsPanel', 1], ['DataViewerPanel', 3], ['RunBar', 1]] as const) {
+      const separators = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<span [^>]*className="ssis-bar-sep"/g)!
+      expect(separators, file).toHaveLength(count)
+      for (const separator of separators) expect(separator, file).toMatch(/\{\.\.\.overflow(?:Label\(\d\)|LastLabel)\}/)
+    }
+    for (const bar of ['ssis-dv-bar', 'ssis-exec-log-toolbar', 'ssis-problems-toolbar', 'ssis-studio-run-bar']) {
+      for (const [, body] of css.matchAll(new RegExp(`\\n[^\\n{]*\\.${bar}[^\\n{]*:not\\(:has\\(\\[data-overflow-item\\]:not[^\\n{]*\\{([^]*?)\\n\\}`, 'g'))) expect(body, bar).not.toMatch(/display: none|position: absolute/)
+    }
+    const viewers = readFileSync('src/renderer/src/ssis-studio/DataViewerPanel.tsx', 'utf8')
+    expect(viewers).toContain("<span {...overflowLabel(2)}><ReservedLabel text={isPaused ? 'Resume' : 'Pause'}")
+    // The title goes for a viewer's buttons only: a bar without a viewer has none, folded or not.
+    expect(viewers).toContain('<strong {...(activeEntry ? overflowLabel(1) : {})}>Data Viewers</strong>')
+    expect(css.match(/[^\n{}]*\.ssis-dv-title(?: > strong)?\b[^{}]*\{[^}]*display: none/g)).toEqual([expect.stringContaining('.ssis-dv-bar:has([data-overflow-item]) > .ssis-dv-title {')])
+    // The row counts grow while rows arrive, and give way before anything else does.
+    expect(rule('.ssis-dv-bar > .ssis-dv-metrics')).toContain('flex-shrink: 10000;')
+    expect(css).toContain('\n.ssis-dv-panel {\n  container: ssis-dv / inline-size;')
+    expect(inContainer('ssis-dv (max-width: 319px)')).toMatch(/\.ssis-pill\[role="status"\] > \.reserved-label \{ position: absolute;/)
+    expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
+    // Beside the panel's tabs the package name gives way, then the process id, and then the tabs' names, before the button that hides the panel.
+    expect(rule('.ssis-exec-output-pkg')).toContain('flex-shrink: 10000; min-width: 0;')
+    expect(rule('.ssis-exec-meta-pid')).toContain('min-width: 0; overflow: hidden; text-overflow: ellipsis;')
+    expect(inContainer('ssis-dock-head (max-width: 539px)')).toContain('.ssis-exec-meta-pid { display: none; }')
+    expect(inContainer('ssis-dock-head (max-width: 479px)')).toContain('.ssis-dock-tab > .tab-label { position: absolute;')
+    // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
+    expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
+    expect(rule('.ssis-dv-notice > span:not(.codicon)')).toContain('flex: 1 1 200px;')
+    expect(rule('.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon)')).toContain('flex-basis: min(320px, ')
+    expect(rule('.ssis-dv-notice-actions')).toMatch(/flex-wrap: wrap;.*justify-content: flex-end;.*margin-left: auto;/)
+    const choices = viewers.slice(viewers.indexOf('className="ssis-dv-notice-actions"'))
+    for (const text of ['<Segmented ', 'Choose File &amp; Export', '<span>Cancel</span>']) expect(choices.slice(0, choices.indexOf('</div>')), text).toContain(text)
+    // The iteration of a loop gives way instead of folding a button when it appears.
+    expect(rule('.ssis-dv-bar > .ssis-dv-iteration')).toContain('flex-shrink: 1;')
+    // The end label is right-aligned at 100%, so the label at 75% must not reach it: two labels in a quarter of the axis.
+    // Labels of up to six characters ("0.75ms", "461ms") have that room sooner than longer ones ("12m 30s").
+    expect(inContainer('ssis-gantt-ruler (max-width: 359px)')).toContain('.ssis-gantt-tick:nth-child(4) { display: none; }')
+    expect(inContainer('ssis-gantt-ruler (max-width: 439px)')).toContain('.has-long-ticks > .ssis-gantt-tick:nth-child(4) { display: none; }')
+    expect(inContainer('ssis-gantt-ruler (max-width: 259px)')).toContain('.ssis-gantt-tick:nth-child(2) { display: none; }')
+  })
+
+  it('changes no button of the Timeline bar during a run, and moves no row for its note', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/ExecutionTimelineDock.tsx', 'utf8')
+    const bar = source.slice(source.indexOf('className="ssis-gantt-summary"'), source.indexOf('className="ssis-gantt-ruler-row"'))
+    expect(bar).toContain('<ReservedLabel text={snapshot.statusLabel} options={allRunStatusLabels} />')
+    // All that comes, goes or grows is a figure, which gives way before a button does, whatever else is folded.
+    const conditional = bar.slice(0, bar.indexOf('ssis-bar-spacer')).split(/&& <span\s+/).slice(1)
+    expect(conditional).toHaveLength(2)
+    for (const part of conditional) expect(part.startsWith('{...overflowFigure}')).toBe(true)
+    expect(bar.match(/\{\.\.\.overflowFigure\}\s*className="(?:ssis-pill warn )?ssis-gantt-kpi"/g)).toHaveLength(5)
+    expect(css).toMatch(/\n\.ssis-gantt-summary \{\n  & > \.ssis-gantt-kpi \{ flex-shrink: 1; min-width: 0; \}/)
+    expect(rule('.ssis-gantt-kpi strong.is-duration')).toContain('min-width: 7ch;')
+    expect(rule('.ssis-gantt-share')).toContain('min-width: 14ch;')
+    expect(css).toContain('\n.ssis-gantt-dock {\n  container: ssis-gantt / inline-size;')
+    for (const [width, label] of [[1099, 'wide'], [559, 'filter']] as const) expect(inContainer(`ssis-gantt (max-width: ${width}px)`)).toContain(`.ssis-gantt-${label}-label { display: none; }`)
+    // At 1024x700 the panel is 486 wide, where the critical path's length fits only without these. They stay to be read out,
+    // as does a figure that finds no room.
+    expect(inContainer('ssis-gantt (max-width: 559px)')).toMatch(/\.ssis-gantt-source-label, \.ssis-gantt-figure-label \{ position: absolute; [^}]*clip-path: inset\(50%\)/)
+    expect(bar.match(/className="ssis-gantt-figure-label"/g)).toHaveLength(3)
+    expect(rule(':is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill, .ssis-run-status-chip > span)[data-overflowed]')).toMatch(/display: inline !important; position: absolute; [^}]*clip-path: inset\(50%\)/)
+    expect(source.indexOf('ssis-gantt-warning-strip')).toBeGreaterThan(source.indexOf('className="ssis-gantt-rows"'))
+  })
+
+  it('starts a run without folding a button of the Run Bar', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
+    const at = (text: string) => { const index = source.indexOf(text); expect(index, text).toBeGreaterThan(0); return index }
+    const selected = at('>Run Selected<'), stop = at('ssis-stop-btn')
+    expect(source.slice(selected, stop).match(/<button/g)).toHaveLength(1)
+    expect(stop).toBeLessThan(at('text="Pause at Start"'))
+    // A label that turns bold when its button is pressed has the room for that.
+    const toggles = source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('aria-pressed=') && part.includes('ssis-run-btn'))
+    expect(toggles).toHaveLength(5)
+    for (const toggle of toggles) expect(toggle).toContain('<ReservedLabel ')
+    const weight = (selector: string) => /font-weight: (\d+);/.exec(rule(selector))?.[1]
+    expect(weight('.ssis-run-btn.is-pressed')).toBe('600')
+    // So does Pause in the Data Viewers bar, which becomes the primary button as Resume.
+    expect(weight(':is(.ssis-run-btn, .ssis-dv-pause) > span > .reserved-label > [data-reserve]')).toBe(weight('.ssis-run-btn.is-pressed'))
+    expect(weight('button.primary')).toBe(weight('.ssis-run-btn.is-pressed'))
+    // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems. Nor does the Timeline tab's dot.
+    expect(source.match(/<CornerCount /g)).toHaveLength(4)
+    const tabs = source.slice(at('aria-label="Bottom dock views"'))
+    expect(tabs.slice(0, tabs.indexOf('</div>'))).not.toContain('ssis-sub-tab-count')
+    expect(source).not.toMatch(/ssis-sub-tab-count is-(?:err|warn|live)/)
+    expect(rule('.ssis-corner-count')).toContain('position: absolute;')
+    expect(rule('.ssis-run-btn, .ssis-dock-tab')).toContain('position: relative;')
+    expect(source).toContain('<span {...overflowLastLabel}><ReservedLabel text={chip.label} options={allRunStatusLabels} /></span>')
+    expect(readFileSync('src/renderer/src/ssis-studio/AttachDebuggerBanner.tsx', 'utf8')).toContain('<span {...overflowLastLabel}><ReservedLabel text={ssisRunStatusLabels.paused}')
+    // The time is shorter once the run is over: 95ms after 00:00.0.
+    expect(rule('.ssis-run-timer > :last-child')).toContain('min-width: 7ch;')
+    // Paused is a button with a border, and as wide as the chip it replaces.
+    expect(rule('.ssis-run-status-chip')).toContain('padding: 0 8px;')
+    expect(rule('.ssis-attach-chip')).toContain('padding: 0 calc(var(--varia-space-2) - 1px);')
+  })
+
+  it('takes the labels of the Run Bar before it folds a button, Run Selected, Stop and the target last', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
+    const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=")?${label}`).exec(source)?.[1])
+    expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
+    expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
+    expect(['Run Selected', 'Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 3, 4])
+    // Also where the badge has no count to stand in for its label (100% Native): its dot stays.
+    expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label">')
+    // No button folds while it, or one that stays, still has its label, and none looks like another without it.
+    const labeled = source.slice(source.indexOf('aria-label="Local SSIS execution controls"'), source.indexOf('<ToolbarOverflow />')).split('<button').slice(1).filter(part => part.includes('{...overflowItem}'))
+    expect(labeled).toHaveLength(8)
+    for (const button of labeled) expect(button).toMatch(/<span \{\.\.\.overflowLabel\(/)
+    const icons = labeled.map(button => /<Icon name=(?:"([\w-]+)"|\{validating \? 'loading' : '([\w-]+)')/.exec(button)?.slice(1).find(Boolean))
+    expect(new Set([...icons, 'play', 'debug-stop']).size).toBe(10)
+    // A button without its label still says what it does.
+    for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
+    expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)
+  })
+
+  it('leaves a gap between the state and Heat Map badges of a box, and puts them side by side in a low one', () => {
+    const gap = CARD_SECOND_BADGE_MIDDLE - CARD_FIRST_BADGE_MIDDLE - CARD_BADGE_HEIGHT
+    expect(gap).toBeGreaterThanOrEqual(4)
+    // Clear of the heat meter along the bottom of the box and of a component's header.
+    for (const meter of [TASK_HEIGHT - 5, DF_CARD_HEADER_HEIGHT - 4]) expect(CARD_SECOND_BADGE_MIDDLE + CARD_BADGE_HEIGHT / 2).toBeLessThan(meter)
+    expect([44, TASK_HEIGHT].map(secondBadgeFits)).toEqual([false, true])
+    const engine = readFileSync('src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts', 'utf8')
+    expect(engine.match(/const bh = CARD_BADGE_HEIGHT/g)).toHaveLength(2)
+    expect(engine.match(/node\.y \+ CARD_SECOND_BADGE_MIDDLE/g)).toHaveLength(2)
+  })
+
+  it('wraps the text of the connection cards of a remote host', () => {
+    expect(css.match(/\n\.ssis-rhost-mode-card \{([^}]*)\}/)?.[1]).toMatch(/min-width: 0;[^]*white-space: normal;/)
   })
 
   it('keeps the traced column and the button that ends the trace on a small canvas', () => {
@@ -424,11 +693,22 @@ describe('designer layout rules', () => {
     for (const line of dialogFields) expect(line).toContain(':where(:not(.ui-field, [class^="ssis-props-"]))')
   })
 
+  it('keeps red in the Timeline for failures, not for the critical path of a run that succeeded', () => {
+    const red = /error|critical(Back|Fore)/
+    const blocks = [...css.matchAll(/^([^{}\n]*\.ssis-gantt-(?:bar|kpi|crit-tag|delta)\b[^{}\n]*) \{([^}]*)\}/gm)]
+    expect(blocks.length).toBeGreaterThan(8)
+    expect(blocks.filter(([, , body]) => red.test(body!)).map(([, selector]) => selector)).toEqual(['.ssis-gantt-bar.is-failed'])
+    // A failed bar on the critical path stays red: its rule comes later.
+    expect(css.indexOf('\n.ssis-gantt-bar.is-failed {')).toBeGreaterThan(css.indexOf('\n.ssis-gantt-bar.is-critical {'))
+  })
+
   it('hides the minimap where it would cover the zoom buttons', () => {
     expect(rule('.ssis-canvas-shell')).toContain('container-type: size;')
     const hiddenAt = (axis: string) => Number(new RegExp(`@container \\(max-${axis}: (\\d+)px\\) \\{ \\.ssis-minimap \\{ display: none; \\} \\}`).exec(css)![1])
     const width = hiddenAt('width'), height = hiddenAt('height')
     // The toggle in the toolbar goes by the same sizes.
+    // A canvas left short by a pane belongs to the diagram.
+    expect(height).toBeGreaterThanOrEqual(319)
     expect([minimapFits({ width, height: 900 }), minimapFits({ width: 900, height }), minimapFits({ width: width + 1, height: height + 1 })]).toEqual([false, false, true])
   })
 })

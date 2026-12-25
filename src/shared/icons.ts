@@ -89,7 +89,7 @@ export const codiconIcons = [
   'collapse-all', 'comment', 'copy', 'cursor', 'debug-disconnect', 'debug-pause', 'debug-restart', 'debug-stop', 'device-camera', 'discard', 'edit', 'ellipsis',
   'error', 'expand-all', 'export', 'eye', 'file', 'file-code', 'filter', 'filter-filled', 'fold', 'folder', 'folder-library', 'folder-opened', 'git-commit', 'git-compare', 'go-to-file', 'graph',
   'graph-line', 'history', 'info', 'insert', 'json', 'law', 'layers', 'layout', 'link', 'link-external', 'list-flat', 'list-ordered', 'list-tree', 'loading', 'lock', 'mail', 'map',
-  'milestone', 'move', 'multiple-windows', 'new-file', 'output', 'package', 'pass', 'person', 'play', 'plug', 'project', 'pulse', 'record-keys', 'redo', 'references',
+  'milestone', 'move', 'multiple-windows', 'new-file', 'output', 'package', 'pass', 'person', 'play', 'play-circle', 'plug', 'project', 'pulse', 'record-keys', 'redo', 'references',
   'pin', 'pinned', 'refresh', 'regex', 'remote', 'remove', 'replace', 'save', 'save-all', 'save-as', 'screen-full', 'search', 'settings-gear', 'split-horizontal', 'split-vertical', 'star-empty',
   'star-full', 'stop-circle', 'symbol-color', 'symbol-constant', 'symbol-field', 'symbol-file', 'symbol-function', 'symbol-key', 'symbol-namespace', 'symbol-numeric',
   'symbol-operator', 'symbol-parameter', 'symbol-ruler', 'symbol-snippet', 'symbol-structure', 'symbol-variable', 'sync', 'tag', 'target', 'tools', 'trash',

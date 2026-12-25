@@ -13,6 +13,9 @@ import { copyText, resolveCopyFormat, type CopyMultilineMode, type TextColumn } 
 import type { CopyFormat, SqlDialect } from '../../../shared/contracts'
 import type { ColumnView, PageView } from '../../../shared/ipc/wire/pages'
 import {
+  isNumericSsisDataType,
+  ssisBaseType,
+  ssisColumnTypeLabel,
   ssisDataViewerLimits,
   type SsisDataViewerColumn
 } from '../../../shared/ssis-studio/execution'
@@ -22,7 +25,7 @@ import { gridLimits as g } from '../grid/constants'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridSpec } from '../grid/GridShell'
 import type { GridSource, GridView, HeaderSortKey } from '../grid/GridView'
 import { cellKey, type GridMarks } from '../grid/marks'
-import { displayColumns } from '../grid/measure'
+import { displayColumns, typeHintChars } from '../grid/measure'
 import { copyPlan, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, transposedCopyPlan } from '../grid/selection'
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
 import { remapSelection } from '../grid/swap'
@@ -42,12 +45,6 @@ export interface DataViewerMatch {
   readonly column: number
 }
 
-const numericSsisTypes = new Set([
-  'DT_I1', 'DT_I2', 'DT_I4', 'DT_I8',
-  'DT_UI1', 'DT_UI2', 'DT_UI4', 'DT_UI8',
-  'DT_R4', 'DT_R8', 'DT_CY', 'DT_DECIMAL', 'DT_NUMERIC'
-])
-
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 const decimalPattern = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
 const utf8Encoder = new TextEncoder()
@@ -60,10 +57,6 @@ const unsortedKeys: readonly DataViewerSortKey[] = []
 const emptyFilters: DataViewerFilters = new Map()
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value))
-
-export function isNumericSsisDataType(dataType: string): boolean {
-  return numericSsisTypes.has(dataType.toUpperCase())
-}
 
 const integerPattern = /^[+-]?\d+$/
 
@@ -143,8 +136,8 @@ export function computeViewerDisplayOrder(
   const order = sparse ? kept.map((_, i) => i) : kept
   const capacity = sparse ? kept.length : rows.length
   const reader = (column: number) => {
-    const type = columns[column]?.dataType.toUpperCase()
-    const numeric = type !== undefined && numericSsisTypes.has(type)
+    const type = ssisBaseType(columns[column]?.dataType ?? '')
+    const numeric = isNumericSsisDataType(type)
     const wideInteger = type === 'DT_I8' || type === 'DT_UI8'
     return (index: number): ViewerSortValue => {
       const text = rows[sparse ? kept[index] : index]?.[column] ?? null
@@ -212,6 +205,24 @@ export function createDataViewerRowMap(
   }
 }
 
+/** Digits of the whole-number and floating types; numeric has its own precision. */
+const typeDigits: Readonly<Record<string, number>> = {
+  DT_I1: 3, DT_UI1: 3, DT_I2: 5, DT_UI2: 5, DT_I4: 10, DT_UI4: 10, DT_I8: 19, DT_UI8: 20, DT_R4: 7, DT_R8: 15, DT_CY: 19
+}
+
+/** The size a column's type names, which its width starts from: the first rows of a flow are often its shortest values. */
+function typeSize(column: SsisDataViewerColumn): Pick<ResultColumn, 'maxLength' | 'precision'> {
+  const base = ssisBaseType(column.dataType), sent = Number(/\((\d+)/.exec(ssisColumnTypeLabel(column))?.[1] ?? 0)
+  if (base === 'DT_STR' || base === 'DT_WSTR') return sent ? { maxLength: sent } : {}
+  const precision = base === 'DT_NUMERIC' ? sent : typeDigits[base]
+  return precision ? { precision } : {}
+}
+
+/** By column, a text as long as a value of its type usually gets, for the grid's first widths. */
+export function dataViewerWidest(columns: readonly ResultColumn[]): readonly (string | undefined)[] {
+  return columns.map(column => column.maxLength || column.precision ? '0'.repeat(typeHintChars(column)) : undefined)
+}
+
 export function dataViewerDescriptor(
   columns: readonly SsisDataViewerColumn[],
   rowCount: number,
@@ -219,11 +230,13 @@ export function dataViewerDescriptor(
 ): ResultDescriptor {
   const resultCols: ResultColumn[] = columns.map(col => ({
     name: col.name,
-    dataType: col.dataType.toUpperCase() === 'DT_BOOL'
+    dataType: ssisBaseType(col.dataType) === 'DT_BOOL'
       ? 'bit'
       : isNumericSsisDataType(col.dataType)
         ? 'decimal'
         : 'nvarchar',
+    typeLabel: ssisColumnTypeLabel(col),
+    ...typeSize(col),
     wire: 'text',
     nullable: true
   }))
@@ -823,6 +836,7 @@ function DataViewerGridBody({
       resultCount: 1,
       label: cur.label,
       showTypes: true,
+      widest: dataViewerWidest(cur.descriptor.columns),
       clipboardKeys: false,
       sortable: true,
       transposed: cur.transposed,

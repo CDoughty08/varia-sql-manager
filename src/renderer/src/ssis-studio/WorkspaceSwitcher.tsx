@@ -6,6 +6,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import { withKey } from '../query-context'
 import Icon from '../Icon'
 import TabLabel from '../kit/TabLabel'
+import { isExecutionActive } from './services/types'
 
 /**
  * What queries do while the main window shows SSIS Studio: `running` while any runs, also one in a window of its own, and
@@ -33,9 +34,11 @@ const runLabels = { running: 'query running', finished: 'query finished' } as co
  * (`visibility: hidden; pointer-events: none` + `inert`) so live SQL connections, query tabs, and results stay intact.
  */
 export default function WorkspaceSwitcher() {
-  const { workspace, connections } = useWorkbench()
+  const { workspace, connections, ssisStudio } = useWorkbench()
   const { active, ssisEnabled } = useServiceSnapshot(workspace)
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection).length
+  const runningPackages = useServiceSelector(ssisStudio, snapshot => Object.values(snapshot.executionsByPackage).filter(isExecutionActive).length)
+  const packagesLabel = runningPackages === 1 ? '1 package running' : `${runningPackages} packages running`
   const run = useHiddenRun(active !== 'sql')
   const toggleKey = useKeybindingLabel('workspace.toggle')
   const tabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({})
@@ -80,10 +83,13 @@ export default function WorkspaceSwitcher() {
       aria-selected={active === 'ssis'}
       tabIndex={active === 'ssis' ? 0 : -1}
       className={active === 'ssis' ? 'workspace-switch-btn active' : 'workspace-switch-btn'}
-      title={withKey('Switch to SSIS Studio (author, script, build, and deploy SSIS solutions)', toggleKey)}
+      title={withKey(`Switch to SSIS Studio (${runningPackages > 0 ? packagesLabel : 'author, script, build, and deploy SSIS solutions'})`, toggleKey)}
       onClick={() => workspace.switchTo('ssis')}
     >
-      <Icon name="ssis-package" />
+      {/* In the icon's place, so a run never widens the title bar. */}
+      {runningPackages > 0
+        ? <Icon name="loading" spin label={packagesLabel} />
+        : <Icon name="ssis-package" />}
       <span className="workspace-switch-name" data-short="SSIS"><TabLabel text="SSIS Studio" /></span>
     </button>
   </div>

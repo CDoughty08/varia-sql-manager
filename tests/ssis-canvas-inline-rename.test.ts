@@ -49,6 +49,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
       this.opts.onCameraChanged?.(cam, 960, 600, userInitiated)
     }
     zoomToFit(): void {}
+    setRunActive(): void {}
     update(
       _scene: ControlFlowScene,
       _selNodes: ReadonlySet<string>,

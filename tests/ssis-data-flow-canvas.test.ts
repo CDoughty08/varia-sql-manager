@@ -25,6 +25,7 @@ import {
   componentsInMarquee,
   deleteDataFlowSelection,
   hitTestDataFlowScene,
+  placePathPill,
   moveComponentsLayoutOnly,
   renameDataFlowComponent,
   type DataFlowModelState
@@ -223,6 +224,25 @@ function makeSampleTrace(): SsisColumnTraceDto {
 const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 
 describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () => {
+  it('puts a path label that does not fit between its components clear of them, and finds it there', () => {
+    const source = { x: 0, y: 0, width: 246, height: 120 }, target = { x: 310, y: 0, width: 246, height: 90 }, mid = { x: 278, y: 28 }
+    const covers = (pill: { x: number; y: number; width: number; height: number }) => [source, target].some(card => pill.x < card.x + card.width && pill.x + pill.width > card.x && pill.y < card.y + card.height && pill.y + pill.height > card.y)
+    expect(placePathPill([source, target], mid, 60, 18)).toEqual({ x: 248, y: 19, width: 60, height: 18 })
+    const lifted = placePathPill([source, target], mid, 90, 18)
+    expect(covers(lifted)).toBe(false)
+    expect(lifted.y + lifted.height).toBeLessThan(0)
+    // A second path between the same components, and one whose way up is closed by another component.
+    const second = placePathPill([source, target], { x: 278, y: 40 }, 90, 18, [lifted])
+    expect(covers(second)).toBe(false)
+    expect(second.y + second.height).toBeLessThan(lifted.y)
+    expect(placePathPill([source, target, { x: 200, y: -200, width: 246, height: 196 }], mid, 90, 18).y).toBeGreaterThan(120)
+    const scene = {
+      components: [], paths: [{ id: 'p1', mid, badgeText: '', samples: [], bounds: { x: 0, y: 0, width: 0, height: 0 } }]
+    } as unknown as Parameters<typeof hitTestDataFlowScene>[0]
+    expect(hitTestDataFlowScene(scene, lifted.x + 5, lifted.y + 5, new Map([['p1', lifted]]))).toEqual({ kind: 'path', pathId: 'p1' })
+    expect(hitTestDataFlowScene(scene, mid.x, mid.y, new Map([['p1', lifted]]))).toEqual({ kind: 'canvas' })
+  })
+
   it('validates Data Flow IPC schemas strictly and rejects extra fields', () => {
     const pkgId = crypto.randomUUID()
     expect(ssisLoadDataFlowSchema.safeParse({ packageId: pkgId, taskId: 'Package\\DFT' }).success).toBe(true)

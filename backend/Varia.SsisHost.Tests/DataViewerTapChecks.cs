@@ -661,6 +661,93 @@ internal static class DataViewerTapChecks
             session.ReleaseHandles();
         }
 
+        // Rows too narrow for the byte limit: main rejects a batch over MaxBatchRows, so the row limit must split them.
+        var narrowChunks = new List<List<object?>>();
+        var narrowSession = new DataViewerSession(
+            "run-narrow",
+            new DataViewerTapSpec("dv-narrow", "DFT", "P1", "P1"),
+            new DataViewerBudgetTracker(),
+            cts.Token,
+            (ev, _, _) => { if (ev is Dictionary<string, object?> map && map.TryGetValue("rows", out var rows) && rows is List<object?> list) narrowChunks.Add(list); });
+        try
+        {
+            narrowSession.OnPreExecute(new[] { new DataViewerColumnMeta("Id", "1", "DT_WSTR", 0) }, 0);
+            narrowSession.OnBufferRows(Enumerable.Range(1, 10_000).Select(i => new string?[] { i.ToString() }).ToList(), endOfRowset: true);
+            check(narrowChunks.Sum(c => c.Count) == 10_000
+                && narrowChunks.Max(c => c.Count) == DataViewerSession.MaxBatchRows
+                && (narrowChunks[0][0] as List<object?>)?[0] as string == "1",
+                "Splits narrow rows at MaxBatchRows and delivers every row from the first");
+        }
+        finally
+        {
+            narrowSession.ReleaseHandles();
+        }
+
+        // A viewer cut short by a failure or Stop sends its final counts, which is not the user's Detach; one whose path
+        // ended, or that the user detached, has nothing to add.
+        List<string> StatesOf(Action<DataViewerSession> act)
+        {
+            var states = new List<string>();
+            var session = new DataViewerSession("run-release", new DataViewerTapSpec("dv-release", "DFT", "P1", "P1"), new DataViewerBudgetTracker(), cts.Token,
+                (ev, _, _) => { if (ev is Dictionary<string, object?> map && map["type"] as string == "execution.viewerStatus") states.Add($"{map["state"]} {map["rowsSampled"]}"); });
+            try
+            {
+                session.OnPreExecute(new[] { new DataViewerColumnMeta("Id", "1", "DT_WSTR", 0) }, 0);
+                session.OnBufferRows(new List<string?[]> { new string?[] { "1" }, new string?[] { "2" } }, endOfRowset: false);
+                act(session);
+                session.ReportRelease();
+                session.ReportRelease();
+            }
+            finally
+            {
+                session.ReleaseHandles();
+            }
+            return states;
+        }
+        check(StatesOf(session => session.Dispose()).SequenceEqual(new[] { "released 2" })
+            && StatesOf(session => session.OnPostExecute()).SequenceEqual(new[] { "completed 2" })
+            && StatesOf(session => session.ApplyControl("detach")).SequenceEqual(new[] { "detached 2" }),
+            "A Data Viewer cut short by a failure or Stop reports its final counts as released, never as detached");
+
+        // A run reports the releases itself, while its viewers are still registered.
+        var releaseStates = new List<string>();
+        using (var store = new StageStore())
+        using (var registry = new ExecutionRegistry())
+        using (var ctx = new RequestContext(2, ExecutionRunHandler.MethodName, 10_000, sendEvent: (_, payload, _) =>
+        {
+            if (payload is not Dictionary<string, object?> map) return;
+            // The mock runtime moves no rows, so the viewer gets its own, and is let go of as by a failure.
+            if (map["type"] as string == "execution.started" && DataViewerSessionRegistry.TryGetViewer("dv-run", out var viewer))
+            {
+                viewer!.OnPreExecute(new[] { new DataViewerColumnMeta("OrderId", "1", "DT_I4", 0) }, 0);
+                viewer.OnBufferRows(new List<string?[]> { new string?[] { "1" }, new string?[] { "2" } }, endOfRowset: false);
+                viewer.Dispose();
+            }
+            if (map["type"] as string == "execution.viewerStatus") releaseStates.Add($"{map["state"]} {map["rowsSampled"]}");
+        }))
+        {
+            var runHandler = new ExecutionRunHandler(store, new RuntimeAssemblyLoader(ExecutionHandlerChecks.MockLocator()), new DynamicAdapterEmitter("Varia.SsisHost.Tests.ViewerRelease"), registry);
+            runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-viewer-release",
+                ["scope"] = "package",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(Format8NestedSortedPackageXml)),
+                ["targetBand"] = "16.0",
+                ["dataViewers"] = new List<object?>
+                {
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["viewerId"] = "dv-run",
+                        ["taskId"] = "{33333333-3333-3333-3333-333333333333}",
+                        ["pathId"] = @"Package\Batch Loop\Load Orders.Paths[OLE DB Source Output]",
+                        ["pathName"] = "OLE DB Source Output"
+                    }
+                }
+            }, ctx).GetAwaiter().GetResult();
+        }
+        check(releaseStates.SequenceEqual(new[] { "released 2" }), $"A run sends the final counts of a viewer it cut short (got {string.Join(", ", releaseStates)})");
+
         // 2. RequestContext.SendEvent(..., sensitive: true) forwards sensitive flag to callback.
         var sawSensitive = false;
         using var reqCtx = new RequestContext(1, ExecutionRunHandler.MethodName, 5000, cancelled: null, sendEvent: (_, _, _, sens) => sawSensitive = sens);
@@ -814,7 +901,7 @@ internal static class DataViewerTapChecks
         public object? this[int columnIndex] { get { IndexerCallCount++; return rows[cursor][columnIndex]; } }
     }
 
-    private static class SyntheticPipelineHostBuilder
+    internal static class SyntheticPipelineHostBuilder
     {
         private static Assembly? cached;
         private static readonly object gate = new();
@@ -827,39 +914,42 @@ internal static class DataViewerTapChecks
 
                 var asmName = new AssemblyName("Varia.SsisHost.Tests.SyntheticPipelineHost");
                 var asmBuilder = AssemblyBuilder.DefineDynamicAssembly(asmName, AssemblyBuilderAccess.Run);
-                var mod = asmBuilder.DefineDynamicModule("Varia.SsisHost.Tests.SyntheticPipelineHost.dll");
-
-                // enum Microsoft.SqlServer.Dts.Pipeline.ComponentType { SourceAdapter = 0, Transform = 1, DestinationAdapter = 2 }
-                var enumBuilder = mod.DefineEnum("Microsoft.SqlServer.Dts.Pipeline.ComponentType", TypeAttributes.Public, typeof(int));
-                enumBuilder.DefineLiteral("SourceAdapter", 0);
-                enumBuilder.DefineLiteral("Transform", 1);
-                enumBuilder.DefineLiteral("DestinationAdapter", 2);
-                var compTypeEnum = enumBuilder.CreateType()!;
-
-                // class Microsoft.SqlServer.Dts.Pipeline.DtsPipelineComponentAttribute : Attribute
-                var attrBuilder = mod.DefineType("Microsoft.SqlServer.Dts.Pipeline.DtsPipelineComponentAttribute", TypeAttributes.Public | TypeAttributes.Class, typeof(Attribute));
-                var dnField = attrBuilder.DefineField("_displayName", typeof(string), FieldAttributes.Private);
-                var ctField = attrBuilder.DefineField("_componentType", compTypeEnum, FieldAttributes.Private);
-                EmitAutoProp(attrBuilder, "DisplayName", typeof(string), dnField);
-                EmitAutoProp(attrBuilder, "ComponentType", compTypeEnum, ctField);
-                attrBuilder.CreateType();
-
-                // class Microsoft.SqlServer.Dts.Pipeline.PipelineComponent
-                var baseBuilder = mod.DefineType("Microsoft.SqlServer.Dts.Pipeline.PipelineComponent", TypeAttributes.Public | TypeAttributes.Class);
-                var mdField = baseBuilder.DefineField("_metaData", typeof(object), FieldAttributes.Private);
-                var bmField = baseBuilder.DefineField("_bufferManager", typeof(object), FieldAttributes.Private);
-                EmitAutoProp(baseBuilder, "ComponentMetaData", typeof(object), mdField);
-                EmitAutoProp(baseBuilder, "BufferManager", typeof(object), bmField);
-
-                EmitEmptyVirtual(baseBuilder, "PreExecute", Type.EmptyTypes);
-                EmitEmptyVirtual(baseBuilder, "PostExecute", Type.EmptyTypes);
-                EmitEmptyVirtual(baseBuilder, "ProcessInput", new[] { typeof(int), typeof(object) });
-
-                baseBuilder.CreateType();
-
+                DefineTypes(asmBuilder.DefineDynamicModule("Varia.SsisHost.Tests.SyntheticPipelineHost.dll"));
                 cached = asmBuilder;
                 return cached;
             }
+        }
+
+        /// <summary>The mock ManagedDTS defines them too, so that a run in it can carry a Data Viewer.</summary>
+        public static void DefineTypes(ModuleBuilder mod)
+        {
+            // enum Microsoft.SqlServer.Dts.Pipeline.ComponentType { SourceAdapter = 0, Transform = 1, DestinationAdapter = 2 }
+            var enumBuilder = mod.DefineEnum("Microsoft.SqlServer.Dts.Pipeline.ComponentType", TypeAttributes.Public, typeof(int));
+            enumBuilder.DefineLiteral("SourceAdapter", 0);
+            enumBuilder.DefineLiteral("Transform", 1);
+            enumBuilder.DefineLiteral("DestinationAdapter", 2);
+            var compTypeEnum = enumBuilder.CreateType()!;
+
+            // class Microsoft.SqlServer.Dts.Pipeline.DtsPipelineComponentAttribute : Attribute
+            var attrBuilder = mod.DefineType("Microsoft.SqlServer.Dts.Pipeline.DtsPipelineComponentAttribute", TypeAttributes.Public | TypeAttributes.Class, typeof(Attribute));
+            var dnField = attrBuilder.DefineField("_displayName", typeof(string), FieldAttributes.Private);
+            var ctField = attrBuilder.DefineField("_componentType", compTypeEnum, FieldAttributes.Private);
+            EmitAutoProp(attrBuilder, "DisplayName", typeof(string), dnField);
+            EmitAutoProp(attrBuilder, "ComponentType", compTypeEnum, ctField);
+            attrBuilder.CreateType();
+
+            // class Microsoft.SqlServer.Dts.Pipeline.PipelineComponent
+            var baseBuilder = mod.DefineType("Microsoft.SqlServer.Dts.Pipeline.PipelineComponent", TypeAttributes.Public | TypeAttributes.Class);
+            var mdField = baseBuilder.DefineField("_metaData", typeof(object), FieldAttributes.Private);
+            var bmField = baseBuilder.DefineField("_bufferManager", typeof(object), FieldAttributes.Private);
+            EmitAutoProp(baseBuilder, "ComponentMetaData", typeof(object), mdField);
+            EmitAutoProp(baseBuilder, "BufferManager", typeof(object), bmField);
+
+            EmitEmptyVirtual(baseBuilder, "PreExecute", Type.EmptyTypes);
+            EmitEmptyVirtual(baseBuilder, "PostExecute", Type.EmptyTypes);
+            EmitEmptyVirtual(baseBuilder, "ProcessInput", new[] { typeof(int), typeof(object) });
+
+            baseBuilder.CreateType();
         }
 
         private static void EmitAutoProp(TypeBuilder tb, string name, Type propType, FieldBuilder field)

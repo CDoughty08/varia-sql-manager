@@ -1517,6 +1517,24 @@ try {
   await expect(cpTimeline).toContainText('Init BatchTag')
   await expect(cpTimeline).toContainText('Compute Score')
   await expect(cpTimeline).toContainText('Finalize Tag')
+  // The editor pane goes down to 320 px, and a half of a split editor below that: More actions stays in the Run Bar and in the bar of every tab.
+  const dockViews = page.getByRole('tablist', { name: 'Bottom dock views' }), dock = dockViews.locator('xpath=ancestor::section[1]')
+  const barHosts = [[cpRunBar, cpRunBar.locator('..')], ...[['Build & Execution Output', 'Execution output controls'], ['Problems', 'Problems controls'], ['Timeline', 'Timeline controls']].map(([tab, name]) => [dock.getByRole('toolbar', { name }), dock, tab])]
+  for (const [bar, host, tab] of barHosts) {
+    if (tab) await dockViews.getByRole('tab', { name: tab }).click()
+    // At 500 px the tabs are just wide enough to keep their names.
+    for (const width of tab ? [500, 320, 240] : [320, 240]) {
+      await host.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+      await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
+      if (tab) await expect.poll(async () => {
+        const [panel, hide] = await Promise.all([dock.boundingBox(), dock.getByRole('button', { name: 'Hide Build & Execution Output', exact: true }).boundingBox()])
+        return panel && hide ? Math.round(hide.x + hide.width - panel.x - panel.width) : Infinity
+      }, { message: `How far Hide dock is past a panel of ${width} px` }).toBeLessThanOrEqual(0)
+    }
+    // Wider, the Timeline has room for all of its buttons.
+    await expect(bar.getByRole('button', { name: 'More actions', exact: true })).toBeVisible()
+    await host.evaluate(node => { node.style.removeProperty('width') })
+  }
   // Persisted Timeline dock height carries across package tab switches.
   expect(Math.abs((await cpTimeline.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(4)
   console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')

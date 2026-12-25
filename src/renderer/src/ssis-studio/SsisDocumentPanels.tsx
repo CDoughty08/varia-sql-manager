@@ -23,7 +23,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from './services/workspace-collection'
-import type { SsisSolutionAppearanceTarget } from './services/types'
+import { isExecutionActive, type SsisSolutionAppearanceTarget, type SsisStudioSnapshot } from './services/types'
 import SolutionOverviewTab from './SolutionOverviewTab'
 import type { SsisDocument } from './SsisDocumentService'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
@@ -571,12 +571,19 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
       overflowKey,
       canPin: true,
       canRename: false,
-      canPopOut: ssisDocuments.canPopOut(doc.id)
+      canPopOut: ssisDocuments.canPopOut(doc.id),
+      ...(isRunning(doc) ? { busy: true } : {})
     }
   }
+  const isRunning = (doc: SsisDocument) => doc.kind === 'package' && !!doc.packageId
+    && isExecutionActive(ssisStudio.getSnapshot().executionsByPackage[doc.packageId])
+  // A run publishes with every log event; the tabs only care which packages run.
+  const runningKey = (executions: SsisStudioSnapshot['executionsByPackage']) =>
+    Object.keys(executions).filter(id => isExecutionActive(executions[id])).join('\n')
   let cachedDocs: ReturnType<typeof ssisDocuments.getSnapshot> | undefined
   let cachedWorkspace: SsisWorkspaceSnapshot | undefined
   let cachedWorkspaces: readonly SsisWorkspaceSnapshot[] | undefined
+  let cachedRunning = ''
   let cachedSnapshot: TabDocumentSnapshot | undefined
   const store: ExternalStore<TabDocumentSnapshot> = {
     getSnapshot: () => {
@@ -584,7 +591,9 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
       const studioSnap = ssisStudio.getSnapshot()
       const ws = studioSnap.workspace
       const wsList = studioSnap.workspaces
-      if (rawDocs === cachedDocs && ws === cachedWorkspace && wsList === cachedWorkspaces && cachedSnapshot) return cachedSnapshot
+      const running = runningKey(studioSnap.executionsByPackage)
+      if (rawDocs === cachedDocs && ws === cachedWorkspace && wsList === cachedWorkspaces && running === cachedRunning && cachedSnapshot) return cachedSnapshot
+      cachedRunning = running
       cachedDocs = rawDocs
       cachedWorkspace = ws
       cachedWorkspaces = wsList
@@ -600,9 +609,12 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
       const stopDocs = ssisDocuments.subscribe(listener)
       let lastWs = ssisStudio.getSnapshot().workspace
       let lastWsList = ssisStudio.getSnapshot().workspaces
+      let lastRunning = runningKey(ssisStudio.getSnapshot().executionsByPackage)
       const stopStudio = ssisStudio.subscribe(() => {
         const snap = ssisStudio.getSnapshot()
-        if (snap.workspace !== lastWs || snap.workspaces !== lastWsList) {
+        const running = runningKey(snap.executionsByPackage)
+        if (snap.workspace !== lastWs || snap.workspaces !== lastWsList || running !== lastRunning) {
+          lastRunning = running
           lastWs = snap.workspace
           lastWsList = snap.workspaces
           listener()
