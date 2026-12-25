@@ -378,7 +378,7 @@ try {
   }).toPass({ timeout: 15000 })
   await menu.getByRole('menuitem', { name: 'Cancel Job…', exact: true }).click()
   const question = page.getByRole('alertdialog', { name: 'Cancel Job', exact: true })
-  await expect(question).toContainText(/^Cancel job varia_running .*ago\?/)
+  await expect(question).toContainText(/^Cancel job varia_running, started .*ago\?/)
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
