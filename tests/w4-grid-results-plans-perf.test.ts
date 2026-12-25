@@ -586,6 +586,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
           editorRef = ed
           return ed
         },
+        EditorOptions: { wordWrapBreakAfterCharacters: { defaultValue: ' .' }, wordWrapBreakBeforeCharacters: { defaultValue: '(' } },
         createModel(initial: string) {
           let value = initial
           return {
