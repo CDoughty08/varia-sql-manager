@@ -152,6 +152,7 @@ import {
   buildDataFlowScene,
   deleteDataFlowSelection,
   hitTestDataFlowScene,
+  pathPillRoom,
   renameDataFlowComponent,
   type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -769,6 +770,9 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     // Someone who pans while the run starts keeps their view.
     engine.revealNextRunningTask(); engine.setCamera({ x: 0, y: -400, scale: 1 }, true); update([], { t3: 'running' })
     expect(engine.getCamera()).toMatchObject({ y: -400 })
+    // Nor does a run that never started, or is over, move it for the next one.
+    update([]); engine.revealNextRunningTask(); engine.cancelRunReveal(); update([], { t3: 'running' })
+    expect(engine.getCamera()).toMatchObject({ y: -400 })
     engine.dispose()
     raf.mockRestore()
   })
@@ -1021,6 +1025,32 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(engine.getCamera()).toEqual(start)
     expect(opens(['2'], [])).toBe(true)
     expect(opens([], ['p1'])).toBe(true)
+    dispose()
+  })
+
+  it('zooms out to keep a Data Viewer path and its row count in view in a low canvas, and back in after', async () => {
+    const start = { x: 10, y: 60, scale: 0.85 }
+    const { engine, sceneAt, resized, dispose } = await dataFlowCanvas(100, { width: 605, height: 500 }, start)
+    const scene = sceneAt(100), items = [...scene.components, ...pathPillRoom(scene)]
+    engine.updateDataFlow(scene, new Set(), new Set(['p1']), null, null, 'select', undefined, undefined, new Set(['p1']))
+    resized(500)
+    engine.setCamera(start, true)
+    resized(126)
+    const camera = engine.getCamera()
+    for (const item of items) {
+      expect(camera.x + item.x * camera.scale).toBeGreaterThanOrEqual(0)
+      expect(camera.x + (item.x + item.width) * camera.scale).toBeLessThanOrEqual(605)
+      expect(camera.y + item.y * camera.scale).toBeGreaterThanOrEqual(40)
+      expect(camera.y + (item.y + item.height) * camera.scale).toBeLessThanOrEqual(126)
+    }
+    expect(camera.scale).toBeLessThan(0.85)
+    resized(500)
+    expect(engine.getCamera()).toEqual(start)
+    // A zoom of the user's own stays.
+    resized(126)
+    engine.setCamera({ x: 5, y: 45, scale: 0.4 }, true)
+    resized(500)
+    expect(engine.getCamera()).toEqual({ x: 5, y: 45, scale: 0.4 })
     dispose()
   })
 

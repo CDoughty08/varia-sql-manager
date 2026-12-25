@@ -260,6 +260,8 @@ export class SsisCanvasEngine {
 
   private lastSize?: { readonly width: number; readonly height: number }
   private runRevealPending = false
+  /** The camera to go back to once the canvas has this size again, while it is zoomed out only because a pane opened. */
+  private roomier?: { readonly camera: CanvasCamera; readonly width: number; readonly height: number }
 
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
@@ -343,7 +345,7 @@ export class SsisCanvasEngine {
           return false
         }
         if (this.refit()) return false
-        if (before && this.keepInView(before)) return false
+        if (this.zoomBackIn() || (before && this.keepInView(before))) return false
         this.options.onCameraChanged({ ...this.camera }, width, height, false)
       },
       onInitialized: () => {
@@ -446,6 +448,10 @@ export class SsisCanvasEngine {
   /** Brings the first task a starting run reaches into view, once, unless the user pans or zooms first. */
   revealNextRunningTask(): void {
     this.runRevealPending = true
+  }
+
+  cancelRunReveal(): void {
+    this.runRevealPending = false
   }
 
   updateDataFlow(
@@ -590,7 +596,7 @@ export class SsisCanvasEngine {
     return tasks.length > 0 ? tasks : running
   }
 
-  /** What the user is following: what runs, else the selection, else both ends of the paths with a Data Viewer. */
+  /** What the user is following: what runs, else the selection, else the paths with a Data Viewer: both ends and the row count. */
   private followedItems(): readonly Rect[] {
     const { dataFlow, scene, selectedNodes } = this.options
     if (!dataFlow) {
@@ -600,7 +606,8 @@ export class SsisCanvasEngine {
     const { components, componentById, paths } = dataFlow.scene
     const selected = components.filter(component => dataFlow.selectedComponents.has(component.id))
     if (selected.length > 0) return selected
-    return paths.filter(path => this.hasViewer(path)).flatMap(({ path }) => [path.sourceComponentId, path.targetComponentId].flatMap(id => componentById.get(id) ?? []))
+    const pills = pathPillRoom(dataFlow.scene)
+    return paths.flatMap((edge, index) => this.hasViewer(edge) ? [...[edge.path.sourceComponentId, edge.path.targetComponentId].flatMap(id => componentById.get(id) ?? []), pills[index]!] : [])
   }
 
   private hasViewer(edge: PlacedDataFlowPath): boolean {
@@ -608,12 +615,22 @@ export class SsisCanvasEngine {
     return !!attached && (attached.has(edge.id) || (!!edge.path.refId && attached.has(edge.path.refId)))
   }
 
-  /** Pans just enough that a pane opening over part of the canvas does not cover what the user is following. */
+  /** Pans, or zooms out where that is not enough, so that a pane opening over part of the canvas does not cover what the user is following. */
   private keepInView(before: { readonly width: number; readonly height: number }): boolean {
     if (this.dragging() || (this.width >= before.width && this.height >= before.height)) return false
     const next = computeKeepInViewCamera(this.followedItems(), this.camera, before, { width: this.width, height: this.height }, this.overlays())
     if (!next) return false
+    if (next.scale < this.camera.scale) this.roomier ??= { camera: this.camera, ...before }
     this.moveCamera(next, true, false)
+    return true
+  }
+
+  /** Gives the user's own view back when the pane that needed the room has closed. */
+  private zoomBackIn(): boolean {
+    const roomier = this.roomier
+    if (!roomier || this.dragging() || this.width < roomier.width || this.height < roomier.height) return false
+    this.roomier = undefined
+    this.moveCamera(roomier.camera, true, false)
     return true
   }
 
@@ -657,7 +674,7 @@ export class SsisCanvasEngine {
   /** Moves the camera; one without `fit` is a pan or a zoom, which ends refitting. */
   private moveCamera(camera: CanvasCamera, notify: boolean, userInitiated = true): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
-    if (userInitiated) this.runRevealPending = false
+    if (userInitiated) { this.runRevealPending = false; this.roomier = undefined }
     this.camera = {
       x: camera.x,
       y: camera.y,

@@ -24,7 +24,7 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
@@ -32,6 +32,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     selected: ReadonlySet<string> = new Set()
     readonly cameras: Camera[] = []
     runReveals = 0
+    revealPending = false
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       engines.push(this)
@@ -41,7 +42,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
-    revealNextRunningTask() { this.runReveals++ }
+    revealNextRunningTask() { this.runReveals++; this.revealPending = true }
+    cancelRunReveal() { this.revealPending = false }
     zoomToFit() {}
     update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
     updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
@@ -187,14 +189,41 @@ describe('a run of the package designer', () => {
     expect(engine.runReveals).toBe(1)
   })
 
+  it.each([
+    ['is refused', async () => ({ supported: false, reason: 'host-unavailable', message: 'No host.' })],
+    ['fails to start', async () => { throw new Error('No host.') }]
+  ])('leaves the diagram alone later when it %s', async (_name, start) => {
+    const startLocalExecution = vi.fn(start)
+    const { engine, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution } })
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(engine.runReveals).toBe(1)
+    await vi.waitFor(() => expect(engine.revealPending).toBe(false))
+  })
+
+  it('leaves the diagram alone later when it ended before the canvas saw a task running', async () => {
+    const { engine, press, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution: async () => ({ supported: true, runId: 'run-1' }) } })
+    await press('Run Package')
+    await vi.waitFor(() => expect(engine.runReveals).toBe(1))
+    changeStudio(execution('running'))
+    expect(engine.revealPending).toBe(true)
+    changeStudio(execution('succeeded'))
+    expect(engine.revealPending).toBe(false)
+  })
+
   it('gives its viewers its final state', async () => {
     const { host, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: viewer } } } })
     const shown = () => host.querySelector('[data-testid="ssis-dv-status"]')?.textContent
+    const reserved = () => [...host.querySelectorAll('.ssis-dv-bar [role="status"] [data-reserve], .ssis-dv-tabs [data-reserve]')].map(part => part.getAttribute('data-reserve'))
+    const before = reserved()
+    expect(before).toEqual(expect.arrayContaining(['50,000', 'Ready', 'Streaming', 'Succeeded', 'Canceled']))
     await vi.waitFor(() => expect(shown()).toBe('Ended'))
     changeStudio(execution('failed'))
     expect(shown()).toBe('Failed')
     changeStudio(execution('cancelled'))
     expect(shown()).toBe('Canceled')
+    // So the buttons after them stay, and as many of them, whatever the viewer's state.
+    expect(reserved()).toEqual(before)
   })
 
   it('names the process of its target in the Paused popup', async () => {

@@ -35,6 +35,7 @@ export const ssisExecutionLimits = {
 
 export const ssisTerminalSpanStatuses = ['succeeded', 'failed', 'cancelled'] as const
 export type SsisTerminalSpanStatus = typeof ssisTerminalSpanStatuses[number]
+export const ssisRunIsOver = (status: SsisExecutionStatus): status is SsisTerminalSpanStatus => (ssisTerminalSpanStatuses as readonly string[]).includes(status)
 
 export interface SsisExecutionSpan {
   readonly spanId: string

@@ -539,7 +539,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       return host.querySelector<HTMLElement>('.empty-state')!
     }
     for (const tab of ['output', 'problems', 'timeline'] as const) expect(empty(tab).textContent).not.toMatch(/IDTS|coalesce|span/)
-    expect(empty('output', 'running').textContent).toContain('Waiting for the first event')
+    expect(empty('output', 'running').textContent).toContain('Waiting for events…')
     const action = empty('timeline').querySelector('button')!
     expect(action.textContent).toBe('Import SSISDB Run')
     act(() => { action.click() })
@@ -1310,7 +1310,34 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(reserved(empty)).toContain('Errors (2000)')
     expect(reserved(full)).toEqual(reserved(empty))
     expect(empty.textContent).not.toContain('left out')
-    expect(full.textContent).toContain('1,234 older messages left out.')
+    const list = (host: HTMLElement) => host.querySelector<HTMLElement>('.ssis-bar-choice-list')!.style.width
+    expect(list(empty)).toContain(`${'Row Counts (2000)'.length}ch`)
+    expect(list(full)).toBe(list(empty))
+    // A note of the panel's own, without the time, level and source of a message.
+    expect([...full.querySelectorAll('.ssis-exec-log-note')].map(note => note.textContent)).toEqual(['1,234 older messages left out.'])
+    expect(full.textContent).not.toContain('--:--:--')
+  })
+
+  it('claims nothing about the run once its output is cleared', () => {
+    const cleared = (status: 'running' | 'succeeded' | 'cancelled') => mountUi(createElement(ExecutionOutputLog, { status, packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn(), ...(status === 'succeeded' ? { summary: 'Finished in 2s.' } : {}) })).querySelector('.empty-state')!.textContent
+    expect(cleared('succeeded')).toBe('No messages to showFinished in 2s.')
+    expect(cleared('cancelled')).toBe('No messages to show')
+    expect(cleared('running')).toBe('Waiting for events…')
+  })
+
+  it('says the row count of a message once', () => {
+    const entry = (message: string, rows: number): ExecutionOutputLogEntry => ({ seq: 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'rows', source: 'DF', message, rows })
+    const copied = (message: string, rows: number) => formatLogEntryForCopy(entry(message, rows)).split('\t').at(-1)
+    expect(copied('Src to Cnt: 60,000 rows', 60_000)).toBe('Src to Cnt: 60,000 rows')
+    expect(copied('Src to Cnt: 60.000 rows', 60_000)).toBe('Src to Cnt: 60.000 rows')
+    expect(copied('Src to Cnt: 1 row', 1)).toBe('Src to Cnt: 1 row')
+    expect(copied('Buffer flushed.', 1)).toBe('Buffer flushed. (1 row)')
+    expect(copied('Read 5 rows of 160 rows', 60)).toBe('Read 5 rows of 160 rows (60 rows)')
+    for (const defaultViewMode of ['grouped', 'flat'] as const) {
+      const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'Load', nodeStatuses: { DF: 'running' }, defaultViewMode, entries: [entry('A to B: 1 row', 1), { ...entry('Flushed.', 1), seq: 2 }], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn() }))
+      expect([...host.querySelectorAll('.ssis-exec-log-msg')].map(message => message.textContent)).toEqual(['A to B: 1 row', 'Flushed.1 row'])
+      expect(host.textContent).not.toContain('1 rows')
+    }
   })
 
   it('preserves manual collapse when perfSnapshot arrives mid-run and prevents Control Flow name collisions from shadowing Data Flow jump targets', () => {

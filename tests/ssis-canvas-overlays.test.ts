@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -104,6 +104,22 @@ describe('bringing added items into view', () => {
     expect(2000 + next.x).toBeLessThan(view.width / 4)
     expect(2000 + next.y).toBeGreaterThanOrEqual(CANVAS_TOP_INSET)
     expect(2000 + next.y).toBeLessThan(CANVAS_TOP_INSET + 40)
+  })
+
+  it('does not push something wide out of the canvas to clear the zoom buttons', () => {
+    const wide = { x: 0, y: 40, width: 540, height: 40 }
+    const shown = onScreen(wide, computeRevealCamera(wide, { x: -30, y: 0, scale: 1 }, { width: 605, height: 126 }, { top: CANVAS_TOP_INSET, bar: 44, nav })!)
+    expect(shown.x).toBeGreaterThanOrEqual(0)
+    expect(shown.x + shown.width).toBeLessThanOrEqual(605)
+  })
+
+  it('zooms out only for what was all in view and cannot be otherwise', () => {
+    const items = [card(40, 100), card(620, 100)], before = { width: 900, height: 600 }, low = { top: CANVAS_TOP_INSET, bar: 44, nav }
+    expect(computeKeepInViewCamera(items, camera, before, { width: 900, height: 500 }, low)).toBeNull()
+    expect(computeKeepInViewCamera(items, camera, before, { width: 600, height: 500 }, low)!.scale).toBeLessThan(1)
+    expect(computeKeepInViewCamera(items, { ...camera, x: 100 }, before, { width: 600, height: 500 }, low)!.scale).toBe(1)
+    // The empty corner of the rectangle around the items is under the minimap, and none of them is.
+    expect(computeKeepInViewCamera([card(20, 60), card(20, 500), card(640, 60)], camera, before, { width: 899, height: 600 }, { ...overlays, nav: undefined })?.scale ?? 1).toBe(1)
   })
 
   it('takes several items as one rectangle', () => {
@@ -348,6 +364,8 @@ describe('designer layout rules', () => {
     for (const [file, count] of [['ExecutionOutputLog', 1], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
     expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
+    // The iteration of a loop gives way instead of folding a button when it appears.
+    expect(rule('.ssis-dv-bar > .ssis-dv-iteration')).toContain('flex-shrink: 1;')
     // The end label is right-aligned at 100%, so the label at 75% must not reach it: two labels in a quarter of the axis.
     // Labels of up to six characters ("0.75ms", "461ms") have that room sooner than longer ones ("12m 30s").
     expect(inContainer('ssis-gantt-ruler (max-width: 359px)')).toContain('.ssis-gantt-tick:nth-child(4) { display: none; }')
@@ -362,6 +380,9 @@ describe('designer layout rules', () => {
     expect(source.slice(selected, stop).match(/<button/g)).toHaveLength(1)
     expect(stop).toBeLessThan(at('>Pause at Start<'))
     expect(source).toContain('<ReservedLabel text={chip.label} options={allRunStatusLabels} />')
+    // Paused is a button with a border, and as wide as the chip it replaces.
+    expect(rule('.ssis-run-status-chip')).toContain('padding: 0 8px;')
+    expect(rule('.ssis-attach-chip')).toContain('padding: 0 calc(var(--varia-space-2) - 1px);')
   })
 
   it('takes the labels of the Run Bar before it folds a button, Stop and the target last', () => {

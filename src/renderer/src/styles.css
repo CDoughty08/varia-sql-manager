@@ -8656,7 +8656,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-run-timer > :last-child { min-width: 7ch; }
 .ssis-sub-tab-count.is-warn { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 
-.ssis-attach-chip { height: 22px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; border: 1px solid var(--varia-notificationsWarning-border); }
+/* The border is part of the padding: as wide as the status chip it takes the place of. */
+.ssis-attach-chip { height: 22px; padding: 0 calc(var(--varia-space-2) - 1px); font-size: var(--varia-size-xs); font-weight: 600; border: 1px solid var(--varia-notificationsWarning-border); }
 .state-chip-popover.ssis-attach-banner { max-width: min(440px, calc(100vw - 16px)); font-size: var(--varia-size-xs); }
 .ssis-attach-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .ssis-attach-icon { display: inline-flex; align-items: center; flex: none; }
@@ -8748,6 +8749,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-flat-list { display: flex; flex-direction: column; }
 .ssis-exec-log-row { display: grid; grid-template-columns: 64px 56px 168px minmax(0, 1fr) 24px; gap: 8px; padding: 2px 10px 2px 8px; align-items: start; border-left: 2px solid transparent; }
 .ssis-exec-log-row.is-grouped-entry { grid-template-columns: 64px 56px minmax(0, 1fr) 24px; padding-left: 26px; }
+.ssis-exec-log-note { padding: 2px 10px; font-family: var(--varia-font-ui); color: var(--varia-descriptionForeground); }
+.ssis-exec-log-note.is-warning { color: var(--varia-warningForeground); }
 .ssis-exec-log-row:hover { background: var(--varia-list-hoverBackground); }
 .ssis-exec-log-ts { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ssis-exec-log-lvl { font-weight: 700; font-size: var(--varia-size-xs); letter-spacing: 0.03em; color: var(--varia-descriptionForeground); white-space: nowrap; }
@@ -10155,7 +10158,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 .ssis-dv-bar { gap: 4px; border-bottom-color: var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
 /* The counts give way first, then buttons fold, and only then are the tabs cut below their share. */
-.ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 1; }
+.ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 10000; }
+.ssis-dv-bar > .ssis-dv-iteration { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
 .ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
   & > .ssis-dv-tabs { flex-shrink: 1; min-width: 92px; }

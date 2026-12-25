@@ -389,7 +389,7 @@ export default function ExecutionTimelineDock({
         <span>Total: <strong>{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
       </span>
 
-      <span {...overflowFigure} className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Longest blocking chain across sequential and parallel containers">
         <Icon name="pulse" />
         <span>Critical Path: <strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span>
       </span>

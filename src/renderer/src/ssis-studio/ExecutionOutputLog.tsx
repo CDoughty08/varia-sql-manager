@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ssisExecutionLimits,
+  ssisRunIsOver,
   ssisRunStatusLabels,
   type SsisExecutionLogEntry,
   type SsisExecutionLogLevel,
@@ -100,8 +101,17 @@ export function formatHostOriginBadge(origin: string): string {
   return trimmed
 }
 
+const countRows = (rows: number) => `${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}`
+
+/** An entry's row count, unless its message says it already, in whatever way the host groups digits. */
+export function logEntryRows({ rows, message }: SsisExecutionLogEntry): string | undefined {
+  if (rows === undefined) return undefined
+  const said = [...message.matchAll(/(\d[\d.,'\u2019\u00a0\u202f]*) rows?\b/gi)].some(match => match[1]!.replace(/\D/g, '') === String(rows))
+  return said ? undefined : countRows(rows)
+}
+
 export function formatLogEntryForCopy(entry: SsisExecutionLogEntry): string {
-  const rowsSuffix = entry.rows !== undefined ? ` (${entry.rows.toLocaleString()} rows)` : ''
+  const rows = logEntryRows(entry), rowsSuffix = rows ? ` (${rows})` : ''
   const originPrefix = entry.hostOrigin ? `${formatHostOriginBadge(entry.hostOrigin)} ` : ''
   return `${formatLogTime(entry.timestamp)}\t${entry.level.toUpperCase()}\t${entry.source}\t${originPrefix}${entry.message}${rowsSuffix}`
 }
@@ -1026,24 +1036,15 @@ export default function ExecutionOutputLog({
       onWheel={ev => { if (ev.deltaY < 0 && ev.currentTarget.scrollTop > 0) setFollow(false) }}
       onPointerDown={ev => { if (ev.target === ev.currentTarget && ev.nativeEvent.offsetX >= ev.currentTarget.clientWidth) setFollow(false) }}
     >
-      {droppedCount > 0 && <div className="ssis-exec-log-row is-warning">
-        <span className="ssis-exec-log-ts">--:--:--</span>
-        <span className="ssis-exec-log-lvl">WARN</span>
-        <span className="ssis-exec-log-src">Varia</span>
-        <span className="ssis-exec-log-msg">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</span>
-      </div>}
-      {trimmedCount > 0 && <div className="ssis-exec-log-row" aria-live="off">
-        <span className="ssis-exec-log-ts">--:--:--</span>
-        <span className="ssis-exec-log-lvl">INFO</span>
-        <span className="ssis-exec-log-src">Varia</span>
-        <span className="ssis-exec-log-msg">{trimmedCount.toLocaleString()} older {trimmedCount === 1 ? 'message' : 'messages'} left out.</span>
-      </div>}
+      {droppedCount > 0 && <div className="ssis-exec-log-note is-warning">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</div>}
+      {trimmedCount > 0 && <div className="ssis-exec-log-note" aria-live="off">{trimmedCount.toLocaleString()} older {trimmedCount === 1 ? 'message' : 'messages'} left out.</div>}
 
       {visibleEntries.length === 0 ? entries.length > 0
         ? <EmptyState icon="filter" title="No matching events" detail="No event of this run matches the filter." />
         : status === 'idle'
           ? <EmptyState icon="output" title="No output yet" detail="Run the package or selected tasks to see their messages and row counts here." />
-          : <EmptyState icon="output" title={summary ? 'No events in this run' : 'Waiting for the first event…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
+          // Also after Clear, so neither says that the run had no events.
+          : <EmptyState icon="output" title={ssisRunIsOver(status) ? 'No messages to show' : 'Waiting for events…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
         {(() => {
           let totalExpandedRows = 0
           const expandedFlags = groups.map(group => {
@@ -1098,7 +1099,7 @@ export default function ExecutionOutputLog({
                       {formatPerfDuration(group.durationMs)}
                     </span>}
                     {group.rowsProcessed !== undefined && <span className="ssis-exec-group-pill is-rows" title="Rows processed">
-                      {group.rowsProcessed.toLocaleString()} rows
+                      {countRows(group.rowsProcessed)}
                     </span>}
                     {group.executionCount !== undefined && <span className="ssis-exec-group-pill is-iter" title={`${group.executionCount} loop iterations`}>
                       {group.executionCount} runs
@@ -1160,7 +1161,7 @@ export default function ExecutionOutputLog({
                             {formatHostOriginBadge(entry.hostOrigin)}
                           </span>}
                           {entry.message}
-                          {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                          {logEntryRows(entry) && <span className="ssis-exec-log-rows">{logEntryRows(entry)}</span>}
                         </span>
                         <button
                           type="button"
@@ -1224,7 +1225,7 @@ export default function ExecutionOutputLog({
                     {formatHostOriginBadge(entry.hostOrigin)}
                   </span>}
                   {entry.message}
-                  {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                  {logEntryRows(entry) && <span className="ssis-exec-log-rows">{logEntryRows(entry)}</span>}
                 </span>
                 <button
                   type="button"

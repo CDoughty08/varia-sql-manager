@@ -1836,6 +1836,13 @@ internal static class SsisEngineDataFlowChecks
                 && flowLog[2].Level == "info" && flowLog[2].Message.StartsWith("Finished 'DF_Viewer' (succeeded, ", StringComparison.Ordinal),
                 "The execution log has a data flow's start, the rows of each path and its finish under the task's name");
 
+            var hybridSink = new CapturingTelemetrySink();
+            await new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions { TelemetrySink = hybridSink, HybridRemoteProxy = new LocalOnlyHybridProxy() });
+            var hybridLog = hybridSink.Events.Where(e => e.Source == "DF_Viewer").ToList();
+            check(hybridLog.Count == 3 && hybridLog.Any(e => e.Level == "rows") && hybridLog.All(e => e.HostOrigin == HybridTaskProxyExecutor.LocalHostOrigin)
+                && flowLog.All(e => e.HostOrigin is null),
+                "In a Hybrid Split a local data flow's path rows name the local host, as its start and finish do");
+
             check(metaEnvelope is not null
                 && batchEnvelopes.Count >= 1
                 && batchEnvelopes.All(b => b.Sensitive && b.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes)
@@ -3446,6 +3453,13 @@ internal static class SsisEngineDataFlowChecks
         {
             throw new InvalidOperationException("Failed to compile Tier B test script: " + string.Join("; ", emit.Diagnostics));
         }
+    }
+
+    private sealed class LocalOnlyHybridProxy : IHybridRemoteTaskProxy
+    {
+        public string RemoteHostLabel => "WIN-ETL-01";
+        public bool ShouldProxyLeaf(DtsxExecutable executable, SsisExecutionRuntimeState state) => false;
+        public Task<HybridRemoteTaskResult> ExecuteLeafAsync(HybridRemoteTaskRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private sealed class CapturingTelemetrySink : ISsisExecutionTelemetrySink

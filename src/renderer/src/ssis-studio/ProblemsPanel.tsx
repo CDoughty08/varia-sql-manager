@@ -113,16 +113,17 @@ export default function ProblemsPanel({
     })
   }, [combined, severityFilter, sourceFilter, search])
 
+  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} (${count})`, widest: `${name} (999)` })
   const severities = [
-    { value: 'all', label: `All (${counts.total})` },
-    { value: 'error', label: `Errors (${counts.errors})` },
-    { value: 'warning', label: `Warnings (${counts.warnings})` },
-    { value: 'info', label: `Info (${counts.infos})` }
+    counted('all', 'All', counts.total),
+    counted('error', 'Errors', counts.errors),
+    counted('warning', 'Warnings', counts.warnings),
+    counted('info', 'Info', counts.infos)
   ]
   const sources = [
     { value: 'all', label: 'All Sources' },
-    { value: 'linter', label: `Linter (${linterDiagnostics.length})` },
-    { value: 'validate', label: `Validate (${validationDiagnostics.length})` }
+    counted('linter', 'Linter', linterDiagnostics.length),
+    counted('validate', 'Validate', validationDiagnostics.length)
   ]
   const chooseSeverity = (next: string) => setSeverityFilter(next as ProblemSeverityFilter)
   const chooseSource = (next: string) => setSourceFilter(next as ProblemSourceFilter)

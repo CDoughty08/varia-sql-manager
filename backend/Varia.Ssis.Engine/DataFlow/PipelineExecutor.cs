@@ -337,7 +337,8 @@ public sealed class PipelineExecutor
                         string.Create(
                             CultureInfo.InvariantCulture,
                             $"{output.Channel.SourceComponentName} to {output.Channel.DestComponentName}: {moved:N0} {(moved == 1 ? "row" : "rows")}"),
-                        rows: moved);
+                        rows: moved,
+                        hostOrigin: taskContext.LocalHostOrigin);
                 }
             }
 

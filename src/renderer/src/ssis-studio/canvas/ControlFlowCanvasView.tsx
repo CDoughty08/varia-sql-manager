@@ -50,6 +50,8 @@ export interface ControlFlowCanvasHandle {
   revealNodes(nodeIds: readonly string[]): void
   /** Brings the first task a starting run reaches into view, once. */
   revealNextRunningTask(): void
+  /** Takes that back when the run did not start or is over. */
+  cancelRunReveal(): void
 }
 
 export interface ControlFlowCanvasViewProps {
@@ -695,7 +697,8 @@ export default function ControlFlowCanvasView({
         pendingRevealRef.current = { ids: nodeIds, from: current }
         applyPendingReveal(current)
       },
-      revealNextRunningTask: () => engineRef.current?.revealNextRunningTask()
+      revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),
+      cancelRunReveal: () => engineRef.current?.cancelRunReveal()
     }
     return () => { canvasHandleRef.current = null }
   }, [canvasHandleRef, applyPendingReveal])

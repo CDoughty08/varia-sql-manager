@@ -11,6 +11,7 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
+import { ssisRunIsOver } from '../../../../shared/ssis-studio/execution'
 import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
@@ -2301,6 +2302,12 @@ export default function PackageDesignerTab({
 
   const handleClosePerfImport = useCallback(() => setPerfImportOpen(false), [])
 
+  // A run can end before the canvas saw a task of it running; the next one must not move the diagram for it.
+  const runOver = ssisRunIsOver(execState?.status ?? 'idle')
+  useEffect(() => {
+    if (runOver) cfCanvasHandleRef.current?.cancelRunReveal()
+  }, [runOver, execState?.runId])
+
   const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
     if (!model || !graphMeta || startingExecutionRef.current) return
     setExecNotice('')
@@ -2313,6 +2320,7 @@ export default function PackageDesignerTab({
     startingExecutionRef.current = true
     setStartingAtMs(Date.now())
     setStartingExecution(true)
+    let started = false
     try {
       const saved = await ensureAllPackageChangesSaved()
       if (!saved || !mountedRef.current || launchAbortedRef.current) return
@@ -2354,6 +2362,7 @@ export default function PackageDesignerTab({
         }
         return
       }
+      started = res.supported
       if (!mountedRef.current) return
       if (!res.supported) {
         setExecNotice(res.message)
@@ -2362,6 +2371,7 @@ export default function PackageDesignerTab({
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not start local SSIS execution.')
     } finally {
+      if (!started) cfCanvasHandleRef.current?.cancelRunReveal()
       startingExecutionRef.current = false
       launchAbortedRef.current = false
       if (mountedRef.current) {

@@ -285,6 +285,17 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(ssisFocusSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('marks the tab of a running document and lets you pin it meanwhile', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Load.dtsx', { busy: true })])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter }) })) })
+    const pin = host.querySelector<HTMLButtonElement>('[data-tab-id="pkg-1"] .tab-pin')!
+    expect(host.querySelector('[data-tab-id="pkg-1"] .tab-running')).not.toBeNull()
+    expect(pin.disabled).toBe(false)
+    await act(async () => { pin.click() })
+    expect(f.store.getSnapshot().documents[0].pinned).toBe(true)
+  })
+
   it('returns undefined from paneForWindowName("main") when the workspace is inactive and rejects cross-workspace documentDrag', async () => {
     const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })

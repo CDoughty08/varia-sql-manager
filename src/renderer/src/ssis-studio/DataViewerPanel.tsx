@@ -8,6 +8,8 @@ import {
   dataViewerIsLive,
   ssisDataViewerExportFormats,
   ssisDataViewerLimits,
+  ssisDataViewerStates,
+  ssisTerminalSpanStatuses,
   type SsisDataViewerAction,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerColumn,
@@ -23,7 +25,7 @@ import Segmented from '../kit/Segmented'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import { runStatusChip, type RunStatusChip } from './run-status-labels'
-import ToolbarOverflow, { overflowItem, overflowText } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowText } from './ToolbarOverflow'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
 
 export interface SsisLiveDataViewerState {
@@ -89,6 +91,12 @@ export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisEx
   if (state === 'streaming') return { label: 'Streaming', tone: 'accent', icon: 'eye' }
   return { label: 'Ready', tone: 'neutral', icon: 'eye' }
 }
+
+/** Every word the badge can show: it keeps the width of the longest, so a run neither moves nor folds the buttons beside it. */
+const allViewerLabels = [...new Set([
+  ...ssisDataViewerStates.map(state => viewerStatusBadge(state, false).label),
+  ...ssisTerminalSpanStatuses.map(ended => viewerStatusBadge('released', false, ended).label)
+])]
 
 /** What the sample leaves out, for the line under the grid. */
 export function viewerSampleNote(live: SsisLiveDataViewerState): string | undefined {
@@ -343,7 +351,7 @@ export default function DataViewerPanel({
             onClick={() => setSelectedViewerId(entry.viewerId)}
           >
             <span className="ssis-dv-tab-name tab-label" data-label={entry.pathName}>{entry.pathName}</span>
-            <span className="ssis-sub-tab-count">{rowsCount.toLocaleString()}</span>
+            <span className="ssis-sub-tab-count"><ReservedLabel text={rowsCount.toLocaleString()} options={[ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()]} /></span>
           </button>
         })}
       </div>
@@ -353,10 +361,10 @@ export default function DataViewerPanel({
 
         <span className={`ssis-pill ${badge.tone}`} role="status" aria-live="polite" data-testid="ssis-dv-status">
           <Icon name={badge.icon} />
-          <span>{badge.label}</span>
+          <ReservedLabel text={badge.label} options={allViewerLabels} />
         </span>
 
-        {activeLive && activeLive.iterationIndex > 1 && <span className="ssis-pill info" title="Loop iteration count">
+        {activeLive && activeLive.iterationIndex > 1 && <span {...overflowFigure} className="ssis-pill info ssis-dv-iteration" title="Loop iteration count">
           Iter #{activeLive.iterationIndex}
         </span>}
 
@@ -364,7 +372,7 @@ export default function DataViewerPanel({
           {activeLive.rows.length.toLocaleString()} shown / {activeLive.totalRowsSeen.toLocaleString()} seen · {activeLive.columns.length} cols
         </span>}
 
-        {/* The counts grow into this space, so the buttons stay where they are while rows arrive. */}
+        {/* The counts grow into this space or give way, so the buttons stay where they are while rows arrive. */}
         <div className="ssis-bar-spacer" />
         <span className="ssis-bar-sep" aria-hidden="true" />
 

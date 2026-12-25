@@ -25,7 +25,11 @@ public sealed record SsisTaskExecutionContext(
     SsisExecutionRuntimeState RuntimeState,
     int RecursionDepth,
     Func<int, string, Task> OnWarningAsync,
-    Func<int, string, Task> OnProgressAsync);
+    Func<int, string, Task> OnProgressAsync)
+{
+    /// <summary>Where a task that runs here runs, named only in a Hybrid Split, whose log mixes two hosts.</summary>
+    public string? LocalHostOrigin => RuntimeState.Options.HybridRemoteProxy is null ? null : HybridTaskProxyExecutor.LocalHostOrigin;
+}
 
 public interface ISsisTaskRunner
 {

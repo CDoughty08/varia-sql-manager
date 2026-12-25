@@ -141,6 +141,16 @@ function shiftInto(start: number, size: number, low: number, high: number): numb
   return Math.min(0, high - start - size)
 }
 
+const placed = (rect: Rect, camera: Camera): Rect => ({ x: camera.x + rect.x * camera.scale, y: camera.y + rect.y * camera.scale, width: rect.width * camera.scale, height: rect.height * camera.scale })
+
+/** How much of `box` cannot be seen: outside the canvas, or behind the selection bar, the minimap or the zoom buttons. */
+function hiddenArea(box: Rect, { width, height }: Size, overlays: CanvasOverlays): number {
+  const { minimap, nav } = overlays, top = topRoom(overlays, height)
+  return box.width * box.height - overlap(box, { x: 0, y: top, width, height: height - top })
+    + (minimap ? overlap(box, { x: width - minimap.width, y: height - minimap.height, ...minimap }) : 0)
+    + (nav ? overlap(box, { x: 0, y: height - nav.height, ...nav }) : 0)
+}
+
 /**
  * The camera that shows `rect` with the least movement and the same zoom, clear of the selection bar, the minimap and the
  * zoom buttons. Null when it already is, or when there is no room to judge.
@@ -148,19 +158,14 @@ function shiftInto(start: number, size: number, low: number, high: number): numb
 export function computeRevealCamera(rect: Rect, camera: Camera, viewport: Size, overlays: CanvasOverlays): Camera | null {
   const { width, height } = viewport
   if (width <= 0 || height <= 0) return null
-  const box: Rect = { x: camera.x + rect.x * camera.scale, y: camera.y + rect.y * camera.scale, width: rect.width * camera.scale, height: rect.height * camera.scale }
-  const { minimap, nav } = overlays
-  const obstacles: Rect[] = []
-  if (minimap) obstacles.push({ x: width - minimap.width, y: height - minimap.height, width: minimap.width, height: minimap.height })
-  if (nav) obstacles.push({ x: 0, y: height - nav.height, width: nav.width, height: nav.height })
-  const top = topRoom(overlays, height)
+  const box = placed(rect, camera), { minimap, nav } = overlays, top = topRoom(overlays, height)
   let best: { readonly covered: number; readonly distance: number; readonly dx: number; readonly dy: number } | undefined
   // Each corner is avoided by staying beside it or above it, or needs no avoiding when the box ends up clear of it anyway.
   for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav?.width ?? 0]) for (const bottom of [0, minimap?.height ?? 0, nav?.height ?? 0]) {
     const dx = shiftInto(box.x, box.width, left + REVEAL_MARGIN, width - right - REVEAL_MARGIN)
     const dy = shiftInto(box.y, box.height, top + REVEAL_MARGIN / 2, height - bottom - REVEAL_MARGIN)
     const moved: Rect = { ...box, x: box.x + dx, y: box.y + dy }
-    const covered = obstacles.reduce((sum, obstacle) => sum + overlap(moved, obstacle), 0)
+    const covered = hiddenArea(moved, viewport, overlays)
     const distance = Math.abs(dx) + Math.abs(dy)
     if (!best || covered < best.covered - 0.5 || (covered <= best.covered + 0.5 && distance < best.distance)) best = { covered, distance, dx, dy }
   }
@@ -170,13 +175,23 @@ export function computeRevealCamera(rect: Rect, camera: Camera, viewport: Size, 
 
 /**
  * The camera that keeps those of `items` in view that were (partly) in view while the canvas was `before` in size, or null
- * when they still are. What was already out of sight stays there.
+ * when they still are. What was already out of sight stays there. Where items that were all in view no longer fit, it
+ * zooms out as far as names can still be read.
  */
 export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, before: Size, now: Size, overlays: CanvasOverlays): Camera | null {
   const whole: Rect = { x: 0, y: 0, ...before }
-  const seen = items.filter(item => overlap({ x: camera.x + item.x * camera.scale, y: camera.y + item.y * camera.scale, width: item.width * camera.scale, height: item.height * camera.scale }, whole) > 0)
-  const bounds = unionRect(seen)
-  return bounds && computeRevealCamera(bounds, camera, now, overlays)
+  const seen = items.filter(item => overlap(placed(item, camera), whole) > 0), bounds = unionRect(seen)
+  if (!bounds || now.width <= 0 || now.height <= 0) return null
+  const panned = computeRevealCamera(bounds, camera, now, overlays)
+  const box = placed(bounds, camera), size = seen.reduce((sum, item) => sum + item.width * item.height, 0)
+  // Of the items themselves: the empty corner of the rectangle around them may lie under the minimap.
+  const hidden = (view: Camera) => seen.reduce((sum, item) => sum + hiddenArea(placed(item, view), now, overlays), 0) / (size * view.scale ** 2)
+  // A pixel's rounding is not worth another zoom.
+  if (hidden(panned ?? camera) < 0.01 || overlap(box, whole) < box.width * box.height * 0.99) return panned
+  const content: Rect = { x: bounds.x - 8, y: bounds.y - 8, width: bounds.width + 16, height: bounds.height + 16 }
+  const fitted = computeFitCamera(content, now.width, now.height, overlays)
+  const readable = fitted.scale >= Math.min(MIN_READABLE_SCALE, camera.scale) && fitted.scale < camera.scale
+  return readable && hidden(fitted) < hidden(panned ?? camera) ? fitted : panned
 }
 
 /** The smallest rectangle around the given ones, or null for none. */
