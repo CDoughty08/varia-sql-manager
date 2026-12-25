@@ -533,14 +533,17 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     try {
       act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
       const marks = () => [...host.querySelectorAll('#workspace-tab-ssis > [data-icon]')].map(icon => [icon.getAttribute('data-icon'), icon.getAttribute('aria-label')])
+      const tip = () => host.querySelector<HTMLElement>('#workspace-tab-ssis')!.title
       const run = (next: typeof executionsByPackage) => act(() => { executionsByPackage = next; for (const cb of listeners) cb() })
       expect(marks()).toEqual([['ssis-package', null]])
       run({ a: { status: 'running' }, b: { status: 'succeeded' } })
       expect(marks()).toEqual([['loading', '1 package running']])
+      expect(tip()).toContain('Switch to SSIS Studio (1 package running)')
       run({ a: { status: 'running' }, b: { status: 'paused' } })
       expect(marks()).toEqual([['loading', '2 packages running']])
       run({ a: { status: 'cancelled' }, b: { status: 'failed' } })
       expect(marks()).toEqual([['ssis-package', null]])
+      expect(tip()).toContain('Switch to SSIS Studio (author,')
     } finally {
       act(() => { root.unmount() })
       host.remove()

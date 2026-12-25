@@ -60,6 +60,10 @@ describe('shared control styles', () => {
     })
     expect(mac.map(([part]) => part)).toEqual(['.title-bar-caption', '[data-fold="1"]', '[data-fold="2"]', '.workspace-switch-name > .tab-label'])
     for (const [index, need] of [483, 459, 394, 338].entries()) expect(mac[index]![1], mac[index]![0]).toBeGreaterThanOrEqual(need)
+    // The marks of the workspaces' tabs, which say that something runs, stay in the narrowest bar.
+    const hidden = rules.filter(({ selector, at, declarations }) => /workspace-switch|title-bar-left/.test(selector) && at.some(rule => rule.startsWith('@container title-bar')) && declarations.some(({ property, value }) => property === 'display' && value === 'none')).map(({ selector }) => selector).join('\n')
+    expect(hidden).toContain('.workspace-switch-count')
+    expect(hidden).not.toMatch(/data-icon|\.icon|\.codicon|status-dot/)
     // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
     const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
     expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)

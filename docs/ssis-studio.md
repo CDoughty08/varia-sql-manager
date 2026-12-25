@@ -11,14 +11,14 @@ Enable or hide the workspace switcher in **Tools › Options › SQL Server Inte
 
 ## Lossless Workspace Switcher
 
-The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS Studio** (shortcut **Ctrl+Shift+W**, **⌘⇧W** on macOS; command **Switch Workspace**). While packages run, a spinner replaces the SSIS Studio icon there and names how many; each running package's tab has one too.
+The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS Studio** (shortcut **Ctrl+Shift+W**, **⌘⇧W** on macOS; command **Switch Workspace**). While packages run, a spinner replaces the SSIS Studio icon there, and the tab's tooltip says how many; each running package's own tab has a spinner too.
 The left and right arrow keys move between its two tabs and stay on them. The title bar keeps its layout in both workspaces:
 in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed on Windows and Linux; the macOS menu bar leaves it out. While SSIS Studio is shown and any query runs, also one in its own window, the dot on the
 **SQL Workbench** tab is a spinning ring; once a query in SQL Workbench itself has finished, it takes the accent color until you open SQL Workbench.
 A run that still waits for your answer to its own prompt has sent nothing, so the tab does not show it as running or finished.
 On Windows and Linux, a title bar too narrow for everything, as in a small window zoomed in, first drops the toolbar buttons Activity Monitor and
 Save All, then Save and Open, and then shortens the tabs to **SQL** and **SSIS**. In the narrowest title bar the rest of the toolbar
-goes too (Connect and New Query, or SSIS Studio's Connect to Server and Options), and then the tabs' icons and connection count. The menus keep every one of these
+goes too (Connect and New Query, or SSIS Studio's Connect to Server and Options), and then Varia's icon and the connection count. The tabs keep their marks, so you still see that a query or a package runs, and the menus keep every one of these
 commands. On macOS, whose menus are outside the window, the document's name goes first, then the same buttons and the ends of the tabs' names;
 the rest stays. With SSIS Studio turned off there are no tabs, so the toolbar keeps its buttons in a narrower title bar.
 
