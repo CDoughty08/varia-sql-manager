@@ -185,8 +185,10 @@ Last Query, or results while focus is in the results pane):
   (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
   independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar, which shows
-  the connection as the main window's does; under 620 px it leaves out the line endings and encoding, and beside an open
-  transaction the character position, `INS` and the words of the SQL chip too. The main window's
+  the connection as the main window's does; at 620 px or less it leaves out the line endings and encoding, and at 480 px the login.
+  Beside an environment tag or an open transaction, whose chip then shrinks to its icon and count, the character position, `INS`
+  and the words of the SQL chip go at 620 px too (at 860 px beside both), and the login already at 520 px, so the server and
+  database stay readable. The main window's
   own status bar keeps describing the query that window shows, whichever window is active, and only Ready and memory
   when every query is in a window of its own. A query window's commands do not depend on the workspace the main window shows.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,

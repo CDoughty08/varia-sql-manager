@@ -1372,6 +1372,21 @@ try {
   await page.mouse.click(blank.x, blank.y)
   await expect(tabNameBox(page)).toHaveCount(0)
   await expect(textbox()).toBeFocused()
+  // Zoomed in, the status bar keeps the server and the database of a Production query to read; beside an open transaction's
+  // chip, the server until the very narrowest.
+  const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const pageWidth = () => page.evaluate(() => innerWidth)
+  const factsReadZoomed = async chip => {
+    const fullWidth = await pageWidth()
+    for (const level of [3, 3.5, 4, 5]) {
+      await zoom(level)
+      await expect.poll(async () => Math.abs(await pageWidth() - fullWidth / 1.2 ** level), { message: `zoom level ${level}` }).toBeLessThan(3)
+      await expect.poll(() => statusFactsRead(page), { message: `status bar at zoom level ${level}` }).toEqual({ server: !chip || level < 5, database: true, chip })
+    }
+    await zoom(0)
+    await expect.poll(pageWidth).toBe(fullWidth)
+  }
+  await factsReadZoomed(false)
   // The most a Production query's bar holds: an open transaction, then the actual plan with it.
   await writeFile(join(control, 'report-transactions'), '')
   try {
@@ -1379,16 +1394,7 @@ try {
     await page.keyboard.press('F5')
     await expect(queryTransactionChip(page)).toBeVisible()
     await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction' }).toBeLessThanOrEqual(0)
-    // Zoomed in, the status bar keeps the database beside the transaction's chip, and the server until the very narrowest.
-    const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
-    const pageWidth = () => page.evaluate(() => innerWidth), fullWidth = await pageWidth()
-    for (const level of [3, 3.5, 4, 5]) {
-      await zoom(level)
-      await expect.poll(async () => Math.abs(await pageWidth() - fullWidth / 1.2 ** level), { message: `zoom level ${level}` }).toBeLessThan(3)
-      await expect.poll(() => statusFactsRead(page), { message: `status bar at zoom level ${level}` }).toEqual({ server: level < 5, database: true, chip: true })
-    }
-    await zoom(0)
-    await expect.poll(pageWidth).toBe(fullWidth)
+    await factsReadZoomed(true)
     await clickQueryPlanOption(page, 'Include Actual Plan')
     await expect(queryPlanButton(page)).toHaveAccessibleName('Actual Plan')
     await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction and the actual plan' }).toBeLessThanOrEqual(0)

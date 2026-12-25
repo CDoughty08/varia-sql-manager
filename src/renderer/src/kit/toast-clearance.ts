@@ -55,11 +55,12 @@ const boxOf = (element: HTMLElement): ToastBox => {
   return { left, top, right: left + offsetWidth, bottom: top + offsetHeight }
 }
 
-/** Keeps the toast stack clear of the popovers open in its window, also while either changes its size. */
+/** Keeps the toast stack clear of the popovers open in its window, also while either changes its size, but still while it is pressed. */
 export function keepToastsClear(stack: HTMLElement): () => void {
   const { popovers, listeners } = clearanceOf(stack.ownerDocument), view = stack.ownerDocument.defaultView
-  let moved = { up: 0, left: 0 }
+  let moved = { up: 0, left: 0 }, held = false, release = 0
   const place = () => {
+    if (held) return
     const now = boxOf(stack), rest = { left: now.left + moved.left, right: now.right + moved.left, top: now.top + moved.up, bottom: now.bottom + moved.up }
     moved = toastOffset(rest, [...popovers].map(boxOf))
     stack.style.setProperty('--toast-up', `${moved.up}px`)
@@ -72,11 +73,28 @@ export function keepToastsClear(stack: HTMLElement): () => void {
     if (watched.length !== popovers.size || watched.some(popover => !popovers.has(popover))) { observer.dispose(); observer = watch(); watched = [...popovers] }
     place()
   }
+  // A press closes the popover the stack is raised over: the stack stays under the pointer until the press has made its
+  // click, which comes with the release, or for a finger or pen some time after it.
+  const pressed = (event: PointerEvent) => {
+    if (!event.composedPath().includes(stack)) return
+    view?.clearTimeout(release)
+    held = true
+  }
+  const released = (event: PointerEvent) => {
+    if (!held) return
+    view?.clearTimeout(release)
+    release = view?.setTimeout(() => { held = false; place() }, event.pointerType === 'touch' || event.pointerType === 'pen' ? 300 : 0) ?? 0
+  }
   listeners.add(changed)
   view?.addEventListener('resize', place)
+  view?.addEventListener('pointerdown', pressed, true)
+  for (const type of ['pointerup', 'pointercancel'] as const) view?.addEventListener(type, released, true)
   return () => {
     listeners.delete(changed)
     view?.removeEventListener('resize', place)
+    view?.removeEventListener('pointerdown', pressed, true)
+    for (const type of ['pointerup', 'pointercancel'] as const) view?.removeEventListener(type, released, true)
+    view?.clearTimeout(release)
     observer.dispose()
   }
 }

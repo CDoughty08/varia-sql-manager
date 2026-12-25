@@ -613,7 +613,14 @@ try {
   expect(await boxes(notificationBell(page), notificationCount(page))).toEqual([shownBell, shownCount])
   await notificationBell(page).click()
   await textbox().focus()
-  await warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  // The press that closes the panel is also the notification's click: its button does not leave the pointer in between.
+  await memoryIndicator(page).click()
+  await expect(memoryBreakdown(page)).toBeVisible()
+  const dismissToast = warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true })
+  await dismissToast.hover()
+  await page.mouse.down()
+  await expect(memoryBreakdown(page)).toBeHidden()
+  await page.mouse.up()
   await expect(warningBanner(page)).toHaveCount(0)
   await settle()
   // Window › Show Results Pane is the same toggle, checked while the pane shows.

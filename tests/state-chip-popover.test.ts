@@ -398,6 +398,42 @@ describe('toasts beside an open popover', () => {
     act(() => { root.render(createElement(Popover, { open: false })) })
     expect(up()).toBe('0px')
   })
+  it('stay under a press that closes it until the press has made its click', () => {
+    vi.useFakeTimers()
+    cleanups.push(() => { vi.useRealTimers() })
+    const toasts = document.body.appendChild(document.createElement('section')), popover = document.body.appendChild(document.createElement('section'))
+    const button = toasts.appendChild(document.createElement('button'))
+    const shift = (): number => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [element, rest, moves] of [[toasts, box(1048, 820, 380, 44), shift], [popover, box(958, 627, 416, 251), () => 0]] as const) {
+      for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => rest.left, offsetTop: () => rest.top - moves(), offsetWidth: () => rest.right - rest.left, offsetHeight: () => rest.bottom - rest.top })) Object.defineProperty(element, name, { get: at })
+    }
+    cleanups.push(keepToastsClear(toasts))
+    function Popover({ open }: { readonly open: boolean }) {
+      useToastClearance({ current: popover }, open)
+      return null
+    }
+    const { root } = mountIn(document, createElement(Popover, { open: true }))
+    const show = (open: boolean) => act(() => { root.render(createElement(Popover, { open })) })
+    const pointer = (type: string, target: Element, pointerType = 'mouse') => { target.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerType })) }
+    for (const [pointerType, wait] of [['mouse', 0], ['touch', 300]] as const) {
+      show(true)
+      expect(shift()).toBe(245)
+      pointer('pointerdown', button, pointerType)
+      show(false)
+      window.dispatchEvent(new Event('resize'))
+      expect(shift()).toBe(245)
+      // Released anywhere, also after leaving the stack.
+      pointer('pointerup', document.body, pointerType)
+      vi.advanceTimersByTime(Math.max(0, wait - 1))
+      expect(shift()).toBe(pointerType === 'mouse' ? 0 : 245)
+      vi.advanceTimersByTime(1)
+      expect(shift()).toBe(0)
+    }
+    show(true)
+    pointer('pointerdown', document.body)
+    show(false)
+    expect(shift()).toBe(0)
+  })
   it('move with a popover that keeps its size, also when they were there before it', () => {
     const toasts = document.body.appendChild(document.createElement('section')), rest = box(1048, 820, 380, 44)
     const shift = (): number => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0

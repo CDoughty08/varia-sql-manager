@@ -813,19 +813,23 @@ try {
   await safetyPop.keyboard.press(`${mod}+a`)
   await safetyPop.keyboard.insertText('SELECT 1 AS open_transaction')
   await expect(editorViewLines(guardedGroup)).toContainText('open_transaction')
+  const safetyWindow = await application.browserWindow(safetyPop), safetySize = await safetyWindow.evaluate(win => win.getContentSize())
+  // In the smallest query window the server and the database are there to read, with and without the chip.
+  const factsReadSmallest = async chip => {
+    await safetyWindow.evaluate(win => win.setContentSize(420, win.getContentSize()[1]))
+    await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBeLessThan(460)
+    await expect.poll(() => statusFactsRead(safetyPop)).toEqual({ server: true, database: true, chip })
+    await safetyWindow.evaluate((win, size) => win.setContentSize(...size), safetySize)
+    await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBe(safetySize[0])
+  }
+  await factsReadSmallest(false)
   const restingFacts = await factLefts()
   // The pointer press makes this window's query the active one, which main's was.
   await queryBarButton(guardedGroup, 'Execute').click()
   await expect(statusTransactionChip(safetyPop)).toBeVisible()
   await expect(queryBarButton(guardedGroup, 'Execute')).toBeEnabled()
   expect(await factLefts()).toEqual(restingFacts)
-  // In the smallest query window the server, the database and the chip are still all there to read.
-  const safetyWindow = await application.browserWindow(safetyPop), safetySize = await safetyWindow.evaluate(win => win.getContentSize())
-  await safetyWindow.evaluate(win => win.setContentSize(420, win.getContentSize()[1]))
-  await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBeLessThan(460)
-  await expect.poll(() => statusFactsRead(safetyPop)).toEqual({ server: true, database: true, chip: true })
-  await safetyWindow.evaluate((win, size) => win.setContentSize(...size), safetySize)
-  await expect.poll(() => safetyPop.evaluate(() => innerWidth)).toBe(safetySize[0])
+  await factsReadSmallest(true)
   await safetyWindow.dispose()
   await application.evaluate(() => { globalThis.__qpState.transaction = false })
   await queryBarButton(guardedGroup, 'Execute').click()
