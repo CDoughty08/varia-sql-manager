@@ -17,6 +17,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import ScriptEditorTab, { type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
 import ScriptBindingInspector from '../src/renderer/src/ssis-studio/ScriptBindingInspector'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { heavyTimeout } from './fixtures/work-meter'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1374,15 +1375,14 @@ describe('SsisScriptEditorHost Phase 2 manifest refs, file creation, library dis
       // Enforce scriptLangLimits.maxFilesPerSession
       const fullDir = join(canonicalRoot, 'scripts', 'PkgA', 'FullTask')
       await mkdir(fullDir, { recursive: true })
-      for (let i = 0; i < scriptLangLimits.maxFilesPerSession; i++) {
-        await writeFile(join(fullDir, `File${i}.cs`), `public class File${i} {}\n`, 'utf8')
-      }
+      await Promise.all(Array.from({ length: scriptLangLimits.maxFilesPerSession }, (_, i) =>
+        writeFile(join(fullDir, `File${i}.cs`), `public class File${i} {}\n`, 'utf8')))
       const fullSession = await host.openScript({ projectId: 'proj-1', sourcePath: 'scripts/PkgA/FullTask' })
       await expect(host.createScriptFile({ sessionId: fullSession.sessionId, fileName: 'OneTooMany.cs' })).rejects.toThrow(/exceeds maximum/)
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => {})
     }
-  })
+  }, heavyTimeout) // Hundreds of small file operations, which a shared Windows runner's disk can hold up past the default.
 
   it('lists solution C# libraries inside canonicalRoot while skipping excluded folders and rejecting DTDs/escaped symlinks', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'varia-script-list-libs-'))
