@@ -187,6 +187,10 @@ export const defaultTableName = (n: number): string => `Table_${n}`
 export const designerCaption = (server: string, database: string, schema: string, table: string): string =>
   clipUnits(`${server}.${database} - ${schema}.${table}`, designerLimits.captionChars)
 
+/** How a message names a design's table. Properties can empty its name or schema, which must not leave a bare "dbo.". */
+export const designerTableLabel = (schema: string, table: string, unnamed = 'an unnamed table'): string =>
+  table.trim() === '' ? schema.trim() === '' ? unnamed : `${unnamed} in ${schema}` : schema.trim() === '' ? table : `${schema}.${table}`
+
 // --- Strings -------------------------------------------------------------------------------------------------------------
 
 export const designerStrings = {

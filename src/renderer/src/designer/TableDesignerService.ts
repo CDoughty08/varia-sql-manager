@@ -2,7 +2,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import { actionLimits, unknownOutcomeMessage } from '../../../shared/actions/catalog.ts'
 import type { ActionError, ActionExecuteResult } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
-import { defaultNewType, defaultTableName, designerCaption, designerStrings, typeSpec } from '../../../shared/designer/catalog.ts'
+import { defaultNewType, defaultTableName, designerCaption, designerStrings, designerTableLabel, typeSpec } from '../../../shared/designer/catalog.ts'
 import { decodeKeptDesignerState, encodeKeptDesignerState, keptDesignerText, type KeptDesignerRow } from '../../../shared/designer/kept.ts'
 import { designProblems, tableNameProblem, type DesignProblem, type TableDesign, type TableDesignerModel } from '../../../shared/designer/schema.ts'
 import { formatTypeText, identityAllowed, parseTypeText, type DesignType } from '../../../shared/designer/type-text.ts'
@@ -682,7 +682,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const stopped = now.error === designerStrings.stopped
     this.options.notices.notify({
       severity: stopped || now.error === designerStrings.stoppedUnknown ? 'warning' : 'error', key, autoHide: stopped,
-      message: `${now.schema}.${now.name}: ${now.error}`, ...report ? { report } : {}, onDismiss: () => this.dismissError(now.id)
+      message: `${designerTableLabel(now.schema, now.name, 'Unnamed table')}: ${now.error}`, ...report ? { report } : {}, onDismiss: () => this.dismissError(now.id)
     })
   }
   private put(state: DesignerState): void {
@@ -768,7 +768,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       ? current.rows.map(row => row.name === '' && row.typeText === '' ? row : { ...row, ...this.typed(row.typeText, model.band) })
       : current.rows
     this.patch(id, { model, rows, restored: undefined, error: undefined, notice: undefined })
-    this.options.notices.notify({ severity: 'info', key: designerNoticeKey(id), message: keptDesignerText.reconnected(`${current.schema}.${current.name}`) })
+    this.options.notices.notify({ severity: 'info', key: designerNoticeKey(id), message: keptDesignerText.reconnected(designerTableLabel(current.schema, current.name)) })
     this.rereadOn.delete(id)
   }
   /** A server that disconnects: a running save's outcome is unknown, and its request is cancelled in the backend. */

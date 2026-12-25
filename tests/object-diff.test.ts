@@ -1211,6 +1211,10 @@ describe('Object diff layout', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toMatch(/\n\.object-diff-document \{ container: object-diff \/ inline-size;/)
     expect(css).toMatch(/\n@container object-diff \(max-width: 900px\) \{[^@]*\n {2}\.object-diff-wide \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\);/)
+    // Only buttons whose words fold away get narrower: a job comparison's, in the same container, keep theirs.
+    const narrow = css.match(/\n@container object-diff \(max-width: 900px\) \{([^@]*?)\n\}/)![1]
+    expect(narrow).toContain('\n  .object-diff-toolbar .object-diff-btn { position: relative; padding: 0 4px; }')
+    expect(narrow).not.toMatch(/\n\s*\.object-diff-btn\b/)
     expect(css).toMatch(/\n\.object-diff-headers\[data-layout="split"\] \{ grid-template-columns: minmax\(0, var\(--object-diff-left, calc\(\(100% - 30px\) \/ 2\)\)\) minmax\(0, 1fr\); \}/)
     // Two lines of 18 px and 2 px between them: 12 px of padding beside each other, 8 px in one column.
     expect(css).toMatch(/\n\.object-diff-headers\[data-layout="inline"\] \{ grid-template-columns: minmax\(0, 1fr\);[^}]*row-gap: 2px; padding: 4px /)

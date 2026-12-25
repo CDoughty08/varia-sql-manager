@@ -5,7 +5,7 @@ import type { ApiResult } from '../src/shared/contracts'
 import { commandDescriptor, commandIds } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
-import { designerStrings } from '../src/shared/designer/catalog'
+import { designerStrings, designerTableLabel } from '../src/shared/designer/catalog'
 import { decodeKeptDesignerState, keptDesignerText } from '../src/shared/designer/kept'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
 import { sessionWriteSchema } from '../src/main/session-store'
@@ -362,6 +362,20 @@ describe('table designer', () => {
     for (const one of [first, second]) { documents.activate(one); expect(await designers.save(one)).toBe(false) }
     expect(errors()).toEqual([first, second].map(one => `dbo.${designers.get(one)!.name}: ${designerStrings.noColumns}`))
     expect(new Set(errors()).size).toBe(2)
+  })
+  it.each([
+    ['dbo', '', 'Unnamed table in dbo: The table name cannot be empty.', 'an unnamed table in dbo'],
+    ['', 'Orders', 'Orders: The schema name cannot be empty.', 'Orders'],
+    ['', '', 'Unnamed table: The table name cannot be empty.', 'an unnamed table']
+  ])('names a table readably when Properties emptied its schema or name (%j, %j)', async (schema, name, message, label) => {
+    const { designers, notifications, id } = designer()
+    await settled()
+    designers.setCell(id, 0, 'name', 'Id')
+    designers.setTableProperty(id, 'schema', schema)
+    designers.setTableProperty(id, 'tableName', name)
+    expect(await designers.save(id)).toBe(false)
+    expect(notifications.getSnapshot().visible.map(toast => toast.message)).toEqual([message])
+    expect(designerTableLabel(schema, name)).toBe(label)
   })
   it('shows an error again after it was dismissed, and forgets one that was', async () => {
     const { designers, notifications, id, state } = designer()
@@ -753,6 +767,7 @@ describe('table designer', () => {
     expect(f2.commands.isEnabled('tableDesigner.setPrimaryKey')).toBe(true)
 
     // Reconnecting the same target reattaches the restored designer and refreshes its database model while keeping user edits.
+    f2.designers.setTableProperty(restoredDoc.id, 'tableName', '')
     const attempt2 = f2.connections.beginConnect(connectionOptions, 1, targetId)!
     expect(f2.connections.accept(connectionInfo(handle2, 1), connectionOptions, targetId, auth, attempt2).status).toBe('accepted')
     f2.targets.attachTarget(targetId, handle2, false)
@@ -763,7 +778,7 @@ describe('table designer', () => {
     expect(f2.designers.get(restoredDoc.id)?.model?.schemas).toContain('archive')
     expect(f2.designers.get(restoredDoc.id)?.rows).toHaveLength(2)
     expect(f2.designers.get(restoredDoc.id)?.notice).toBeUndefined()
-    expect(f2.notifications.getSnapshot().visible).toMatchObject([{ severity: 'info', message: keptDesignerText.reconnected('sales.Orders') }])
+    expect(f2.notifications.getSnapshot().visible).toMatchObject([{ severity: 'info', message: keptDesignerText.reconnected('an unnamed table in sales') }])
     expect(f2.designers.get(restoredDoc.id)?.restored).toBeUndefined()
 
     // WIP drafts with inline validation errors (over-128-char column name, invalid data type) still persist and restore cleanly.

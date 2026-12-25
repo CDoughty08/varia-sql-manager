@@ -75,7 +75,7 @@ export function renderTableDesignerDocs(): string {
     '  Object Explorer reloads the Tables folder with the new table selected (SSMS asks for F5 there).',
     '- What is running (reading the database, or a save with its Stop) shows on the toolbar. How a save ended, and why Save or',
     '  Generate Change Script was refused, shows in a notification, so the grid never moves. An error stays until you change the',
-    '  design, save again or dismiss it, and always names its table. A design reopened from the last',
+    '  design, save again or dismiss it, and always names its table, or says that it is unnamed. A design reopened from the last',
     `  session has a ${designerStrings.restoredChip} label that says which server to connect to.`,
     `- Generate Change Script… shows "${designerStrings.changeScriptTitle}": "${designerStrings.changeScriptPrompt}" (not verified), the`,
     '  script Save would run, Yes (save it to a file) and No.',
