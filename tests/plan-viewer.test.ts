@@ -84,6 +84,12 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(controller.current?.getCamera()).toEqual(camera)
   controller.current!.getCamera()!.x = 100
   expect(controller.current?.getCamera()?.x).toBe(25)
+  // A host that keeps another plan in this one's place hears once the graph is on screen, not when it is only laid out.
+  const ready = vi.fn()
+  await render([input], true, undefined, { onReady: ready })
+  expect(ready).not.toHaveBeenCalled()
+  await act(async () => (mocks.canvas.mock.calls[0][0] as { drawn(): void }).drawn())
+  expect(ready).toHaveBeenCalledTimes(1)
   // A GPU retry must recreate Pixi even when the layout cache returns the identical object.
   await act(async () => (mocks.canvas.mock.calls[0][0] as { failed(): void }).failed())
   await act(async () => Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Retry plan viewer')!.click())

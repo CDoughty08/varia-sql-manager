@@ -13,7 +13,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { FilesFilter, MonitorState, WaitsFilter } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.resources'
@@ -124,7 +124,7 @@ export function sampleRated(handle: Pick<LiveHandle, 'ring'>): boolean {
 // Both wait tables come in every sample, so Resource Waits keys its pending note on one of them whichever it shows.
 function useTable(handle: LiveHandle, snapshot: LiveSnapshot, table: ResourceTable, filterKey: string, sampleTable: ResourceTable = table): { facts: ResourceFacts; problem: PaneProblem | undefined; hasRows: boolean } {
   const index = resourceTableIndex(table)
-  const current = handle.table(probe, index)
+  const current = paneTable(handle, snapshot, probe, index)
   const problem = paneProblem(snapshot.probes[probe], index)
   const pending = usePendingFilter(filterKey, handle.table(probe, resourceTableIndex(sampleTable))?.descriptor.resultId, handle.argsState?.(probe))
   return {
@@ -148,11 +148,11 @@ export function WaitsPane({ state, handle, snapshot }: { readonly state: Monitor
   const groupId = useId()
   const set = (change: Partial<WaitsFilter>) => activity.setWaitsFilter(state.id, change)
   return <div className="activity-pane-content" data-activity-grid="waits">
-    <div className="activity-pane-tools one-row" role="toolbar" aria-label="Resource Waits filters">
+    <PaneTools label="Resource Waits filters">
       <Segmented id={groupId} label="Group" value={filter.table} onChange={table => set({ table: table as WaitsFilter['table'] })} segments={waitGroups} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <Chip label={waitToggles.hideBenign.title} title="Leave out waits for work (benign wait types and the Idle category)" pressed={filter.hideBenign} onToggle={() => set({ hideBenign: !filter.hideBenign })} />
-    </div>
+    </PaneTools>
     <PaneState problem={problem} hasRows={hasRows} waiting={facts.waiting} empty={resourceEmptyNote(filter.table, facts, problem)}>
       <LiveGridPane key={filter.table} live={handle} probe={probe} table={resourceTableIndex(filter.table)} label={filter.table === 'waitCategories' ? 'Wait categories' : 'Wait types'}
         state={activity.gridState(state.id, filter.table)} />
@@ -167,10 +167,10 @@ export function FileIoPane({ state, handle, snapshot }: { readonly state: Monito
   const viewId = useId()
   const { facts, problem, hasRows } = useTable(handle, snapshot, 'files', `${filter.view}|${filter.warningMs}|${filter.errorMs}`)
   return <div className="activity-pane-content" data-activity-grid="fileIo">
-    <div className="activity-pane-tools one-row" role="toolbar" aria-label="Data File I/O filters">
-      <Segmented id={viewId} label="View" scroll value={filter.view} onChange={view => activity.setFilesFilter(state.id, { view: view as FileView })}
+    <PaneTools label="Data File I/O filters">
+      <Segmented id={viewId} label="View" value={filter.view} onChange={view => activity.setFilesFilter(state.id, { view: view as FileView })}
         segments={fileViews.map(view => ({ value: view, label: fileViewTitles[view], title: fileViewNotes[view] }))} />
-    </div>
+    </PaneTools>
     <PaneState problem={problem} hasRows={hasRows} waiting={facts.waiting} empty={resourceEmptyNote('fileIo', facts, problem, filter.view)}>
       <LiveGridPane live={handle} probe={probe} table={resourceTableIndex('files')} label="Data File I/O" toneLabel={fileToneLabel} state={activity.gridState(state.id, 'fileIo')} />
     </PaneState>

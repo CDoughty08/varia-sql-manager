@@ -11,7 +11,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.queries'
@@ -77,7 +77,7 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
   const { activity } = useWorkbench()
   // The sort lives in the probe's settings (the header's buttons set it too); a chip click draws its press at once.
   const pressed = pressedRank(handle.probeOptions(probe)?.sort)
-  const current = handle.table(probe, table)
+  const current = paneTable(handle, snapshot, probe, table)
   const problem = paneProblem(snapshot.probes[probe], table)
   const facts: TableFacts = {
     rows: current?.descriptor.rowsAvailable, truncated: current?.descriptor.truncated, waiting: paneWaiting(snapshot, probe), refused: problem?.kind === 'refused',
@@ -88,11 +88,11 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
     handle.setProbe(probe, { sort: rankSort(chip) })
   }
   return <div className="activity-pane-content" data-activity-grid="recentQueries">
-    <div className="activity-pane-tools one-row" role="toolbar" aria-label="Recent Expensive Queries ranking">
-      <ChipGroup label="Rank by" dense scroll>
+    <PaneTools label="Recent Expensive Queries ranking">
+      <ChipGroup label="Rank by" dense>
         {ranks.map(chip => <Chip key={chip} label={rankChips[chip].title} title={`Rank by ${caption(rankChips[chip].column)}, highest first`} pressed={pressed === chip} onToggle={() => rank(chip)} />)}
       </ChipGroup>
-    </div>
+    </PaneTools>
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={recentQueriesEmpty(facts, problem)}>
       <LiveGridPane live={handle} probe={probe} table={table} label="Recent Expensive Queries" state={activity.gridState(state.id, 'recentQueries')} />
     </PaneState>

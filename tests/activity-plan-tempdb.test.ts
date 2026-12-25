@@ -219,15 +219,17 @@ describe('Activity Monitor live/cached plan peek and TempDB & Memory', () => {
 
     // Confirm and cancel back to idle.
     activity.askBufferPoolSnapshot(id)
-    expect(activity.get(id)?.bufferPool.status).toBe('confirm')
+    expect(activity.get(id)).toMatchObject({ bufferPoolAsk: true, bufferPool: { status: 'idle' } })
     activity.cancelBufferPoolConfirm(id)
-    expect(activity.get(id)?.bufferPool.status).toBe('idle')
+    expect(activity.get(id)?.bufferPoolAsk).toBeUndefined()
+    activity.askBufferPoolSnapshot(id)
 
     // Capture a snapshot via deferred promise so we can assert loading and cancel.
     let resolvePending!: (value: Awaited<ReturnType<typeof api.activityBufferPoolSnapshot>>) => void
     vi.mocked(api.activityBufferPoolSnapshot).mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve }))
     const pending = activity.captureBufferPoolSnapshot(id)
     expect(activity.get(id)?.bufferPool.status).toBe('loading')
+    expect(activity.get(id)?.bufferPoolAsk).toBeUndefined()
     activity.cancelBufferPoolSnapshot(id)
     expect(api.cancelActivity).toHaveBeenCalledTimes(1)
     expect(activity.get(id)?.bufferPool.status).toBe('idle')
@@ -329,8 +331,7 @@ describe('TempDbMemoryPane layout and status formatting', () => {
     expect(tempdbSessionsStatus({ rows: 200, truncated: 'rowLimit', live: true, waiting: 'loading', refused: false })).toBe('200 sessions using TempDB · the top 200 sessions')
     expect(memoryClerksStatus({ rows: 30, truncated: 'rowLimit', live: true, waiting: 'loading', refused: false })).toBe('Top 30 memory clerks · capped at 30 clerks')
     expect(memoryEmptyNote('tempdbSessions', { rows: 0, live: true, waiting: 'loading', refused: false }, undefined)).toContain('holding TempDB space')
-    expect(bufferPoolStatus({ status: 'idle', generation: 0 })).toContain('Manual one-shot snapshot only')
-    expect(bufferPoolStatus({ status: 'confirm', generation: 0 })).toContain('never polled automatically')
+    expect(bufferPoolStatus({ status: 'idle', generation: 0 })).toContain('captured only when you ask')
     expect(bufferPoolStatus({ status: 'loading', generation: 1 })).toContain('OPTION (MAXDOP 1)')
     expect(bufferPoolStatus({ status: 'failed', error: 'Busy', generation: 1 })).toBe('Busy')
     expect(bufferPoolStatus({
@@ -370,10 +371,9 @@ describe('TempDbMemoryPane layout and status formatting', () => {
     expect(idleHtml).toContain('never polls it on a live timer')
 
     fixture.activity.askBufferPoolSnapshot(id)
-    const confirmHtml = renderPane()
-    expect(confirmHtml).toContain('data-activity-buffer-pool="confirm"')
-    expect(confirmHtml).toContain('Run Snapshot Now')
-    expect(confirmHtml).toContain('OPTION (MAXDOP 1)')
+    // The question is a dialog over the monitor (activity-page.test.ts), so the pane stays as it was, under one name.
+    expect(renderPane()).toBe(idleHtml)
+    expect([...idleHtml.matchAll(/<button[^>]*>(?:<svg.*?<\/svg>)?(?:<span>)?([^<]*Snapshot[^<]*)/g)].map(match => match[1])).toEqual(['Capture Buffer Pool Snapshot…', 'Capture Buffer Pool Snapshot…'])
 
     let resolvePending!: (value: Awaited<ReturnType<typeof fixture.api.activityBufferPoolSnapshot>>) => void
     vi.mocked(fixture.api.activityBufferPoolSnapshot).mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve }))

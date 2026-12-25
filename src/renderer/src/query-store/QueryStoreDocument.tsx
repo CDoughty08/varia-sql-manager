@@ -28,8 +28,7 @@ import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import SearchField from '../kit/SearchField'
 import { chartLimits } from '../live/ChartView'
-import PlanViewer from '../plans/PlanViewer'
-import type { PlanSource } from '../plans/sources'
+import PlanStage, { type StagedPlan } from './PlanStage'
 import QueryStoreChart from './QueryStoreChart'
 import { useSectionSizes } from './section-sizes'
 import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
@@ -126,20 +125,23 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const availableWindows = useMemo(() => doc ? queryStore.availableWindows(documentId) : [], [doc?.view, documentId, queryStore])
   const availableStatistics = useMemo(() => doc ? queryStore.availableStatistics(documentId) : [], [doc?.metric, documentId, queryStore])
 
-  const planSources = useMemo<readonly PlanSource[]>(() => {
+  const stagedPlan = useMemo<StagedPlan | undefined>(() => {
     if (
       !doc?.planXml
       || doc.selectedQueryId === undefined
       || doc.selectedPlanId === undefined
       || doc.planXmlQueryId !== doc.selectedQueryId
       || doc.planXmlPlanId !== doc.selectedPlanId
-    ) return []
+    ) return undefined
     const xml = doc.planXml
-    return [{
-      key: `qs:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`,
-      label: `Plan #${doc.selectedPlanId}`,
-      read: async () => xml
-    }]
+    return {
+      key: `queryStore:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`,
+      sources: [{
+        key: `qs:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`,
+        label: `Plan #${doc.selectedPlanId}`,
+        read: async () => xml
+      }]
+    }
   }, [doc?.planXml, doc?.planXmlQueryId, doc?.planXmlPlanId, doc?.selectedQueryId, doc?.selectedPlanId, documentId])
 
   if (!doc) {
@@ -682,28 +684,20 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <InlineError message={doc.planXmlError.message} code={doc.planXmlError.code}
                           actions={doc.planXmlError.retryable ? [{ label: 'Retry', run: () => { if (doc.selectedQueryId !== undefined && doc.selectedPlanId !== undefined) void queryStore.loadPlanXml(documentId, doc.selectedQueryId, doc.selectedPlanId) } }] : []} />
                       </div>
-                    ) : planSources.length > 0 ? (
-                      <PlanViewer
-                        key={`${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`}
-                        sources={planSources}
-                        identity={`queryStore:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`}
-                        scope={documentId}
-                        connectionId={doc.connectionId}
-                        database={doc.database}
-                        compact
-                        openQueryTab={(sql, target) => {
-                          documents.newQuery(sql, target.title, target.connectionId ?? doc.connectionId, target.database ?? doc.database, false)
-                          documents.focusActive()
+                    ) : (
+                      <PlanStage
+                        plan={stagedPlan}
+                        waiting={!doc.disconnected && (!!doc.loadingDetail || !!doc.loadingPlanXml || !doc.detail || doc.selectedPlanId !== undefined && doc.planXml === undefined)}
+                        viewer={{
+                          scope: documentId,
+                          connectionId: doc.connectionId,
+                          database: doc.database,
+                          openQueryTab: (sql, target) => {
+                            documents.newQuery(sql, target.title, target.connectionId ?? doc.connectionId, target.database ?? doc.database, false)
+                            documents.focusActive()
+                          }
                         }}
                       />
-                    ) : (
-                      <div className="qs-empty-surface">
-                        <EmptyState
-                          icon="execution-plan"
-                          title={doc.loadingPlanXml ? 'Loading execution plan…' : 'No plan XML available'}
-                          detail={doc.loadingPlanXml ? 'Fetching Showplan XML from Query Store.' : 'Select a plan to view its graphical execution plan.'}
-                        />
-                      </div>
                     )}
                   </div>
                 </>

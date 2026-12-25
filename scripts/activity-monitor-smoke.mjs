@@ -10,7 +10,7 @@
 // probe fills the tiles, and Pause stops it.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
-  backendReady, bufferPoolGrid, bufferPoolSurface, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, toolbarButton, seeToast
+  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, toolbarButton, seeToast
 } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -236,8 +236,17 @@ try {
   await writeFile(join(control, 'activity-blocked'), '')
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 2, Longest block 41,200 ms, above its critical threshold$/)
   await expect(monitor().getByRole('tab', { name: /^Blocking 2/ }).first()).toBeVisible()
+  // The tile draws the figure whole, in seconds; its name and tooltip keep the exact one.
+  await expect(tile('Blocked Sessions').getByText('41.2 s longest', { exact: true })).toBeVisible()
   await rm(join(control, 'activity-blocked'))
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 0/)
+  // View as table, from the chart's title row, gives several rows their room in the plot's place.
+  const waitingChart = charts().locator(':scope > *').first()
+  await waitingChart.getByRole('button', { name: 'View as table', exact: true }).click()
+  const waitingTable = chartTable(waitingChart)
+  await expect.poll(async () => { const [grid, row] = await Promise.all([waitingTable.boundingBox(), gridCell(waitingTable, 0, 0).boundingBox()]); return Math.floor((grid.height - row.height) / row.height) }).toBeGreaterThanOrEqual(3)
+  await waitingChart.getByRole('button', { name: 'View as chart', exact: true }).click()
+  await expect(waitingTable).toHaveCount(0)
   // The fact line names what the connection reported.
   await expect(monitor().getByRole('definition').first()).toHaveText('activity-server')
   // A failed sample: the tiles keep their last values and their place, the header's Stale chip opens why, and it goes once a
@@ -255,6 +264,7 @@ try {
   console.log('Tiles passed: values with units after two samples, two charts open, all eight open at once, and blocking tints its tile.')
 
   step = 'pause'
+  const pickerLeft = async () => (await box(monitor().getByLabel('Refresh interval', { exact: true }))).x, pickerBefore = await pickerLeft()
   await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
   await expect(monitor().getByRole('button', { name: 'Pause', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(livePill(monitor())).toHaveText('Paused')
@@ -262,6 +272,8 @@ try {
   // How old the figures are stays, and counts on.
   await expect(monitor().getByText(/^Updated \d+ s ago$/)).toBeVisible()
   await stays(id)
+  // The sample cost keeps its place, so the pickers keep theirs.
+  expect(await pickerLeft()).toBe(pickerBefore)
   // Refresh Now is not offered while paused.
   await expect(monitor().getByRole('button', { name: 'Refresh Now', exact: true })).toBeDisabled()
   await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
@@ -387,7 +399,7 @@ try {
   await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
   // The toolbar keeps to one row in a pane 800 px wide (two panes side by side): its chips are dense, the Show chips are
-  // chips (no raw checkboxes), and the View chip row shrinks and scrolls sideways rather than wrap.
+  // chips (no raw checkboxes), and what does not fit scrolls sideways behind arrows rather than wrap.
   const rows = await filters.evaluate(element => {
     const width = element.style.width
     element.style.width = '800px'
@@ -762,19 +774,23 @@ try {
   await expect(memoryClerksGrid(monitor()).getByRole('gridcell', { name: 'MEMORYCLERK_SQLBUFFERPOOL', exact: true })).toBeVisible()
 
   // Buffer Pool Snapshot: strictly manual one-shot (pauses activity.memory while shown), confirm -> Cancel runs nothing,
-  // confirm -> Run Snapshot Now captures and renders the database breakdown.
+  // confirm -> Capture Buffer Pool Snapshot captures and renders the database breakdown.
   await memTools.getByRole('radio', { name: 'Buffer Pool', exact: true }).click()
   await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
   await expect.poll(async () => (await memoryPatches()).at(-1)?.paused).toBe(true)
   expect(await calls('activity.bufferPoolSnapshot')).toEqual([])
-  await monitor().getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true }).click()
-  await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'confirm')
-  await expect(monitor().getByText(/Estimated buffer pool size: 400 MB/)).toBeVisible()
-  await monitor().getByRole('button', { name: 'Cancel', exact: true }).click()
+  const captureSnapshot = memTools.getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true })
+  const snapshotConfirm = page.getByRole('alertdialog', { name: 'Capture Buffer Pool Snapshot', exact: true })
+  await captureSnapshot.click()
+  await expect(snapshotConfirm.getByText(/Estimated buffer pool size: 400 MB/)).toBeVisible()
+  await expect(snapshotConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(snapshotConfirm).toHaveCount(0)
+  await expect(captureSnapshot).toBeFocused()
   await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
   expect(await calls('activity.bufferPoolSnapshot')).toEqual([])
-  await monitor().getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true }).click()
-  await monitor().getByRole('button', { name: 'Run Snapshot Now', exact: true }).click()
+  await captureSnapshot.click()
+  await snapshotConfirm.getByRole('button', { name: 'Capture Buffer Pool Snapshot', exact: true }).click()
   await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'ready')
   expect(await calls('activity.bufferPoolSnapshot')).toHaveLength(1)
   await expect(bufferPoolGrid(monitor()).getByRole('gridcell', { name: 'SalesDb', exact: true })).toBeVisible()
@@ -811,6 +827,20 @@ try {
   // Resource Waits' probe runs again with the second pane.
   await expect.poll(async () => (await viewOf(id)).probes['activity.resources']?.state).toBe('fresh')
   console.log('Panes passed: tabs with arrow keys, F6 and Shift+F6 between regions, and Split View, the resources probe pausing without the second pane and sampling again with it.')
+
+  step = 'pane rows'
+  // Side by side, too narrow for every tab: arrows instead of a scroll bar, the chosen tab whole, and both panes' rows level.
+  await fit(1920, 1080)
+  const secondTabs = monitor().getByRole('tablist', { name: 'Second pane', exact: true })
+  const secondPicked = await secondTabs.getByRole('tab', { selected: true }).textContent()
+  await secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
+  await expect(secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(monitor().getByRole('button', { name: 'Scroll Second pane tabs left', exact: true })).toBeEnabled()
+  const level = await Promise.all([monitor().getByRole('toolbar', { name: 'Sessions filters', exact: true }), tempdbMemoryTools(monitor())].map(box))
+  expect([level[1].y, level[1].height]).toEqual([level[0].y, level[0].height])
+  await secondTabs.getByRole('tab', { name: secondPicked, exact: true }).click()
+  await size(1500, 960)
+  console.log('Pane rows passed: the tabs scroll behind arrows, the chosen one stays whole, and both toolbars are level side by side.')
 
   step = 'layout'
   // The header keeps its title whole, and its state never reaches into its controls, at 1280 x 800 and in the smallest
@@ -892,6 +922,13 @@ try {
   await app.evaluate(() => globalThis.__variaTest.kill())
   await expect.poll(async () => (await viewOf(id)).status, { timeout: 30000 }).toBe('lost')
   await expect(livePill(monitor())).toHaveText('Stopped · backend unavailable')
+  // What needs a running monitor is off, with the reason, and no count is left of the rows that went.
+  for (const name of ['Pause', 'Refresh Now', 'Live Plan', 'Cached Plan']) {
+    const control = monitor().getByRole('button', { name, exact: true })
+    await expect(control).toBeDisabled()
+    await expect(control).toHaveAttribute('title', /Reconnect to the server first\./)
+  }
+  await expect(monitor().getByText(/^\d+ sessions?\b/)).toHaveCount(0)
   await expect.poll(async () => { const state = await backendState(); return state.status === 'ready' && state.generation > lostGeneration }, { timeout: 30000 }).toBe(true)
   await monitor().getByRole('button', { name: 'Reconnect…', exact: true }).click()
   const { window: reconnectWin, dialog } = await connectDialogWindow(app)

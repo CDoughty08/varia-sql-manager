@@ -5,8 +5,9 @@
 import type { ReactNode } from 'react'
 import Icon from '../../Icon'
 import InlineError from '../../kit/InlineError'
+import ScrollStrip from '../../kit/ScrollStrip'
 import Skeleton from '../../kit/Skeleton'
-import type { LiveProbeSnapshot, LiveSnapshot } from '../../live/LiveService'
+import type { LiveHandle, LiveProbeSnapshot, LiveSnapshot, LiveTable } from '../../live/LiveService'
 
 export interface PaneProblem {
   /** failing: the last sample failed and the probe retries by itself; refused: this table cannot be read here. */
@@ -38,6 +39,18 @@ export const paneWaitingText: Readonly<Record<PaneWaiting, string>> = {
   loading: 'Waiting for the first sample…',
   paused: 'Paused: rows arrive when sampling resumes.',
   stopped: 'No rows: the monitor stopped sampling.'
+}
+
+/** A pane's table while its rows can be read. A view that stopped still names its last table, whose rows went with it, so a
+ *  pane neither counts nor offers them. */
+export function paneTable(handle: Pick<LiveHandle, 'table'>, snapshot: LiveSnapshot, probe: LiveTable['probe'], index: number): LiveTable | undefined {
+  return paneWaiting(snapshot, probe) === 'stopped' && snapshot.ended?.ended !== 'sourceEnded' ? undefined : handle.table(probe, index)
+}
+
+/** A pane's toolbar: one row at any width. What does not fit scrolls behind arrows, and the choice that shapes the rows
+ *  (`chosen`, a selector) stays in view; `end` never scrolls away. */
+export function PaneTools({ label, chosen = '[aria-checked="true"], [aria-pressed="true"]', end, children }: { readonly label: string; readonly chosen?: string; readonly end?: ReactNode; readonly children: ReactNode }) {
+  return <ScrollStrip className="activity-pane-strip" label={label} chosen={chosen} end={end}>{children}</ScrollStrip>
 }
 
 /** `empty`: what the pane says over its grid's header when the table is there but has no rows (no blocking, nothing running). */

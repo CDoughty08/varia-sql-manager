@@ -65,6 +65,8 @@ export interface MonitorState {
   readonly tempdbMemory: TempDbMemoryView
   /** Manual one-shot buffer pool snapshot state (sys.dm_os_buffer_descriptors — NEVER polled on a live timer). */
   readonly bufferPool: BufferPoolPanel
+  /** The buffer pool snapshot's confirm is open; the panel under it stays as it was. */
+  readonly bufferPoolAsk?: true
   /** A Plan Peek RPC currently in flight (View Live Plan / View Cached Plan). */
   readonly planBusy?: { readonly sessionId: number; readonly mode: SessionPlanMode }
   /** The Details flyout, while it is open (nonmodal: the monitor goes on sampling beside it). */
@@ -102,7 +104,7 @@ export interface FilesFilter {
 }
 export type TempDbMemoryView = 'tempdbSpace' | 'tempdbSessions' | 'memoryClerks' | 'bufferPool'
 export interface BufferPoolPanel {
-  readonly status: 'idle' | 'confirm' | 'loading' | 'ready' | 'failed'
+  readonly status: 'idle' | 'loading' | 'ready' | 'failed'
   readonly result?: ActivityBufferPoolSnapshotResult
   readonly error?: string
   readonly generation: number
@@ -269,6 +271,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
         if (this.live(id)) continue
         if (this.planRequests.has(id) || this.get(id)?.planBusy) this.cancelPlan(id)
         if (this.bufferPoolRequests.has(id)) this.cancelBufferPoolSnapshot(id)
+        this.cancelBufferPoolConfirm(id)
       }
     })
   }
@@ -661,13 +664,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   askBufferPoolSnapshot(id: string): void {
     const state = this.get(id)
     if (!state || state.bufferPool.status === 'loading') return
-    this.put({ ...state, bufferPool: { ...state.bufferPool, status: 'confirm', error: undefined } })
+    if (!state.bufferPoolAsk) this.put({ ...state, bufferPoolAsk: true })
   }
 
   cancelBufferPoolConfirm(id: string): void {
     const state = this.get(id)
-    if (!state || state.bufferPool.status !== 'confirm') return
-    this.put({ ...state, bufferPool: { ...state.bufferPool, status: state.bufferPool.result ? 'ready' : 'idle' } })
+    if (state?.bufferPoolAsk) this.put({ ...state, bufferPoolAsk: undefined })
   }
 
   cancelBufferPoolSnapshot(id: string): void {
@@ -687,7 +689,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const api = this.options.api
     if (!state) return
     if (!api?.activityBufferPoolSnapshot || !connectionId || !this.live(id)) {
-      this.put({ ...state, bufferPool: { ...state.bufferPool, status: 'failed', error: 'Buffer pool snapshot is not available: reconnect this Activity Monitor first.' } })
+      this.put({ ...state, bufferPoolAsk: undefined, bufferPool: { ...state.bufferPool, status: 'failed', error: 'Buffer pool snapshot is not available: reconnect this Activity Monitor first.' } })
       return
     }
     const stillBound = () => {
@@ -701,7 +703,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const current = this.get(id)!
     const generationNum = current.bufferPool.generation + 1
     this.bufferPoolRequests.set(id, requestId)
-    this.put({ ...current, bufferPool: { ...current.bufferPool, status: 'loading', error: undefined, generation: generationNum } })
+    this.put({ ...current, bufferPoolAsk: undefined, bufferPool: { ...current.bufferPool, status: 'loading', error: undefined, generation: generationNum } })
     try {
       const result = await api.activityBufferPoolSnapshot({ requestId, connectionId })
       if (this.bufferPoolRequests.get(id) !== requestId) return
@@ -761,8 +763,9 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     this.put({ ...state, paused })
     this.handles.get(id)?.setUserPaused(paused)
   }
-  togglePause(id: string): void { const state = this.get(id); if (state) this.setPaused(id, !state.paused) }
-  refresh(id: string): void { if (this.live(id) && !this.get(id)?.paused) this.handles.get(id)?.refresh() }
+  /** Pause and Resume are for a monitor that samples: on a stopped one either would only change what the button says. */
+  togglePause(id: string): void { const state = this.get(id); if (state && !this.stoppedReason(id)) this.setPaused(id, !state.paused) }
+  refresh(id: string): void { if (!this.stoppedReason(id) && !this.get(id)?.paused) this.handles.get(id)?.refresh() }
 
   setInterval(id: string, seconds: number): void {
     const state = this.get(id)
@@ -830,6 +833,13 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   canClose(): string | undefined { return undefined }
   revision(): number { return 0 }
   focus(id: string): void { this.options.focus?.(id) }
+  /** What to do first where an action needs the server and the monitor has lost it. */
+  offlineReason(id: string): string | undefined { return this.live(id) ? undefined : 'Reconnect to the server first.' }
+  /** The same for an action on the sampling itself or on its rows, which also end with the view (an error, Retry's case). */
+  stoppedReason(id: string): string | undefined {
+    const status = this.handles.get(id)?.getSnapshot().status
+    return this.offlineReason(id) ?? (status === 'ended' || status === 'lost' ? 'The monitor has stopped sampling.' : undefined)
+  }
   /** Legacy server-name reassociation is refused; reconnect callers must supply durable identity. */
   private live(id: string): boolean {
     const connectionId = this.options.documents.get(id)?.connectionId

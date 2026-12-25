@@ -53,6 +53,7 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
         const { grid: shown, key, session } = current.current
         const snapshot = shown?.getSnapshot()
         if (!snapshot?.selection) return false
+        if ((action === 'viewLivePlan' || action === 'viewCachedPlan') && activity.stoppedReason(monitorId)) return false
         if (snapshot.activeKey === undefined || snapshot.activeKey !== key) return true
         if (action === 'openJob' || action === 'stopJob') return !jobUnavailable(session, action === 'openJob' ? 'open' : 'stop')
         if (action === 'viewLivePlan' || action === 'viewCachedPlan') return !!session

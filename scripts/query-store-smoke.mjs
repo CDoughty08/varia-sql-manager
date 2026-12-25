@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, planCanvas, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, gridCell, planCanvas, queryStorePlanArea, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -111,6 +111,25 @@ try {
   await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
   expect(await calls('actions.execute')).toHaveLength(0)
   expect(await heights()).toEqual(before)
+  // Another query's plan replaces the one shown only once it is drawn: no frame between them is empty.
+  const planArea = queryStorePlanArea(page)
+  await planArea.evaluate(area => {
+    const seen = globalThis.__planFrames = { frames: 0, empty: 0, on: true }
+    const look = () => { if (!seen.on) return; seen.frames++; if (!area.querySelector('canvas') || area.textContent.includes('No plan XML')) seen.empty++; requestAnimationFrame(look) }
+    look()
+  })
+  const ranked = page.getByRole('grid', { name: /^Query Store ranked queries/ })
+  for (const row of [1, 0]) {
+    const xml = (await calls('queryStore.query')).length
+    await gridCell(ranked, row, 0).click()
+    if (row) await expect.poll(async () => (await calls('queryStore.query')).length).toBeGreaterThan(xml)
+    await expect(page.getByText(row ? 'Query #108' : 'Query #42', { exact: true })).toBeVisible()
+    await expect(planArea.locator('[inert]')).toHaveCount(0)
+    await expect(planArea.locator('canvas').first()).toBeAttached()
+  }
+  const planFrames = await page.evaluate(() => { globalThis.__planFrames.on = false; return globalThis.__planFrames })
+  expect(planFrames.frames).toBeGreaterThan(0)
+  expect(planFrames.empty).toBe(0)
 
   // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
   await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()

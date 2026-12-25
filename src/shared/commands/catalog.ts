@@ -1408,11 +1408,11 @@ export const commandCatalog = {
   // The monitor's header verbs and keys act on the active monitor. Pause stops collecting (no SQL), as SSMS's does.
   'activity.togglePause': {
     title: 'Pause', category: 'Activity Monitor', icon: 'debug-pause', keywords: ['resume', 'stop', 'live'], toggled: 'activityPaused',
-    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Open the Activity Monitor first (Tools: Activity Monitor), and reconnect it if it has stopped.'
   },
   'activity.refresh': {
     title: 'Refresh Now', category: 'Activity Monitor', icon: 'refresh', keywords: ['sample', 'update'], precondition: 'activeDocumentIsActivityMonitor && !activityPaused',
-    unavailableHint: 'Open the Activity Monitor and resume it first.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
+    unavailableHint: 'Open the Activity Monitor first, and resume or reconnect it if it is paused or stopped.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
   },
   'activity.setInterval': {
     title: 'Set Refresh Interval…', category: 'Activity Monitor', icon: 'watch', keywords: ['interval', 'seconds', 'sample'], precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor

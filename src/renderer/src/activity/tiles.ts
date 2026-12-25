@@ -64,7 +64,28 @@ export interface TileReading {
   readonly unit: string
   /** The secondary figures: "Scheduler delay 12 ms/s", "Read latency 3 ms · Write latency 5 ms". */
   readonly context?: string
+  /** The one figure drawn on the tile, its number first and short, so a narrow tile cuts at most its word ("41 s longest").
+   *  `context` stays whole in the tooltip and the name. */
+  readonly brief?: string
   readonly tone?: TileTone
+}
+// The word each secondary figure has on a tile, after its number.
+const briefWords: Readonly<Record<string, string>> = {
+  schedulerDelay: 'delay', readLatency: 'read', writeLatency: 'write', compilations: 'compiles', longestBlock: 'longest', userSessions: 'sessions', workQueue: 'queued', pageLifeExpectancy: 'page life'
+}
+const thousands = (value: number) => value >= 999_950 ? `${formatNumber(value / 1e6)}M` : value >= 9_999.5 ? `${formatNumber(value / 1_000)}K` : formatNumber(value)
+/** Milliseconds or seconds in the unit that keeps the number short: "12 ms", "41.2 s", "14 min", "3.1 h". */
+function briefDuration(ms: number): string {
+  const [size, unit] = ms < 1_000 ? [1, 'ms'] : ms < 60_000 ? [1_000, 's'] : ms < 3_600_000 ? [60_000, 'min'] : [3_600_000, 'h']
+  return `${formatNumber(ms / size)} ${unit}`
+}
+/** The figure a tile draws under its value: its first one, or the worse of a read and a write latency. */
+export function tileBrief(tile: TileSpec, value: (id: string) => number): string | undefined {
+  const [first, second] = tile.secondary.filter(id => Number.isFinite(value(id)) && briefWords[id])
+  if (!first) return undefined
+  const id = first === 'readLatency' && second && value(second) > value(first) ? second : first, unit = seriesSpecs[id]!.unit, now = value(id)
+  const figure = unit === 'ms' ? briefDuration(now) : unit === 's' ? briefDuration(now * 1_000) : unit === 'ms/s' ? `${briefDuration(now)}/s` : withUnit(thousands(now), unitText[unit])
+  return `${figure} ${briefWords[id]}`
 }
 /** A tile as it reads now. */
 export function tileReading(tile: TileSpec, ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading {
@@ -74,8 +95,8 @@ export function tileReading(tile: TileSpec, ring: RingReader | undefined, settin
     const spec = seriesSpecs[id]!, text = formatTileValue(value(id))
     return text === undefined ? [] : [`${spec.label} ${withUnit(text, unitText[spec.unit])}`]
   })
-  const reading = formatTileValue(value(tile.series)), tone = tileTone(tile, value, settings)
-  return { caption: tile.caption, unit: unitText[main.unit], ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...tone ? { tone } : {} }
+  const brief = tileBrief(tile, value), reading = formatTileValue(value(tile.series)), tone = tileTone(tile, value, settings)
+  return { caption: tile.caption, unit: unitText[main.unit], ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...brief ? { brief } : {}, ...tone ? { tone } : {} }
 }
 export const tileReadings = (ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading[] => tileSpecs.map(tile => tileReading(tile, ring, settings))
 

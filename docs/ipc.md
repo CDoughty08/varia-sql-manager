@@ -2587,7 +2587,7 @@ behaviour.
   NaN missing): `liveData.historyMinutes` at the probe's interval, at most 7,200 samples, fitted to 4 MiB a view and 32 MiB in
   all. Renderer memory only, so it survives a backend restart.
 - **Charts.** `ChartView` (`live/ChartView.ts`, imperative like `GridView`) draws one probe's ring on a canvas; `LiveChart`
-  (`live/LiveChart.tsx`) adds the legend and "View as table". It draws at most once an animation frame, only when something
+  (`live/LiveChart.tsx`) adds the legend and "View as table" (`ChartTableToggle`, which a card may put in its title row). It draws at most once an animation frame, only when something
   it shows changed and the canvas is on screen and the page visible; each series is reduced to min and max per device pixel
   column (stacked bands to each column's mean), so a draw is O(samples in window); a gap flag or a missing value breaks a
   line, and a series index the ring lacks reads as no value. Colours come only from the theme's `charts.*` keys and the surface the chart sits on (`chartSurfaces`; forced colours: `CanvasText`,

@@ -18,6 +18,7 @@ import { detailsJob, detailsState, detailsText, detailsTextOf, locksTable, secti
 
 export default function SessionDetails({ monitorId, details, planBusy = false }: { readonly monitorId: string; readonly details: DetailsPanel; readonly planBusy?: boolean }) {
   const { activity } = useWorkbench()
+  const why = activity.offlineReason(monitorId), whyLine = why ? `\n${why}` : ''
   const [copied, setCopied] = useState<boolean>()
   const from = useRef<HTMLElement | null>(null)
   const panel = useFocusLost<HTMLElement>(() => {
@@ -55,9 +56,9 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
   return <aside ref={panel} className="activity-details" role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} onKeyDown={keyDown} data-activity-details={session.sessionId}>
     <div className="activity-details-head">
       <h2 id={titleId} className="activity-details-title">Session {session.sessionId}{session.login && <span className="activity-details-login"> · {session.login}</span>}</h2>
-      <button type="button" className="activity-tool icon-only" aria-label="View live plan" title="View Live Plan (sys.dm_exec_query_statistics_xml)" disabled={shown?.kind !== 'present' || planBusy} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name="execution-plan" /></button>
-      <button type="button" className="activity-tool icon-only" aria-label="View cached plan" title="View Cached Plan (sys.dm_exec_query_plan)" disabled={shown?.kind !== 'present' || planBusy} onClick={() => void activity.viewSessionPlan(monitorId, session, 'cached')}><Icon name="file-code" /></button>
-      <button type="button" className="activity-tool icon-only" aria-label="Refresh details" title="Read the session again" disabled={status === 'loading'} onClick={() => activity.refreshDetails(monitorId)}><Icon name="refresh" /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="View live plan" title={`View Live Plan (sys.dm_exec_query_statistics_xml)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name="execution-plan" /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="View cached plan" title={`View Cached Plan (sys.dm_exec_query_plan)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'cached')}><Icon name="file-code" /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="Refresh details" title={`Read the session again${whyLine}`} disabled={status === 'loading' || !!why} onClick={() => activity.refreshDetails(monitorId)}><Icon name="refresh" /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Copy details" title="Copy every section as text" disabled={shown?.kind !== 'present'} onClick={copy}><Icon name="copy" /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Close details" title="Close (Escape)" onClick={close}><Icon name="close" /></button>
     </div>
@@ -77,6 +78,7 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
 
 function Sections({ monitorId, details, result }: { readonly monitorId: string; readonly details: DetailsPanel; readonly result: ActivityDetailsResult }) {
   const { activity, commands } = useWorkbench()
+  const offline = activity.offlineReason(monitorId)
   const problem = (section: DetailsSection) => result.sectionErrors?.find(item => item.section === section)
   const section = (id: DetailsSection, content: ReactNode, empty?: string) => {
     const failed = problem(id)
@@ -125,7 +127,7 @@ function Sections({ monitorId, details, result }: { readonly monitorId: string; 
       </>
       : <div className="activity-details-load">
         <p className="activity-note">Reading locks is costly on a busy server, so they load only when asked.</p>
-        <button type="button" disabled={details.locks === 'loading'} onClick={() => activity.loadLocks(monitorId)}>{details.locks === 'loading' ? 'Loading locks…' : 'Load locks'}</button>
+        <button type="button" disabled={details.locks === 'loading' || !!offline} title={offline} onClick={() => activity.loadLocks(monitorId)}>{details.locks === 'loading' ? 'Loading locks…' : 'Load locks'}</button>
       </div>)}
   </>
 }

@@ -23,7 +23,7 @@ import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import Tile from '../kit/Tile'
 import { ChartLink, type ChartSeries, type ChartSource } from '../live/ChartView'
-import { LiveChart } from '../live/LiveChart'
+import { ChartTableToggle, LiveChart } from '../live/LiveChart'
 import type { LiveHandle, LiveSnapshot } from '../live/LiveService'
 import { scaledRing, type RingReader } from '../live/ring'
 import { freshness, pillStatus } from '../live/status'
@@ -34,9 +34,11 @@ import ProcessesPane from './panes/ProcessesPane'
 import { FileIoPane, WaitsPane } from './panes/ResourcePanes'
 import SessionTablePane from './panes/SessionTablePanes'
 import SessionDetails from './SessionDetails'
+import { BufferPoolConfirm } from './BufferPoolConfirm'
 import { KillConfirm } from './KillConfirm'
 import RecentQueriesPane from './panes/RecentQueriesPane'
 import TempDbMemoryPane from './panes/TempDbMemoryPane'
+import ScrollStrip from '../kit/ScrollStrip'
 import { followPointerDrag } from '../kit/pointer-drag'
 import { chartScaleOf, gridRows, lateProbes, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type LateProbe, type TileReading } from './tiles'
 
@@ -98,11 +100,12 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   const handle = useMemo(() => activity.handle(documentId), [activity, documentId, state?.generation]) // eslint-disable-line react-hooks/exhaustive-deps
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noHandle.subscribe, handle?.getSnapshot ?? noHandle.getSnapshot)
   const link = useMemo(() => new ChartLink(), [handle])
+  const stopped = activity.stoppedReason(documentId), paused = state?.paused
   const verbs = useMemo(() => [
-    { command: 'activity.togglePause' as const, args: { tabId: documentId } },
-    { command: 'activity.refresh' as const, args: { tabId: documentId } },
+    { command: 'activity.togglePause' as const, args: { tabId: documentId }, reason: stopped },
+    { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
-  ] as const, [documentId])
+  ] as const, [documentId, stopped, paused])
   if (!state || !handle || !snapshot) return null
   const server = connection?.displayName || connection?.server || state.server
   const ring = handle.ring(overviewProbe)
@@ -123,6 +126,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
         </div>
       </div>
       {state.details && <SessionDetails monitorId={documentId} details={state.details} planBusy={!!state.planBusy} />}
+      {state.bufferPoolAsk && <BufferPoolConfirm monitorId={documentId} />}
       {state.kill && <KillConfirm monitorId={documentId} kill={state.kill} />}
     </div>} />
 }
@@ -134,6 +138,10 @@ function HeaderTools({ state, snapshot }: { readonly state: MonitorState; readon
   const costs = running.filter(([, probe]) => probe.costMs !== undefined)
   const cost = costs.reduce((sum, [, probe]) => sum + probe.costMs!, 0)
   const detail = running.map(([id, probe]) => `${probeSpecs[id as keyof typeof probeSpecs]?.title ?? id}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
+  // Always there, at one width: paused or stopped it keeps the last cost, and before the first sample it is a dash.
+  const last = useRef<{ readonly text: string; readonly detail: string }>(undefined)
+  if (costs.length > 0) last.current = { text: `${Math.round(cost).toLocaleString('en-US')} ms`, detail }
+  const shown = last.current
   // Two compact pickers (Calm Pro's "Last 15 min"), so the title and its state keep their room in the one header row.
   return <>
     <select className="activity-select" aria-label="Refresh interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
@@ -142,9 +150,9 @@ function HeaderTools({ state, snapshot }: { readonly state: MonitorState; readon
     <select className="activity-select" aria-label="Chart window" value={String(state.windowMinutes)} onChange={event => activity.setWindow(state.id, Number(event.target.value))}>
       {chartWindowsMinutes.map(minutes => <option key={minutes} value={String(minutes)}>Last {formatInterval(minutes * 60_000)}</option>)}
     </select>
-    {costs.length > 0 && <span className="activity-cost" title={`What a sample costs on the server\n${detail}`}>
-      <Icon name="watch" /><span className="visually-hidden">Sample cost </span>{Math.round(cost)} ms
-    </span>}
+    <span className="activity-cost" title={`What a sample costs on the server\n${shown ? costs.length > 0 ? shown.detail : `When it last sampled:\n${shown.detail}` : 'No sample yet'}`}>
+      <Icon name="watch" /><span className="visually-hidden">Sample cost </span><span className="activity-cost-value">{shown?.text ?? '—'}</span>
+    </span>
   </>
 }
 
@@ -162,7 +170,7 @@ function Banner({ snapshot, documentId, login, version, edition }: { readonly sn
     case undefined: return null
     case 'lost': return <InlineError className="activity-banner" message={notice.message ?? 'The SQL backend stopped, so the monitor stopped with it.'} code={notice.code}
       actions={[reconnect]} />
-    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} message="The server was disconnected. Reconnect to it to continue monitoring." actions={[reconnect]} />
+    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} icon="debug-disconnect" message="The server was disconnected. Reconnect to it to continue monitoring." actions={[reconnect]} />
     case 'ended': return <InlineError className="activity-banner" message={notice.message} code={notice.code} actions={[retry]} />
     case 'permission': {
       const major = version ? Number.parseInt(version, 10) : undefined, permission = serverStatePermission(Number.isFinite(major) ? major : undefined, edition)
@@ -195,7 +203,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
       const hasDeadlocks = tile.secondary.includes('deadlocks') && !!connectionId
       // The caption and figures may be cut in a narrow tile, so the tooltip says the whole tile, as its name does.
       return <div key={tile.caption} className="activity-tile" title={tileName({ ...reading, context })} data-expanded={expanded ? '' : undefined} data-has-deadlocks={hasDeadlocks ? '' : undefined} onClick={event => { if (!(event.target as Element).closest('button')) activity.toggleTile(documentId, index) }}>
-        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} context={context} tone={reading.tone}>
+        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} context={context} brief={missing ?? reading.brief} tone={reading.tone}>
           <Sparkline handle={handle} series={tile.series} title={tile.caption} windowMinutes={state.windowMinutes} />
         </Tile>
         {hasDeadlocks && (
@@ -270,12 +278,16 @@ function ExpandedChart({ index, handle, state, link }: { readonly index: number;
   const series = useMemo<ChartSeries[]>(() => [tile.series, ...tile.secondary.filter(id => chartScaleOf(id).scale.unit === scale.unit && chartScaleOf(id).factor === factor)]
     .map((id, at) => ({ index: seriesIndex(id), label: seriesSpecs[id]!.label, color: chartSeriesColors[at % chartSeriesColors.length], style: at === 0 ? 'area' : 'line' })), [tile, scale.unit, factor])
   const chartWindow = useMemo(() => ({ spanMs: state.windowMinutes * 60_000, end: 'live' as const }), [state.windowMinutes])
+  const [tableShown, setTableShown] = useState(false)
+  const [caption, setCaption] = useState<HTMLElement | null>(null)
   return <div className="activity-chart">
     <div className="activity-chart-head">
       <h2 className="activity-chart-title">{tile.caption}</h2>
+      <span ref={setCaption} className="activity-chart-caption" />
+      <ChartTableToggle shown={tableShown} onToggle={() => setTableShown(!tableShown)} />
       <button type="button" className="activity-chart-close" aria-label={`Hide the ${tile.caption} chart`} title="Hide the chart" onClick={() => activity.toggleTile(state.id, index)}><Icon name="close" /></button>
     </div>
-    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} className="activity-chart-plot" />
+    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} tableShown={tableShown} tableToggle={false} captionSlot={caption} className="activity-chart-plot" />
   </div>
 }
 
@@ -344,13 +356,15 @@ function Pane({ state, slot, blocked, handle, snapshot }: { readonly state: Moni
     choose(activityPanes[next], true)
   }
   return <section className="activity-pane" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} data-activity-region={slot}>
-    <div ref={list} className="activity-pane-tabs" role="tablist" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} onKeyDown={keyDown}>
-      {activityPanes.map(pane => <button key={pane} type="button" role="tab" className="page-tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
-        tabIndex={pane === current ? 0 : -1} onClick={() => choose(pane, false)}>
-        <TabLabel text={paneSpecs[pane].title} />
-        {paneSpecs[pane].badge === 'blocked' && blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={String(Math.round(blocked))} title={`${Math.round(blocked)} blocked sessions`} />}
-      </button>)}
-    </div>
+    <ScrollStrip className="activity-pane-tabs" role="group" label={slot === 'primary' ? 'First pane tabs' : 'Second pane tabs'} chosen='[role="tab"][aria-selected="true"]'>
+      <div ref={list} className="activity-pane-tablist" role="tablist" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} onKeyDown={keyDown}>
+        {activityPanes.map(pane => <button key={pane} type="button" role="tab" className="page-tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
+          tabIndex={pane === current ? 0 : -1} onClick={() => choose(pane, false)}>
+          <TabLabel text={paneSpecs[pane].title} />
+          {paneSpecs[pane].badge === 'blocked' && blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={String(Math.round(blocked))} title={`${Math.round(blocked)} blocked sessions`} />}
+        </button>)}
+      </div>
+    </ScrollStrip>
     <div className="activity-pane-body" role="tabpanel" id={`${base}-panel`} aria-labelledby={`${base}-${current}`}>
       {current === 'processes' && <ProcessesPane state={state} handle={handle} snapshot={snapshot} facts={facts} labelledBy={`${base}-${current}`} />}
       {(current === 'blocking' || current === 'activeQueries') && <SessionTablePane key={current} table={current} state={state} handle={handle} snapshot={snapshot} />}

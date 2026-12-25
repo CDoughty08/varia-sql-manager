@@ -14,7 +14,8 @@ import { LiveGridPane, type LiveFilters } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { MonitorFacts, MonitorState, ProcessesFilter } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneWaiting } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneWaiting } from './PaneState'
+import PlanTools from './PlanTools'
 import { useSessionRows } from './useSessionRows'
 
 const probe = 'activity.sessions'
@@ -46,15 +47,15 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
 }) {
   const { activity } = useWorkbench()
   const filter = state.processes
-  const table = handle.table(probe, 0)
+  const table = paneTable(handle, snapshot, probe, 0)
   const problem = paneProblem(snapshot.probes[probe], 0)
   const waiting = paneWaiting(snapshot, probe)
   // A draft in the filter box counts for Clear filters, so its click is not lost to the blur that commits the draft.
   const [drafting, setDrafting] = useState(false)
   const [clearSeq, setClearSeq] = useState(0)
   // Find in Results (Ctrl+F) in the grid moves to the filter box: a live view has no Find of its own.
-  const tools = useRef<HTMLDivElement>(null)
-  const find = () => { const box = tools.current?.querySelector<HTMLInputElement>('input[type="search"]'); box?.focus(); box?.select() }
+  const pane = useRef<HTMLDivElement>(null)
+  const find = () => { const box = pane.current?.querySelector<HTMLInputElement>('input[type="search"]'); box?.focus(); box?.select() }
   const set = (change: Partial<ProcessesFilter>) => activity.setProcessesFilter(state.id, change)
   const sessionRows = useSessionRows(state.id, 'sessions')
   // The header's funnels: one per facet column, each a value filter the backend applies (ActivityFilter.cs).
@@ -69,9 +70,9 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
     clear: () => set({ columnFilters: [] }),
     maxValues: activityLimits.columnFilterValues
   }
-  return <div className="activity-pane-content" data-activity-grid="processes" onFocus={sessionRows.onFocus}>
-    <div ref={tools} className="activity-pane-tools one-row" role="toolbar" aria-label="Sessions filters">
-      <ChipGroup label="View" dense scroll>
+  return <div ref={pane} className="activity-pane-content" data-activity-grid="processes" onFocus={sessionRows.onFocus}>
+    <PaneTools label="Sessions filters" chosen={'[aria-label="View"] [aria-pressed="true"]'} end={<PlanTools state={state} rows={sessionRows} />}>
+      <ChipGroup label="View" dense>
         {viewChips.map(view => <Chip key={view} label={viewChipTitles[view]} title={viewChipNotes[view]} pressed={filter.view === view} onToggle={() => set({ view: filter.view === view ? 'all' : view })} />)}
       </ChipGroup>
       <span className="activity-tools-separator" aria-hidden="true" />
@@ -86,20 +87,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
         aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
         <Icon name="clear-all" />
       </button>
-      <span className="activity-tools-separator" aria-hidden="true" />
-      <button type="button" className="activity-tool" disabled={!sessionRows.hasSelection || !!state.planBusy}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => sessionRows.rows.run('viewLivePlan')}
-        title="View Live Plan (sys.dm_exec_query_statistics_xml) for the selected session">
-        <Icon name="execution-plan" /><span>Live Plan</span>
-      </button>
-      <button type="button" className="activity-tool" disabled={!sessionRows.hasSelection || !!state.planBusy}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => sessionRows.rows.run('viewCachedPlan')}
-        title="View Cached Plan (sys.dm_exec_query_plan) for the selected session">
-        <Icon name="execution-plan" /><span>Cached Plan</span>
-      </button>
-    </div>
+    </PaneTools>
     <PaneState problem={problem} hasRows={!!table} waiting={waiting}>
       <LiveGridPane live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />

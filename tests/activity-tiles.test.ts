@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { activityIntervalsSeconds, grantStatement, serverStatePermission, tileSpecs, unavailableMessage } from '../src/shared/activity/catalog'
 import { liveProbes } from '../src/shared/live/catalog'
 import { defaultSettings, settingDef, settingDefs } from '../src/shared/settings/catalog'
-import { chartScaleOf, crossings, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, lateProbes, overviewNotice, seriesIndex, tileReading, tileReadings, tileTone, toneAnnouncement } from '../src/renderer/src/activity/tiles'
+import { chartScaleOf, crossings, gridRows, latestValue, tileBrief, monitorFacts, monitorNotice, nextAnnouncement, lateProbes, overviewNotice, seriesIndex, tileReading, tileReadings, tileTone, toneAnnouncement } from '../src/renderer/src/activity/tiles'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing, scaledRing } from '../src/renderer/src/live/ring'
 import { freshness, pillStatus } from '../src/renderer/src/live/status'
@@ -35,12 +35,21 @@ describe('Activity Monitor tiles', () => {
   it('say each value with its unit and secondary figures, leaving out what has no value yet', () => {
     const values = ring({ cpuPercent: 34.4, schedulerDelay: 12, ioMegabytes: 18.4 * 1_048_576, readLatency: 3, writeLatency: 5.25, batchRequests: 1_284, runnablePerScheduler: 0.42 })
     const readings = tileReadings(values, defaultSettings)
-    expect(readings[0]).toEqual({ caption: '% Processor Time', value: '34.4', unit: '%', context: 'Scheduler delay 12 ms/s' })
-    expect(readings[2]).toEqual({ caption: 'Database I/O', value: '18.4', unit: 'MB/s', context: 'Read latency 3 ms · Write latency 5.3 ms' })
+    expect(readings[0]).toEqual({ caption: '% Processor Time', value: '34.4', unit: '%', context: 'Scheduler delay 12 ms/s', brief: '12 ms/s delay' })
+    expect(readings[2]).toEqual({ caption: 'Database I/O', value: '18.4', unit: 'MB/s', context: 'Read latency 3 ms · Write latency 5.3 ms', brief: '5.3 ms write' })
     expect(readings[3]).toEqual({ caption: 'Batch Requests/sec', value: '1,284', unit: '/s' })
     expect(readings[6]).toEqual({ caption: 'CPU Pressure', value: '0.42', unit: 'per scheduler' })
     // Before the first sample: no value, so the tile shows a dash.
     expect(tileReading(tileSpecs[1], undefined, defaultSettings)).toEqual({ caption: 'Waiting Tasks', unit: 'tasks' })
+  })
+  it('draw one figure whose number leads and stays short, however large it is', () => {
+    const brief = (caption: string, values: Readonly<Record<string, number>>) => tileBrief(tile(caption), id => latestValue(ring(values), id))
+    expect([brief('Blocked Sessions', { longestBlock: 41_200 }), brief('Blocked Sessions', { longestBlock: 11_111_000 }), brief('Memory Grants Pending', { pageLifeExpectancy: 5_400, deadlocks: 2 })])
+      .toEqual(['41.2 s longest', '3.1 h longest', '1.5 h page life'])
+    expect([brief('Database I/O', { readLatency: 9, writeLatency: 2 }), brief('Active Requests', { userSessions: 87, logins: 4 }), brief('Batch Requests/sec', { compilations: 123_456 })]).toEqual(['9 ms read', '87 sessions', '123K/s compiles'])
+    expect(brief('Database I/O', {})).toBeUndefined()
+    // Every tile with secondary figures has one to draw, its number first.
+    for (const spec of tileSpecs) if (spec.secondary.length) expect(tileBrief(spec, () => 987_654), spec.caption).toMatch(/^[\d.,]{1,5}(K|M| ?[a-z])/)
   })
   it('take the worst threshold crossed, from the settings where a threshold has them', () => {
     const tone = (caption: string, values: Readonly<Record<string, number>>, settings = {}) => tileTone(tile(caption), id => latestValue(ring(values), id), { ...defaultSettings, ...settings })

@@ -1739,6 +1739,8 @@ export const chartLegend = box => box.getByRole('list', { name: / series$/ })
 export const chartSwatchLines = box => box.locator(part.chartSwatch).locator('line')
 /** View as table's grid (LocalGrid, card), named after the chart's title ("Synthetic metrics table, 12 rows, 2 columns"). */
 export const chartTable = box => box.getByRole('grid', { name: / table(?:, |$)/ })
+/** Query Store's plan area, under the plan's toolbar. */
+export const queryStorePlanArea = scope => scope.locator('.qs-plan-viewer-wrap')
 /** The line above it: how many of the window's samples it lists. */
 export const chartTableCaption = box => box.locator(part.chartTableCaption)
 

@@ -3809,8 +3809,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .live-chart-swatch { flex: none; width: 16px; height: 8px; }
 .live-chart-tip { position: absolute; z-index: 2; pointer-events: none; padding: 3px 7px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .live-chart-toggle { align-self: flex-end; margin-top: 4px; padding: 2px 6px; font-size: var(--varia-size-xs); }
-.live-chart-toggle[aria-pressed="true"] { border-color: var(--varia-button-border); transition: none; }
-.live-chart[data-table] .live-chart-canvas { display: none; }
+.live-chart-toggle[data-label]::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
+/* The table's headings name the series, so the legend gives its line to the rows. */
+.live-chart[data-table] > :is(.live-chart-canvas, .live-chart-legend) { display: none; }
 /* The table takes the plot's place at its size: a one-line caption, then the grid (LocalGrid, card) in the room left,
    sized by LiveChart to the rows that fit, so it never spills over the card or what is around it. */
 .live-chart-table-wrap { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -3822,7 +3823,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .live-chart-swatch line { stroke: CanvasText; }
   /* Read by ChartView (systemColors) and the deadlock graph: the canvas draws in what the DOM resolves these to. */
   .live-chart-system { forced-color-adjust: none; color: CanvasText; background-color: Canvas; border-top-color: GrayText; outline-color: Highlight; }
-  .live-chart-toggle[aria-pressed="true"] { outline: 1px solid CanvasText; }
 }
 /* The states kit (src/renderer/src/kit): one empty state, inline errors, loading placeholders, status pills and tags,
    filter chips, live labels and metric tiles. Colour is never the only sign: pills and badges carry a word, an on chip
@@ -3848,6 +3848,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 }
 .inline-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .inline-error > .codicon { flex: none; color: var(--varia-errorForeground); }
+.inline-error[data-state] > .codicon { color: var(--varia-descriptionForeground); }
 .inline-error-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; }
 .inline-error-message { margin: 0; user-select: text; }
 .inline-error-note { display: block; margin-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
@@ -4741,6 +4742,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    body is the document's height: the tiles keep theirs, the expanded charts give way down to a floor, and the panes keep
    their own (D-am §3.2: a pane never needs expanding to show data); only a document too short for all three scrolls. */
 .activity-body { display: flex; flex-direction: column; gap: var(--varia-space-3); height: 100%; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
+.activity-cost-value { min-width: 7ch; }
 .activity-cost { display: inline-flex; align-items: center; gap: var(--varia-space-0); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-select { height: var(--varia-control); padding: 0 6px; }
 /* The kit's InlineError, its own inset kept, in a box. */
@@ -4770,6 +4772,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-chart-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .activity-chart-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
 .activity-chart-close { display: inline-flex; padding: 2px; }
+.activity-chart-caption { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-charts-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+.activity-chart-head > .live-chart-toggle { flex: none; margin: 0; }
 .activity-chart-plot { flex: 1 1 auto; height: 180px; min-height: 0; }
 .activity-panes { display: grid; flex: 1 1 260px; min-height: 260px; }
 .activity-panes[data-orientation="column"][data-split] { grid-template-columns: minmax(0, 1fr); }
@@ -4779,13 +4783,19 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-panes[data-orientation="column"] > .activity-splitter { height: 6px; cursor: row-resize; }
 .activity-splitter:hover, .activity-splitter:focus-visible { background: var(--varia-sash-hoverBorder); }
 .activity-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
-.activity-pane-tabs { display: flex; flex: none; overflow-x: auto; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+/* ScrollStrip rows in a pane: the tabs, edge to edge, and the toolbar under them, as tall in either pane. */
+.scroll-strip.activity-pane-tabs { height: auto; background: var(--varia-panelTitle-background); }
+.scroll-strip.activity-pane-tabs .scroll-strip-content { padding: 0; }
+.activity-pane-tablist { display: flex; }
+.scroll-strip.activity-pane-strip { height: calc(var(--varia-control) + var(--varia-space-1) * 2 + 1px); background: transparent; }
+.scroll-strip.activity-pane-strip .scroll-strip-content { padding-inline: var(--varia-space-2); }
+.scroll-strip.activity-pane-strip .scroll-strip-end { padding-right: var(--varia-space-2); }
 .activity-pane-body { display: flex; flex: 1; min-height: 0; overflow: auto; }
 /* A pane with a grid: its toolbar, the grid (which scrolls itself) and a status line. */
 .activity-pane-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .activity-pane-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 /* Each group keeps to one line. A wrapping row breaks by its items' basis before anything shrinks, so the filter box starts
-   small and grows to the right (its auto margin). A one-row toolbar (Sessions) never wraps: its scroll chip row gives way. */
+   small and grows to the right (its auto margin). A one-row toolbar never wraps: its scroll chip row gives way. */
 .activity-pane-tools > .chip-group { flex-wrap: nowrap; }
 .activity-pane-tools.one-row { flex-wrap: nowrap; }
 .activity-pane-tools.one-row > :not(.scroll) { flex-shrink: 0; }
@@ -4796,7 +4806,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
 .agent-category-tool[data-filtered] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
 .agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-filter-box { flex: 1 1 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
+.activity-filter-box { flex: 1 1 160px; width: 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
 .activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
@@ -14797,6 +14807,12 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .qs-muted { color: var(--varia-descriptionForeground); }
 .qs-compare-picker { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 0 240px; height: 240px; min-width: 0; overflow: hidden; }
+/* The plan before the selected one lies over it, opaque, until that has been drawn (PlanStage). It dims only when that takes
+   long enough to see. */
+.qs-plan-stage { position: relative; flex: 1; min-height: 0; }
+.qs-plan-layer { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); }
+.qs-plan-layer[data-previous] { z-index: 1; }
+.qs-plan-layer[data-previous] > .plan-viewer { opacity: .5; transition: opacity 120ms 150ms; }
 .qs-status-popover, .qs-confirm-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 320px; font-size: var(--varia-size-xs); }
 .qs-status-popover p, .qs-confirm-popover p { margin: 0; color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
 .qs-confirm-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); justify-content: flex-end; }

@@ -34,11 +34,12 @@ new baseline. A monitor whose tab is not showing pauses by itself after the Live
 interval, window, panes and charts while other tabs show; Tools › Options › Activity Monitor sets what a new one starts
 with, and the tiles' thresholds.
 
-The eight tiles (below) show their value, unit and secondary figures over a sparkline of the window. A tile's button (or a
+The eight tiles (below) show their value, unit and one secondary figure, short enough to read whole, over a sparkline of the window; the
+tooltip and the accessible name have every figure in full. A tile's button (or a
 click on the tile) expands its chart under the tiles; every chart may be expanded at once, each row of charts keeping a
 usable height (the document scrolls when they and the panes do not fit), and the first two
 are expanded on first open. An expanded chart draws the tile's value and its secondary
-series that share its unit, with axes, a crosshair shared by the charts and "View as table": up to 60 samples spread
+series that share its unit, with axes, a crosshair shared by the charts and, in its title row, "View as table" (then "View as chart"): up to 60 samples spread
 across its window, newest first, in a results grid in the plot's place that follows each sample and copies as a result does (Ctrl+Shift+C
 with headers, ⇧⌘C on macOS). A tile
 past a threshold is outlined in its tone with a glyph, and the crossing is announced once. Without the server-state
@@ -54,7 +55,7 @@ helps once the GRANT has run.
 The panes sit in one slot, or two with Split View: side by side when the document is at least 1,400 px wide, stacked
 below that, with a splitter (arrow keys, Home and End) that leaves each at least 120 px. The tiles keep their height and
 the expanded charts give way down to a floor, so the panes keep theirs; only a document too short for all of them
-scrolls. Each slot has a tab per pane; choosing in one slot the pane the
+scrolls. Each slot has a tab per pane; tabs and toolbars that do not fit scroll behind arrows, with what is chosen in view. Choosing in one slot the pane the
 other shows swaps them. The Blocking tab counts blocked sessions. A probe that only panes read runs only while one of
 them is shown: no SQL runs for a pane nobody can read.
 
@@ -85,6 +86,10 @@ it) and Clear filters, which keeps the Show chips. All of them travel as the sou
 backend filters the sample, so the SQL never changes. A status line counts the sessions shown and says what is hidden or
 cut; when a sample fails the pane keeps its last rows, dimmed, and its status line says why.
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
+
+A monitor that has stopped (the server was disconnected, the backend was lost, sampling ended) keeps its tiles and charts, says when they were last
+updated and offers **Reconnect…** or **Retry**. Its panes list and count no rows, and Pause, Refresh Now, Live Plan, Cached Plan and Capture Buffer Pool Snapshot are
+disabled, with the reason in their tooltips.
 
 | Command | Id | Windows and Linux | macOS |
 | --- | --- | --- | --- |
@@ -740,7 +745,7 @@ It explicitly queries `tempdb.sys.dm_db_file_space_usage`, active net TempDB hol
 the top 30 `sys.dm_os_memory_clerks` rows (counting distinct NUMA nodes, excluding DAC node 64), and is gated off on Azure SQL Database. Buffer pool breakdown
 (`sys.dm_os_buffer_descriptors`) is never polled on a live timer: it runs strictly on explicit user demand via `activity.bufferPoolSnapshot` with `OPTION (MAXDOP 1)`
 within 60 s, returning up to 200 databases while computing pool-wide totals and shares across every cached database in the same scan.
-The confirmation step reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
+**Capture Buffer Pool Snapshot…** asks first, in a dialog. The question reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
 
 The Details flyout is a nonmodal panel over the right side of the monitor, which keeps its size and keeps sampling: the session's identity and state, its
 current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,

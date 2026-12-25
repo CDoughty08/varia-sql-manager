@@ -6,12 +6,12 @@ import { activityLimits, tableSpecs, type ActivityTable } from '../../../../shar
 import type { TruncationReason } from '../../../../shared/contracts'
 import type { LiveTone } from '../../../../shared/live/catalog'
 import { useWorkbench } from '../../core/WorkbenchContext'
-import Icon from '../../Icon'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
-import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem, type PaneWaiting } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingText, type PaneProblem, type PaneWaiting } from './PaneState'
+import PlanTools from './PlanTools'
 import { useSessionRows } from './useSessionRows'
 
 const probe = 'activity.sessions'
@@ -78,27 +78,14 @@ export default function SessionTablePane({ table, state, handle, snapshot }: {
   const { activity } = useWorkbench()
   const pane = panes[table], index = sessionTableIndex(table)
   const sessionRows = useSessionRows(state.id, table)
-  const current = handle.table(probe, index)
+  const current = paneTable(handle, snapshot, probe, index)
   const problem = paneProblem(snapshot.probes[probe], index)
   const facts: TableFacts = {
     rows: current?.descriptor.rowsAvailable, truncated: current?.descriptor.truncated, waiting: paneWaiting(snapshot, probe), refused: problem?.kind === 'refused',
     live: snapshot.status === 'live' && snapshot.probes[probe]?.state === 'fresh'
   }
   return <div className="activity-pane-content" data-activity-grid={table} onFocus={sessionRows.onFocus}>
-    {table === 'activeQueries' && <div className="activity-pane-tools one-row" role="toolbar" aria-label="Active query plan actions">
-      <button type="button" className="activity-tool" disabled={!sessionRows.hasSelection || !!state.planBusy}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => sessionRows.rows.run('viewLivePlan')}
-        title="View Live Plan (sys.dm_exec_query_statistics_xml) for the selected running request">
-        <Icon name="execution-plan" /><span>View Live Plan</span>
-      </button>
-      <button type="button" className="activity-tool" disabled={!sessionRows.hasSelection || !!state.planBusy}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => sessionRows.rows.run('viewCachedPlan')}
-        title="View Cached Plan (sys.dm_exec_query_plan with text fallback) for the selected running request">
-        <Icon name="execution-plan" /><span>View Cached Plan</span>
-      </button>
-    </div>}
+    {table === 'activeQueries' && <PaneTools label="Active query plan actions"><PlanTools state={state} rows={sessionRows} /></PaneTools>}
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={emptyNote(table, facts, problem)}>
       <LiveGridPane live={handle} probe={probe} table={index} label={pane.label} toneLabel={pane.toneLabel} state={activity.gridState(state.id, table)} sortable={table !== 'blocking'}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />

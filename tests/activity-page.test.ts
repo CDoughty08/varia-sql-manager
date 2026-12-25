@@ -76,6 +76,73 @@ describe('Activity Monitor page', () => {
     expect(host.textContent).toBe('3 sessions')
   })
 
+  const verb = (host: HTMLElement, command: string) => host.querySelector<HTMLButtonElement>(`[data-command="${command}"]`)!
+  const tool = (host: HTMLElement, name: string) => [...host.querySelectorAll<HTMLButtonElement>('.activity-tool')].find(button => button.textContent === name)!
+
+  it('disables what a stopped monitor cannot do, says why, and counts no rows it lost', async () => {
+    const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
+    const fx = await monitor(live), { handle } = fx.liveViews.last
+    const table = { probe: 'activity.sessions', index: 0, mode: 'snapshot', descriptor: { rowsAvailable: 2 } } as unknown as ReturnType<typeof handle.table>
+    vi.spyOn(handle, 'table').mockImplementation(() => table)
+    await fx.show(live(handle.getSnapshot()))
+    const count = () => fx.host.querySelector('.activity-pane-status')!.textContent
+    expect(count()).toMatch(/^2 sessions/)
+    expect([verb(fx.host, 'activity.togglePause').disabled, verb(fx.host, 'activity.refresh').disabled]).toEqual([false, false])
+    expect(tool(fx.host, 'Live Plan').title).toContain('Select a session first.')
+    await fx.show({ ...handle.getSnapshot(), status: 'ended', ended: { ended: 'failed', ticks: 4, elapsedMs: 1 }, error: { code: 'SQL_ERROR', message: 'It failed.' } })
+    for (const button of [verb(fx.host, 'activity.togglePause'), verb(fx.host, 'activity.refresh'), tool(fx.host, 'Live Plan'), tool(fx.host, 'Cached Plan')]) {
+      expect(button.disabled, button.textContent!).toBe(true)
+      expect(button.title).toContain('The monitor has stopped sampling.')
+      expect(button.title).not.toContain('Select a session')
+    }
+    expect(count()).toBe('No rows: the monitor stopped sampling.')
+    fx.activity.togglePause(fx.documentId)
+    expect(fx.activity.get(fx.documentId)?.paused).toBe(false)
+  })
+
+  it('shows an ordinary disconnect as a state, with Reconnect', async () => {
+    const { host } = await monitor(snapshot => ({ ...snapshot, status: 'ended', ended: { ended: 'disconnected', ticks: 1, elapsedMs: 1 } }))
+    const banner = host.querySelector('.activity-banner')!
+    expect([banner.querySelector('[data-icon="error"], .codicon-error'), banner.hasAttribute('data-state')]).toEqual([null, true])
+    expect([...banner.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Reconnect…'])
+  })
+
+  it('keeps the sample cost in the header, a dash before the first sample and the last one while paused', async () => {
+    const probe = (state: string, costMs?: number) => ({ 'activity.overview': { state, intervalMs: 2_000, effectiveIntervalMs: 2_000, ...costMs === undefined ? {} : { costMs } } }) as unknown as LiveSnapshot['probes']
+    const fx = await monitor(snapshot => ({ ...snapshot, probes: probe('fresh') })), { handle } = fx.liveViews.last
+    const cost = () => fx.host.querySelector('.activity-cost-value')!.textContent
+    expect(cost()).toBe('—')
+    await fx.show({ ...handle.getSnapshot(), status: 'live', probes: probe('fresh', 12) })
+    expect(cost()).toBe('12 ms')
+    await fx.show({ ...handle.getSnapshot(), status: 'paused', probes: probe('paused', 12) })
+    expect(cost()).toBe('12 ms')
+  })
+
+  it('swaps a chart for its table from the card\'s title row, and says what a press shows', async () => {
+    const { host } = await monitor()
+    const card = host.querySelector<HTMLElement>('.activity-chart')!, toggle = card.querySelector<HTMLButtonElement>('.activity-chart-head > .live-chart-toggle')!
+    expect([card.querySelectorAll('.live-chart-toggle').length, toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual([1, 'View as table', ''])
+    await act(async () => { toggle.click() })
+    expect([toggle.textContent, card.querySelector('.activity-chart-caption')!.textContent]).toEqual(['View as chart', 'no samples yet'])
+    // The rows have the whole plot: no caption line of their own over them.
+    expect([card.querySelector('.live-chart-table-room') !== null, card.querySelector('.live-chart-table-caption')]).toEqual([true, null])
+    await act(async () => { toggle.click() })
+    expect([toggle.textContent, card.querySelector('.live-chart-table-room')]).toEqual(['View as table', null])
+  })
+
+  it('asks before a buffer pool snapshot in a dialog, which closes when the server goes', async () => {
+    const fx = await monitor(), dialog = () => document.querySelector('[role="alertdialog"], .sub-dialog')
+    await act(async () => { fx.activity.askBufferPoolSnapshot(fx.documentId) })
+    expect(dialog()!.textContent).toContain('sys.dm_os_buffer_descriptors')
+    expect([...dialog()!.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Capture Buffer Pool Snapshot', 'Cancel'])
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    await act(async () => { fx.activity.cancelBufferPoolConfirm(fx.documentId) })
+    expect(dialog()).toBeNull()
+    await act(async () => { fx.activity.askBufferPoolSnapshot(fx.documentId) })
+    await act(async () => { fx.connections.remove('c1') })
+    expect(dialog()).toBeNull()
+  })
+
   it('leaves the splitter room at every height the stacked panes can have, and reports the limits it is drawn at', () => {
     for (const height of [stackedPanes.both, stackedPanes.comfortable, 500, 1_200]) {
       const { minimum, maximum } = splitRange(height), room = height - stackedPanes.splitter
