@@ -637,6 +637,9 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     const lifted = rules.filter(rule => rule.selector.endsWith(' .query-status-server') && rule.declarations.some(d => d.property === 'min-width' && d.value === '0')).map(rule => without(rule, ' .query-status-server'))
     expect(hidden).toHaveLength(4)
     expect(lifted).toEqual(hidden)
+    // It can then lose its whole name, and the database's separator would stand alone after the dot.
+    const alone = ' .query-status-server[data-squeezed] ~ .query-status-database::before'
+    expect(rules.filter(rule => rule.selector.endsWith(alone) && rule.declarations.some(d => d.property === 'opacity' && d.value === '0')).map(rule => without(rule, alone))).toEqual(hidden)
     // The run's state gives way after them, with an ellipsis.
     expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
     expect(value('.query-status .query-status-state', 'min-width')).toBe('0')

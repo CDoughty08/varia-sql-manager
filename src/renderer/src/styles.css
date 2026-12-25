@@ -3238,12 +3238,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .editor-status-position { display: none; }
 }
 @media (max-width: 480px) {
   .query-popout-footer :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
   .query-popout-footer .query-status-server { min-width: 0; }
   .query-popout-footer .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .query-popout-footer .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
 }
 @media (max-width: 460px) {
   .status-environment > .environment-tag { max-width: 5.6em; }
