@@ -558,7 +558,7 @@ try {
   const roomyStarts = await wideStarts()
   // The estimate has a room of its own: no button moves as one comes or goes (the Parameters button does).
   await resizeContent(app, page, 1240, 700)
-  await setQuery('')
+  await setQuery(' ')
   await expect(queryBar(page).getByRole('status', { name: /^Estimate/ })).toHaveCount(0, { timeout: 20000 })
   const emptyStarts = await queryBarButtonStarts(page)
   await setQuery('SELECT order_id, region FROM sales.orders')
