@@ -223,6 +223,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private readonly watches = new Map<string, () => void>()
   /** Last full sample's status (used to derive held/open accurately on resorted in-memory recompute ticks). */
   private readonly baseStatuses = new Map<string, JobHistoryStatus>()
+  /** The args each document last asked a new listing with: samples of earlier ones no longer count. */
+  private readonly listingSeqs = new Map<string, number>()
   /** What BigQuery refused, per connection (docs/bigquery.md: remembered for the connection). */
   private readonly refusals = new Map<string, JobHistoryRefusals>()
   /** Requests whose answers a document still waits for: a details read or a cancel, dropped when it closes. */
@@ -400,7 +402,6 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
     const state = this.get(id)
     if (!state) return
-    this.baseStatuses.set(id, status)
     if (value('allUsersDenied') === 1 && state.filters.scope === 'all' && state.connectionId) {
       this.refuse(state.connectionId, { all: jobHistoryText.allUsersRefused })
       // As a manual switch to My jobs does: another user's expanded script or open details go with All users.
@@ -410,6 +411,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       this.say(id, { tone: 'info', text: jobHistoryText.allUsersDenied() })
       return
     }
+    // Taken before the scope or range asked for now: its counts are another listing's.
+    if ((this.handles.get(id)?.sampledSeq?.(jobHistoryProbe) ?? Infinity) < (this.listingSeqs.get(id) ?? 0)) return
+    this.baseStatuses.set(id, status)
     const before = state.status
     if (!before || (Object.keys(status) as (keyof JobHistoryStatus)[]).some(key => before[key] !== status[key])) this.patch(id, { status })
   }
@@ -482,6 +486,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       }
     } else this.patch(id, { filters: next })
     this.sendArgs(id, needsRefresh)
+    if (needsRefresh) this.listingSeqs.set(id, this.handles.get(id)?.argsState?.(jobHistoryProbe).seq ?? 0)
   }
   update(id: string, change: (filters: JobHistoryFilters) => JobHistoryFilters): void { const state = this.get(id); if (state) this.setFilters(id, change(state.filters)) }
   /** My jobs or All users; All users stays off once BigQuery refused it on the connection, and says why. */
@@ -917,6 +922,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.watches.get(id)?.()
     this.watches.delete(id)
     this.baseStatuses.delete(id)
+    this.listingSeqs.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.pressed.delete(id)

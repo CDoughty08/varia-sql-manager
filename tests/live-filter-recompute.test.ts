@@ -195,6 +195,23 @@ describe('Live filter recompute & UI interaction regressions', () => {
     await press(host.querySelector('.bq-jobs-status'), 'Resume')
     expect([handle.paused.at(-1), line(), focus.mock.calls]).toEqual([false, 'Reading jobs…', [[id]]])
 
+    // A sample of the last range that was already on its way brings its counts back neither now nor once the read fails; the
+    // state filter changed since does not hold back the first sample of this range.
+    handle.holdArgsApplied = true
+    await sample()
+    expect(line()).toBe('Reading jobs…')
+    await act(async () => { handle.set({ ...failing } as never); await settled() })
+    expect(line()).toBe('Jobs not read')
+    await act(async () => { handle.set({ status: 'live', probes: {} }); await settled() })
+    handle.holdArgsApplied = false
+    await sample()
+    expect(line()).toBe('2 jobs')
+    handle.holdArgsApplied = true
+    await act(async () => { service.update(id, current => ({ ...current, states: ['failed'] })); await settled() })
+    await act(async () => { handle.deliver({ samples: [{ probe: jobHistoryProbe, status: [{ id: 'held', value: 3 }, { id: 'open', value: 0 }] }] } as never); await settled() })
+    expect(line()).toBe('3 jobs')
+    handle.holdArgsApplied = false
+
     // Pressing elsewhere answers no and leaves the focus where the press puts it; a question withdrawn while it has the focus
     // hands it to the jobs.
     const ask = (confirm?: object) => act(async () => { (service as unknown as { patch(id: string, change: object): void }).patch(id, { confirm }); await settled() })

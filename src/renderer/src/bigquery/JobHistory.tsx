@@ -345,11 +345,12 @@ export default function JobHistory({ documentId }: { readonly documentId: string
       <span className="visually-hidden" role="status">{failureChip?.message}</span>
     </>}
     tools={<>
+      {/* First in a row that ends at the right edge, so nothing after it moves as it comes and goes; styles.css puts it last where the row starts at the left. */}
+      {stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />}
       <span id={scopeLabel} className="visually-hidden">Scope</span>
       <Segmented id={`${documentId}-jobs-scope-group`} labelledBy={scopeLabel} manual segments={scopes} value={state.filters.scope} onChange={value => service.setScope(documentId, value as 'mine' | 'all')}
         {...refusedAll ? { 'aria-describedby': `${documentId}-jobs-refused` } : {}} />
       {refusedAll && <span id={`${documentId}-jobs-refused`} className="visually-hidden">{refusedAll}</span>}
-      {stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />}
     </>} verbs={verbs} attributes={{ 'data-bq-jobs': documentId }}>
     <div className="agent-jobs bq-jobs" ref={page}>
       <JobConfirm state={state} service={service} root={() => page.current?.closest<HTMLElement>('[data-bq-jobs]') ?? null} />

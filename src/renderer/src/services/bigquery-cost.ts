@@ -897,6 +897,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       // No dry run follows, so neither "checking" nor an older text's figure stands.
       if (sql.length > dryRunLimits.characters) { this.tooLong(entry); return true }
       entry.revision++
+    } else if (this.documentState(entry)?.phase === 'checking') {
+      // The dry run it waited for was dropped above, or is of other text: this estimate stands, as a new one for Execute would.
+      entry.revision++
+      this.clearMarkers(entry)
+      this.putDocumentState(entry, { phase: 'estimate', bytes: estimate.bytesProcessed, ...estimate.incomplete ? { incomplete: estimate.incomplete } : {}, ...estimate.faked ? { faked: true } : {} })
     }
     // The revision of the text Execute runs, read before any await: an edit while the dry run is out is newer.
     entry.executed = entry.revision

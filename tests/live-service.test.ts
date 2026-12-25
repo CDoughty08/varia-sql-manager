@@ -628,6 +628,16 @@ describe('LiveService', () => {
     expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 1 })
     sendTick(4)
     expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 2 })
+    // A sample whose table did not fit still answers the args, with its status values; one taken before they were accepted does not.
+    const sendStatus = (seq: number) => deliver(fake, { type: 'live.tick', seq, sampledAt: seq * 1000, samples: [{ probe: 'debug.synthetic.table', costMs: 1, effectiveIntervalMs: 1000 }] })
+    handle.setArgs({ scope: 'all' })
+    await settle()
+    sendStatus(5)
+    expect(handle.sampledSeq?.('debug.synthetic.table')).toBe(2)
+    fake.held.shift()!()
+    await settle()
+    sendStatus(6)
+    expect([handle.sampledSeq?.('debug.synthetic.table'), handle.argsState?.('debug.synthetic.table')]).toEqual([3, { seq: 3, appliedSeq: 2 }])
   })
 
   it('tracks probe view/filter clear patches (clear: ["view" | "filter"]) and pre-opened setProbe in argsState', async () => {

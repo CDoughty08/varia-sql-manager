@@ -456,18 +456,27 @@ try {
   // At the smallest window a failed refresh's chip has room of its own beside the scope, the stale badge and the verbs.
   const jobsSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(app, page, 1024, 700)
+  // The scope and the verbs stay put as the stale badge comes and goes, at the left end of a row of their own and at the right end of a wide header.
+  const places = () => Promise.all([frame().getByRole('radio', { name: 'My jobs', exact: true }), ...['Cancel Job', 'Details', 'Refresh', 'Pause'].map(name => frame().getByRole('group', { name: 'Job History actions', exact: true }).getByRole('button', { name, exact: true }))]
+    .map(async control => { const box = await control.boundingBox(); return [Math.round(box.x), Math.round(box.y)] }))
+  const placed = await places()
   refuseJobs = true
   await frame().getByRole('button', { name: 'Refresh', exact: true }).click()
   const unread = frame().getByRole('button', { name: 'Jobs not read', exact: true })
   await expect(unread).toBeVisible({ timeout: 20000 })
   const scope = await frame().getByRole('radio', { name: 'My jobs', exact: true }).boundingBox(), chip = await unread.boundingBox()
   expect(chip.x + chip.width <= scope.x || chip.y + chip.height <= scope.y).toBe(true)
+  await expect(frame().getByText(/^Stale since /)).toBeVisible()
+  expect(await places()).toEqual(placed)
+  await resizeContent(app, page, ...jobsSize)
+  const wide = await places()
   await unread.click()
   refuseJobs = false
   await page.getByRole('dialog', { name: 'Jobs', exact: true }).getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(unread).toHaveCount(0, { timeout: 20000 })
   await expect.poll(async () => (await rows()).map(row => row.job), { timeout: 20000 }).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
-  await resizeContent(app, page, ...jobsSize)
+  await expect(frame().getByText(/^Stale since /)).toHaveCount(0)
+  expect(await places()).toEqual(wide)
   console.log('Failed refresh passed: the header names it beside the scope at the smallest window, and Retry reads the jobs again.')
 
   step = 'view plan'
