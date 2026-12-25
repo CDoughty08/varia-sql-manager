@@ -1856,6 +1856,8 @@ internal static class SsisEngineDataFlowChecks
             stopSink.OnViewerEventCallback = env => { if (env.Payload.TryGetValue("state", out var state) && Equals(state, "paused")) stopPaused.TrySetResult(); };
             using var stopController = new NativeDataViewerController();
             using var stopCts = new CancellationTokenSource();
+            // Let go, so few rows could all be through before the stop arrives on a busy machine: the batch after the paused one waits for it.
+            stopSink.OnPathRowCountCallback = item => { if (item.Rows > 4) stopCts.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)); };
             var stopTask = new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions
             {
                 RunId = "run-dv-stop",
