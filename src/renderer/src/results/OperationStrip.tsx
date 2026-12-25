@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useTicker } from '../core/useTicker'
 import { gridLimits as g } from '../grid/constants'
-import { operationNoun, phaseText, pulseName, type OperationKind, type ResultOperation } from './operations'
+import { operationNoun, phaseText, type OperationKind, type ResultOperation } from './operations'
 import { formatElapsed } from './status'
+import { usePulse } from './usePulse'
 
 const cancelNames: Readonly<Record<OperationKind, string>> = { sort: 'Cancel sort', filter: 'Cancel filter', profile: 'Cancel profile', pivot: 'Cancel Pivot', compare: 'Cancel comparison' }
 
@@ -17,6 +18,8 @@ export default function OperationStrip({ tabId }: { tabId: string }) {
   const { results } = useWorkbench()
   const state = useServiceSelector(results.operations, snapshot => snapshot[tabId])
   const shown = state?.items.filter(item => item.shown) ?? []
+  // The clicks refused before the popover opened: they pulsed its button. An operation begun since has none.
+  const [before] = useState(() => new Map(state?.items.map(item => [item.id, item.pulse])))
   // The display clock for the elapsed time, as the run summary's; progress itself comes only from the backend.
   const now = useTicker(shown.some(item => !item.ending))
   // A Cancel that goes while it has the keyboard focus (pressed, or its operation ended) gives the focus to the grid that
@@ -34,18 +37,18 @@ export default function OperationStrip({ tabId }: { tabId: string }) {
     ;(grids.find(grid => grid.dataset.paneFocus === 'selected') ?? grids[0])?.focus()
   })
   return <>
-    {shown.map(item => <Strip key={item.id} item={item} now={now} cancel={() => results.operations.cancel(tabId, item.id)}
+    {shown.map(item => <Strip key={item.id} item={item} pulsed={before.get(item.id) ?? 0} now={now} cancel={() => results.operations.cancel(tabId, item.id)}
       onFocus={button => { focused.current = button }} onBlur={button => { if (focused.current === button && button.isConnected && button.ownerDocument.hasFocus()) focused.current = null }} />)}
     {state?.notice && <div className="op-strip op-notice">{state.notice}</div>}
     <span ref={anchor} hidden />
   </>
 }
 
-function Strip({ item, now, cancel, onFocus, onBlur }: { item: ResultOperation; now: number; cancel: () => void; onFocus: (button: HTMLButtonElement) => void; onBlur: (button: HTMLButtonElement) => void }) {
+function Strip({ item, pulsed, now, cancel, onFocus, onBlur }: { item: ResultOperation; pulsed: number; now: number; cancel: () => void; onFocus: (button: HTMLButtonElement) => void; onBlur: (button: HTMLButtonElement) => void }) {
   const name = `${operationNoun(item.kind)} ${item.target}`, phase = item.ending ? 'Done' : phaseText(item.phase)
   const elapsed = Math.max(now, item.updatedAt) - item.startedAt
-  const percent = item.percent
-  return <div className="op-strip" data-operation={item.kind} data-pulse={pulseName(item.pulse)}>
+  const percent = item.percent, pulse = usePulse(item.pulse, pulsed)
+  return <div className="op-strip" data-operation={item.kind} {...pulse}>
     <span className="op-what">{name}</span>
     <span className="op-phase">{phase}</span>
     <span className={'op-meter' + (percent === undefined ? ' indeterminate' : '')} role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100}

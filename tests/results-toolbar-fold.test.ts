@@ -37,16 +37,19 @@ describe('results toolbar in a narrow pane', () => {
   it('keeps the outcome and its rows while a group is left to fold, and drops whole facts from the end', () => {
     const rules = stylesheetRules().filter(rule => rule.at.length === 0)
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
-    const beside = '.output-toolbar:has(.results-toolbar) > .output-status', folded = '.output-toolbar:has(> .results-toolbar[data-fold~="show"]) > .output-status'
+    const beside = '.output-toolbar:has(.results-toolbar) > .output-status', notice = '.output-toolbar:has(.results-toolbar) > .job-notice'
     // The text it needs, drawn unseen, sizes it in any font; what is shown lies over that without a width of its own.
-    expect([value(beside, 'flex-basis'), value(beside, 'min-width')]).toEqual(['max-content', 'max-content'])
+    const [grow, shrink, basis] = value(beside, 'flex')!.split(' ')
+    expect([grow, basis]).toEqual(['1', 'max-content'])
     expect([value('.run-status::before', 'content'), value('.run-status::after', 'content'), value('.run-status::before, .run-status::after', 'visibility')]).toEqual(['attr(data-room)', 'attr(data-room-rows)', 'hidden'])
     expect([value('.run-summary', 'position'), value('.run-summary', 'container')]).toEqual(['absolute', 'output-summary / inline-size'])
-    // Only once the last group has folded may the summary shrink to its icon.
+    // The tools fold to leave it that room (availableWidth); only what comes and goes beside it, or the last fold, takes it, down to its icon.
     expect(toolbarFolds.at(-1)).toBe('show')
-    expect(value(folded, 'min-width')).toBe('var(--varia-glyph-sm)')
-    // It gives way before the search box, which then shrinks too: neither pushes the output's buttons out of the pane.
-    expect(Number(value(folded, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
+    expect(value(beside, 'min-width')).toBe('var(--varia-glyph-sm)')
+    // It gives way before a notice, and that before the search box, which then shrinks too: neither pushes the output's buttons out of the pane.
+    expect(Number(shrink)).toBeGreaterThanOrEqual(1e6)
+    expect(Number(value(notice, 'flex-shrink'))).toBeGreaterThanOrEqual(1e3)
+    expect(Number(value(notice, 'flex-shrink'))).toBeLessThan(Number(shrink))
     expect([value('.results-toolbar', 'min-width'), value('.results-toolbar[data-fold~="show"]', 'min-width'), value('.results-toolbar[data-fold~="show"] .results-search', 'min-width')]).toEqual(['0', undefined, '0'])
     // A fact that does not fit wraps below the one line drawn.
     expect([value('.run-summary', 'flex-wrap'), value('.run-summary', 'height'), value('.output-status', 'overflow')]).toEqual(['wrap', 'var(--varia-line-xs)', 'hidden'])

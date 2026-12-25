@@ -63,7 +63,7 @@ While a sort or filter runs, the following controls wait for that grid only.
 **Sort Text By** waits for all sorts and filters in its own query tab.
 
 These controls stay focusable with `aria-disabled` and an explanation. A click shows progress immediately,
-pulses the **Output progress** button and explains why the action must wait; a held sort button or funnel says so in its
+pulses the **Output progress** button once and explains why the action must wait; a held sort button or funnel says so in its
 tooltip too. It never queues another request. Otherwise the controls dim only after 300 ms.
 
 You can still scroll, select, read, copy the previous view, find values or resize columns. Other results, the editor

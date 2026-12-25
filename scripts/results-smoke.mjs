@@ -599,7 +599,7 @@ try {
   // SQL types; the Messages strip opens for PRINT and errors; the Execution plan view lists a run's plans.
   await run('-- varia-fake: sets=N1*3,W1*2000 messages=2')
   await expect(status()).toHaveText(/^Completed · 2,003 rows · \d+\.\d{3} s · at \d\d:\d\d:\d\d$/)
-  await expect(status()).toHaveAttribute('title', /^Query executed successfully\. · 00:00:00 · 2,003 rows · ended at \d\d:\d\d:\d\d$/)
+  await expect(status()).toHaveAttribute('title', /^Query executed successfully\. · 2,003 rows · [\d.]+ s · ended at \d\d:\d\d:\d\d$/)
   await expect(status().locator('[data-icon="pass"]')).toHaveCount(1)
   // PRINT-like messages opened the strip under the grids, with its one line.
   await expect(messagesStrip(page)).toHaveText('Messages · 2 · no errors')
@@ -3374,8 +3374,29 @@ try {
   await expect(searchCount).toHaveText(/^1 of /)
   expect(await searchTextFit(page)).toBe(true)
   await searchBox.press('Escape')
+  // Output progress comes and goes in the summary's room: at no width, however near a fold, does it fold or move a tool.
+  const places = async width => {
+    await resize(width, 900)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    return [(await resultsToolbarFit(page)).fold, ...await toolPlaces()]
+  }
+  const widths = Array.from({ length: 13 }, (_, at) => 1440 - at * 20), placesAt = async () => { const all = []; for (const width of widths) all.push([width, ...await places(width)]); return all }
+  const progressButton = outputPane(page).getByRole('button', { name: 'Output progress', exact: true })
+  await run('-- varia-fake: sets=W1*6000 messages=3')
+  await expect(progressButton).toHaveCount(0)
+  const still = await placesAt()
+  expect(new Set(still.map(([, fold]) => fold)).size).toBeGreaterThan(1)
+  await writeFile(holdSort, '')
+  await header('name').hover()
+  await sortButton('name').click()
+  await expect(progressButton).toBeVisible()
+  expect(await placesAt()).toEqual(still)
+  await rm(holdSort)
+  await expect(progressButton).toHaveCount(0)
+  expect(await places(widths[0])).toEqual(still[0].slice(1))
   await resize(...fullSize)
-  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again and while a search counts, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
+  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again, while a search counts and while a sort shows its progress, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
 
   // 14f. Compare with Previous Result: the second result against the first, aligned by ItemId in the backend, adds their
   // diff as a third result, one row per entry by default: the changed price drawn as its old value struck through, an arrow

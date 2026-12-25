@@ -196,10 +196,10 @@
 - **A waiting click gets an answer:** While a sort or filter is being built, clicking another sort or filter button pulses
   **Output progress** once, with reduced motion as a brief color, and those buttons say in their tooltips what they wait for.
 - **The run summary stays readable:** The outcome and row count now stay beside the results toolbar while its tools fold,
-  a run that ended with errors included, instead of shrinking to an icon. The end time goes first (the tooltip keeps it),
-  then the duration, then the rows. To make that room **Export All Results to Excel** is the first tool to move into
-  **More**. In a pane too narrow for one
-  row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
+  a run that ended with errors included, instead of shrinking to an icon. The end time goes first, then
+  the duration, then the rows, and the tooltip keeps every fact, a BigQuery job's bytes and cost too. A running sort or a
+  copy's notice does not fold or move a tool. To make that room **Export All Results to Excel** is the first tool to move
+  into **More**. In a pane too narrow for one row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
 - **Headers and result tabs keep what matters:** A pinned or sorting column ends its type in an ellipsis instead of cutting
   it mid-word, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.
 - **One name for the main results tools:** **Cell Preview Panel**, **Column Profile**, **Row Size**, **Pivot Results**,

@@ -176,6 +176,17 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (500 - 150))
     ;(foreignStatus as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({ width: 40 } as DOMRect)
     expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 - 150))
+    // Output progress and a notice take their width from the summary: the tools' room is the same with them as without.
+    const passing = (className: string, width: number, attribute?: string) => {
+      const element = foreignDoc.createElement('div')
+      element.className = className
+      if (attribute) element.setAttribute(attribute, '')
+      element.getBoundingClientRect = () => ({ width } as DOMRect)
+      return element
+    }
+    foreignHead.append(passing('job-notice', 90))
+    foreignHead.appendChild(passing('output-tools', 78)).append(passing('icon-button', 26, 'data-output-progress'))
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 + 90 + 26 - 150))
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
     const createsBefore = roCreates, observesBefore = roObserves

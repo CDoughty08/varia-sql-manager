@@ -638,7 +638,10 @@ The results toolbar uses borderless icon groups separated by hairline dividers, 
 text by** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active. The run summary keeps the outcome and the row
 count while a tool group is left to fold, a run that ended with errors too, and drops whole facts as its room shrinks: the
-time it ended (`at 22:44:51`), then the duration, then the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon.
+batches of a script of several, then the time it ended (`at 22:44:51`), the duration, the bytes and cost of a BigQuery job,
+and last the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon. **Output
+progress** and the notice of a finished copy take their room from the summary while they show, so no tool folds or moves
+for them.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
 result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last

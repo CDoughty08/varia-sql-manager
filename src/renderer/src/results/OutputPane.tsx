@@ -32,7 +32,7 @@ import CompareNotice from './CompareNotice'
 import MessagesView from './MessagesView'
 import ResultsToolbar from './ResultsToolbar'
 import OperationStrip from './OperationStrip'
-import { pulseName } from './operations'
+import { usePulse } from './usePulse'
 import type { OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
@@ -62,7 +62,7 @@ function RunStatus({ status, tone, sentence, icon, outcome, facts, rowsAt }: { s
   </span>
 }
 
-/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence, with when the run ended, is its tooltip.
+/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence with every fact is its tooltip.
  *  A run that ended without a summary took until it ended, not until now. */
 function RunSummaryView({ tab }: { tab: TabResults }) {
   const { settings } = useWorkbench()
@@ -83,14 +83,11 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
     const sentence = [outcome.label, ...facts].join(' · ')
     return <RunStatus status={tab.status} tone={tone} sentence={sentence} icon={outcome.icon} outcome={outcome.label} facts={facts} rowsAt={1} />
   }
-  const completedAt = tab.summary?.completedAt ?? tab.parseSummary?.completedAt
   const summary = runSummary({
-    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt,
+    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
     bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
   })
-  // The time it ended is the first fact a narrow pane drops, so the tooltip has it too.
-  const ended = tab.status === 'running' ? '' : endedAt(completedAt)
-  return <RunStatus status={tab.status} tone={summary.tone} sentence={ended && summary.facts.includes(ended) ? `${summary.sentence} · ended ${ended}` : summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} rowsAt={0} />
+  return <RunStatus status={tab.status} tone={summary.tone} sentence={summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} rowsAt={0} />
 }
 
 /** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
@@ -368,7 +365,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   const jobs = tab?.jobs.filter(job => job.visible) ?? []
   const busy = jobs.length || operation?.items.some(item => item.shown)
   // A click on a control an operation holds off pulses the progress button: the operation's own strip is in its popover.
-  const refused = operation?.refused ?? 0
+  const pulse = usePulse(operation?.refused ?? 0)
   const trigger = useRef<HTMLButtonElement>(null)
   const tools = useRef<HTMLDivElement>(null)
   // Only move feedback into the popover when the toolbar's container query hides its inline slot.
@@ -425,7 +422,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   return <div className="output-tools" ref={tools} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpened(false); trigger.current?.focus() }
   }}>
-    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger} data-pulse={pulseName(refused)}
+    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger} data-output-progress="" {...pulse}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpened(!open)}>
       <Icon name={busy ? 'loading' : comparison ? 'warning' : 'info'} spin={!!busy} />
     </button>}

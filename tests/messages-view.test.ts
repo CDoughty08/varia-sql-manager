@@ -6,7 +6,7 @@ import type { MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import MessagesView, { jobLinkConnection, messageTail } from '../src/renderer/src/results/MessagesView'
-import { completionSentence, endedAt, formatCount, formatDuration, formatElapsed, messagesSummary, runSummary, statusSentence, timeOfDay } from '../src/renderer/src/results/status'
+import { completionSentence, endedAt, formatCount, formatDuration, formatElapsed, messagesSummary, runSummary, timeOfDay } from '../src/renderer/src/results/status'
 import { summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -41,14 +41,17 @@ describe('Messages and the status line', () => {
     expect(formatElapsed(360_000_000)).toBe('100:00:00')
     expect(formatCount(1_234_567)).toBe('1,234,567')
     const base = { elapsedMs: 3000, completedBatches: 1, totalBatches: 1 }
-    expect(statusSentence({ ...base, status: 'running', rows: 1234 })).toBe('Executing query… · 00:00:03 · 1,234 rows')
-    expect(statusSentence({ ...base, status: 'completed', rows: 1 })).toBe('Query executed successfully. · 00:00:03 · 1 row')
+    const sentence = (o: Omit<Parameters<typeof runSummary>[0], 'elapsedMs' | 'completedBatches' | 'totalBatches'> & Partial<Parameters<typeof runSummary>[0]>) => runSummary({ ...base, ...o }).sentence
+    expect(sentence({ status: 'running', rows: 1234 })).toBe('Executing query… · 1,234 rows · 00:00:03')
+    // The tooltip has every fact a narrow pane drops: the duration to the millisecond, BigQuery's bytes and cost, the end time and the batches.
+    expect(sentence({ status: 'completed', rows: 1, elapsedMs: 184, bytesProcessed: 0, completedAt: '2026-10-08T22:44:51.0000000+00:00', completedBatches: 2, totalBatches: 2 })).toBe('Query executed successfully. · 1 row · 0 B processed · $0.00 · 0.184 s · ended at 22:44:51 · 2/2 batches')
+    expect(sentence({ status: 'completed', rows: 0, elapsedMs: 4, parseOnly: true })).toBe('Query parsed successfully. · 0.004 s')
     // Like SSMS, the batches after one that raised an error run, and the run completes with errors; one an error stopped failed.
-    expect(statusSentence({ ...base, status: 'completedWithErrors', rows: 2, completedBatches: 3, totalBatches: 3 })).toBe('Query completed with errors. · 00:00:03 · 2 rows · 3/3 batches')
-    expect(statusSentence({ ...base, status: 'failed', rows: 0, completedBatches: 1, totalBatches: 3 })).toBe('Query failed. · 00:00:03 · 0 rows · 1/3 batches')
-    expect(statusSentence({ ...base, status: 'cancelled', rows: 2 })).toBe('Query was canceled. · 00:00:03 · 2 rows')
-    expect(statusSentence({ ...base, status: 'timedOut', rows: 2 })).toBe('Query timed out. · 00:00:03 · 2 rows')
-    expect(statusSentence({ ...base, status: 'lost', rows: 2 })).toBe('The SQL backend stopped while this query was running.')
+    expect(sentence({ status: 'completedWithErrors', rows: 2, completedBatches: 3, totalBatches: 3 })).toBe('Query completed with errors. · 2 rows · 3.000 s · 3/3 batches')
+    expect(sentence({ status: 'failed', rows: 0, completedBatches: 1, totalBatches: 3 })).toBe('Query failed. · 0 rows · 3.000 s · 1/3 batches')
+    expect(sentence({ status: 'cancelled', rows: 2 })).toBe('Query was canceled. · 2 rows · 3.000 s')
+    expect(sentence({ status: 'timedOut', rows: 2 })).toBe('Query timed out. · 2 rows · 3.000 s')
+    expect(sentence({ status: 'lost', rows: 2 })).toBe('The SQL backend stopped while this query was running.')
   })
   it('announce how a run ended', () => {
     expect(completionSentence('completed', 3, 1500)).toBe('Query executed successfully. 3 result sets, 1,500 rows.')
@@ -70,7 +73,7 @@ describe('Messages and the status line', () => {
     const text = (summary: ReturnType<typeof runSummary>) => [summary.outcome, ...summary.facts].join(' · ')
     const completed = runSummary({ ...base, status: 'completed' })
     expect(text(completed)).toBe('Completed · 204 rows · 0.184 s · at 22:44:51')
-    expect(completed).toMatchObject({ tone: 'success', icon: 'pass', sentence: 'Query executed successfully. · 00:00:00 · 204 rows' })
+    expect(completed).toMatchObject({ tone: 'success', icon: 'pass', sentence: 'Query executed successfully. · 204 rows · 0.184 s · ended at 22:44:51' })
     // While it runs: hh:mm:ss as it ticks, no end time; batches for a script of several.
     expect(text(runSummary({ ...base, status: 'running', elapsedMs: 3000, rows: 1, completedBatches: 1, totalBatches: 3 }))).toBe('Executing · 1 row · 00:00:03 · 1/3 batches')
     expect(runSummary({ ...base, status: 'running' })).toMatchObject({ tone: 'running', icon: 'loading' })

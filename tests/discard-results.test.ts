@@ -301,7 +301,8 @@ describe('discard results after execution', () => {
       commands: { execute: vi.fn(async () => true), canExecute: () => true, subscribe: () => () => {} },
       documents: Object.assign(store({ documents: [] }), { focusActive: vi.fn() })
     } as unknown as Workbench
-    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    const host = document.body.appendChild(document.createElement('div'))
+    let root = createRoot(host)
     onTestFinished(() => { act(() => root.unmount()); host.remove(); operations.dispose() })
     const draw = (axis: 'below' | 'right') => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis, cross: false, activate: () => {} }) })) })
     const click = () => act(() => { operations.refused('t1') })
@@ -312,6 +313,18 @@ describe('discard results after execution', () => {
     expect(pulses).toEqual(['a', 'b', 'a'])
     // One of them ending is no click.
     act(() => { first.end('dropped') })
+    expect(pulse()).toBe('a')
+    // Nor is coming back to the query tab, which draws its output again; the next click there pulses.
+    act(() => { root.unmount() })
+    root = createRoot(host)
+    draw('below')
+    expect(pulse()).toBeUndefined()
+    click()
+    expect(pulse()).toBe('b')
+    // Played, it goes, so moving the pane's elements to another group does not play it again.
+    act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+    expect(pulse()).toBeUndefined()
+    click()
     expect(pulse()).toBe('a')
     const hide = () => host.querySelector('[data-output-hide] .codicon')!.className
     expect(hide()).toContain('codicon-chevron-down')
@@ -335,7 +348,7 @@ describe('discard results after execution', () => {
     expect([planTab(), place()]).toEqual([true, null])
     const usual = room()
     // A narrow pane drops the end time first; the tooltip keeps it.
-    expect(host.querySelector<HTMLElement>('.output-status')!.title).toMatch(/^Query executed successfully\. .* · ended at \d\d:\d\d:\d\d$/)
+    expect(host.querySelector<HTMLElement>('.output-status')!.title).toMatch(/^Query executed successfully\. · .* rows? · [\d.]+ s · ended at \d\d:\d\d:\d\d$/)
     expect(usual).toEqual(['Completed with errors', ' · 999,999 rows'])
     act(() => { f.results.begin(tab.id, 'q2') })
     expect(planTab()).toBe(false)

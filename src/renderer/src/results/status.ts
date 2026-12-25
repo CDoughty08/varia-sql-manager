@@ -51,24 +51,16 @@ export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, stri
   cancelled: 'Parse was canceled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
   detached: 'Parse was canceled.', superseded: 'Parse was canceled.'
 }
-/** The status line: "Executing query… · 00:00:03 · 1,234 rows", with " · 2/3 batches" when the script has several. */
-export function statusSentence(o: { status: StatusKind; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; parseOnly?: boolean }): string {
-  if (o.status === 'lost') return o.parseOnly ? 'The SQL backend stopped while this query was parsing.' : 'The SQL backend stopped while this query was running.'
-  const lead = o.parseOnly ? parseStatusLeads[o.status] : statusLeads[o.status]
-  const text = o.parseOnly
-    ? `${lead} · ${formatElapsed(o.elapsedMs)}`
-    : `${lead} · ${formatElapsed(o.elapsedMs)} · ${formatCount(o.rows)} ${plural(o.rows, 'row')}`
-  return o.totalBatches > 1 ? `${text} · ${o.completedBatches}/${o.totalBatches} batches` : text
-}
+const lostSentence = (parseOnly = false): string => `The SQL backend stopped while this query was ${parseOnly ? 'parsing' : 'running'}.`
 
 /** What the live region says when a run ends. */
 export function completionSentence(status: StatusKind, sets: number, rows: number, parseOnly = false): string {
   if (parseOnly) {
-    if (status === 'lost') return 'The SQL backend stopped while this query was parsing.'
+    if (status === 'lost') return lostSentence(true)
     return parseStatusLeads[status === 'running' ? 'failed' : status]
   }
   if (status === 'completed' || status === 'completedWithErrors') return `${statusLeads[status]} ${formatCount(sets)} result ${plural(sets, 'set')}, ${formatCount(rows)} ${plural(rows, 'row')}.`
-  if (status === 'lost') return 'The SQL backend stopped while this query was running.'
+  if (status === 'lost') return lostSentence()
   return statusLeads[status === 'running' ? 'failed' : status]
 }
 
@@ -104,7 +96,7 @@ export type RunIcon = 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 
 const tones: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, readonly [RunTone, RunIcon]>> = {
   running: ['running', 'loading'], completed: ['success', 'pass'], completedWithErrors: ['warning', 'warning'], failed: ['error', 'error'], cancelled: ['warning', 'debug-stop'], timedOut: ['error', 'watch'], detached: ['warning', 'watch'], superseded: ['warning', 'debug-stop']
 }
-/** The results head's one run summary: an outcome, its facts, and SSMS's sentence for the tooltip and screen readers. */
+/** The results head's one run summary: an outcome, its facts, and its tooltip: SSMS's sentence with every fact, as a narrow pane drops them. */
 export interface RunSummary { readonly tone: RunTone; readonly icon: RunIcon; readonly outcome: string; readonly facts: readonly string[]; readonly sentence: string }
 
 /** How a run ended, for a run whose results were closed: what it was before (`closedFrom`), completed when unknown. */
@@ -117,8 +109,7 @@ export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind,
  */
 export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
-  const sentence = statusSentence({ status, elapsedMs: o.elapsedMs, rows: o.rows, completedBatches: o.completedBatches, totalBatches: o.totalBatches, parseOnly: o.parseOnly })
-  if (status === 'lost') return { tone: 'error', icon: 'error', outcome: sentence, facts: [], sentence }
+  if (status === 'lost') { const lost = lostSentence(o.parseOnly); return { tone: 'error', icon: 'error', outcome: lost, facts: [], sentence: lost } }
   const running = status === 'running', [tone, icon] = tones[status]
   const facts = o.parseOnly
     ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
@@ -128,6 +119,7 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
   const time = running ? '' : endedAt(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
+  const sentence = [(o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
   return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
 }
 

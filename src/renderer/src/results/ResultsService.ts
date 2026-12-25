@@ -1924,10 +1924,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   }
 
   /** Remembers the widths the values of a run's results asked for, so that a re-run's grids open at them instead of moving
-   *  their columns when the first rows arrive. A result not drawn keeps what an earlier run left. */
+   *  their columns when the first rows arrive. A result not drawn keeps what an earlier run left. A sample's group is never
+   *  handed out again, so no re-run could open at its widths. */
   private keepWidths(tabId: string, gone: readonly ResultSetEntry[]): void {
     for (const entry of gone) {
-      const measured = entry.ordinal === undefined ? undefined : this.views.get(tabId)?.grids.get(entry.key)?.measured
+      const measured = entry.ordinal === undefined || entry.sample ? undefined : this.views.get(tabId)?.grids.get(entry.key)?.measured
       if (!measured) continue
       let kept = this.widths.get(tabId)
       if (!kept) this.widths.set(tabId, kept = new Map())

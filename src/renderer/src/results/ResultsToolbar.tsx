@@ -165,13 +165,16 @@ function widthWithGap(element: HTMLElement, view: Window | null, selector: strin
   return sum
 }
 
+/** What shows in the output's toolbar only for a while. */
+const passing = ':scope > .job-notice, .output-tools > [data-output-progress]'
 const unseenWidth = (element: Element, view: Window | null, part: '::before' | '::after'): number => parseFloat(view?.getComputedStyle(element, part).width ?? '') || 0
 
 /**
  * Horizontal space `.results-toolbar` can occupy in `head`. Because `.results-toolbar` has `flex-grow: 0` while
  * `.output-status` / `.output-spacer` has `flex: 1`, widening a folded toolbar sends the new space into those siblings;
  * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads. The run
- * summary's flex basis is what the outcome and its rows need, so groups fold before they go.
+ * summary's flex basis is what the outcome and its rows need, so groups fold before they go. What comes and goes beside it
+ * (Output progress, a copy's notice) takes that room, never the tools': its width counts as the summary's.
  */
 export function availableWidth(head: HTMLElement, element: HTMLElement, view: Window | null, headDisplay: string): number {
   let avail = element.clientWidth
@@ -185,7 +188,7 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
     // The run summary asks for its room (the text drawn unseen before and after it) even where it already has less, once
     // every group has folded: counted as room, the difference would unfold a group and fold it again.
     const room = style.flexBasis === 'max-content' ? unseenWidth(child, view, '::before') + unseenWidth(child, view, '::after') : 0
-    if (room > 0) { avail += width - room; continue }
+    if (room > 0) { avail += width - room + widthWithGap(head, view, passing); continue }
     const minWidth = parseFloat(style.minWidth) || 0
     if (width > minWidth) avail += width - minWidth
   }

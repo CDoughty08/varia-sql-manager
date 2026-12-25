@@ -161,7 +161,7 @@ describe('query.parse command, service, and QueryBar', () => {
       icon: 'pass',
       outcome: 'Parsed',
       facts: ['0.004 s', 'at 04:00:00'],
-      sentence: 'Query parsed successfully. · 00:00:00'
+      sentence: 'Query parsed successfully. · 0.004 s · ended at 04:00:00'
     })
     const status = queryStatusModel({
       connection: { server: 'sql-1' },
