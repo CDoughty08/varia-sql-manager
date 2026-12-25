@@ -206,7 +206,9 @@ try {
   const stop = designer().getByRole('button', { name: 'Stop', exact: true })
   await expect(stop).toBeVisible()
   await stop.click()
-  await expect(designer().getByRole('alert')).toHaveText('The save was stopped. SQL Server rolled back the table; nothing was created.')
+  // A Stop is the person's own: a status, not an error.
+  await expect(designer().getByRole('status').filter({ hasText: 'The save was stopped.' })).toHaveText('The save was stopped. SQL Server rolled back the table; nothing was created.')
+  await expect(designer().getByRole('alert')).toHaveCount(0)
   const held = (await stubCalls('actions.execute')).at(-1)
   expect(held).toMatchObject({ action: 'createTable', design: { name: 'Held' } })
   expect(await application.evaluate(() => globalThis.variaStub.cancels)).toContain(held.requestId)

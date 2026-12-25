@@ -4,6 +4,8 @@ import type { PageId } from '../../../shared/actions/catalog.ts'
 import { databaseStatusText, type DatabaseOptionDef } from '../../../shared/actions/database.ts'
 import type { DatabaseGeneral, DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
+import type { CommandArgs } from '../core/types'
+import type { Verb } from '../kit/DocumentFrame'
 import type { RatioSegment } from '../kit/RatioBar'
 import { segmentedMaximum } from '../kit/Segmented'
 
@@ -45,10 +47,16 @@ export function databaseStatusPill(model: DatabasePropertiesModel): { readonly t
   return { tone, label }
 }
 
-/** A boolean option's words for each state, as SSMS's grid says them. */
+/** A boolean's words for each state, as SSMS's grid says them. */
+export const booleanStates = { on: 'True', off: 'False' } as const
+/** A boolean option's words: its own choices' where it has them. */
 export function switchStates(def: DatabaseOptionDef): { readonly on: string; readonly off: string } {
-  return { on: def.choices?.find(choice => choice.token === 'true')?.label ?? 'True', off: def.choices?.find(choice => choice.token === 'false')?.label ?? 'False' }
+  return { on: def.choices?.find(choice => choice.token === 'true')?.label ?? booleanStates.on, off: def.choices?.find(choice => choice.token === 'false')?.label ?? booleanStates.off }
 }
+
+/** A property document's Apply, which says how many values it would change. */
+export const applyVerb = (command: 'databaseProperties.apply' | 'tableProperties.apply', args: CommandArgs, changes: number): Verb =>
+  ({ command, args, label: changes > 0 ? `Apply · ${changes}` : 'Apply', emphasis: 'primary', reserve: 'Apply · 10' })
 
 /** "16.00 MB": two decimals in the person's locale, as SSMS shows sizes; unknown as blank. */
 export const megabytes = (value: number | undefined) => value === undefined ? '' : `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB`

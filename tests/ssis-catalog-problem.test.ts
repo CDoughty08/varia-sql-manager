@@ -10,6 +10,7 @@ import { catalogPropertiesMessages, type CatalogPropertiesState } from '../src/r
 import CreateCatalogDialog from '../src/renderer/src/ssis/CreateCatalogDialog'
 import { createCatalogMessages } from '../src/renderer/src/ssis/CreateCatalogService'
 import { settle } from './fixtures/settle'
+import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -94,7 +95,7 @@ describe('Catalog Properties that cannot be read', () => {
   it('reports a stopped read as a state, not as an alarm', async () => {
     const { problem } = await failed({ code: 'CANCELLED', message: 'The read was stopped.', retryable: true })
     expect(problem.querySelector('[role="status"]')?.textContent).toBe('The read was stopped.')
-    expect(problem.querySelector('[role="alert"]')).toBeNull()
+    expectStopped(problem.innerHTML, 'The read was stopped.')
   })
 })
 

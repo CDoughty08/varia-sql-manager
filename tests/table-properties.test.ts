@@ -21,6 +21,7 @@ import {
 import { previewDelayMs } from '../src/renderer/src/properties/DatabasePropertiesService'
 import { tablePropertiesMessages } from '../src/renderer/src/properties/TablePropertiesService'
 import { descriptor, summaryOf } from './fixtures/results'
+import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, connectionOptions, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
@@ -269,7 +270,7 @@ describe('Table Properties as a document', () => {
     expect(state()).toMatchObject({ changed: true, stale: false })
   })
   it('keeps the changes after a failure SQL Server rolled back, and marks an Apply whose outcome is unknown', async () => {
-    const { tableProperties, id, state, api } = opened()
+    const fixture = opened(), { tableProperties, id, state, api } = fixture
     await settled()
     tableProperties.updateDraft(id, { lockEscalation: 'AUTO' })
     const rolled = { code: 'SQL_ERROR', message: `Lock escalation failed. ${tableMessages.rolledBack}`, retryable: true } as const
@@ -280,6 +281,7 @@ describe('Table Properties as a document', () => {
     api.executeObjectAction.mockResolvedValueOnce({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     expect(await tableProperties.apply(id)).toBe(false)
     expect(state()).toMatchObject({ stale: true, error: { code: 'CANCELLED', message: tablePropertiesMessages.stopped } })
+    expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { ...fixture, platform: 'win32' } as unknown as Workbench, children: createElement(TableProperties, { documentId: id }) })), tablePropertiesMessages.stopped)
     expect(tableProperties.canApply(id)).toBe(false)
   })
   it('is read-only for a table that may not change', async () => {
@@ -508,6 +510,8 @@ describe('Table Properties unified inspector helpers and view', () => {
     const dirtyHtml = render()
     expect(dirtyHtml).toContain('Apply · 1')
     expect(dirtyHtml).toContain('(modified)')
+    // Its switches say their state in the words Database Properties uses.
+    expect(dirtyHtml.match(/class="switch-state" aria-hidden="true">(?:True|False)</g)).toHaveLength(2)
     // The header button says what it discards, with no shorter label of its own.
     expect(dirtyHtml.match(/(?<=>)Discard[^<]*(?=<)/g)).toEqual(['Discard Changes'])
 
