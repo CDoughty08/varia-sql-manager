@@ -763,7 +763,7 @@ try {
   }
   const paused = async group => {
     const preview = cellPreview(group)
-    await expect(preview.getByRole('status')).toContainText('Cell Preview paused to free memory')
+    await expect(preview.getByRole('status').filter({ hasText: 'Cell Preview paused to free memory' })).toBeVisible()
     await expect(preview.getByRole('textbox')).toHaveCount(0)
     const load = preview.getByRole('button', { name: 'Load Cell Preview', exact: true })
     await expect(load).toBeVisible()
