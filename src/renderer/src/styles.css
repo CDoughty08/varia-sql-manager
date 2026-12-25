@@ -1928,7 +1928,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    placeholder shows whole while any group is left to fold, with room at least for a short text, its count and the clear
    button. Those lie over it without a width of their own, so the box is as wide empty as with a text of any count. Once everything has
    folded (Show, the last), the field narrows instead, so ⋯ and Close Results never run past the clipped edge. */
-.results-search-field::after { content: attr(data-placeholder); min-width: 132px; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
+.results-search-field::after { content: attr(data-placeholder); width: max-content; min-width: 132px; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
 .results-toolbar[data-fold~="tight"] .results-search-field::after { min-width: 112px; }
 .results-search-entry { position: absolute; inset: 0; display: flex; align-items: center; gap: 3px; min-width: 0; }
 .results-toolbar[data-fold~="show"] .results-search-field::after { display: none; }
