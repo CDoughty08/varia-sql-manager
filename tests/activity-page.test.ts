@@ -6,6 +6,7 @@ import ActivityMonitor from '../src/renderer/src/activity/ActivityMonitor'
 import { paneFloor, splitRange, stackedPanes } from '../src/renderer/src/activity/ActivityMonitorService'
 import { PaneStatus, type PaneProblem } from '../src/renderer/src/activity/panes/PaneState'
 import { useSessionRows } from '../src/renderer/src/activity/panes/useSessionRows'
+import { clearUnexpectedErrors, getUnexpectedErrors } from '../src/renderer/src/core/errors'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { activityPanes, liveColumnId } from '../src/shared/activity/catalog'
 import type { ActivityDetailsResult } from '../src/shared/activity/schema'
@@ -13,9 +14,10 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { browserChartEnvironment } from '../src/renderer/src/live/ChartView'
 import type { LiveGrid } from '../src/renderer/src/live/LiveGrid'
-import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
+import type { LiveSnapshot, LiveTable } from '../src/renderer/src/live/LiveService'
 import { MetricRing } from '../src/renderer/src/live/ring'
 import { seriesIndex } from '../src/renderer/src/activity/tiles'
+import { descriptor, fakeResultClient } from './fixtures/results'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -35,7 +37,18 @@ async function monitor(patch: (snapshot: LiveSnapshot) => LiveSnapshot = snapsho
   const workbench = { ...fixture, theme: { getSnapshot: () => ({ active: { colors: {} } }), subscribe: () => () => {}, accent: () => undefined } } as unknown as Workbench
   const draw = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ActivityMonitor, { documentId }) })) })
   await draw()
-  return { ...fixture, workbench, host, documentId, show: async (next: LiveSnapshot) => { shown = next; await draw() } }
+  return { ...fixture, workbench, host, documentId, leave: () => act(async () => { root.render(null) }), show: async (next: LiveSnapshot) => { shown = next; await draw() } }
+}
+
+/** A probe's table of two rows, each its own result, so its grid draws. */
+const twoRows = () => {
+  const results = fakeResultClient(), ids = new Map<string, number>()
+  return (probe: LiveTable['probe'], index = 0): LiveTable => {
+    const key = `${probe}:${index}`, id = ids.get(key) ?? ids.size + 1
+    ids.set(key, id)
+    const result = descriptor(id)
+    return { probe, index, mode: 'snapshot', descriptor: result, handle: results.open(result) }
+  }
 }
 
 const late = (state: 'failing' | 'fresh') => (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live', probes: { 'activity.overview': {
@@ -82,6 +95,18 @@ describe('Activity Monitor page', () => {
     act(() => other.focus())
     await act(async () => { fx.activity.closeDetails(fx.documentId) })
     expect(document.activeElement).toBe(other)
+  })
+
+  it('puts the focus in the monitor when Details closes after a tab switch, which mounted it with the focus on another tab', async () => {
+    const fx = await monitor(), other = document.body.appendChild(document.createElement('button'))
+    cleanups.push(() => other.remove())
+    await act(async () => { fx.activity.openDetails(fx.documentId, { sessionId: 57, loginTime: '2026-11-09T08:00:00.000', hostProcessId: 4100 }) })
+    await fx.leave()
+    act(() => other.focus())
+    await fx.show(fx.liveViews.last.handle.getSnapshot())
+    expect(document.activeElement).toBe(fx.host.querySelector('.activity-details'))
+    await act(async () => { fx.activity.closeDetails(fx.documentId) })
+    expect(document.activeElement).toBe(fx.host.querySelector('[data-activity-focus]'))
   })
 
   it('keeps the focus in the monitor when what had it goes by itself', async () => {
@@ -215,8 +240,7 @@ describe('Activity Monitor page', () => {
   it('disables what a stopped monitor cannot do, says why, and counts no rows it lost', async () => {
     const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
     const fx = await monitor(live), { handle } = fx.liveViews.last
-    const table = { probe: 'activity.sessions', index: 0, mode: 'snapshot', descriptor: { columns: [], rowsAvailable: 2 } } as unknown as ReturnType<typeof handle.table>
-    vi.spyOn(handle, 'table').mockImplementation(() => table)
+    vi.spyOn(handle, 'table').mockImplementation(twoRows())
     await fx.show(live(handle.getSnapshot()))
     const count = () => fx.host.querySelector('.activity-pane-status')!.textContent
     expect(count()).toMatch(/^2 sessions/)
@@ -239,7 +263,10 @@ describe('Activity Monitor page', () => {
 
   it('counts no rows in any pane once the monitor stopped, and says why once', async () => {
     const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' })), { handle } = fx.liveViews.last
-    vi.spyOn(handle, 'table').mockImplementation((probe, index) => ({ probe, index, mode: 'snapshot', descriptor: { resultId: 1, columns: [], rowsAvailable: 2 } }) as unknown as ReturnType<typeof handle.table>)
+    vi.spyOn(handle, 'table').mockImplementation(twoRows())
+    clearUnexpectedErrors()
+    // Drawn anew, as a grid built before its table waits for a tick.
+    await fx.leave()
     const running = handle.getSnapshot()
     const views = [...activityPanes.filter(pane => pane !== 'tempdbMemory').map(pane => [pane, undefined] as const), ...(['tempdbSpace', 'tempdbSessions', 'memoryClerks'] as const).map(view => ['tempdbMemory', view] as const)]
     for (const [pane, view] of views) {
@@ -249,12 +276,20 @@ describe('Activity Monitor page', () => {
         if (view) fx.activity.setTempDbMemoryView(fx.documentId, view)
       })
       await fx.show(running)
+      const grid = () => fx.host.querySelector<HTMLElement>(`[data-activity-grid="${pane}"] [role="grid"]`), tab = fx.host.querySelector(`[data-activity-region="primary"] [data-activity-pane="${pane}"]`)
       expect(lines(), `${pane} ${view}`).toEqual([expect.stringMatching(/\b2 /)])
+      expect(grid(), `${pane} ${view}`).not.toBeNull()
       for (const status of ['ended', 'lost'] as const) {
+        await fx.show(running)
+        act(() => grid()!.focus())
+        expect(document.activeElement).toBe(grid())
         await fx.show({ ...running, status })
         expect(lines(), `${pane} ${view} ${status}`).toEqual(['No rows: the monitor stopped sampling.', 'Stopped'])
+        // Under the note a grid would still count its rows for a screen reader, and offer its menu on them.
+        expect([grid(), document.activeElement], `${pane} ${view} ${status}`).toEqual([null, tab])
       }
     }
+    expect(getUnexpectedErrors().entries).toEqual([])
   })
 
   it('offers nothing on a row still selected when the monitor stops', async () => {

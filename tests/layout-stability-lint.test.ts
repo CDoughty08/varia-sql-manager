@@ -358,6 +358,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(details).toMatch(/\bposition: absolute;/)
     expect(details).toMatch(/\bmax-width: 100%;/)
     expect(css).toMatch(/^\.activity-layout \{ position: relative; \}/m)
+    // The panes' own layers (a note over a grid) are stacked in the page's content, never against Details.
+    expect(css).toMatch(/^\.activity-layout > \.document-content \{[^}]*\bisolation: isolate;/m)
+    // In a short document the charts shrink to their floor before the panes give up any room.
+    expect(css).toMatch(/^\.activity-charts \{[^}]*\bflex: 0 1000 auto;/m)
+    // Before it becomes an icon the filter box is smaller, so a choice beside it stays readable.
+    expect(css).toMatch(/@container activity-tools \(max-width: 480px\) \{ \.scroll-strip-end > \.activity-filter-box \{ width: 110px; min-width: 110px; \} \}/)
     // The sampling cost keeps its width from the dash to its first figure, so the header's controls stay put.
     expect(css).toMatch(/^\.activity-cost-value \{ min-width: 7ch; \}/m)
     // A chart's table has the legend's line too, and in its title row the sample count gives way before the title.
@@ -377,6 +383,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(rule('.qs-plan-layer')).toMatch(/\bposition: absolute; inset: 0;.*\bbackground: var\(--varia-editor-background\);/)
     expect(css).toMatch(/^\.qs-plan-layer\[data-previous\] \{ z-index: 1; \}/m)
     expect(css).toMatch(/^\.qs-plan-layer\[data-previous\] > \.plan-viewer \{ opacity: \.5;/m)
+    // The timeline and the actions wait the same way, dimming only when the answer takes long enough to see.
+    expect(css).toMatch(/^\.qs-chart-panel\[data-previous\], \.qs-plan-bar-left\[data-previous\], [^{]*\.qs-btn:disabled[^{]* \{ opacity: \.5; transition: opacity var\(--varia-motion-base\) var\(--varia-motion-delay\); \}/m)
     // Its scroll bar's track is always there: nothing changes width as the page starts to scroll, and the sections' lines end at a line.
     expect(rule('.qs-split')).toMatch(/\boverflow: hidden scroll;/)
     expect(css).toMatch(/\.qs-split::-webkit-scrollbar-track \{ border-inline-start: 1px solid var\(--varia-panel-border\); \}/)

@@ -16,6 +16,21 @@ describe('Query Store page sections', () => {
     expect(sectionBounds(0).list.defaultSize).toBe(sectionLimits.listMinimum)
   })
 
+  it('follows the pointer while a divider is dragged, and goes back when the drag is given up', () => {
+    localStorage.clear()
+    let sizes!: ReturnType<typeof useSectionSizes>
+    const root = createRoot(document.createElement('div')), Page = () => { sizes = useSectionSizes(); return null }
+    act(() => root.render(createElement(Page)))
+    for (const id of ['list', 'chart'] as const) {
+      const before = sizes[id].size
+      act(() => sizes[id].sash.onDragPreview(300))
+      expect([sizes[id].size, sizes[id].sash.value], id).toEqual([300, 300])
+      act(() => sizes[id].sash.onDragPreview(undefined))
+      expect(sizes[id].size, id).toBe(before)
+    }
+    act(() => root.unmount())
+  })
+
   it('remembers a chosen size when the page opens again, and a reset one as the default', () => {
     localStorage.clear()
     /** The page opened anew, `run` on it, closed. */

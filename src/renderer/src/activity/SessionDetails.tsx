@@ -33,7 +33,8 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
   // Focus moves into the flyout when it opens on a session, so Escape and Tab work from there.
   useEffect(() => {
     const node = panel.current, active = node?.ownerDocument.activeElement
-    if (isElement(active) && active !== node?.ownerDocument.body && !node?.contains(active)) from.current = active
+    // Mounted again by a tab switch, it finds the focus on the tab of another document: only the monitor's own is a way back.
+    if (isElement(active) && !node?.contains(active) && node?.closest('[data-activity-monitor]')?.contains(active)) from.current = active
     node?.focus()
   }, [session.sessionId, session.loginTime]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setCopied(undefined), [details.read])

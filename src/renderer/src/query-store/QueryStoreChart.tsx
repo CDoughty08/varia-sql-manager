@@ -13,6 +13,8 @@ import ScrollStrip from '../kit/ScrollStrip'
 export interface QueryStoreChartProps {
   readonly plans: readonly QueryStorePlanDto[]
   readonly intervals: readonly QueryStoreIntervalPointDto[]
+  /** The query's answer is on its way: `plans` and `intervals` are the query's before it, dimmed and out of reach, or none yet. */
+  readonly loading?: boolean
   readonly metric: QueryStoreMetric
   readonly selectedPlanId?: number
   readonly onSelectPlan: (planId: number) => void
@@ -96,7 +98,7 @@ export function buildQueryStoreChartData(
 }
 
 /** Plan timeline / interval chart rendered exclusively through Varia's imperative ChartView. */
-export default function QueryStoreChart({ plans, intervals, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
+export default function QueryStoreChart({ plans, intervals, loading = false, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
   const { theme } = useWorkbench()
   const themeState = useServiceSnapshot(theme)
   const forced = useForcedColors()
@@ -150,7 +152,7 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
   }, [chartData, title])
 
   return (
-    <div className="qs-chart-panel" data-qs-chart="">
+    <div className="qs-chart-panel" data-qs-chart="" data-previous={loading && plans.length > 0 ? '' : undefined} inert={loading}>
       <ScrollStrip className="qs-chart-header" label="Plan timeline" role="group">
         <span className="qs-chart-title">{title}</span>
         <div className="qs-chart-legend" role="group" aria-label="Query Store plans">
@@ -191,7 +193,7 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
         />
         {!chartData.ring && (
           <div className="qs-chart-empty" aria-live="polite">
-            No interval statistics recorded for this query in the selected time window.
+            {loading ? 'Loading the plan timeline…' : 'No interval statistics recorded for this query in the selected time window.'}
           </div>
         )}
       </div>

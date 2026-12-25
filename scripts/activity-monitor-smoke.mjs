@@ -1008,7 +1008,8 @@ try {
   const lostPane = monitor().getByRole('region', { name: 'First pane', exact: true })
   await expect(lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true })).toBeVisible()
   await expect(lostPane.getByText(/^\d+ sessions?\b/)).toHaveCount(0)
-  // At a pane's smallest the grid's own message has less room than it needs: none of it lies over the pane's status line.
+  await expect(lostPane.getByRole('grid')).toHaveCount(0)
+  // At a pane's smallest the note has less room than it needs: none of it lies over the pane's status line.
   await size(1440, 900)
   await monitor().getByRole('separator', { name: 'Resize the panes', exact: true }).press('Home')
   await expect.poll(() => lostPane.getByText('Stopped', { exact: true }).evaluate(line => {

@@ -604,6 +604,33 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       await act(async () => { service.seedDocument(page) })
     }
 
+    // Another query keeps the timeline and the actions of the one before, out of reach, until its own arrive.
+    const plans = (...ids: number[]) => ids.map(id => ({ ...plan(id), isForcedPlan: id === 107 }))
+    const first = { ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: 107, comparePlanId: 112, detail: { queryId: 42, sqlText: 'SELECT 1', plans: plans(107, 112), intervals: [] } } as never as QueryStoreDocumentState
+    const chart = () => host.querySelector<HTMLElement>('.qs-chart-panel')!, legend = () => chart().querySelectorAll('.qs-plan-legend-pill').length
+    const summary = () => host.querySelector<HTMLElement>('.qs-plan-bar-left')!
+    const controls = () => [...host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('.qs-plan-bar-actions > button, .qs-plan-bar-actions select')]
+    const names = () => controls().map(control => control.getAttribute('aria-label') ?? control.textContent)
+    const all = ['Plan to compare against', 'Compare Plans…', 'Open SQL', 'Unforce Plan', 'Remove Plan', 'Script'], noStatistics = 'No interval statistics recorded'
+    await act(async () => { service.seedDocument(first) })
+    expect([names(), controls().filter(control => control.disabled), legend(), chart().inert, summary().inert]).toEqual([all, [], 2, false, false])
+    expect(chart().textContent).toContain(noStatistics)
+    const next = { ...first, selectedQueryId: 108, selectedPlanId: undefined, comparePlanId: undefined, detail: undefined, loadingDetail: true }
+    await act(async () => { service.seedDocument(next) })
+    expect([names(), controls().filter(control => !control.disabled), legend(), chart().inert, summary().inert]).toEqual([all, [], 2, true, true])
+    expect(summary().textContent).toContain('Query #42 · Plan #107')
+    expect(chart().textContent).not.toContain(noStatistics)
+    expect(chart().textContent).toContain('Loading the plan timeline…')
+    // An open drawer can still be closed.
+    await act(async () => { service.seedDocument({ ...next, script: { ...next.script, open: true } }) })
+    expect(script().disabled).toBe(false)
+    await act(async () => { service.seedDocument({ ...first, selectedQueryId: 108, selectedPlanId: 201, comparePlanId: undefined, detail: { queryId: 108, sqlText: 'SELECT 2', plans: plans(201), intervals: [] } as never }) })
+    expect([legend(), chart().inert, summary().inert, summary().textContent]).toEqual([1, false, false, expect.stringContaining('Query #108 · Plan #201')])
+    // A failure lets go of them: a retry has nothing old to show.
+    await act(async () => { service.seedDocument({ ...next, loadingDetail: false, detailError: { code: 'SQL_ERROR', message: 'It failed.', retryable: true } }) })
+    await act(async () => { service.seedDocument(next) })
+    expect([legend(), summary().textContent]).toEqual([0, 'Query #108'])
+
     // Without a plan, the page says one is loading only while one may still come.
     const planless = { ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: undefined, planXml: undefined, detail: { queryId: 42, sqlText: 'SELECT 1', plans: [], intervals: [] } } as never as QueryStoreDocumentState
     const loading = 'Loading execution plan…', none = 'No plan XML available'

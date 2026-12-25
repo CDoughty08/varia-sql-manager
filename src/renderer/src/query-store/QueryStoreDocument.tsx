@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   queryStoreLimits,
   queryStoreMetricSpecs,
@@ -144,6 +144,11 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     }
   }, [doc?.planXml, doc?.planXmlQueryId, doc?.planXmlPlanId, doc?.selectedQueryId, doc?.selectedPlanId, documentId])
 
+  // The last query's plans and timeline stay, dimmed and out of reach, until the selected one's arrive, as its plan does (PlanStage).
+  const answered = useRef<Pick<QueryStoreDocumentState, 'detail' | 'selectedQueryId' | 'selectedPlanId' | 'comparePlanId'> | undefined>(undefined)
+  if (!doc || doc.disconnected || doc.view === 'overview' || doc.selectedQueryId === undefined || doc.detailError) answered.current = undefined
+  else if (doc.detail) answered.current = doc
+
   if (!doc) {
     return (
       <div className="qs-root" data-query-store={documentId}>
@@ -156,14 +161,18 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const isProd = queryStore.isProduction(documentId)
   const needsRefresh = doc.awaitingPlanRefresh ? 'Refresh plan details before scripting or modifying this plan.' : undefined
   const writeReason = doc.disconnected ? 'Connection lost.' : needsRefresh ?? doc.capabilities?.writeBlockedReason
-  const allPlans = doc.detail?.plans ?? []
+  const shown = answered.current ?? doc
+  const loadingQuery = !doc.detail, previous = loadingQuery && !!answered.current
+  const loadingReason = loadingQuery ? 'Loading this query\'s plans…' : undefined
+  const shownPlan = shown.detail?.plans.find(p => p.planId === shown.selectedPlanId)
+  const allPlans = shown.detail?.plans ?? []
   const hasMultiplePlans = allPlans.length >= 2
   const hasOverflowPlans = allPlans.length > chartLimits.series
-  const otherPlans = allPlans.filter(p => p.planId !== doc.selectedPlanId)
+  const otherPlans = allPlans.filter(p => p.planId !== shown.selectedPlanId)
   const truncationReasons: string[] = []
-  if (doc.detail?.sqlTruncated) truncationReasons.push(`SQL text truncated at ${queryStoreLimits.maxSqlTextChars.toLocaleString('en-US')} characters.`)
-  if (doc.detail?.plansTruncated) truncationReasons.push(`Plans list capped at the top ${queryStoreLimits.maxPlansPerQuery.toLocaleString('en-US')} plans for this query.`)
-  if (doc.detail?.intervalsTruncated) truncationReasons.push(`Timeline capped to the latest ${queryStoreLimits.maxIntervals.toLocaleString('en-US')} statistics intervals.`)
+  if (shown.detail?.sqlTruncated) truncationReasons.push(`SQL text truncated at ${queryStoreLimits.maxSqlTextChars.toLocaleString('en-US')} characters.`)
+  if (shown.detail?.plansTruncated) truncationReasons.push(`Plans list capped at the top ${queryStoreLimits.maxPlansPerQuery.toLocaleString('en-US')} plans for this query.`)
+  if (shown.detail?.intervalsTruncated) truncationReasons.push(`Timeline capped to the latest ${queryStoreLimits.maxIntervals.toLocaleString('en-US')} statistics intervals.`)
 
   const handlePlanWrite = (action: QueryStoreAction) => {
     if (doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return
@@ -472,10 +481,11 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                 <>
                   <section className="qs-chart-section" aria-label="Plan timeline" style={{ height: sections.chart.size }}>
                     <QueryStoreChart
-                      plans={doc.detail?.plans ?? []}
-                      intervals={doc.detail?.intervals ?? []}
+                      plans={shown.detail?.plans ?? []}
+                      intervals={shown.detail?.intervals ?? []}
+                      loading={loadingQuery}
                       metric={doc.metric}
-                      selectedPlanId={doc.selectedPlanId}
+                      selectedPlanId={shown.selectedPlanId}
                       onSelectPlan={planId => queryStore.selectPlan(documentId, planId)}
                     />
                   </section>
@@ -483,22 +493,22 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
                   {/* Plan action bar */}
                   <ScrollStrip className="qs-plan-bar" label="Plan actions">
-                    <div className="qs-plan-bar-left">
+                    <div className="qs-plan-bar-left" data-previous={previous ? '' : undefined} inert={previous}>
                       <span className="qs-plan-summary">
-                        <strong>Query #{doc.selectedQueryId}</strong>
-                        {doc.detail?.objectName && <span className="qs-muted"> · {doc.detail.objectName}</span>}
-                        {selectedPlan && (
+                        <strong>Query #{shown.selectedQueryId}</strong>
+                        {shown.detail?.objectName && <span className="qs-muted"> · {shown.detail.objectName}</span>}
+                        {shownPlan && (
                           <span className="qs-muted">
-                            {' '}· Plan #{selectedPlan.planId} ({selectedPlan.executions.toLocaleString()} execs, avg {formatQueryStoreMetricValue('duration', selectedPlan.avgDurationMs)})
+                            {' '}· Plan #{shownPlan.planId} ({shownPlan.executions.toLocaleString()} execs, avg {formatQueryStoreMetricValue('duration', shownPlan.avgDurationMs)})
                           </span>
                         )}
                       </span>
-                      {selectedPlan?.isForcedPlan && <StatusPill tone="success" label="Forced" size="small" />}
-                      {selectedPlan && selectedPlan.forceFailureCount > 0 && (
+                      {shownPlan?.isForcedPlan && <StatusPill tone="success" label="Forced" size="small" />}
+                      {shownPlan && shownPlan.forceFailureCount > 0 && (
                         <StatusPill
                           tone="critical"
-                          label={`Force Failed (${selectedPlan.forceFailureCount})`}
-                          title={selectedPlan.lastForceFailureReasonDesc}
+                          label={`Force Failed (${shownPlan.forceFailureCount})`}
+                          title={shownPlan.lastForceFailureReasonDesc}
                           size="small"
                         />
                       )}
@@ -521,13 +531,14 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                       )}
                     </div>
 
-                    <div className="qs-plan-bar-actions">
+                    <div className="qs-plan-bar-actions" data-previous={previous ? '' : undefined}>
                       {hasOverflowPlans && (
                         <label className="qs-compare-picker">
                           <span className="qs-control-label">Plan</span>
                           <select
                             aria-label="Selected plan"
-                            value={doc.selectedPlanId ?? ''}
+                            value={shown.selectedPlanId ?? ''}
+                            disabled={loadingQuery}
                             onChange={e => { if (e.target.value) queryStore.selectPlan(documentId, Number(e.target.value)) }}
                           >
                             {allPlans.map(p => (
@@ -544,7 +555,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           <span className="qs-control-label">vs</span>
                           <select
                             aria-label="Plan to compare against"
-                            value={doc.comparePlanId ?? ''}
+                            value={shown.comparePlanId ?? ''}
+                            disabled={loadingQuery}
                             onChange={e => queryStore.setComparePlan(documentId, e.target.value ? Number(e.target.value) : undefined)}
                           >
                             {otherPlans.map(p => (
@@ -559,8 +571,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                       <button
                         type="button"
                         className="qs-btn qs-btn-primary"
-                        disabled={!hasMultiplePlans || doc.selectedPlanId === undefined || doc.comparePlanId === undefined}
-                        title={hasMultiplePlans ? 'Open native side-by-side Pixi Plan Comparison' : 'Requires at least 2 plans for this query'}
+                        disabled={loadingQuery || !hasMultiplePlans || doc.selectedPlanId === undefined || doc.comparePlanId === undefined}
+                        title={loadingReason ?? (hasMultiplePlans ? 'Open native side-by-side Pixi Plan Comparison' : 'Requires at least 2 plans for this query')}
                         onClick={() => void queryStore.comparePlans(documentId)}
                       >
                         <Icon name="git-compare" />
@@ -572,19 +584,19 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         className="qs-btn"
                         disabled={!doc.detail?.sqlText}
                         onClick={() => queryStore.openSqlInQueryTab(documentId)}
-                        title="Open this query's SQL text in a new query tab"
+                        title={loadingReason ?? 'Open this query\'s SQL text in a new query tab'}
                       >
                         <Icon name="file-code" />
                         <span>Open SQL</span>
                       </button>
 
-                      {selectedPlan && (
-                        selectedPlan.isForcedPlan ? (
+                      {shownPlan && (
+                        shownPlan.isForcedPlan ? (
                           <button
                             type="button"
                             className="qs-btn"
-                            disabled={!canWrite || doc.executingAction}
-                            title={writeReason ?? `Unforce plan #${selectedPlan.planId} via ActionService`}
+                            disabled={loadingQuery || !canWrite || doc.executingAction}
+                            title={loadingReason ?? writeReason ?? `Unforce plan #${shownPlan.planId} via ActionService`}
                             onClick={() => handlePlanWrite('queryStoreUnforcePlan')}
                           >
                             <Icon name="unlock" />
@@ -594,8 +606,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           <button
                             type="button"
                             className="qs-btn"
-                            disabled={!canWrite || doc.executingAction}
-                            title={writeReason ?? `Force plan #${selectedPlan.planId} via ActionService`}
+                            disabled={loadingQuery || !canWrite || doc.executingAction}
+                            title={loadingReason ?? writeReason ?? `Force plan #${shownPlan.planId} via ActionService`}
                             onClick={() => handlePlanWrite('queryStoreForcePlan')}
                           >
                             <Icon name="pass" />
@@ -604,12 +616,12 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         )
                       )}
 
-                      {selectedPlan && (
+                      {shownPlan && (
                         <button
                           type="button"
                           className="qs-btn"
-                          disabled={!canWrite || doc.executingAction}
-                          title={writeReason ?? `Remove plan #${selectedPlan.planId} from Query Store`}
+                          disabled={loadingQuery || !canWrite || doc.executingAction}
+                          title={loadingReason ?? writeReason ?? `Remove plan #${shownPlan.planId} from Query Store`}
                           onClick={() => handlePlanWrite('queryStoreRemovePlan')}
                         >
                           <Icon name="trash" />
@@ -617,18 +629,18 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         </button>
                       )}
 
-                      {selectedPlan && (
+                      {shownPlan && (
                         <button
                           type="button"
                           className="qs-btn"
                           aria-pressed={doc.script.open}
-                          disabled={!doc.script.open && (doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh)}
+                          disabled={!doc.script.open && (loadingQuery || doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh)}
                           onClick={() => {
                             if (doc.script.open) { queryStore.toggleScriptDrawer(documentId); return }
-                            const action: QueryStoreAction = selectedPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
-                            void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, selectedPlan.planId)
+                            const action: QueryStoreAction = shownPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
+                            void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, shownPlan.planId)
                           }}
-                          title={doc.script.open ? 'Hide the Script drawer' : needsRefresh ?? 'Preview T-SQL in Script drawer'}
+                          title={doc.script.open ? 'Hide the Script drawer' : loadingReason ?? needsRefresh ?? 'Preview T-SQL in Script drawer'}
                         >
                           <Icon name="code" />
                           <span>Script</span>

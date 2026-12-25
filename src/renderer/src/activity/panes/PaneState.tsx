@@ -2,8 +2,9 @@
 // failure (the last rows stay where they are, dimmed, with the reason in the status line, as each probe fails alone), or
 // its table refused or unavailable.
 // The document-level banners (permission, backend lost, server not covered) stay ActivityMonitor's.
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import Icon from '../../Icon'
+import { useFocusLost } from '../../kit/focus-lost'
 import InlineError from '../../kit/InlineError'
 import ScrollStrip from '../../kit/ScrollStrip'
 import Skeleton from '../../kit/Skeleton'
@@ -54,15 +55,27 @@ export function PaneTools({ label, chosen = '[aria-checked="true"], [aria-presse
   return <ScrollStrip className="activity-pane-strip" label={label} chosen={chosen} end={end}>{children}</ScrollStrip>
 }
 
+/** The pane's grid. When it goes by itself (the monitor stopped, a table was refused) with the focus in it, `onFocusLost` places that. */
+function PaneRows({ onFocusLost, children }: { readonly onFocusLost: () => void; readonly children: ReactNode }) {
+  return <div ref={useFocusLost<HTMLDivElement>(onFocusLost)} className="activity-pane-live">{children}</div>
+}
+
 /** `empty`: what the pane says over its grid's header when the table is there but has no rows (no blocking, nothing running). */
 export default function PaneState({ problem, hasRows, waiting, empty, children }: { readonly problem: PaneProblem | undefined; readonly hasRows: boolean; readonly waiting: PaneWaiting; readonly empty?: string; readonly children: ReactNode }) {
-  if (problem?.kind === 'refused' && !hasRows) return <div className="activity-pane-grid"><InlineError className="activity-pane-notice" role="status" code={problem.code} message={problem.message} copy={false} /></div>
-  return <div className="activity-pane-grid" data-stale={problem && hasRows ? '' : undefined}>
+  const pane = useRef<HTMLDivElement>(null)
+  // To the pane's tab, which is always in view and reaches the other panes.
+  const toTab = () => {
+    const tab = pane.current?.closest('[role="tabpanel"]')?.getAttribute('aria-labelledby')
+    if (tab) pane.current!.ownerDocument.getElementById(tab)?.focus()
+  }
+  if (problem?.kind === 'refused' && !hasRows) return <div ref={pane} className="activity-pane-grid"><InlineError className="activity-pane-notice" role="status" code={problem.code} message={problem.message} copy={false} /></div>
+  return <div ref={pane} className="activity-pane-grid" data-stale={problem && hasRows ? '' : undefined}>
     {problem && !hasRows && <InlineError className="activity-pane-notice" role="status" code={problem.code} message={problem.message} copy={false} />}
     {/* The grid is mounted and laid out from the start, so its first sample lands in a grid that is already sized; until
-        then the placeholder rows cover it. */}
+        then the placeholder rows cover it. A stopped view's rows are gone, so its grid goes too: under the note it would
+        still be focusable, count them and offer its menu. */}
     <div className="activity-pane-rows">
-      {children}
+      {(hasRows || waiting !== 'stopped') && <PaneRows onFocusLost={toTab}>{children}</PaneRows>}
       {!hasRows && !problem && (waiting === 'loading'
         ? <div className="activity-pane-loading"><Skeleton rows={6} label="Waiting for the first sample" /></div>
         : <p className="activity-pane-loading activity-note">{paneWaitingNote[waiting]}</p>)}
