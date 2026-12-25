@@ -30,7 +30,7 @@ export function costChip(state: EstimateState, settings: Pick<SettingsValues, 'q
     case 'ran': return { tone: 'success', label: `${pricedBytes(state.bytes, prices)} processed`, title: `What the last run processed.${rate}` }
     case 'refused': return { tone: 'critical', label: 'Query error', title: `${state.message} (from a free dry run)` }
     case 'parameters': return state.unset
-      ? { tone: 'neutral', label: 'Set parameters to estimate', title: state.message }
+      ? { tone: 'neutral', label: 'Set parameters', title: state.message }
       : { tone: 'neutral', label: 'Check parameters', title: state.message }
     case 'unavailable': return { tone: 'neutral', label: 'No estimate', title: state.message }
     case 'estimate': {

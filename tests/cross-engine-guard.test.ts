@@ -16,7 +16,8 @@ import CrossEngineEditor, {
   crossEngineGuardOwner,
   evaluateCrossEngineGuard,
   formatGuardSummary,
-  toGuardMarkers
+  toGuardMarkers,
+  visibleTargetChips
 } from '../src/renderer/src/CrossEngineEditor'
 import MultiTargetPopover, {
   canonicalDatabaseName,
@@ -1860,6 +1861,28 @@ describe('Round 3 Editor Surfaces regressions', () => {
     await act(async () => { stackBtn.click() })
     expect(stackBtn.textContent).toBe('Stack vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('keeps a pane\'s targets on one row, folding the ones with no room into a button that names them and opens the picker', async () => {
+    expect([visibleTargetChips([false, false, false], 0), visibleTargetChips([false, false, false], 1200)]).toEqual([3, 3])
+    // A disconnected server's chip needs more room, and one that fits alone needs no room for "+N".
+    expect([visibleTargetChips([false, false, false], 400), visibleTargetChips([true, false, false], 400), visibleTargetChips([false], 212), visibleTargetChips([false], 100)]).toEqual([2, 1, 1, 0])
+    const { connections, documents, mount } = uiFixture(), width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320)
+    cleanups.push(() => { width.mockRestore() })
+    for (const [id, name] of [['sql-1', 'SQL One'], ['sql-2', 'SQL Two'], ['sql-3', 'SQL Three']] as const) addSqlConnection(connections, id, name, { database: 'SalesDB' })
+    const tab = documents.openMultiQuery({
+      mode: 'cross', sql: 'SELECT 1;', bigQuerySql: 'SELECT 1;',
+      targets: ['sql-1', 'sql-2', 'sql-3', 'gone'].map(connectionId => ({ connectionId, provider: 'sqlserver' as const, database: 'SalesDB', enabled: true }))
+    })
+    const asked = vi.fn()
+    const { host } = await mount(createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: createRef<HTMLDivElement>(), onActivate: asked }))
+    const pane = host.querySelector<HTMLElement>('.cross-engine-pane[data-cross-dialect="sqlserver"]')!
+    expect([...pane.querySelectorAll('.cross-engine-chip-name')].map(chip => chip.textContent)).toEqual(['SQL One'])
+    const more = pane.querySelector<HTMLButtonElement>('.cross-engine-more-btn')!
+    expect(more.textContent).toBe('+3')
+    for (const said of ['SQL Two · SalesDB', 'SQL Three · SalesDB', '(disconnected)']) expect([more.getAttribute('aria-label'), more.title].map(text => text!.includes(said))).toEqual([true, true])
+    await act(async () => { more.click() })
+    expect(asked).toHaveBeenCalledTimes(1)
   })
 
   it('Finding 6: moves focus to next/previous chip remove button or add button after removing a chip', async () => {

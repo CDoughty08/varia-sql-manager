@@ -327,6 +327,12 @@
 - **Slot Timeline key:** The header of a BigQuery plan's Slot Timeline shows which line is which, in colors the phases do not use for the pending and completed lines, and axis labels are no longer cut.
 - **Room for the BigQuery job card:** The job's card under Messages fits a short pane, and Job details opens as tall as the pane allows.
 - **The whole run's cost:** The cost prompt of a Cross-Engine run totals every BigQuery project, not only those over their threshold.
+- **Level Cross-Engine editors:** The servers above each Cross-Engine editor stay on one row, with the ones that do not fit behind a +N button, so both editors start on the same line.
+- **Calmer query parameters:** Parameters you have not filled in yet are marked Unset, and only the one that stops a run turns red. Buttons now read Empty string and Empty array.
+- **Connection errors where you typed:** In the BigQuery connection form, a project or an Advanced value that cannot be used says why in red, right under its field.
+- **Steady BigQuery Properties:** The tabs and the figures' row are in place from the start, so Preview Rows no longer moves as the properties arrive. Labels is now the last tab.
+- **A first query that runs on BigQuery:** Connecting the untouched first-launch query to BigQuery gives you a GoogleSQL sample instead of a warning about Transact-SQL.
+- **Tidier job details:** A job's error in Job History is the size of the text around it, and a one-line query no longer gets a scrollbar.
 
 #### Options, palette and help
 

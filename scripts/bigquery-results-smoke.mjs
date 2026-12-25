@@ -357,9 +357,9 @@ try {
   await page.keyboard.insertText('SELECT @region, n, s FROM t')
   const paramsChip = page.getByRole('button', { name: /^Parameters \(1\)/ })
   await expect(paramsChip).toBeVisible({ timeout: 20000 })
-  await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 unset)')
   // Wait out the previous job's estimate. Only the preview text should change during the measurement.
-  await expect(queryBar(page).getByRole('status', { name: 'Estimate: Set parameters to estimate' })).toBeVisible()
+  await expect(queryBar(page).getByRole('status', { name: 'Estimate: Set parameters' })).toBeVisible()
   await expect(queryScope(page)).toHaveText('All')
   const paramsBox = await paramsChip.boundingBox()
   const previewModifier = process.platform === 'darwin' ? 'Meta' : 'Control'

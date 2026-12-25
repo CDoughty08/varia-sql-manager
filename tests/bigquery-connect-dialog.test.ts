@@ -619,12 +619,12 @@ describe('Connect dialog: BigQuery', () => {
   it('has a line for what each list says, tall enough for all of it, and warns when one is refused or cannot load', async () => {
     const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
     const row = (field: string) => view.$(field)!.closest('.property-row')!.nextElementSibling!
-    const note = (field: string) => { const item = row(field).querySelector('.field-note')!; return [item.textContent, item.getAttribute('data-tone'), !!item.querySelector('[data-icon="warning"]')] }
+    const note = (field: string) => { const item = row(field).querySelector('.field-note')!; return [item.textContent, item.getAttribute('data-tone'), item.querySelector('[data-icon]')?.getAttribute('data-icon') === (item.getAttribute('data-tone') ?? 'warning')] }
     const room = (field: string) => [...row(field).querySelectorAll('.connect-note-space > [data-note]')].map(item => item.getAttribute('data-note'))
     const fields = ['#connect-bq-project', '#connect-bq-dataset']
     for (const field of fields) expect([row(field).className, note(field)]).toEqual(['property-row connect-note-row', ['', null, false]])
     await view.set('#connect-bq-project', 'BAD Project!')
-    expect(note('#connect-bq-project')).toEqual(['Enter a Google Cloud project id.', 'warning', true])
+    expect(note('#connect-bq-project')).toEqual(['Enter a Google Cloud project id.', 'error', true])
     expect(view.$('#connect-bq-project')!.getAttribute('aria-describedby')).toBe(row('#connect-bq-project').querySelector('.field-note')!.id)
     expect(room('#connect-bq-project')).toContain('Enter a Google Cloud project id.')
     await view.set('#connect-bq-project', 'varia-alpha')
@@ -677,7 +677,7 @@ describe('Connect dialog: BigQuery', () => {
     expect(room().at(-1)).toMatch(/^Service account .+gserviceaccount\.com$/)
   })
 
-  it("says why Save in the close prompt is refused once, above the footer", async () => {
+  it("says why Save in the close prompt is refused once, under the field to correct", async () => {
     const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, favorite: true }
     const view = await mount({ bigQuery: [saved], initial: saved.options })
     await view.click('Advanced')
@@ -688,7 +688,7 @@ describe('Connect dialog: BigQuery', () => {
     await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === 'Save')!.click())
     expect(view.api.saveConnectionProfile).not.toHaveBeenCalled()
     expect(reason).not.toBe('')
-    expect(view.$('.connect-outcome')!.textContent!.split(reason)).toHaveLength(2)
+    expect(view.text().split(reason)).toHaveLength(2)
     // Its field is there to correct.
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('bq-max-bytes'))
   })
@@ -763,11 +763,18 @@ describe('Connect dialog: BigQuery', () => {
     await view.set('#bq-impersonate', 'svc@proj.iam')
     await view.set('#bq-impersonate', 'svc@proj.iam.')
     expect(view.button('Connect').disabled).toBe(true)
-    // Said once, above the footer, and the field points at it beside its own note.
+    // Said once, in the error color right under the field, which points at it.
     const alerts = [...view.host.querySelectorAll('[role="alert"]')].filter(alert => alert.textContent)
-    expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome')])).toEqual([['connect-advanced-error', true]])
-    expect(view.$('#bq-impersonate')!.getAttribute('aria-describedby')).toBe('connect-advanced-error bq-impersonate-note')
+    expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome')])).toEqual([['connect-advanced-error', false]])
+    expect([alerts[0].getAttribute('data-tone'), alerts[0].closest('.property-row')!.previousElementSibling!.contains(view.$('#bq-impersonate'))]).toEqual(['error', true])
+    expect(view.$('#bq-impersonate')!.getAttribute('aria-describedby')).toBe('connect-advanced-error')
+    // Each field has its own; the buttons name the first.
+    await view.set('#bq-max-bytes', 'abc')
+    expect([...view.host.querySelectorAll('.connect-advanced-panel [role="alert"]')].map(alert => [alert.id, alert.closest('.property-row')!.previousElementSibling!.querySelector('input')!.id])).toEqual([['connect-advanced-error', 'bq-max-bytes'], ['bq-impersonate-note', 'bq-impersonate']])
+    await view.set('#bq-max-bytes', '')
     await view.click('Connection Properties')
+    // Another tab has no field to show it under.
+    expect(view.$('#connect-advanced-error')!.closest('.connect-outcome')).not.toBeNull()
     expect(view.button('Connect').disabled).toBe(true)
     expect(view.button('Save').disabled).toBe(true)
     expect(view.button('Test Connection').disabled).toBe(true)
@@ -807,7 +814,7 @@ describe('Connect dialog: BigQuery', () => {
     // Out of range: an alert, and nothing named.
     await view.set('#bq-cost-threshold', '0')
     expect(view.text()).toContain('Enter Prompt above as a whole number of GiB')
-    expect([field().getAttribute('aria-invalid'), field().getAttribute('aria-describedby')]).toEqual(['true', 'connect-advanced-error bq-cost-threshold-note'])
+    expect([field().getAttribute('aria-invalid'), field().getAttribute('aria-describedby')]).toEqual(['true', 'connect-advanced-error'])
     await view.set('#bq-cost-threshold', '20')
     expect(view.text()).not.toContain('Enter Prompt above')
     await view.click('Connect')

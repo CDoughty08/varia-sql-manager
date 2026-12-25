@@ -1223,7 +1223,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .peek-scroll { flex: 1; min-height: 0; overflow: auto; }
 .peek-definition { margin: 0; padding: var(--varia-space-1) var(--varia-space-3) var(--varia-space-3); min-height: 100%; font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-mono); white-space: pre; tab-size: 4; user-select: text; }
 .peek-definition:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
-.peek-note { margin: var(--varia-space-2) var(--varia-space-3); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.peek-note { margin: var(--varia-space-2) var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .peek-note.error { color: var(--varia-errorForeground); }
 .peek-group { margin: var(--varia-space-2) var(--varia-space-3) var(--varia-space-0); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .peek-properties-pane:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -3381,10 +3381,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { label.checkbox-label:has(input:disabled) { color: GrayText; } }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
-/* A warning reads in its own color, wherever it is; its icon leads the first line. */
+/* A warning or an error reads in its own color, wherever it is; its icon leads the first line. */
 .field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
-.field-note[data-tone="warning"]:has(> [data-icon]) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
-.field-note[data-tone="warning"] > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
+.field-note[data-tone="error"] { color: var(--varia-errorForeground); }
+.field-note:is([data-tone="warning"], [data-tone="error"]):has(> [data-icon]) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.field-note:is([data-tone="warning"], [data-tone="error"]) > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
 .connect-failure { display: flex; flex-direction: column; gap: var(--varia-space-1); scroll-margin-bottom: var(--varia-space-3); }
@@ -4155,7 +4156,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   /* Kept out of forcing, an on chip and the live dot must set every colour they show, hovered and focused too. */
   .chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .chip[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
-  .live-dot, .skeleton-row::before { forced-color-adjust: none; background: CanvasText; }
+  .live-dot, .skeleton-row::before, .inspector-kpi-wait::before { forced-color-adjust: none; background: CanvasText; }
   .rg-waiting .rg-c.is-load:not(.is-err)::before { forced-color-adjust: none; background-color: CanvasText; }
   .bq-timeline-key { forced-color-adjust: none; }
   /* The pulse ring is the theme colour, so the dot holds still: its word still says it is live. */
@@ -4295,7 +4296,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .bq-jobs-facts > div { display: contents; }
 .bq-jobs-facts dt { color: var(--varia-descriptionForeground); }
 .bq-jobs-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.bq-jobs-sql { max-height: 40vh; overflow: auto; }
+.bq-jobs-sql { min-height: 0; max-height: 40vh; overflow: auto; }
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
@@ -5864,6 +5865,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 /* A value alone takes the room of both columns, not the gap before a second one too. */
 .inspector-kpi-value[data-reserve] > :only-child { grid-column: 1 / -1; }
+.inspector-kpi-wait { position: relative; display: inline-block; width: 6ch; }
+/* As a page's placeholder rows: held back, so a quick read shows none. */
+.inspector-kpi-wait::before { content: ''; position: absolute; top: calc(50% - 4px); left: 0; width: 100%; height: 8px; border-radius: var(--varia-radius-sm); background: var(--varia-skeleton-background); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }
 .inspector-kpi-sub { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* Horizontal tab bar with edge fade, contextual steppers and +N jump menu. No CSS scroll-behavior: smooth on the strip. */
 .inspector-tab-bar { position: relative; flex: none; display: flex; align-items: stretch; min-width: 0; border-top: 1px solid var(--varia-panel-border); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
@@ -5886,6 +5890,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .tab-label { display: inline-grid; }
 .tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
+.inspector-tab-count[data-room] { min-width: 2ch; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
 /* The dot of an edit before the words, the problem mark and the key's digit after them, all in the tab's own padding: none moves its words or the
    tabs after it as it comes and goes, and the first tab, whose words start close to the pane's edge, has room for each. */
@@ -6844,16 +6849,20 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-panes[data-layout="vertical"] > .cross-engine-pane + .cross-engine-pane { border-top: 1px solid var(--varia-editorGroup-border); }
 .cross-engine-pane-header { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); min-height: 28px; padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .cross-engine-pane.is-active > .cross-engine-pane-header { box-shadow: inset 0 -1px 0 var(--varia-focusBorder); }
-.cross-engine-chips { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.cross-engine-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 240px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+/* One row in both panes, whatever each holds: names shorten down to these widths, then chips fold into +N (visibleTargetChips). */
+.cross-engine-chips { display: flex; flex: 1 1 0; align-items: center; gap: var(--varia-space-1); min-width: 0; }
+.cross-engine-chip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 104px; max-width: 240px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+/* Keeps the word Disconnected whole beside a readable start of the name. */
+.cross-engine-chip:not([data-live]) { min-width: 184px; }
 .cross-engine-chip-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .cross-engine-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.cross-engine-chip-db { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
-.cross-engine-chip-offline { padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
-.cross-engine-chip-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
+.cross-engine-chip-db { flex-shrink: 99; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
+.cross-engine-chip-offline { flex: none; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
+.cross-engine-chip-remove { display: inline-flex; flex: none; align-items: center; justify-content: center; margin-inline-start: auto; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
 .cross-engine-chip-remove:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
-.cross-engine-add-btn { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; }
+.cross-engine-add-btn { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; }
 .cross-engine-add-btn:hover:not(:disabled) { border-style: solid; border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
+.cross-engine-more-btn { border-style: solid; padding: 0 var(--varia-space-1); font-variant-numeric: tabular-nums; }
 .cross-engine-add-btn.is-empty { border-style: solid; border-color: var(--varia-warningForeground); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
 .cross-engine-dialect-tag { margin-left: auto; flex: none; padding: 0 var(--varia-space-2); height: 18px; line-height: 18px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .cross-engine-editor-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
@@ -15488,7 +15497,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 /* ── BigQuery Query Parameters, Cost Hygiene & Today's Spend (QOL-23) ── */
 .bigquery-params-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); white-space: nowrap; }
 .bigquery-params-chip[data-has-errors] { border-color: var(--varia-notificationsError-border); color: var(--varia-errorForeground); }
-.bigquery-params-chip-warn { color: var(--varia-errorForeground); }
 .state-chip-popover.bigquery-params-popover { width: min(440px, calc(100vw - 16px)); max-width: min(440px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-params-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-params-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -15498,7 +15506,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-mixed-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-notificationsError-border); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); line-height: var(--varia-line-sm); }
 .bigquery-params-list { display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 320px; overflow-y: auto; padding-right: 2px; }
 .bigquery-params-row { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
-.bigquery-params-row[data-unset] { border-style: dashed; }
 .bigquery-params-row[data-invalid] { border-color: var(--varia-notificationsError-border); }
 .bigquery-params-row-top { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .bigquery-params-name, .bigquery-params-row-error { overflow-wrap: anywhere; }
@@ -15508,7 +15515,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--varia-descriptionForeground); cursor: pointer; user-select: none; }
 .bigquery-params-value-row { display: flex; align-items: center; gap: var(--varia-space-1); }
 .bigquery-params-input { width: 100%; height: var(--varia-control); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
-.bigquery-params-set-empty { flex: none; padding: 0 var(--varia-space-2); height: var(--varia-control); font-family: var(--varia-font-mono); }
+.bigquery-params-set-empty { flex: none; padding: 0 var(--varia-space-2); height: var(--varia-control); }
 .bigquery-params-array { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .bigquery-params-array-items { display: flex; flex-direction: column; gap: 4px; }
 .bigquery-params-array-item, .bigquery-params-array-add { display: flex; align-items: center; gap: var(--varia-space-1); }
@@ -15648,7 +15655,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-truncate-warning-head { min-width: 0; display: flex; align-items: center; gap: 6px; }
 .bq-truncate-warning p { margin: 0; line-height: 1.4; }
 .bq-truncate-prod-confirm { min-width: 0; display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-.bq-dialog-error { color: var(--varia-errorForeground); }
 
 .bq-tt-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .bq-tt-preset { height: 24px; padding: 0 8px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); cursor: pointer; }

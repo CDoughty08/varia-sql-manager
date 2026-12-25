@@ -7,7 +7,7 @@ import { observeResize, windowOf } from './core/windows'
 import { createQueryEditor, type QueryEditorInstance } from './editor/create-editor'
 import { AreaContext } from './editor-groups/EditorArea'
 import Icon from './Icon'
-import { requestMultiTargetPopover, resolveMultiTargets } from './MultiTargetPopover'
+import { requestMultiTargetPopover, resolveMultiTargets, type ResolvedTargetVisual } from './MultiTargetPopover'
 
 /** Dedicated Monaco marker owner for the live Cross-Engine read-only guard. */
 export const crossEngineGuardOwner = 'varia-cross-engine-guard'
@@ -15,6 +15,26 @@ export const crossEngineGuardOwner = 'varia-cross-engine-guard'
 export const crossEngineGuardDebounceMs = 150
 /** Container width (px) at or below which Dual-Dialect Split auto-stacks Transact-SQL above GoogleSQL. */
 export const crossEngineStackBreakpointPx = 680
+/** The least a target chip shrinks to (`min-width` in styles.css), wider for one that says it is disconnected. */
+const chipMin = 104, offlineChipMin = 184
+/** Room for "+99" and the picker button after the chips, and the gap between two of them. */
+const moreRoom = 36, addRoom = 104, chipGap = 4
+
+/** How many of a pane's target chips fit on its one row of `width` px; the rest fold into "+N". All of them before a width is known. */
+export function visibleTargetChips(offline: readonly boolean[], width: number): number {
+  if (width <= 0) return offline.length
+  const fits = (room: number) => {
+    let used = 0, count = 0
+    for (const lost of offline) {
+      used += (lost ? offlineChipMin : chipMin) + chipGap
+      if (used > room) break
+      count++
+    }
+    return count
+  }
+  const all = fits(width - addRoom)
+  return all === offline.length ? all : fits(width - addRoom - moreRoom - chipGap)
+}
 
 export interface CrossEngineViolation extends ReadOnlyViolation {
   readonly dialect: ProviderId
@@ -380,11 +400,10 @@ function CrossEngineEditorBody({
     setSwitchError(undefined)
   }
 
-  const removeTarget = (targetIndex: number, button?: HTMLButtonElement | null) => {
+  const removeTarget = (targetIndex: number, button: HTMLButtonElement) => {
     if (locked) return
-    const chips = button?.closest<HTMLElement>('.cross-engine-chips') ?? null
-    const buttonsBefore = chips ? [...chips.querySelectorAll<HTMLButtonElement>('.cross-engine-chip-remove')] : []
-    const removedPos = button ? buttonsBefore.indexOf(button) : -1
+    const chips = button.closest<HTMLElement>('.cross-engine-chips')
+    const removedPos = chips ? [...chips.querySelectorAll<HTMLButtonElement>('.cross-engine-chip-remove')].indexOf(button) : -1
     documents.setMultiTargets(tabId, (tab.multiTargets ?? []).filter((_, index) => index !== targetIndex))
     if (!chips) return
     const restoreFocus = () => {
@@ -452,35 +471,10 @@ function CrossEngineEditorBody({
     if (opened.sessionNotice) documents.update(opened.id, { sessionNotice: undefined })
   }
 
-  const renderTargetChips = (dialect: ProviderId, items: typeof resolvedTargets, emptyLabel: string) => {
-    const allTargets = tab.multiTargets ?? []
-    return <div className="cross-engine-chips">
-      {items.map((item, idx) => {
-        const targetIndex = allTargets.indexOf(item.target)
-        const swatch = theme.accent(item.color)
-        const dbText = item.target.database || (dialect === 'bigquery' ? 'no default dataset' : 'master')
-        return <span key={`${item.target.connectionId ?? item.target.targetId ?? item.name}-${idx}`} className="cross-engine-chip" data-live={item.live || undefined} title={`${item.name} · ${dbText}`}>
-          {swatch && <span className="cross-engine-chip-dot" style={{ background: swatch }} aria-hidden="true" />}
-          <span className="cross-engine-chip-name">{item.name}</span>
-          <span className="cross-engine-chip-db">{`· ${dbText}`}</span>
-          {!item.live && <span className="cross-engine-chip-offline">Disconnected</span>}
-          {targetIndex >= 0 && <button type="button" className="cross-engine-chip-remove" aria-label={`Remove ${item.name}`} disabled={locked} onClick={event => removeTarget(targetIndex, event.currentTarget)}>
-            <Icon name="close" />
-          </button>}
-        </span>
-      })}
-      <button
-        type="button"
-        className={items.length ? 'cross-engine-add-btn' : 'cross-engine-add-btn is-empty'}
-        disabled={locked}
-        onClick={event => {
-          onActivate?.()
-          requestMultiTargetPopover(tabId, dialect, event.currentTarget.ownerDocument)
-        }}>
-        {items.length ? '+ Add / Change' : emptyLabel}
-      </button>
-    </div>
-  }
+  const renderTargetChips = (dialect: ProviderId, items: typeof resolvedTargets, emptyLabel: string) => <TargetChips
+    items={items} emptyLabel={emptyLabel} locked={locked} accent={color => theme.accent(color)}
+    onRemove={(item, button) => { const index = (tab.multiTargets ?? []).indexOf(item.target); if (index >= 0) removeTarget(index, button) }}
+    onPick={owner => { onActivate?.(); requestMultiTargetPopover(tabId, dialect, owner) }} />
 
   const renderGuardStrip = (scope: 'sqlserver' | 'bigquery' | 'file', violations: readonly CrossEngineViolation[], openDialect: ProviderId) => {
     if (!violations.length) return null
@@ -586,4 +580,59 @@ function CrossEngineEditorBody({
       </button>
     </div>}
   </>
+}
+
+/** A pane's servers on one row, so both editors start on the same line however many each has: names give way first, and the ones with no
+ *  room fold into "+N", which opens the same picker as Add / Change. */
+function TargetChips({ items, emptyLabel, locked, accent, onRemove, onPick }: {
+  readonly items: readonly ResolvedTargetVisual[]
+  readonly emptyLabel: string
+  readonly locked: boolean
+  readonly accent: (color: string | undefined) => string | undefined
+  readonly onRemove: (item: ResolvedTargetVisual, button: HTMLButtonElement) => void
+  readonly onPick: (owner: Document) => void
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  const picker = useRef<HTMLButtonElement>(null)
+  const held = useRef(false)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const element = row.current!
+    const measure = () => {
+      held.current = element.contains(element.ownerDocument.activeElement)
+      setWidth(element.clientWidth)
+    }
+    measure()
+    const observer = observeResize(element, measure)
+    return () => observer.dispose()
+  }, [])
+  const count = visibleTargetChips(items.map(item => !item.live), width)
+  // A narrower pane may fold the chip that has the focus, and a wider one takes "+N" away.
+  useLayoutEffect(() => {
+    const active = row.current!.ownerDocument.activeElement
+    if (held.current && (!active || active === row.current!.ownerDocument.body)) picker.current?.focus({ preventScroll: true })
+    held.current = false
+  }, [width])
+  const target = (item: ResolvedTargetVisual) => item.target.database || (item.target.provider === 'bigquery' ? 'no default dataset' : 'master')
+  const folded = items.slice(count).map(item => `${item.name} · ${target(item)}${item.live ? '' : ' (disconnected)'}`)
+  return <div className="cross-engine-chips" ref={row}>
+    {items.slice(0, count).map((item, index) => {
+      const swatch = accent(item.color)
+      return <span key={`${item.target.connectionId ?? item.target.targetId ?? item.name}-${index}`} className="cross-engine-chip" data-live={item.live || undefined} title={`${item.name} · ${target(item)}`}>
+        {swatch && <span className="cross-engine-chip-dot" style={{ background: swatch }} aria-hidden="true" />}
+        <span className="cross-engine-chip-name">{item.name}</span>
+        <span className="cross-engine-chip-db">{`· ${target(item)}`}</span>
+        {!item.live && <span className="cross-engine-chip-offline">Disconnected</span>}
+        <button type="button" className="cross-engine-chip-remove" aria-label={`Remove ${item.name}`} disabled={locked} onClick={event => onRemove(item, event.currentTarget)}>
+          <Icon name="close" />
+        </button>
+      </span>
+    })}
+    {folded.length > 0 && <button type="button" className="cross-engine-add-btn cross-engine-more-btn" disabled={locked} title={folded.join('\n')}
+      aria-label={`${folded.length} more: ${folded.join(', ')}`} onClick={event => onPick(event.currentTarget.ownerDocument)}>{`+${folded.length}`}</button>}
+    <button ref={picker} type="button" className={items.length ? 'cross-engine-add-btn' : 'cross-engine-add-btn is-empty'} disabled={locked}
+      onClick={event => onPick(event.currentTarget.ownerDocument)}>
+      {items.length ? '+ Add / Change' : emptyLabel}
+    </button>
+  </div>
 }

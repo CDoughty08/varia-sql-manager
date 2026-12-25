@@ -47,7 +47,7 @@ Pressing **Execute** (`F5`) on a same-engine tab with two or more enabled, conne
 
 Open a Cross-Engine tab from Object Explorer's context menu (**New Cross-Engine SELECT…**), the Command Palette (`F1`), or by opening a `.sql` file formatted with canonical `-- #Dialect` markers.
 
-- **Dual-Dialect Split and `-- #Dialect` File view.** By default, Cross-Engine tabs open in **Dual-Dialect Split** with a **Transact-SQL** pane on the left and a **GoogleSQL** pane on the right, each with its own server chips, `+ Add / Change` picker, bookmarks, and per-dialect IntelliSense (resolved from the first enabled live target of that dialect). Narrow editor groups (`<= 680 px`) auto-stack vertically, and a toolbar button toggles **Stack vertically** manually. Switching to **-- #Dialect File** edits the single canonical `.sql` representation:
+- **Dual-Dialect Split and `-- #Dialect` File view.** By default, Cross-Engine tabs open in **Dual-Dialect Split** with a **Transact-SQL** pane on the left and a **GoogleSQL** pane on the right, each with its own server chips, `+ Add / Change` picker, bookmarks, and per-dialect IntelliSense (resolved from the first enabled live target of that dialect). A pane's chips stay on one row, so both editors start level: names shorten first, then the servers with no room fold into a `+N` button that names them in its tooltip and opens the same picker. Narrow editor groups (`<= 680 px`) auto-stack vertically, and a toolbar button toggles **Stack vertically** manually. Switching to **-- #Dialect File** edits the single canonical `.sql` representation:
 
   ```sql
   -- #Dialect="sqlserver"

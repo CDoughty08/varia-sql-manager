@@ -596,4 +596,19 @@ describe('forced colors', () => {
     for (const [text, fill] of [[colors.text, colors.card], [colors.victimFg, colors.victimBg], [colors.victimPillFg, colors.victimPillBg], [colors.ownerBadgeFg, colors.ownerBadgeBg], [colors.waiterBadgeFg, colors.waiterBadgeBg]]) expect(text).not.toBe(fill)
     expect(colors.accent).not.toBe(colors.border)
   })
+
+  it('draws a refused value in the error color under its field, a warning in its own, and Peek\'s notes at the size of the facts', () => {
+    expect(value('.field-note[data-tone="error"]', 'color')).toBe('var(--varia-errorForeground)')
+    expect(value('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
+    expect([value('.peek-note', 'font-size'), value('.peek-note', 'line-height')]).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
+    // The job's SQL is as tall as its text there, not as the pane, so one line needs no scrollbar.
+    const definition = base.findIndex(rule => rule.selector === '.peek-definition'), sql = base.findIndex(rule => rule.selector === '.bq-jobs-sql')
+    expect([value('.bq-jobs-sql', 'min-height'), definition >= 0 && sql > definition]).toEqual(['0', true])
+  })
+
+  it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
+    expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
+    // The widths CrossEngineEditor counts with.
+    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['104px', '184px'])
+  })
 })

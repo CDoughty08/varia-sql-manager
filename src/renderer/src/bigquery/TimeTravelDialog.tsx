@@ -170,7 +170,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
       )}
 
       {tsError && (
-        <p className="field-note bq-dialog-error" data-tone="error" role="alert">{tsError}</p>
+        <p className="field-note" data-tone="error" role="alert">{tsError}</p>
       )}
 
       {mode === 'clone' && <>
@@ -189,7 +189,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
           <input id={destTblId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
             value={destTable} onChange={e => setDestTable(e.target.value)} />
         </div>
-        {destError && <p className="field-note bq-dialog-error" data-tone="error" role="alert">{destError}</p>}
+        {destError && <p className="field-note" data-tone="error" role="alert">{destError}</p>}
       </>}
 
       <div className="bq-tt-preview-wrap">

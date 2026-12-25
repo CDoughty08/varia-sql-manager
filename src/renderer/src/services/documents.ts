@@ -22,12 +22,14 @@ export const welcomeQueryText = '-- Connect this query to a server and press F5 
 /** The welcome query before it named its result. A session that hot exit kept with it keeps that text, as it keeps every
  *  restored tab's text, and it is still recognised as untouched, so analysing it is still skipped. */
 export const previousWelcomeQueryText = '-- Connect this query to a server and press F5 to execute.\n\nSELECT\n    @@SERVERNAME AS server_name,\n    DB_NAME() AS database_name,\n    SYSDATETIME() AS server_time;\n'
-const welcomeTexts = [welcomeQueryText, previousWelcomeQueryText].map(text => ({ text, lines: text.split('\n').length - 1 }))
+/** What it becomes when its first connection is BigQuery's, so F5 runs there too. It reads no table, so it bills nothing. */
+export const bigQueryWelcomeQueryText = '-- Connect this query to a BigQuery project and press F5 to execute.\n-- A #Name comment names the result that follows it.\n\n/* #Name="Sample Query" */\nSELECT\n    @@project_id AS project_id,\n    SESSION_USER() AS user_name,\n    CURRENT_TIMESTAMP() AS server_time;\n'
+const welcomeTexts = [welcomeQueryText, previousWelcomeQueryText, bigQueryWelcomeQueryText].map(text => ({ text, lines: text.split('\n').length - 1 }))
 const welcomeLength = (welcome: (typeof welcomeTexts)[number], length: number) => length >= welcome.text.length && length <= welcome.text.length + welcome.lines
 /** Whether a text of `length` characters could be that query, with LF or CRLF line ends: a caller holding a model reads
  *  its text to compare only then. */
 export const mayBeWelcomeQuery = (length: number): boolean => welcomeTexts.some(welcome => welcomeLength(welcome, length))
-/** Whether `text` is still that query (or the one before it), whatever its line endings. Only a text whose length one of
+/** Whether `text` is still that query (or BigQuery's, or the one before them), whatever its line endings. Only a text whose length one of
  *  them could have is compared. */
 export const isWelcomeQuery = (text: string): boolean => welcomeTexts.some(welcome => welcomeLength(welcome, text.length) && text.replace(/\r\n/g, '\n') === welcome.text)
 /** A Monaco model for a document's text in its language ('sql', 'xml' or 'json'). */
@@ -379,7 +381,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
     })
     const now = switched && this.get(id)
-    if (now && (model?.getValueLength() ?? 0) > 0) this.options.providerChanged?.(now)
+    if (now && !this.welcomeFor(id, provider) && (model?.getValueLength() ?? 0) > 0) this.options.providerChanged?.(now)
   }
   updateMultiTarget(id: string, match: number | ((target: MultiDocumentTarget, index: number) => boolean),
     patch: Partial<MultiDocumentTarget> | ((target: MultiDocumentTarget) => MultiDocumentTarget)): void {
@@ -661,7 +663,17 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       && !previous?.multiMode && !isCustomKind(previous?.kind) && this.options.readOnly?.(patch.connectionId)
     this.replace(id, { ...rest, ...applyDefaultReadOnly ? { readOnlyLock: true } : {}, ...name === undefined ? {} : this.named(id, name), ...switched ? { provider: switched === 'sqlserver' ? undefined : switched } : {} })
     const document = switched && this.get(id)
-    if (document && (this.entries.get(id)?.model.getValueLength() ?? 0) > 0) this.options.providerChanged?.(document)
+    if (switched && document && !this.welcomeFor(id, switched) && (this.entries.get(id)?.model.getValueLength() ?? 0) > 0) this.options.providerChanged?.(document)
+  }
+  /** Gives an untouched welcome query its new engine's own sample, and says whether it was one. Its text is Varia's, so no undo brings the
+   *  other engine's back and the tab stays as saved as it was. */
+  private welcomeFor(id: string, provider: ProviderId): boolean {
+    const document = this.get(id), model = this.entries.get(id)?.model
+    if (!document || document.file || !model || !mayBeWelcomeQuery(model.getValueLength()) || !isWelcomeQuery(model.getValue())) return false
+    const text = provider === 'bigquery' ? bigQueryWelcomeQueryText : welcomeQueryText
+    model.setValue(text.replace(/\n/g, model.getEOL()))
+    if (!document.dirty) this.replace(id, { savedVersionId: model.getAlternativeVersionId(), dirty: false })
+    return true
   }
   /**
    * A query that moves to a connection of another engine takes that engine and its language, and its markers go; it

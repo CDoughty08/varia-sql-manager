@@ -210,12 +210,46 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     })
     await act(async () => { params.requestOpen('tab-arr') })
     expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
-    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Confirm empty array for @ids"]')
+    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Empty array for @ids"]')
     expect(confirmBtn).not.toBeNull()
     await act(async () => { confirmBtn!.click() })
     const built = params.buildForSql('tab-arr', 'SELECT @ids')
     expect(built.ok).toBe(true)
     if (built.ok) expect(built.parameters).toEqual([{ name: 'ids', type: 'STRING', isArray: true, arrayValues: [] }])
+    // It stays, pressed, under the pointer and focus, and takes the choice back.
+    expect([confirmBtn!.isConnected, confirmBtn!.textContent, confirmBtn!.getAttribute('aria-pressed')]).toEqual([true, 'Empty array', 'true'])
+    await act(async () => { confirmBtn!.click() })
+    expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
+    params.dispose()
+  })
+
+  it('shows parameters without a value as unset until one stops a run, and only that one as an error', async () => {
+    const sql = 'SELECT @region, @day', { params, root: r } = mountPopover(sql, 'tab-refused')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-refused' })
+      }))
+      params.requestOpen('tab-refused')
+    })
+    const chip = document.querySelector<HTMLButtonElement>('.bigquery-params-chip')!
+    const look = () => [chip.getAttribute('aria-label'), chip.dataset.tone, document.querySelectorAll('.bigquery-params-row[data-unset]').length, [...document.querySelectorAll('.bigquery-params-row-error')].map(row => row.textContent)]
+    const icons = chip.querySelectorAll('.codicon, svg').length
+    expect(look()).toEqual(['Parameters (2) (2 unset)', 'info', 2, []])
+    const refused = params.buildForSql('tab-refused', sql)
+    if (refused.ok) throw new Error('A parameter without a value was sent')
+    await act(async () => { params.requestOpen('tab-refused', refused.parameterKey, refused.error) })
+    expect(look()).toEqual(['Parameters (2) (1 issue)', 'error', 2, ['Parameter @region has no value']])
+    // The chip keeps its width: its icon changes rather than one being added.
+    expect(chip.querySelectorAll('.codicon, svg').length).toBe(icons)
+    const empty = document.querySelector<HTMLButtonElement>('button[aria-label="Empty string for @region"]')!
+    expect([empty.textContent, empty.getAttribute('aria-pressed')]).toEqual(['Empty string', 'false'])
+    await act(async () => { empty.click() })
+    expect([empty.isConnected, empty.getAttribute('aria-pressed')]).toEqual([true, 'true'])
+    expect(look()).toEqual(['Parameters (2) (1 unset)', 'info', 1, []])
+    // Taken back, it is unset again, not an error.
+    await act(async () => { empty.click() })
+    expect(look()).toEqual(['Parameters (2) (2 unset)', 'info', 2, []])
     params.dispose()
   })
 

@@ -225,7 +225,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
         </div>
       )}
 
-      {error && <p className="field-note bq-dialog-error" data-tone="error" role="alert">{error}</p>}
+      {error && <p className="field-note" data-tone="error" role="alert">{error}</p>}
     </div>
   </SubDialog>
 }

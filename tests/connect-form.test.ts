@@ -95,7 +95,7 @@ describe('Connect dialog v2 form', () => {
   })
   it('gives every warning note the warning color, its icon on the first line', () => {
     expect(valueOf('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
-    const note = '.field-note[data-tone="warning"]:has(> [data-icon])', icon = '.field-note[data-tone="warning"] > [data-icon]'
+    const note = '.field-note:is([data-tone="warning"], [data-tone="error"]):has(> [data-icon])', icon = '.field-note:is([data-tone="warning"], [data-tone="error"]) > [data-icon]'
     expect([valueOf(note, 'display'), valueOf(note, 'align-items'), valueOf(note, 'gap')]).toEqual(['flex', 'flex-start', 'var(--varia-space-1)'])
     expect([valueOf(icon, 'flex'), valueOf(icon, 'height')]).toEqual(['none', 'calc(var(--varia-size-xs) * 1.6)'])
   })

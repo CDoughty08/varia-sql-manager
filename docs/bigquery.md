@@ -48,7 +48,7 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 | Project | The billing project, typed or picked: the combo and **Browse** (in the sources pane) list `bigquery.projects`, up to 10 pages (10,000 projects). |
 | Location | Automatic (from the default dataset) or a BigQuery location. |
 | Default dataset | Typed or picked from the project's datasets (`connections.databases`, below), loaded when the box is focused or with its button; a dataset in another location is noted. |
-| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). |
+| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). A value that cannot be used says why under its field, in the error color. |
 
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
@@ -816,10 +816,10 @@ Messages).
   with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
   room for the estimate, project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
-  `ARRAY<T>` lists (requiring at least one item or an explicit empty-array `[]` confirmation), an explicit empty string
-  (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
-  array) before running. If a value is missing or invalid, Execute opens the popover and scrolls to the first field
-  that blocks the selection, statement or full query being run. The other fields remain available for editing.
+  `ARRAY<T>` lists (requiring at least one item or an explicit **Empty array**), an explicit **Empty string**
+  (**Empty bytes** for `BYTES`), or `NULL`; pressing either again takes it back. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
+  array) before running; the chip's tooltip says how many still are, and none is an error yet. If a value is missing or invalid, Execute opens the popover, marks the first field
+  that blocks the selection, statement or full query being run in the error color, and scrolls to it. The other fields remain available for editing.
   Mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
   background extraction pauses above 250,000 characters, while opening the popover or a blocked Execute extracts on
   demand. The popover shows up to 128 parameters at a time. If a selection needs a later parameter, the popover
@@ -974,7 +974,9 @@ on the **Definition** tab for a view, materialized view or routine; F12 opens th
 ([Go To Definition](language-services.md#go-to-definition) has the rules). The name resolves through the connection's
 Search Objects index, as completion does, so a name the index has not read yet finds nothing.
 
-Sections appear in canonical order, omitting tabs that do not apply to the object:
+Sections appear in canonical order, omitting tabs that do not apply to the object. The ones its kind always has (Storage &
+Layout for a native table, Columns for any table or view) and the figures' row are there while the metadata is read, so
+nothing moves as it arrives:
 
 - **Overview** (`flow`): Identity & Lifecycle facts (`FactGrid` with click-to-copy, plus clickable Dataset and Base table
   jump-links in Peek), signal-first Capabilities & Flags (`CapabilityChips` with `Notable (n/m) ↔ All`), and Description.
@@ -996,7 +998,6 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   nested fields auto-expand while filtering), and a truncation note when `schemaTruncated` is set.
 - **Parameters** (`fill`, routines with arguments): Filterable full-bleed `LocalGrid` showing each argument's name, type,
   mode and kind (up to 256 arguments, with a truncation notice when capped).
-- **Labels** (`flow`, when labels are present on tables or datasets): Key-value label chips with per-label copy and **Copy all**.
 - **Preview Rows** (`fill`, native tables, snapshots and clones only): Lazy-loaded only when the tab is selected (never on
   open and never while arrowing past tabs), using the free `tabledata.list` preview path in `ResultsStack` with zero billed
   queries. A read that keeps no rows (a refused `bigquery.tables.getData`, row access policies, a timeout, full result memory) shows its error
@@ -1004,6 +1005,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   schema from metadata on the Columns tab; a read that stopped after keeping rows shows them under a notice saying why it stopped, in place of the grid's own incomplete line.
   When the object's metadata cannot be read at all, the inspector's banner shows that refusal at once with Retry, and
   Definition says only that the definition cannot be shown (its source chip reads **Metadata unavailable**).
+- **Labels** (`flow`, last, when labels are present on tables or datasets): Key-value label chips with per-label copy and
+  **Copy all**.
 
 Alongside the formatted `groups` and Search Objects' flattened `columns` (`columnsCut`, up to 1,000 path rows),
 `bigquery.properties` returns bounded structured fields from the single free metadata call (`src/shared/bigquery/objects.ts`,
