@@ -335,7 +335,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/@container \(max-width: 640px\) \{ \.activity-state \{ flex: 1 0 100%; \} \}/)
     // A narrow pane's pinned buttons are icons that keep their names, so the choices beside them keep the row.
     expect(css).toMatch(/^\.scroll-strip\.activity-pane-strip \{ container: activity-tools \/ inline-size; \}/m)
-    expect(css).toMatch(/@container activity-tools \(max-width: 560px\) \{\s*\.scroll-strip-end > \.activity-tool \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-tool > span:last-child \{[^}]*clip-path: inset\(50%\);/)
+    expect(css).toMatch(/@container activity-tools \(max-width: 560px\) \{\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) > span:last-child \{[^}]*clip-path: inset\(50%\);/)
     const details = css.match(/^\.activity-details \{([^}]*)\}/m)?.[1]
     expect(details).toMatch(/\bposition: absolute;/)
     expect(details).toMatch(/\bmax-width: 100%;/)
