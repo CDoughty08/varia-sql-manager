@@ -461,7 +461,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         {step.subsystem === 'SSIS' && <span className="field-note"><Icon name="info" />{stepText.unmodelled}</span>}
         {step.subsystem === 'SSIS' && (!step.command.trim() || parseSsisCommand(step.command)) && <button type="button" onClick={event => { const doc = event.currentTarget.ownerDocument; focusNext(() => doc.getElementById(`${id}-package`)); setSsisText(false) }}>Show as fields</button>}
         <span className="agent-step-inline">
-          {step.subsystem === 'TSQL' && <button type="button" onClick={() => void service.parseStep(state.id, step.key)} disabled={parse?.running}><Icon name="check" />Parse</button>}
+          {step.subsystem === 'TSQL' && <button type="button" onClick={() => void service.parseStep(state.id, step.key)} disabled={parse?.running}><Icon name="parse" />Parse</button>}
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => service.openStepInQuery(state.id, step.key)}><Icon name="link-external" />Open in query window</button>}
           {isStepScriptSubsystem(step.subsystem) && <button type="button" disabled={!editable || state.stepFile?.running} onClick={() => void loadFile()}><Icon name="file" />{stepScriptText.load}</button>}
         </span>

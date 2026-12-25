@@ -41,11 +41,12 @@ export async function gettingStartedSmoke(page, menu, application) {
   const bigquery = helpPage(page, 'Connect to BigQuery')
   await expect(bigquery.getByRole('button', { name: 'All guides', exact: true })).toBeFocused()
   const sizes = bigquery.getByRole('group', { name: 'Sample result size', exact: true })
-  await expect(bigquery).toContainText('Windowed in BigQuery')
+  // The sample's other variants keep their room unseen; the status is the one shown.
+  await expect(bigquery.getByRole('status')).toContainText('Windowed in BigQuery')
   await sizes.getByRole('button', { name: /^400 million rows/ }).click()
-  await expect(bigquery).toContainText('Too large to load into memory')
+  await expect(bigquery.getByRole('list', { name: 'What a windowed result offers', exact: true })).toContainText('Too large to load into memory')
   await sizes.getByRole('button', { name: /^250,000 rows/ }).click()
-  await expect(bigquery).toContainText('Kept in memory: every result tool works')
+  await expect(bigquery.getByRole('status')).toContainText('Kept in memory: every result tool works')
   await bigquery.screenshot({ path: 'artifacts/getting-started-bigquery.png' })
   await bigquery.getByRole('button', { name: 'All guides', exact: true }).click()
   await home.getByRole('button', { name: /Run your first query/ }).click()
@@ -71,7 +72,7 @@ export async function gettingStartedSmoke(page, menu, application) {
     await results.getByRole('button', { name: 'Show Open rows only', exact: true }).click()
     await results.getByRole('button', { name: 'Sort Rank ascending', exact: true }).click()
     await expect(results.getByRole('table', { name: 'Fictional returned rows' }).getByRole('row')).toHaveCount(3)
-    await expect(results).toContainText('2 of 3 sample rows shown.')
+    await expect(results.getByRole('status')).toContainText('2 of 3 sample rows shown.')
     await expect(results.getByRole('table', { name: 'Fictional returned rows' }).getByRole('cell')).toHaveText(['20', 'Lyra', 'Open', '30', 'Orion', 'Open'])
     await expect(results.getByText('Off', { exact: true })).toBeVisible()
     const saved = await page.evaluate(() => window.varia.updateSettings({ 'queryResults.grid.copyColumnHeaders': true }))
@@ -118,6 +119,33 @@ export async function gettingStartedSmoke(page, menu, application) {
         const [heading, section, text] = [await size(guide.getByRole('heading', { level: 1 })), await size(column.getByRole('heading', { level: 2 })), await size(column.locator('p'))]
         expect(heading, title).toBeGreaterThan(section)
         expect(section, title).toBeGreaterThan(text)
+        // Trying a sample's options changes neither its height nor the place of its buttons. The compatibility table's filter shortens a list, so it may.
+        expect(await column.evaluate(async element => {
+          const moved = []
+          for (const figure of element.querySelectorAll('figure')) {
+            const place = () => JSON.stringify([figure.offsetHeight, ...[...figure.querySelectorAll('button')].map(button => [button.offsetLeft, button.offsetTop - figure.offsetTop])])
+            const before = place(), check = async name => {
+              await new Promise(requestAnimationFrame)
+              if (place() !== before) moved.push(`${name}: ${before} to ${place()}`)
+            }
+            for (const button of figure.querySelectorAll('button[aria-pressed]')) {
+              if (button.parentElement.getAttribute('aria-label')?.startsWith('Filter ')) continue
+              const name = button.textContent
+              button.click()
+              await check(name)
+            }
+            for (const select of figure.querySelectorAll('select')) for (const option of select.options) {
+              select.value = option.value
+              select.dispatchEvent(new Event('change', { bubbles: true }))
+              await check(option.textContent)
+            }
+          }
+          return moved
+        }), title).toEqual([])
+        // The summary scrolls with the text, and going to the first section shows it again.
+        await column.evaluate(element => { element.scrollTop = element.scrollHeight })
+        await guide.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button').first().click()
+        await expect.poll(() => column.evaluate(element => element.scrollTop)).toBe(0)
         await guide.getByRole('button', { name: 'All guides', exact: true }).click()
       }
       await home.getByRole('button', { name: /Work with query results/ }).click()

@@ -27,11 +27,11 @@ export default function HelpDocument({ documentId }: GuideProps) {
   useLayoutEffect(() => help.mounted(documentId), [help, documentId])
   if (route.kind === 'guide') {
     const Page = pages.get(route.id)!, guide = guideMetadata(route.id)
-    // Only the body suspends: navigation owns focus once, and the same header survives loading and failure.
+    // Only the body suspends: navigation owns focus once, and the same header survives loading and failure. The header is the
+    // title alone; GuidePage puts the summary at the top of the text, which it scrolls with.
     return <DocumentFrame key={helpRouteKey(route)} id={documentId} title={guide.title} subtitle="Getting Started"
       attributes={{ 'data-help-document': documentId, 'data-help-guide': route.id }}
       tools={<button type="button" data-help-focus onClick={() => help.open()}>All guides</button>}
-      banner={<div className="help-intro"><p>{guide.summary}</p><p className="help-muted">Shortcuts, gestures and option values follow settings currently applied in this window. Keys below describe the named workspace context; sample controls use only fictional data.</p></div>}
       body={<GuideBoundary><Suspense fallback={<div className="document-content" role="status"><EmptyState icon="info" title="Opening guide…" detail="Loading the bundled page." /></div>}><Page documentId={documentId} /></Suspense></GuideBoundary>} />
   }
   const matches = matchingGuides(search)

@@ -5272,9 +5272,10 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-3); text-align: left; white-space: normal; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .help-card strong { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-card span { line-height: var(--varia-line-md); }
-.help-card-open { margin-top: auto; color: var(--varia-foreground); }
+.help-card-open { margin-top: auto; color: var(--varia-list-highlightForeground); }
 .help-prose { max-width: 72em; }
 .help-prose p { margin: 0 0 var(--varia-space-4); }
+.help-prose > .document-verb { margin-bottom: var(--varia-space-3); }
 .help-prose li { margin-bottom: var(--varia-space-3); }
 .help-reference { display: inline; overflow-wrap: anywhere; }
 .help-reference button { white-space: normal; }
@@ -5289,6 +5290,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-sample-controls { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-bottom: var(--varia-space-3); }
 .help-sample-controls button { border-color: var(--varia-panel-border); white-space: normal; }
 .help-sample-controls button[aria-pressed="true"] { color: var(--varia-button-foreground); background: var(--varia-button-background); transition: none; }
+/* Every variant of a sample in one place, so the sample is as tall as its tallest (Variants.tsx). */
+.help-variants { display: grid; grid-template-columns: minmax(0, 1fr); }
+span.help-variants { display: inline-grid; grid-template-columns: auto; min-width: 0; }
+.help-variants > * { grid-area: 1 / 1; min-width: 0; }
+.help-variants > [aria-hidden="true"] { visibility: hidden; }
 .help-sample-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13em), 1fr)); gap: var(--varia-space-4); }
 .help-sample-fields dt { color: var(--varia-descriptionForeground); }
 .help-sample-fields dd { margin: 0; overflow-wrap: anywhere; }
@@ -5312,6 +5318,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-stage-sub { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .help-ssis-stage[aria-pressed="true"] .help-ssis-stage-sub { color: var(--varia-chip-activeForeground); }
 .help-ssis-hero-foot { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.help-ssis-hero-foot > .help-variants { flex: 1; min-width: 0; }
+.help-ssis-stage-line { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.help-ssis-flow { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .help-ssis-stack { display: flex; flex-direction: column; gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
 .help-ssis-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
 /* Wide enough for the environment matrix; a third card beside two takes a row of its own. */
@@ -14960,7 +14969,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qh-item.is-selected { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-focusBorder); transition: none; }
 .qh-item.is-selected .qh-item-server { color: var(--varia-list-inactiveSelectionForeground); }
 .qh-item-select { display: flex; flex-direction: column; gap: var(--varia-space-1); min-width: 0; cursor: pointer; border-radius: var(--varia-radius-sm); }
-.qh-item-select:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+/* The ring goes around the whole card, whose time and buttons are not in the focused option. */
+.qh-item-select:focus-visible { outline: none; }
+.qh-item:has(> .qh-item-select:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .qh-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); min-width: 0; }
 .qh-item-target { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
 .qh-item-server { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }

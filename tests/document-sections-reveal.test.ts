@@ -56,4 +56,25 @@ describe('DocumentSections reveal', () => {
     await act(async () => { root.render(render(revealSection(start, all, 'history'))) })
     expect(column.scrollTop).toBe(300)
   })
+
+  it('goes to the top for the first section when an introduction comes before it', async () => {
+    cleanups.push(laidOut())
+    const all = [history, general]
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const render = (lead?: string) => createElement(DocumentSections, { id: 'guide', title: 'Guide', lead, sections: all, frame: initialFrameState(all), onFrame: () => {} })
+    const column = () => host.querySelector<HTMLElement>('.document-content')!
+    const choose = async () => { await act(async () => { host.querySelector<HTMLButtonElement>('nav [data-section="history"]')!.click() }) }
+    await act(async () => { root.render(render('What this guide covers')) })
+    expect(column().firstChild?.textContent).toBe('What this guide covers')
+    column().scrollTop = 900
+    await choose()
+    expect(column().scrollTop).toBe(0)
+    // Without one the heading goes to the top, as for every other section.
+    await act(async () => { root.render(render()) })
+    await choose()
+    expect(column().scrollTop).toBe(300)
+  })
 })

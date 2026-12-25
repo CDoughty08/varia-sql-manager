@@ -13,7 +13,8 @@ to CLAUDE.md so Codex and Claude receive the same instructions.
 2. Add `src/renderer/src/help/guides/<id>.tsx`, exporting a default component accepting `GuideProps`. Use `GuidePage`
    with the registered ID and content for every section (content keys are type checked). Vite discovers and lazily
    loads the file; no route or renderer registration is needed. `HelpDocument` owns the frame, navigation controls and
-   focus when its tab remounts; `GuidePage` supplies the section body. Guide modules must not focus themselves when they
+   focus when its tab remounts; `GuidePage` supplies the scrolling text: the summary first, then the
+   sections, so only the title stays in place. Guide modules must not focus themselves when they
    finish loading (the user may have moved elsewhere). A rejected lazy import stays failed for the window's lifetime;
    recovery points to other guides or a restart.
 3. Use `CommandRef`, `SettingRef` and `GestureRef` for current names, paths, keys and values. In a sentence, a setting
@@ -26,7 +27,8 @@ to CLAUDE.md so Codex and Claude receive the same instructions.
    State the sample's assumptions and which settings it honors. Prefer examples whose behavior remains correct under
    the other supported settings: the results sample sorts numeric ranks, independent of the text-sort mode, and its
    copy explanation follows the applied header option. Test nondefault settings and actual output ordering.
-   Add a new sample family only when an existing one cannot explain the workflow, and test its behavior.
+   Render whatever a sample's options change through `Variants`, which keeps the room of the largest option, so trying
+   one never moves the text below. Add a new sample family only when an existing one cannot explain the workflow, and test its behavior.
 5. Run `tests/getting-started.test.ts`, typecheck, and `npm run check` before committing. The registry check loads every
    guide and verifies module parity, related links, section uniqueness, real source paths and declared references. It
    does not snapshot prose: reviewers check correctness, prerequisites, failure remedies, persistence limits and whether

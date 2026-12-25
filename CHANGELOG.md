@@ -341,8 +341,12 @@
 - **Commands you can run come first:** The palette opens with your recent commands and then the ones available now. Those that are not available follow at the end.
 - **The keyboard is ready in the tab you open:** Job Activity Monitor and its Fleet version, Agent Overview, Manage Schedules, the Log File Viewer, job comparisons, alerts, operators, proxies, Query Store and View Recent Deadlocks take the keyboard as they open, so the arrow keys work without a click first.
 - **One answer when nothing is connected:** Without a SQL Server connection, **Query Store** and **View Recent Deadlocks** are dimmed and say what they need, like Search Objects and Job Activity Monitor, instead of showing a message or an error afterwards.
-- **Getting Started reads like a page:** Guide titles, section titles and text now go down in size in that order. A setting or gesture named in a sentence is a link to its Options page instead of a button that breaks the line, and a command without a shortcut no longer says so each time.
+- **Getting Started reads like a page:** Guide titles, section titles and text now go down in size in that order. A setting or gesture named in a sentence is a link to its Options page instead of a button that breaks the line, and a command without a shortcut no longer says so each time. The summary scrolls away with the text, so a small window shows more of the guide, buttons keep their distance from the next sentence, and **Read guide** looks like a link.
+- **Samples stay put:** Trying an option in a guide's sample no longer changes the sample's height or moves the text and buttons after it.
 - **SSIS Studio guide fits its pane:** Names stay inside their boxes in the drawings, steps stack in a narrow window, and the guide no longer scrolls sideways.
+- **Clearer menus:** A check mark in a menu now always means switched on. **Parse** has an icon of its own, a page with a check mark, on the Query Bar too, and **Cut** and **Commit Open Transaction** have theirs. The grid menu and **More results tools** use the same names: **Pivot…**, **Row Size** and **Cell Preview Panel**, which is no longer easy to confuse with **Preview Cell**.
+- **Shorter menu on a column header:** Right-clicking a header in the results offers what acts on that column. Commands for a cell or the whole result stay in the menu on the cells and in **More results tools**.
+- **One focus ring in Query History:** The ring goes around the whole entry instead of a part of it.
 
 ## [0.13.1] - 2026-12-17
 

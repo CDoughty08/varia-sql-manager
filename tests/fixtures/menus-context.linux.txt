@@ -600,7 +600,7 @@ output.context, for a results grid with selected cells
   Co&mpare with Previous Result  ++++
   Com&pare…  ++++
   Pin as Baseline…  ++++
-  Pivot Results…  ++++
+  Pivot…  ++++
   &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
@@ -625,9 +625,9 @@ output.context, for a results grid with selected cells
   ---
   Show Spaces and Ta&bs [ ]  ++++
   Show All &White Space [ ]  ++++
-  Cell Preview [ ]  ++++
+  Cell Preview Panel [ ]  ++++
   Column Pro&file [ ]  ++++
-  Show Row Si&ze [x]  ++++
+  Row Si&ze [x]  ++++
   ---
   Close &Just This Result  +++-
   C&lose Results  +++-
@@ -683,7 +683,7 @@ output.context, for a results grid without
   Co&mpare with Previous Result  ----
   Com&pare…  ++++
   Pin as Baseline…  ++++
-  Pivot Results…  ++++
+  Pivot…  ++++
   &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
@@ -708,12 +708,84 @@ output.context, for a results grid without
   ---
   Show Spaces and Ta&bs [ ]  ++++
   Show All &White Space [ ]  ++++
-  Cell Preview [ ]  ++++
+  Cell Preview Panel [ ]  ++++
   Column Pro&file [ ]  ++++
-  Show Row Si&ze [x]  ++++
+  Row Si&ze [x]  ++++
   ---
   Close &Just This Result  +++-
   C&lose Results  +++-
+output.context, for a results grid's column header
+  &Copy  Ctrl+C  ++++
+  Copy with &Headers  Ctrl+Shift+C  ++++
+  Co&py Raw  ++++
+  Copy &Special >
+    Copy as &Quoted TSV (Excel)  ++++
+    &Copy as CSV  ++++
+    Copy as &JSON  ++++
+    ---
+    Copy as SQL &IN  ++++
+    Copy as SQL IN (&Distinct)  ++++
+    Copy as I&NSERT INTO  ++++
+    ---
+    Copy as &Markdown Table  ++++
+  Cop&y Column Name  ++++
+  ---
+  Select &All  Ctrl+A  ++++
+  ---
+  S&ort Ascending  ++++
+  Sort &Descending  ++++
+  &Then Sort Ascending  ++++
+  Then Sort Descending  ++++
+  Clea&r Sort  ----
+  Filt&er >
+    Filter Column &Values…  Alt+Down  ----
+    ---
+    Filter for &Selected Values  ++++
+    &Exclude Selected Values  ++++
+    Filter &Between Lowest and Highest Selected  ----
+    ---
+    Exclude &NULLs  ++++
+    ---
+    Filter for &Duplicates in Selected Columns  ++++
+    Filter for Duplicate &Rows  ++++
+    ---
+    &Keep Selected Rows  ++++
+    ---
+    &Clear Filters  Ctrl+Shift+L  ----
+  Hi&ghlight >
+    &Yellow  ++++
+    &Green  ++++
+    &Blue  ++++
+    &Purple  ++++
+    &Red  ++++
+    ---
+    &Clear Highlight  ++++
+    Clear &All Highlights  ----
+  Co&mpare with Previous Result  ++++
+  &Update Pivot  ----
+  Tra&nspose >
+    &Transposed [ ]  ++++
+    &Selected Rows  ++++
+    ---
+    Using Column as &Headers  ++++
+    &Choose Headers…  ++++
+  ---
+  F&it Column  ----
+  Co&lumns >
+    &Pin / Unpin Column  ++++
+    Pin Columns &Up to Here  ++++
+    Unpin &All Columns  ----
+    ---
+    &Hide Column  ++++
+    &Show All Columns  ----
+    ---
+    &Choose Columns…  ++++
+  ---
+  Sa&ve Results As…  Ctrl+S  ++++
+  ---
+  Column Pro&file [ ]  ++++
+  ---
+  Close &Just This Result  +++-
 output.context, for Messages with selected text
   &Copy  Ctrl+C  ++++
   ---

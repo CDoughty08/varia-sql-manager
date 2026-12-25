@@ -225,7 +225,7 @@ describe('shared control styles', () => {
     const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
     expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
     expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.agent-step-edit', '.property-value',
-      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.qh-item-select', '.agent-job-history-canvas'])
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.agent-job-history-canvas'])
     // An offset on the control itself would move the ring without naming it.
     const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
     expect(unnamed.map(({ selector }) => selector).filter(selector => !selector.endsWith('[data-menu-target]'))).toEqual([])
@@ -234,6 +234,22 @@ describe('shared control styles', () => {
     expect(thin.map(({ selector }) => selector)).toEqual([])
     // The breadcrumb cuts long names off, but not the ring outside its links.
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
+  })
+
+  it('draws a Query History entry\'s ring once, around its whole card', () => {
+    expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
+    const card = '.qh-item:has(> .qh-item-select:focus-visible)'
+    expect([value(card, 'outline'), value(card, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+  })
+
+  it('spaces a guide\'s button from the text below it, and draws Read guide as a link', () => {
+    expect(value('.help-prose > .document-verb', 'margin-bottom')).toBe('var(--varia-space-3)')
+    expect(value('.help-card-open', 'color')).toBe(value('.link-button', 'color'))
+  })
+
+  it('keeps every variant of a guide\'s sample in one place, unseen but measured', () => {
+    expect(value('.help-variants > *', 'grid-area')).toBe('1 / 1')
+    expect(value('.help-variants > [aria-hidden="true"]', 'visibility')).toBe('hidden')
   })
 
   it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {
