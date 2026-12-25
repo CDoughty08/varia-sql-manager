@@ -1370,10 +1370,8 @@ try {
   await expect(loginDialog().getByText('Passwords match.', { exact: true })).toBeVisible()
   expect(await fieldsBelow(), 'choosing a kind and matching passwords move no field').toEqual(belowBefore)
   // However long the password is, it stops before those words.
-  expect(await passwordField(loginDialog(), 'Confirm password').evaluate((input, words) => {
-    const field = input.getBoundingClientRect(), said = input.ownerDocument.getElementById(words).getBoundingClientRect()
-    return field.right - parseFloat(getComputedStyle(input).paddingRight) - said.left
-  }, 'new-login-match'), 'the password ends before Passwords match').toBeLessThanOrEqual(0)
+  const passwordEnd = await passwordField(loginDialog(), 'Confirm password').evaluate(input => input.getBoundingClientRect().right - parseFloat(getComputedStyle(input).paddingRight))
+  expect(passwordEnd, 'the password ends before Passwords match').toBeLessThanOrEqual((await loginDialog().getByText('Passwords match.', { exact: true }).boundingBox()).x)
   // The narrow frame (1024 × 768 at 150 %): General, taller than the dialog, scrolls inside it above OK, and the password
   // fields line up with Login name.
   await resizeWindow(application, page, 1024, 768)
