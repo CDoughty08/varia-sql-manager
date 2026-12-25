@@ -63,13 +63,19 @@ try {
     const retainedValue = await firstCell.innerText()
     await outputView(page, 'Client Statistics').click()
     const statistics = localGrid(outputPane(page), 'Client statistics comparison')
-    // The live sys.objects plan can have a wrapped budget notice above the graph.
+    // The live sys.objects plan can have a budget notice.
     if (!live) await writeFile(join(control, 'estimate-notice'), '')
     await expect(statistics.getByRole('columnheader', { name: 'Run 1', exact: true })).toBeVisible()
     await text('SELECT name FROM sys.objects;')
     await page.keyboard.press(`${mod}+l`)
     await expect(estimateChip(page)).toHaveText('Estimated · Isolated')
-    if (!live) await expect(planViewer(page).getByText(/Some plan text, properties or diagnostic details/)).toBeInViewport()
+    if (!live) {
+      const notice = planViewer(page).getByRole('button', { name: '1 Plan Notice', exact: true })
+      await notice.click()
+      await expect(page.getByRole('listitem').filter({ hasText: /Some plan text, properties or diagnostic details/ })).toBeInViewport()
+      await page.keyboard.press('Escape')
+      await expect(notice).toBeFocused()
+    }
     // The toolbar keeps to one row, so the graph has most of even a short output.
     await expect(planCanvas(page).locator('canvas')).toBeInViewport({ ratio: 0.95, timeout: 15_000 })
     await expect.poll(async () => (await planCanvas(page).boundingBox())?.height).toBeGreaterThanOrEqual(48)

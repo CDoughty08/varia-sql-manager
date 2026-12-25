@@ -36,6 +36,8 @@ export const svgIcons = {
   'plan-aggregate': { path: 'M12.5 2.5h-9l5 5.5-5 5.5h9M11.5 2.5v2M11.5 11.5v2', use: 'Execution plan aggregation.' },
   'plan-parallel': { path: 'M1.5 8.5h3v-5h6v10h-6v-5M7.5 8.5h6M10.5 3.5h3M10.5 13.5h3', use: 'Execution plan parallel exchanges.' },
   'plan-compute': { path: 'M3.5 2.5h9v11h-9ZM5.5 5.5h5M5.5 8.5h1M9.5 8.5h1M5.5 11.5h1M9.5 11.5h1', use: 'Execution plan scalar and constant computations.' },
+  'plan-warning': { path: 'M7.5 2.5l6 11h-12ZM7.5 6.5v3M7.5 11v1', use: 'Execution plan graph: the corner of an operator with a warning.' },
+  victim: { path: 'M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM6 6l4 4M10 6l-4 4', use: 'Deadlock graph: the victim badge of a process.' },
   deadlock: { path: 'M2.5 6.5h4v3h-4ZM9.5 6.5h4v3h-4ZM4.5 6.5v-4h7v4M10 5l1.5 1.5L13 5M11.5 9.5v4h-7v-4M3 11l1.5-1.5L6 11', use: 'Recent Deadlocks and deadlock graphs (two processes, each waiting for the other).' },
   'agent-job': { path: 'M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM7.5 4.5v4h3', use: 'SQL Server Agent: jobs, and Object Explorer\'s running-jobs chip.' },
   'ssis-package': { path: 'M1.5 3.5h13v2h-13ZM2.5 5.5h11v8h-11ZM5.5 9.5h4.5M8.5 8l1.5 1.5-1.5 1.5', use: 'Integration Services packages, Integration Services Operations and the SSIS Studio workspace.' },

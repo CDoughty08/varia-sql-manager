@@ -654,3 +654,44 @@ it('hides the minimap control in the same small canvases as the minimap', () => 
   expect(css).toContain(`@container (max-width: ${minimapRoom.width - 1}px) { .plan-minimap-control { display: none; } }`)
   expect(css).toContain(`@container (max-height: ${minimapRoom.height - 1}px) { .plan-minimap-control { display: none; } }`)
 })
+
+it('tells hovered from selected, marks warnings on cards, and draws a readable minimap', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), input = largePlan(3), layout = layoutPlans([input])
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  const statement: PlanStatement = { id: input.id, text: '', type: 'SELECT', estimatedCost: null, warnings: [], nodes: input.nodes.map((node, i) => ({ ...node,
+    nodeId: String(i), physicalOp: 'Sort', logicalOp: 'Sort', object: '', warnings: i === 1 ? ['Spill'] : [], properties: [], estimatedRows: 1,
+    actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) }
+  const canvas = new PlanCanvas({ root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    minimap: true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  type Drawn = { rect(...args: number[]): Drawn; stroke(options: { color: string; width: number }): Drawn }
+  const rendering = canvas as unknown as { draw(): void; hovered?: unknown; overlayDirty: boolean; overlay: Drawn; cardIcons: Drawn; overview: Drawn; overviewCamera: Drawn }
+  try {
+    await Promise.resolve()
+    const icons = vi.spyOn(rendering.cardIcons, 'stroke'), blocks = vi.spyOn(rendering.overview, 'rect'), frame = vi.spyOn(rendering.overviewCamera, 'stroke')
+    rendering.draw()
+    expect(icons.mock.calls.filter(([options]) => options.color === '#ffff00')).toHaveLength(1)
+    // The first call is the map's own background.
+    for (const [x, y, width, height] of blocks.mock.calls.slice(1)) {
+      expect(width).toBeGreaterThanOrEqual(6); expect(height).toBeGreaterThanOrEqual(4)
+      expect(x).toBeGreaterThanOrEqual(0); expect(y).toBeGreaterThanOrEqual(0)
+    }
+    expect(blocks.mock.calls.length).toBeGreaterThan(1)
+
+    const strokes = vi.spyOn(rendering.overlay, 'stroke')
+    const drawn = (hovered: unknown, selected?: string) => {
+      canvas.select(selected ?? ''); rendering.hovered = hovered; rendering.overlayDirty = true; strokes.mockClear(); rendering.draw()
+      return strokes.mock.calls.map(([options]) => [options.color, options.width])
+    }
+    expect(drawn(layout.nodes[0])).toEqual([['#aaaaaa', 1]])
+    expect(drawn(undefined, layout.nodes[0].id)).toEqual([['#8888ff', 2]])
+    expect(drawn(layout.nodes[0], layout.nodes[0].id)).toEqual([['#8888ff', 2]])
+
+    // With the whole plan in view there is no frame around all of it.
+    canvas.setCamera({ x: 100, y: 100, scale: 0.2 }); frame.mockClear(); rendering.draw()
+    expect(frame).not.toHaveBeenCalled()
+    canvas.setCamera({ x: -100, y: 0, scale: 2 }); rendering.draw()
+    expect(frame).toHaveBeenCalledOnce()
+  } finally { canvas.dispose(); frames.mockRestore() }
+})

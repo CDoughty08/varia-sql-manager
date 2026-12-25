@@ -38,7 +38,7 @@ All plan modifications route strictly through `ActionService` (`actions.script` 
 - **Unforce Plan** (`queryStoreUnforcePlan`): `EXEC sys.sp_query_store_unforce_plan @query_id = @query_id, @plan_id = @plan_id;`
 - **Remove Plan** (`queryStoreRemovePlan`): `EXEC sys.sp_query_store_remove_plan @plan_id = @plan_id;`
 
-Before executing, `ActionService` verifies that the database is writable (`sys.databases.is_read_only`, `is_in_standby`, `source_database_id`), not on a secondary replica (`readonly_reason & 8`), and in Query Store `READ_WRITE` mode; SQL Server enforces database `ALTER` permission directly (`229`/`297` → `PERMISSION_DENIED`). Live-checked **Production** connections and **Remove Plan** require explicit confirmation before execution.
+Before executing, `ActionService` verifies that the database is writable (`sys.databases.is_read_only`, `is_in_standby`, `source_database_id`), not on a secondary replica (`readonly_reason & 8`), and in Query Store `READ_WRITE` mode; SQL Server enforces database `ALTER` permission directly (`229`/`297` → `PERMISSION_DENIED`). Live-checked **Production** connections and **Remove Plan** ask first, in a popover at the pressed button that names the plan; **Script Instead** opens the T-SQL without running it.
 
 The docked **Script** drawer previews the exact T-SQL (`actions.script`). When the selection changes, the open
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.

@@ -931,14 +931,26 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
     expect(forceBtn).toBeDefined()
     await act(async () => { forceBtn!.click() })
-    expect(host.textContent).toContain('Confirm PROD Action')
-    expect(document.body.textContent).toContain('Confirm & Execute')
+    const question = () => document.querySelector('[role="alertdialog"]')
+    expect(question()?.getAttribute('aria-label')).toBe('Force Plan')
+    expect(question()?.textContent).toContain('Force plan #1 for query #42?')
+    // The question belongs to the pressed button and adds nothing to the row; its safe answer has the focus.
+    expect(host.querySelector('.qs-confirm-popover')).toBeNull()
+    expect([...question()!.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Force Plan', 'Script Instead', 'Cancel'])
+    expect(document.activeElement?.textContent).toBe('Cancel')
 
     await act(async () => {
       service.seedDocument({ ...service.getSnapshot().documents['doc-m5'], selectedPlanId: 2 })
     })
-    expect(host.textContent).not.toContain('Confirm PROD Action')
-    expect(document.body.textContent).not.toContain('Confirm & Execute')
+    expect(question()).toBeNull()
+
+    // Removing asks everywhere, names what goes with the plan, and Cancel gives the button its focus back.
+    const removeBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Remove Plan')!
+    await act(async () => { removeBtn.click() })
+    expect(question()?.textContent).toContain('Remove plan #2 and its runtime statistics from Query Store?')
+    await act(async () => { [...question()!.querySelectorAll('button')].find(b => b.textContent === 'Cancel')!.click() })
+    expect(question()).toBeNull()
+    expect(document.activeElement).toBe(removeBtn)
 
     // L3: when Query Store is Off, ALTER DATABASE escapes ] as ]]
     await act(async () => {
@@ -1587,7 +1599,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     })
     const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
     await act(async () => { forceBtn!.click() })
-    expect(document.body.textContent).toContain('Confirm & Execute')
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
 
     await act(async () => {
       service.seedDocument({
@@ -1595,7 +1607,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
         capabilities: { supportsWaitStats: true, canRead: true, canWrite: false, writeBlockedReason: 'Read-only.' }
       })
     })
-    expect(document.body.textContent).not.toContain('Confirm & Execute')
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
 
     await act(async () => { root.unmount() })
     host.remove()
@@ -1750,8 +1762,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
     await act(async () => { forceBtn!.click() })
     expect(executeObjectAction).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('Confirm & Execute')
-    expect(document.body.textContent).toContain('Production database')
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('is a production database')
 
     await act(async () => { root.unmount() })
     host.remove()

@@ -6,7 +6,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
-import StateChipPopover from '../kit/StateChipPopover'
+import NoticesChip from '../kit/NoticesChip'
 import StatusPill from '../kit/StatusPill'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import TabLabel from '../kit/TabLabel'
@@ -27,6 +27,10 @@ const fallbackColors: DeadlockCanvasColors = deadlockCanvasColors(resolveBuiltin
 function formatProcessTitle(proc: DeadlockProcess): string {
   return proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
 }
+
+/** The victim's one badge, wherever a process is named; the graph draws its twin. */
+const VictimPill = () => <StatusPill tone="critical" size="small" icon="error" label="VICTIM" />
+const SurvivorPill = () => <StatusPill tone="info" size="small" icon={null} label="SURVIVOR" />
 
 export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpenXml, onSaveXdl }: DeadlockViewerProps) {
   const workbench = useOptionalWorkbench()
@@ -60,7 +64,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const [selectedId, setSelectedId] = useState<string>(defaultSelected)
   const [inspectorTab, setInspectorTab] = useState<'details' | 'matrix'>('details')
   const [webglFailed, setWebglFailed] = useState(false)
-  const [noticesOpen, setNoticesOpen] = useState(false)
 
   useEffect(() => {
     setSelectedId(current => {
@@ -204,20 +207,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
         <span className="deadlock-toolbar-stat">{graph.resources.length} {graph.resources.length === 1 ? 'Resource' : 'Resources'}</span>
         {sourceLabel && <span className="deadlock-toolbar-stat">{sourceLabel}</span>}
         {timestampUtc && <span className="deadlock-toolbar-stat" title={timestampUtc}>{timestampUtc.replace('T', ' ').replace('Z', ' UTC')}</span>}
-        {graph.notices.length > 0 && (
-          <StateChipPopover
-            open={noticesOpen}
-            onOpenChange={setNoticesOpen}
-            tone="warning"
-            placement="below"
-            triggerAriaLabel={`${graph.notices.length} parser notices`}
-            triggerContent={<><Icon name="warning" /><span>{graph.notices.length} {graph.notices.length === 1 ? 'Notice' : 'Notices'}</span></>}
-            popoverAriaLabel="Deadlock parser notices">
-            <ul className="deadlock-notice-list">
-              {graph.notices.map((notice, idx) => <li key={idx}>{notice}</li>)}
-            </ul>
-          </StateChipPopover>
-        )}
+        {graph.notices.length > 0 && <NoticesChip notices={graph.notices} about="Deadlock" />}
       </div>
 
       <div className="deadlock-toolbar-actions">
@@ -338,7 +328,7 @@ function ProcessInspector({
     <div className="deadlock-inspector-header">
       <div className="deadlock-inspector-title">
         <strong>{formatProcessTitle(process)}</strong>
-        <StatusPill tone={process.isVictim ? 'critical' : 'info'} size="small" icon={process.isVictim ? 'error' : null} label={process.isVictim ? 'VICTIM' : 'SURVIVOR'} />
+        {process.isVictim ? <VictimPill /> : <SurvivorPill />}
       </div>
       <span className="deadlock-inspector-id">{process.id}</span>
     </div>
@@ -458,7 +448,8 @@ function ResourceInspector({
           return <li key={edge.id}>
             <button type="button" className="deadlock-edge-link" onClick={() => onSelectProcess(edge.processId)}>
               <StatusPill tone={edge.kind === 'waiter' ? 'warning' : 'info'} size="small" icon={null} label={`${edge.kind === 'waiter' ? 'WAITS' : 'OWNS'} ${edge.mode}`} />
-              <span className="deadlock-edge-target">{label}{proc?.isVictim ? ' (VICTIM)' : ''}</span>
+              <span className="deadlock-edge-target">{label}</span>
+              {proc?.isVictim && <VictimPill />}
             </button>
           </li>
         })}
@@ -499,7 +490,7 @@ const NodeChip = memo(function NodeChip({
     data-victim={isVictim ? '' : undefined}
     onClick={handleClick}>
     <span className="deadlock-node-chip-label">{label}</span>
-    {isVictim && <span className="deadlock-victim-tag">VICTIM</span>}
+    {isVictim && <VictimPill />}
   </button>
 })
 
@@ -567,7 +558,7 @@ const FallbackProcessCard = memo(function FallbackProcessCard({
     onClick={handleClick}>
     <div className="deadlock-fallback-head">
       <strong>{formatProcessTitle(proc)}</strong>
-      <StatusPill tone={proc.isVictim ? 'critical' : 'info'} size="small" icon={null} label={proc.isVictim ? 'VICTIM' : 'SURVIVOR'} />
+      {proc.isVictim ? <VictimPill /> : <SurvivorPill />}
     </div>
     <div className="deadlock-fallback-meta">{[proc.loginName, proc.hostName, proc.clientApp].filter(Boolean).join(' · ')}</div>
   </button>
@@ -652,7 +643,7 @@ const LockMatrixRow = memo(function LockMatrixRow({
     <td>
       <button type="button" className="deadlock-matrix-link" onClick={selectProcessBtn}>
         {row.procTitle}
-        {row.procIsVictim && <span className="deadlock-victim-tag">VICTIM</span>}
+        {row.procIsVictim && <VictimPill />}
       </button>
     </td>
     <td>

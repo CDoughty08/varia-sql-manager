@@ -345,7 +345,9 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
     } else if (view === 'hidden') await show(live, false)
 
     await show(released, view !== 'hidden')
-    expect(localHost.querySelector('.plan-notice')?.textContent).toContain(released.note)
+    expect([...localHost.querySelectorAll('[role="status"]')].some(status => status.textContent?.includes(released.note))).toBe(true)
+    // A chip in the toolbar holds the note, so nothing appears over the graph.
+    expect(localHost.querySelector('.plan-tools .notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
     expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit batch"]')!.disabled).toBe(!prepared)
     expect(button('Live').disabled).toBe(true)
     expect(localHost.textContent).not.toContain('select live_only')

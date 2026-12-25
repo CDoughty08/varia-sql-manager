@@ -13,7 +13,7 @@ import { PlanHoverCard } from './PlanHoverCard'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
-import { revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
+import { outlineObjectName, revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
 import { PlanPaneSizer } from './PlanPaneSizer'
 import Icon from '../Icon'
 import type { IconId } from '../../../shared/icons'
@@ -23,6 +23,7 @@ import type { PlanOutlineTarget } from '../menus/targets'
 import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
+import NoticesChip from '../kit/NoticesChip'
 import StateChipPopover from '../kit/StateChipPopover'
 import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
@@ -164,7 +165,7 @@ const PlanOperatorTree = memo(function PlanOperatorTree({
       return <div key={node.id} id={labelId + node.id} ref={rowMenu} data-operator={node.id}
         role="treeitem" aria-selected={selected === node.id} aria-expanded={branches.has(node.id) ? !collapsed.has(node.id) : undefined} aria-level={1} aria-setsize={shown.length} aria-posinset={first + offset + 1}
         className="plan-operator-item" data-comparison-change={marks?.has(node.id) && marks.get(node.id) !== 'Paired' || undefined} style={{ top: (first + offset) * outlineRowHeight, height: outlineRowHeight }} onClick={() => { onChoose(node.id); treeRef.current?.focus() }} title={[node.physicalOp, node.object, ...costPct !== undefined ? [`Est. cost: ${formatCostPercent(costPct, true)} (optimizer)`] : [], ...node.warnings].filter(Boolean).join(' · ')}>
-        <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{node.warnings.length ? 'Warning · ' : ''}{node.object || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, statements[allNodes.get(node.id)!.statement].partial).label}</small>
+        <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{node.warnings.length > 0 && <><span className="visually-hidden"> · Warning</span><Icon name="warning" className="plan-operator-warning" /></>}{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{outlineObjectName(node.object) || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, statements[allNodes.get(node.id)!.statement].partial).label}</small>
       </div>
     })}</div>
   </div>
@@ -243,6 +244,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
   const exactLayout = sameLayoutContext && layoutState.topology === topology
   const activeLayout = exactLayout ? layoutState : graphActive && sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
+  // Before a live plan has an operator to draw, its note is what fills the graph's place.
+  const waiting = live && !released && !statements.length ? live.note : ''
   const content: Content = {
     ...parsed,
     ...activeLayout?.layout ? { layout: activeLayout.layout } : {},
@@ -250,7 +253,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     empty: !statements.length && parsed.empty && (sources.length > 0 || !!prepared),
     statements: statements as SourceStatement[],
     notices: [...parsed.notices, ...parsed.error && statements.length ? [parsed.error] : [],
-      ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note ? [live.note] : []]
+      ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note && !waiting ? [live.note] : []]
   }
   const hasLayout = !!content.layout
   // Keep just the latest statements for the graph actually on screen. The layout state must not
@@ -736,7 +739,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   }, [notifications])
   const noCapture = released && !sources.length
   const noGraph = !content.layout || showSql || gpuFailed
-  const placeholder = noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
+  const placeholder = waiting ? waiting : noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
     : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.'
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
@@ -848,17 +851,16 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
           </div>)}
         </div>
       </StateChipPopover>}
+      {content.notices.length > 0 && <NoticesChip notices={content.notices} about="Plan" />}
       {content.statements.length > 0 && <span className="plan-tools-fact" data-last="">{counted(content.statements.length, 'statement')} · {counted(allNodes.size, 'operator')}</span>}
     </ScrollStrip>
-    {content.notices.length > 0 && <div className="plan-notices">
-      {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
-    </div>}
+    <span className="visually-hidden" role="status">{[...waiting ? [waiting] : [], ...content.notices].join(' ')}</span>
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
         <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
-          <span className="plan-outline-summary" role="status">{shown.length} {appliedQuery.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>
+          <span className="plan-outline-summary" role="status">{counted(shown.length, appliedQuery.trim() || warningsOnly ? 'matching operator' : 'operator')}{ranking !== 'plan' ? ' available' : ''}</span>
         </div>
         <div className="plan-outline-actions">
           <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>

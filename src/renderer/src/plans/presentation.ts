@@ -3,6 +3,7 @@ import type { SvgIconId } from '../../../shared/icons'
 import { estimatedTotalRows, formatPlanMetric } from './diagnostics'
 import type { SourceStatement } from './sources'
 import type { CanvasColors } from './PlanCanvas'
+import { unquoteShowplanIdentifier } from './missing-index-script'
 import { contrast, hexColor, composite, opaqueHex } from '../../../shared/theme/color'
 
 export function operatorIcon(operator: string, logical = ''): SvgIconId {
@@ -29,6 +30,14 @@ export function rowFlow(node: PlanNode, partial = false): { kind: 'actual' | 'es
   const { kind, value, total, width } = rowFlowMetrics(node, partial)
   const label = kind === 'partial' ? `Live partial ${formatPlanMetric(value)}` : kind === 'actual' ? `Actual ${formatPlanMetric(value)}` : kind === 'estimated' ? `Est. ${formatPlanMetric(value)}` : 'Rows unavailable'
   return { kind, label: label + (kind === 'unavailable' ? '' : kind === 'estimated' && total === undefined ? ' rows/exec' : ' rows'), width }
+}
+
+/** "[Sales].[dbo].[Orders].[IX_Status]" as "Orders.IX_Status": the end that tells operators apart in a narrow list.
+ *  A name of one or two parts (a table variable and its index), and one cut short by the parser, stays whole. */
+export function outlineObjectName(object: string): string {
+  const parts = object.match(/\[(?:[^\]]|\]\])*\]|[^.[\]]+/g) ?? []
+  if (parts.join('.') !== object) return object
+  return (parts.length > 2 ? parts.slice(2) : parts).map(unquoteShowplanIdentifier).join('.')
 }
 
 /** Keep models intact. Only the layout projection hides descendants; search and outline still find every operator. */

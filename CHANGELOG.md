@@ -182,6 +182,11 @@
 - **Operator facts first:** select an operator and Properties starts with that operator. The statement's facts are in a section below it that you open when you need them.
 - **Go to XML finds the operator:** in a plan saved as one long line, Go to XML now scrolls to the operator instead of staying at the start of the line. A deadlock report's XML scrolls sideways properly too.
 - **A clearer small graph:** the minimap hides when it would cover operators, and controls that only work on the graph are off while Statement SQL is shown.
+- **Plan notices in a chip:** a note about the plan, such as text left out of a very large one, is now behind a chip in the toolbar instead of a strip that pushed the graph down.
+- **Find the operator you want:** the outline starts each second line with the table and index instead of the database name, and operators with warnings have a warning icon there and on the graph. Pointing at an operator no longer looks the same as selecting it.
+- **A minimap you can read:** operators are drawn as solid blocks, and the frame appears only when part of the plan is out of view.
+- **Deadlocks at a glance:** red now marks only the victim, with the same badge everywhere, and waiting locks are amber. In a narrow window the inspector moves below the graph sooner, so the graph keeps its width.
+- **Clearer Query Store questions:** Remove Plan, and plan changes in a Production database, ask in a popover at the button you pressed instead of adding a button to the row. The question says which plan is affected, and tooltips use plain words.
 - **F5 from the output:** F5 runs the query again while its results, messages or plan have the focus, as in SSMS.
 
 #### Object Explorer

@@ -24,7 +24,7 @@ little room for two columns. The graph fits the available space as the document 
 zoom. Choose **Fit to view** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
 controls and nodes.
 
-- **Process nodes:** Show SPID, login, host, application, isolation level, wait time, open transactions, and a distinct **VICTIM** badge for the process SQL Server rolled back.
+- **Process nodes:** Show SPID, login, host, application, isolation level, wait time, open transactions, and a red **VICTIM** badge for the process SQL Server rolled back. Red marks only the victim: waiter edges are amber and owner edges use the accent color.
 - **Resource nodes:** Show lock type (`Key Lock`, `Page Lock`, `Object Lock`, `HoBT Lock`, `RID Lock`, `Exchange`, etc.), object/index name, and HoBT/page detail.
 - **Directed edges:** Follow SSMS deadlock cycle flow — **Owner** edges flow `Resource → Process` (`OWNS <mode>`, solid) and **Waiter** edges flow `Process → Resource` (`WAITS <mode>`, dashed) so the circular wait cycle reads continuously around the ring.
 - **Inspector & actions:** Inspect the selected process's SQL input buffer, execution stack frames, and locks, switch to the **Lock Matrix** tab to navigate every owner/waiter edge, **Copy Summary** for incident notes, **Open XML** in a new XML tab (or switch to **XML source** for `.xdl` files), and **Save .xdl…** from live deadlocks.

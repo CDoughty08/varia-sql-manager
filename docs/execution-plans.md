@@ -25,7 +25,10 @@ tooltip; a narrow pane scrolls it sideways. Drag the separator toward the editor
 - **Collapse inputs** and **Expand inputs** act on the selected branch, **Expand all** expands every collapsed branch; Left and Right collapse/expand
   before moving to the parent/first input. Collapsing selects the branch root. Selecting a hidden input from the
   outline, search or rankings expands only its ancestors.
-- The minimap (at most 80 × 48 cells) centres the viewport on click or drag; when focused, arrow keys pan and Home fits
+- An operator with a warning has an amber border and a warning icon in its corner. The selected operator has a thick accent
+  outline, the one under the pointer a thin gray one.
+- The minimap (at most 80 × 48 cells) draws each operator as a block of its own size, or as large as the space between operators allows in a big plan,
+  and frames the part in view when that is not the whole plan. It centres the viewport on click or drag; when focused, arrow keys pan and Home fits
   the batch. It hides when the canvas is under 400 × 160 px, where it would cover operators.
 - Outline and properties separators accept dragging, arrow keys, Home and End. Pane widths and visibility, minimap and
   row-flow visibility persist in settings. Camera, selection and collapsed branches live in a bounded in-memory view
@@ -44,12 +47,14 @@ tooltip; a narrow pane scrolls it sideways. Drag the separator toward the editor
   state.
 - The outline's ranking selector ranks available CPU, elapsed time, row-estimate discrepancy, or optimizer-estimated
   operator cost (**Estimated cost · optimizer**), descending. Unreported values are excluded, measured zeros remain, and
-  ties keep plan order. Outline rows also show `Est. cost: n%` when available. Search and warning filters work with
+  ties keep plan order. Outline rows also show `Est. cost: n%` when available, start their second line with the table and
+  index (the tooltip has the full name) and mark warnings with an icon. Search and warning filters work with
   rankings. Without a search or filter, rankings apply to the selected statement.
 - **Copy** (Ctrl+C in the outline, ⌘C on macOS, or the context menu of a row, which selects it) copies the selected
   operator as one tab-separated line: Operator, Object (empty for an operator without one), Estimated subtree cost and
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
   results grid's copy is.
+- What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip in the toolbar.
 - **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to graph** keeps selection and
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is

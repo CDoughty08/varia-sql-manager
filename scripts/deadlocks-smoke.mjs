@@ -120,7 +120,8 @@ try {
   const canvas = page.getByLabel('Deadlock graph canvas', { exact: true }).filter({ visible: true })
   await expect(canvas.locator('canvas')).toBeVisible()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
-  await expect.poll(() => canvas.evaluate(el => el.clientWidth)).toBeGreaterThan(400)
+  // The inspector goes below the graph, which keeps the viewer's whole width.
+  await expect.poll(() => canvas.evaluate(el => el.clientWidth)).toBeGreaterThan(600)
   await expect.poll(async () => (await deadlockEvents(page).boundingBox()).width).toBeGreaterThan(600)
   await expect.poll(async () => Number.parseFloat(await zoom.textContent())).toBeLessThan(50)
   const fitted = await zoom.textContent()

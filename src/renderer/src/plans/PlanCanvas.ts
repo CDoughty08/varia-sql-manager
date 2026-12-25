@@ -1,7 +1,7 @@
 // Shares Pixi WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
 import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle } from 'pixi.js'
 import type { PlanStatement } from '../../../shared/plans'
-import { svgIcons, iconStroke } from '../../../shared/icons'
+import { svgIcons, iconStroke, type SvgIconId } from '../../../shared/icons'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import {
   PixiCanvasHost,
@@ -15,7 +15,7 @@ import {
 } from '../core/pixi-canvas'
 import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, fit, intersects, resizeCamera, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
+import { SpatialIndex, card, fit, intersects, resizeCamera, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
@@ -48,6 +48,8 @@ const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, ne
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
 /** The smallest canvas that shows the minimap: in a smaller one it covers operators (styles.css hides its control by the same sizes). */
 export const minimapRoom = { width: 400, height: 160 } as const
+/** An operator in the minimap: at its own scale, but never too small to see. */
+const overviewBlock = { width: 6, height: 4 } as const
 export class PlanCanvas {
   private readonly host: PixiCanvasHost
   private world?: Container
@@ -564,6 +566,9 @@ export class PlanCanvas {
     this.drawBatchedEdges(this.edges, this.options.layout.edges, colors, true)
     this.edgesDirty = false
   }
+  private drawIcon(target: Graphics, icon: SvgIconId, x: number, y: number, color: string): void {
+    target.context.save().translate(x, y).path(iconPaths.get(icon)!).stroke({ color, width: iconStroke, alpha: 1 }).restore()
+  }
   private rebuildCards(colors: CanvasColors): void {
     if (!this.cards || !this.cardIcons) return
     this.cards.clear()
@@ -592,7 +597,8 @@ export class PlanCanvas {
       if (costBar > 0) {
         costBars.push({ x: placed.x + 4, y: placed.y + placed.height - 3, width: Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100)) })
       }
-      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: 1 }).restore()
+      this.drawIcon(this.cardIcons, operatorIcon(node.physicalOp, node.logicalOp), placed.x + 8, placed.y + 7, colors.text)
+      if (hasWarning) this.drawIcon(this.cardIcons, 'plan-warning', placed.x + placed.width - 24, placed.y + 7, colors.warning)
     }
     if (normalCards.length > 0 || warningCards.length > 0) {
       for (const placed of normalCards) this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
@@ -642,7 +648,8 @@ export class PlanCanvas {
       if (costBar > 0) {
         costBars.push({ x: placed.x + 4, y: placed.y + placed.height - 3, width: Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100)) })
       }
-      this.matchedIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: 1 }).restore()
+      this.drawIcon(this.matchedIcons, operatorIcon(node.physicalOp, node.logicalOp), placed.x + 8, placed.y + 7, colors.text)
+      if (node.warnings.length > 0) this.drawIcon(this.matchedIcons, 'plan-warning', placed.x + placed.width - 24, placed.y + 7, colors.warning)
     }
     if (edges.length > 0) this.drawBatchedEdges(this.matchedEdges, edges, colors, false)
     if (accentCards.length > 0 || warningCards.length > 0) {
@@ -719,12 +726,15 @@ export class PlanCanvas {
       const selected = this.placed.get(this.selected)
       if (selected) highlighted.add(selected)
     }
-    if (this.hovered) highlighted.add(this.hovered)
     for (const node of this.activeNodes) highlighted.add(node)
-    for (const placed of highlighted) {
-      if (lowZoom) this.overlay.rect(placed.x, placed.y, placed.width, placed.height).stroke({ color: colors.accent, width: 2 })
-      else this.overlay.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).stroke({ color: colors.accent, width: 2 })
+    // Around the card, whose own border keeps the warning color.
+    const outline = (placed: PlacedNode, gap: number, stroke: { color: string; width: number }) => {
+      const x = placed.x - gap, y = placed.y - gap, width = placed.width + 2 * gap, height = placed.height + 2 * gap
+      if (lowZoom) this.overlay!.rect(x, y, width, height).stroke(stroke)
+      else this.overlay!.roundRect(x, y, width, height, radii.sm.px + gap).stroke(stroke)
     }
+    for (const placed of highlighted) outline(placed, 1.5, { color: colors.accent, width: 2 })
+    if (this.hovered && !highlighted.has(this.hovered)) outline(this.hovered, 1, { color: colors.muted, width: lowZoom ? 2 : 1 })
     this.overlayDirty = false
     this.lastOverlayLowZoom = lowZoom
   }
@@ -802,7 +812,7 @@ export class PlanCanvas {
       for (const placed of this.index.query(area)) {
         const node = this.options.statements[placed.statement]?.nodes[placed.index]
         if (!node) continue
-        const labelWidth = placed.width - 38
+        const labelWidth = placed.width - 38 - (node.warnings.length ? 20 : 0)
         const alpha = this.isDimmed(placed.id) ? dimmedAlpha : 1
         label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 7, false, alpha)
         if (this.camera.scale >= 0.55) {
@@ -824,13 +834,20 @@ export class PlanCanvas {
       this.overview.position.set(x, y); this.overviewCamera.position.set(x, y)
       if (this.overviewDirty) {
         this.overview.clear().rect(0, 0, width, height).fill(colors.background).stroke({ color: colors.border, width: 1 })
-        for (const cell of this.overviewCells) this.overview.rect(cell.x, cell.y, 2, 2).fill(colors.muted)
+        const { bounds } = this.options.layout, scaleX = width / bounds.width, scaleY = height / bounds.height
+        // A large plan's blocks stay narrower than its layers and rows, so they never run together.
+        const block = (own: number, gap: number, least: number) => Math.max(2, Math.round(own), Math.min(least, Math.floor(own + gap) - 1))
+        const blockWidth = block(card.width * scaleX, card.layerGap * scaleX, overviewBlock.width), blockHeight = block(card.height * scaleY, card.nodeGap * scaleY, overviewBlock.height)
+        for (const cell of this.overviewCells) this.overview.rect(Math.max(1, Math.min(width - 1 - blockWidth, cell.x)), Math.max(1, Math.min(height - 1 - blockHeight, cell.y)), blockWidth, blockHeight)
+        if (this.overviewCells.length) this.overview.fill(colors.muted)
         this.overviewDirty = false
       }
       const bounds = this.options.layout.bounds
       const left = Math.max(0, Math.min(width, (area.x - bounds.x) / bounds.width * width)), top = Math.max(0, Math.min(height, (area.y - bounds.y) / bounds.height * height))
       const right = Math.max(0, Math.min(width, (area.x + area.width - bounds.x) / bounds.width * width)), bottom = Math.max(0, Math.min(height, (area.y + area.height - bounds.y) / bounds.height * height))
-      this.overviewCamera.clear().rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top)).stroke({ color: colors.accent, width: 2 })
+      this.overviewCamera.clear()
+      // A frame around everything says nothing.
+      if (left > 0 || top > 0 || right < width || bottom < height) this.overviewCamera.rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top)).stroke({ color: colors.accent, width: 2 })
     }
     app.render()
     prunePixiTextCache(app)

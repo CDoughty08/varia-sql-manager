@@ -30,6 +30,7 @@ import { fileKinds, saveFileSchema, SqlFileStore } from '../src/main/sql-files'
 import { droppedFileExtensions } from '../src/main/launch-files'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { layoutDeadlockGraph } from '../src/renderer/src/deadlocks/layout'
+import { contrast, hexColor } from '../src/shared/theme/color'
 import { DeadlockCanvas, deadlockCanvasColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
 import { fit, viewport } from '../src/renderer/src/plans/geometry'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
@@ -336,11 +337,18 @@ describe('DeadlockViewer UI rendering', () => {
     expect(container.textContent).toContain('VICTIM')
     expect(container.textContent).toContain('EXEC dbo.usp_ReserveStock @OrderId = 9001;')
     expect(container.textContent).toContain('SalesDb.dbo.usp_ReserveStock')
+    // One badge for the victim, wherever it is named: a red pill with its icon.
+    const victims = () => [...container.querySelectorAll('.status-pill')].filter(pill => pill.textContent === 'VICTIM')
+    expect(victims().length).toBeGreaterThan(1)
+    const everyVictimIsCritical = () => expect(victims().every(pill => pill.getAttribute('data-tone') === 'critical' && pill.querySelector('.codicon-error'))).toBe(true)
+    everyVictimIsCritical()
 
     // Switch to Lock Matrix tab
     const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Lock Matrix'))!
     await act(async () => { matrixTab.click() })
     expect(container.querySelector('.deadlock-matrix')).not.toBeNull()
+    expect(container.querySelector('.deadlock-matrix .status-pill[data-tone="critical"]')).not.toBeNull()
+    everyVictimIsCritical()
     expect(container.textContent).toContain('SalesDb.dbo.Inventory (PK_Inventory)')
 
     // Click Open XML and Copy Summary
@@ -880,5 +888,17 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       container.remove()
       fixture.dispose()
     }
+  })
+})
+
+describe('deadlock graph colors', () => {
+  it.each(['dark', 'light'] as const)('keeps red for the victim, and its badge readable on its header, in the %s theme', type => {
+    const theme = resolveBuiltin(type).colors, colors = deadlockCanvasColors(theme)
+    expect(colors.waiterEdge).toBe(theme.warningForeground)
+    expect(colors.waiterEdge).not.toBe(theme.errorForeground)
+    expect(colors.victimPillFg).toBe(theme['statusPill.criticalForeground'])
+    expect(contrast(hexColor(colors.victimPillFg), hexColor(colors.victimPillBg))).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(hexColor(colors.victimFg), hexColor(colors.victimBg))).toBeGreaterThanOrEqual(4.5)
+    expect(colors.victimPillBg).not.toBe(colors.victimBg)
   })
 })
