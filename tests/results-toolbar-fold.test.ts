@@ -52,6 +52,8 @@ describe('results toolbar in a narrow pane', () => {
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     const status = '.output-panel > .output-toolbar > .output-status'
     expect([value('.output-toolbar > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
+    // The tools' own row never outgrows the pane.
+    expect(rules.find(rule => rule.selector.startsWith('.results-toolbar[data-fold~="show"]') && rule.declarations.some(item => item.property === 'min-width' && item.value === '0'))).toBeDefined()
     // The views take what their names need; the outcome never gets less than its icon.
     expect(value('.output-panel > .output-toolbar', 'grid-template-columns')).toBe('minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto')
     expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])

@@ -2020,7 +2020,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   /* Plan history, the one button of the Execution plan view. */
   .output-toolbar > button { grid-area: 2 / 1 / auto / -1; justify-self: start; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
-  .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
+  /* On a row of its own the toolbar never outgrows the pane: the search box gives way. */
+  .results-toolbar[data-fold~="show"], .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
 }
 /* Operations over whole results (OperationStrip, ResultOperations): the toolbar's strip with its meter and Cancel, the
    2 px bar along the top of the grid, the ring on the busy column's sort button, and held-off controls (dimmed, not-allowed). */
