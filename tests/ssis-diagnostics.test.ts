@@ -16,6 +16,7 @@ import {
   ssisValidatePackageSchema,
   type SsisDiagnosticItem
 } from '../src/shared/ssis-studio/diagnostics'
+import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
 import { ssisHostMethodPolicies, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
 import ProblemsPanel from '../src/renderer/src/ssis-studio/ProblemsPanel'
@@ -454,6 +455,22 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     const count = [...el.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.includes('Problems'))!.querySelector('.ssis-sub-tab-count')
     expect(count?.textContent).toBe('3')
     expect(count?.getAttribute('title')).toBe('3 info')
+  })
+
+  it('counts the spans of a run on the corner of the Timeline tab, the same while it is live', () => {
+    const noop = () => {}
+    const timeline = (spans: number, isLive: boolean) => {
+      const el = mountUi(createElement(ExecutionOutputDock, {
+        open: true, activeTab: 'output', status: 'running', packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: noop, onClose: noop,
+        perfSnapshot: { isLive, nodeMetrics: [], dataFlowPaths: [], spans: Array.from({ length: spans }, () => ({})) } as unknown as SsisPerfSnapshot
+      }))
+      const tab = [...el.querySelectorAll('[role="tab"]')].find(item => item.textContent?.includes('Timeline'))!
+      const count = tab.querySelector('.ssis-corner-count > .ssis-sub-tab-count')
+      return [tab.textContent, count?.className, count?.getAttribute('title')]
+    }
+    expect(timeline(0, true)).toEqual(['Timeline', undefined, undefined])
+    expect(timeline(2_000, true)).toEqual(['Timeline99+', 'ssis-sub-tab-count is-live', '2,000 spans so far'])
+    expect(timeline(2_000, false)).toEqual(['Timeline99+', 'ssis-sub-tab-count', '2,000 spans'])
   })
 
   it('renders unified ProblemsPanel inside ExecutionOutputDock with severity/source filters and click-to-jump', () => {

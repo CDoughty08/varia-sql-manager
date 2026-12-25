@@ -370,6 +370,11 @@ describe('designer layout rules', () => {
     expect(toolboxHasRoom(239)).toBe(false)
   })
 
+  it('centers the empty view of the Output and Timeline tabs in the height of the panel', () => {
+    expect(rule('.ssis-exec-output-body:has(> .empty-state)')).toContain('display: flex; flex-direction: column;')
+    expect(rule('.ssis-gantt-dock > .empty-state')).toMatch(/flex: 1;.*justify-content: safe center;/)
+  })
+
   it('keeps More actions in the Data Flow bar of the narrowest half', () => {
     const narrow = inContainer('ssis-df-view (max-width: 299px)')
     expect(narrow).toContain('.ssis-df-bar { padding: 0 var(--varia-space-1); }')
@@ -494,9 +499,11 @@ describe('designer layout rules', () => {
     // So does Pause in the Data Viewers bar, which becomes the primary button as Resume.
     expect(weight(':is(.ssis-run-btn, .ssis-dv-pause) > span > .reserved-label > [data-reserve]')).toBe(weight('.ssis-run-btn.is-pressed'))
     expect(weight('button.primary')).toBe(weight('.ssis-run-btn.is-pressed'))
-    // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems.
-    expect(source.match(/<CornerCount /g)).toHaveLength(4)
-    expect(source).not.toMatch(/ssis-sub-tab-count is-(?:err|warn)/)
+    // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems, and the one on the Timeline tab.
+    expect(source.match(/<CornerCount /g)).toHaveLength(5)
+    const tabs = source.slice(at('aria-label="Bottom dock views"'))
+    expect(tabs.slice(0, tabs.indexOf('</div>'))).not.toContain('ssis-sub-tab-count')
+    expect(source).not.toMatch(/ssis-sub-tab-count is-(?:err|warn|live)/)
     expect(rule('.ssis-corner-count')).toContain('position: absolute;')
     expect(rule('.ssis-run-btn, .ssis-dock-tab')).toContain('position: relative;')
     expect(source).toContain('<span {...overflowLastLabel}><ReservedLabel text={chip.label} options={allRunStatusLabels} /></span>')

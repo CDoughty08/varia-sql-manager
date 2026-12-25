@@ -830,8 +830,7 @@ export function ExecutionOutputDock({
         >
           <Icon name="graph" />
           <TabLabel text="Timeline" />
-          {perfSnapshot?.isLive && <span className="ssis-sub-tab-count is-live">Live</span>}
-          {perfSnapshot && perfSnapshot.spans.length > 0 && <span className="ssis-sub-tab-count">{perfSnapshot.spans.length}</span>}
+          <CornerCount spans={perfSnapshot?.spans.length} live={perfSnapshot?.isLive} />
         </button>
       </div>
 

@@ -1423,7 +1423,11 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(list(empty)).toContain(`${'Row Counts (2000)'.length}ch`)
     expect(list(full)).toBe(list(empty))
     // A note of the panel's own, without the time, level and source of a message.
-    expect([...full.querySelectorAll('.ssis-exec-log-note')].map(note => note.textContent)).toEqual(['1,234 older messages left out.'])
+    const notes = [...full.querySelectorAll('.ssis-exec-log-note')]
+    expect(notes.map(note => note.textContent)).toEqual(['1,234 older messages left out.'])
+    // Its number grows with every batch, which the log around it would read out each time.
+    expect(notes[0]!.closest('[aria-live="polite"]')).not.toBeNull()
+    expect(notes[0]!.getAttribute('aria-live')).toBe('off')
     expect(full.textContent).not.toContain('--:--:--')
   })
 

@@ -1129,8 +1129,9 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(events.flatMap(ev => ev.type === 'viewerBatch' ? ev.rows : [])).toEqual([['c', 'd']])
   })
 
-  it.each(['cancelled', 'failed', 'lost'] as const)('reports the rows the host dropped when a run is %s before its path ended', async outcome => {
+  it.each(['succeeded', 'cancelled', 'failed', 'lost'] as const)('reports the rows the host dropped as their path ends in a run that is %s', async outcome => {
     const events: SsisExecutionEvent[] = []
+    let omittedWhileRunning: number[] = []
     const counters = { truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false }
     const client = new SsisHostExecutionClient({
       host: {
@@ -1147,8 +1148,9 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
           // A failure in a loop starts a viewer afresh for the next iteration, counting from 0 again.
           meta(1)
           batch(1, 4, 4)
-          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: 'released', iterationIndex: 1, totalRowsSeen: 11, rowsSampled: 11 }, 1)
-          return { ok: false, status: outcome, elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Ended.' }
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: outcome === 'succeeded' ? 'completed' : 'released', iterationIndex: 1, totalRowsSeen: 11, rowsSampled: 11 }, 1)
+          omittedWhileRunning = events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])
+          return { ok: outcome === 'succeeded', status: outcome, elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Ended.' }
         },
         resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
         stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
@@ -1161,11 +1163,13 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
     // 10 of the first 25, and 7 of the next 11 where there was a second session.
     expect(events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])).toEqual([outcome === 'lost' ? 10 : 17])
+    // Said as the path ends: the rest of the run can go on for long after that.
+    expect(omittedWhileRunning).toEqual(outcome === 'lost' ? [] : [17])
     const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
     for (const ev of events) studio.applyExecutionEvent(ev)
     const live = studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
     studio.dispose()
-    if (outcome !== 'lost') expect(viewerStatusBadge(live.state, live.paused, outcome)).toEqual(runStatusChip(outcome))
+    if (outcome === 'cancelled' || outcome === 'failed') expect(viewerStatusBadge(live.state, live.paused, outcome)).toEqual(runStatusChip(outcome))
     expect(viewerSampleNote(live)).toContain('could not be shown')
   })
 

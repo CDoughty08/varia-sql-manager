@@ -1453,7 +1453,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     act(() => { preBtn.click() })
     expect(onToggleHeatMap).toHaveBeenCalledTimes(1)
 
-    // 2. During a live run -> remains toggleable; the Timeline has the Live badge, which here would fold the buttons after it
+    // 2. During a live run -> remains toggleable; the label stays the same, as a longer one would fold the buttons after it
     const liveHost = mount(createElement(RunBar, {
       status: 'running',
       startedAtMs: Date.now() - 1000,
