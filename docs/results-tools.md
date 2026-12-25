@@ -112,7 +112,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   shows its exact digits (1.0000000000000002, or 0.30000000000000004 for 0.1E0 + 0.2E0).
 - With filters, the result's caption counts the rows kept ("34 of 100 rows") and lists each filter with a Remove button;
   a column's funnel stays filled while that column has a filter.
-- **Highlight** (grid menu) colours rows yellow, green, blue, purple or red, while the tab is open; Ctrl+Shift+H applies the last colour picked. A highlight follows its row by a
+- **Highlight** (grid menu) colours rows yellow, green, blue, purple or red, while the tab is open; the menu shows a chip of each color (macOS native menus show the names only); Ctrl+Shift+H applies the last colour picked. A highlight follows its row by a
   unique key column (else the whole row) through sorting and re-runs; when a re-run loses the key column, the grid says so and **Clear All
   Highlights** starts again.
 - **Filter** (grid menu) keeps the selected cells' values, other values, the range from the lowest to the highest
@@ -637,7 +637,7 @@ The same name is used when suggesting a file name.
 The results toolbar uses borderless icon groups separated by hairline dividers, and collapses **White space** and **Sort
 text by** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active. The run summary keeps the outcome and the row
-count while a tool group is left to fold, and drops whole facts as its room shrinks: the time it ended, then the
+count while a tool group is left to fold, and drops whole facts as its room shrinks: the time it ended (`at 22:44:51`), then the
 duration, then the rows. Once every group has folded it may shrink to the outcome's icon.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
@@ -649,7 +649,7 @@ Each toolbar folds to fit its own editor group. **Export All Results to Excel** 
 Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Choose Columns**,
 **Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
 finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second
-row so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
+row, while the outcome stays in the first between the view tabs and the output's buttons, so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
 pane's Pivot builder drops its explanations so **Build Pivot** stays visible.
 
 Use **⋯** to reach folded tools, including **Results as Tabs**, **Choose Columns…** and

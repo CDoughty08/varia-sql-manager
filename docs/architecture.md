@@ -1383,7 +1383,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 - **Output ownership.** Each SQL query's `DocumentPanel` puts its Query Bar and `QuerySplit` around the
   editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
   The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
-  toolbar row, two below 400 px. An inactive tab reserves exactly the same bar, sash and shown output space
+  toolbar row, two below 400 px, where the run's status stays in the first. An inactive tab reserves exactly the same bar, sash and shown output space
   for the first editor measure. Only the visible tab mounts viewers, and a tab shown again mounts its output
   in a task after the editor's (`useDeferredValue` in `QuerySplit`): closing or switching a tab must not do
   both in one. Code that needs the output's elements right after an activation waits for them, as

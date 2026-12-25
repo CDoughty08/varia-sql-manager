@@ -83,6 +83,12 @@ export function timeOfDay(completedAt: string | undefined): string {
   return completedAt ? /T(\d\d:\d\d:\d\d)/.exec(completedAt)?.[1] ?? '' : ''
 }
 
+/** When a run ended, for the results head: "at 22:44:51", so it does not read as the hh:mm:ss a running query shows there; '' without a time. */
+export function endedAt(completedAt: string | undefined): string {
+  const time = timeOfDay(completedAt)
+  return time && `at ${time}`
+}
+
 const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
   running: 'Executing', completed: 'Completed', completedWithErrors: 'Completed with errors', failed: 'Failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Left running', superseded: 'Re-attached elsewhere'
 }
@@ -105,7 +111,7 @@ export interface RunSummary { readonly tone: RunTone; readonly icon: RunIcon; re
 export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind, 'running' | 'closed'>): Exclude<StatusKind, 'closed'> => status === 'closed' ? closedFrom ?? 'completed' : status
 
 /**
- * "Completed · 204 rows · 0.184 s · 22:44:51" (and "· 2/3 batches" for a script of several): how the run went, its rows,
+ * "Completed · 204 rows · 0.184 s · at 22:44:51" (and "· 2/3 batches" for a script of several): how the run went, its rows,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
@@ -119,7 +125,7 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
     : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
   // A BigQuery job's bytes processed and their on-demand price, beside the row count (docs/bigquery.md, Cost).
   if (!o.parseOnly && o.bytesProcessed !== undefined) facts.splice(1, 0, processedFact(o.bytesProcessed, o.prices !== false))
-  const time = running ? '' : timeOfDay(o.completedAt)
+  const time = running ? '' : endedAt(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
   return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }

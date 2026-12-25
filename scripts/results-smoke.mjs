@@ -598,7 +598,7 @@ try {
   // with no outer scroll bar; a caption names its set and collapses it; splitters keep to each set's floor; headers show
   // SQL types; the Messages strip opens for PRINT and errors; the Execution plan view lists a run's plans.
   await run('-- varia-fake: sets=N1*3,W1*2000 messages=2')
-  await expect(status()).toHaveText(/^Completed · 2,003 rows · \d+\.\d{3} s · \d\d:\d\d:\d\d$/)
+  await expect(status()).toHaveText(/^Completed · 2,003 rows · \d+\.\d{3} s · at \d\d:\d\d:\d\d$/)
   await expect(status()).toHaveAttribute('title', 'Query executed successfully. · 00:00:00 · 2,003 rows')
   await expect(status().locator('[data-icon="pass"]')).toHaveCount(1)
   // PRINT-like messages opened the strip under the grids, with its one line.

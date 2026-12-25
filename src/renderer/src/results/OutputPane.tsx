@@ -35,7 +35,7 @@ import { pulseName } from './operations'
 import type { OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, timeOfDay } from './status'
+import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, endedAt } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -64,7 +64,7 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
     const facts = [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(tab.rowsRead)} ${plural(tab.rowsRead, 'row')}`]
     if (bytes !== undefined) facts.push(processedFact(bytes, prices))
     facts.push(tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
-    const time = tab.status === 'running' ? '' : timeOfDay(tab.multiSummary?.completedAt)
+    const time = tab.status === 'running' ? '' : endedAt(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
     const sentence = [outcome.label, ...facts].join(' · ')
     return <span className="output-status run-summary" data-status={tab.status} data-tone={tone} title={sentence}>

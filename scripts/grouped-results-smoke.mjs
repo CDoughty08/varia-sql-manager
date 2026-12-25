@@ -621,6 +621,12 @@ try {
   await expect(moreResultsTools(popout)).toBeInViewport({ ratio: 1 })
   await checkWidth(399)
   await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
+  // With the tools on their own row, how the run ended stays in the first, between the views and the output's buttons.
+  await expect.poll(async () => (await runSummaryShown(popout)).join(' ')).toMatch(/^Completed/)
+  const [statusBox, viewBox, toolsBox] = await Promise.all([outputStatus(popout), outputView(popout, 'Messages'), outputPosition(popout)].map(part => part.boundingBox()))
+  expect(statusBox.x).toBeGreaterThanOrEqual(viewBox.x + viewBox.width)
+  expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(toolsBox.x)
+  expect(statusBox.y).toBeLessThan(viewBox.y + viewBox.height)
   await checkWidth(240)
   await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
   const narrowTools = resultsToolbar(popout)

@@ -118,7 +118,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (369)
+## Color keys (374)
 
 ### Query hints
 
@@ -402,6 +402,11 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `resultsGrid.highlightBlueBackground` | Varia | `$blue/14` | `#6ea4ea24` | `#2563a824` | Rows highlighted blue: the results grid menu, Highlight › Blue. |
 | `resultsGrid.highlightPurpleBackground` | Varia | `$purple/14` | `#ab95ea24` | `#7a4bbf24` | Rows highlighted purple: the results grid menu, Highlight › Purple. |
 | `resultsGrid.highlightRedBackground` | Varia | `$red/14` | `#e6676724` | `#c42b3c24` | Rows highlighted red: the results grid menu, Highlight › Red. |
+| `resultsGrid.highlightYellowSwatch` | Varia | `$yellow` | `#d8bf5e` | `#8f6b00` | The chip beside Yellow in the results grid menu, Highlight. |
+| `resultsGrid.highlightGreenSwatch` | Varia | `$green` | `#6fbf8a` | `#2e7d4f` | The chip beside Green in the results grid menu, Highlight. |
+| `resultsGrid.highlightBlueSwatch` | Varia | `$blue` | `#6ea4ea` | `#2563a8` | The chip beside Blue in the results grid menu, Highlight. |
+| `resultsGrid.highlightPurpleSwatch` | Varia | `$purple` | `#ab95ea` | `#7a4bbf` | The chip beside Purple in the results grid menu, Highlight. |
+| `resultsGrid.highlightRedSwatch` | Varia | `$red` | `#e66767` | `#c42b3c` | The chip beside Red in the results grid menu, Highlight. |
 | `resultsGrid.highlightRowNumberForeground` | Varia | `$textStrong` | `#f5f6f8` | `#0a0c10` | Row numbers of highlighted rows, and in a transposed grid the headers of their columns, over their highlight colour. |
 | `resultsGrid.highlightYellowColumnBackground` | Varia | `$yellow/12` | `#d8bf5e1f` | `#8f6b001f` | Tint over the column a row highlighted yellow is drawn as in a transposed grid. It lies over the cells and the row stripe, so it is translucent and a little weaker than a highlighted row. |
 | `resultsGrid.highlightGreenColumnBackground` | Varia | `$green/12` | `#6fbf8a1f` | `#2e7d4f1f` | Tint over the column a row highlighted green is drawn as in a transposed grid. It lies over the cells and the row stripe, so it is translucent and a little weaker than a highlighted row. |

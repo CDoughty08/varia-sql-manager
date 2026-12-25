@@ -6,7 +6,7 @@ import type { MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import MessagesView, { jobLinkConnection, messageTail } from '../src/renderer/src/results/MessagesView'
-import { completionSentence, formatCount, formatDuration, formatElapsed, messagesSummary, runSummary, statusSentence, timeOfDay } from '../src/renderer/src/results/status'
+import { completionSentence, endedAt, formatCount, formatDuration, formatElapsed, messagesSummary, runSummary, statusSentence, timeOfDay } from '../src/renderer/src/results/status'
 import { summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -65,20 +65,21 @@ describe('Messages and the status line', () => {
     expect(timeOfDay('2026-10-08T21:48:01.1234567+00:00')).toBe('21:48:01')
     expect(timeOfDay(undefined)).toBe('')
     expect(timeOfDay('not a time')).toBe('')
+    expect([endedAt('2026-10-08T21:48:01.1234567+00:00'), endedAt(undefined)]).toEqual(['at 21:48:01', ''])
     const base = { elapsedMs: 184, rows: 204, completedBatches: 1, totalBatches: 1, completedAt: '2026-10-08T22:44:51.0000000+00:00' }
     const text = (summary: ReturnType<typeof runSummary>) => [summary.outcome, ...summary.facts].join(' · ')
     const completed = runSummary({ ...base, status: 'completed' })
-    expect(text(completed)).toBe('Completed · 204 rows · 0.184 s · 22:44:51')
+    expect(text(completed)).toBe('Completed · 204 rows · 0.184 s · at 22:44:51')
     expect(completed).toMatchObject({ tone: 'success', icon: 'pass', sentence: 'Query executed successfully. · 00:00:00 · 204 rows' })
     // While it runs: hh:mm:ss as it ticks, no end time; batches for a script of several.
     expect(text(runSummary({ ...base, status: 'running', elapsedMs: 3000, rows: 1, completedBatches: 1, totalBatches: 3 }))).toBe('Executing · 1 row · 00:00:03 · 1/3 batches')
     expect(runSummary({ ...base, status: 'running' })).toMatchObject({ tone: 'running', icon: 'loading' })
-    expect(runSummary({ ...base, status: 'completedWithErrors', completedBatches: 3, totalBatches: 3 })).toMatchObject({ outcome: 'Completed with errors', tone: 'warning', icon: 'warning', facts: ['204 rows', '0.184 s', '22:44:51', '3/3 batches'] })
+    expect(runSummary({ ...base, status: 'completedWithErrors', completedBatches: 3, totalBatches: 3 })).toMatchObject({ outcome: 'Completed with errors', tone: 'warning', icon: 'warning', facts: ['204 rows', '0.184 s', 'at 22:44:51', '3/3 batches'] })
     expect(runSummary({ ...base, status: 'failed' })).toMatchObject({ outcome: 'Failed', tone: 'error', icon: 'error' })
     expect(runSummary({ ...base, status: 'cancelled' })).toMatchObject({ outcome: 'Canceled', tone: 'warning', icon: 'debug-stop' })
     expect(runSummary({ ...base, status: 'timedOut' })).toMatchObject({ outcome: 'Timed out', tone: 'error', icon: 'watch' })
     // Results closed to free memory keep how the run ended; a run the backend lost says only that.
-    expect(text(runSummary({ ...base, status: 'closed', closedFrom: 'completedWithErrors' }))).toBe('Completed with errors · 204 rows · 0.184 s · 22:44:51')
+    expect(text(runSummary({ ...base, status: 'closed', closedFrom: 'completedWithErrors' }))).toBe('Completed with errors · 204 rows · 0.184 s · at 22:44:51')
     const lost = { tone: 'error', icon: 'error', outcome: 'The SQL backend stopped while this query was running.', facts: [], sentence: 'The SQL backend stopped while this query was running.' }
     expect(runSummary({ ...base, status: 'lost' })).toEqual(lost)
     // A lost run, or one main failed without a summary, keeps saying so after Close Results, never "Completed".

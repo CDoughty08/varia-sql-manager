@@ -1812,23 +1812,23 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+shift+h', when: 'outputGridFocus' }]
   },
   'output.highlightYellow': {
-    title: 'Highlight Rows Yellow', category: 'Query', keywords: ['highlight', 'mark', 'color', 'yellow', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Yellow', category: 'Query', icon: 'highlight-yellow', keywords: ['highlight', 'mark', 'color', 'yellow', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 1, title: 'Yellow', mnemonic: 'y', when: "outputView == 'grid'" }]
   },
   'output.highlightGreen': {
-    title: 'Highlight Rows Green', category: 'Query', keywords: ['highlight', 'mark', 'color', 'green', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Green', category: 'Query', icon: 'highlight-green', keywords: ['highlight', 'mark', 'color', 'green', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 2, title: 'Green', mnemonic: 'g', when: "outputView == 'grid'" }]
   },
   'output.highlightBlue': {
-    title: 'Highlight Rows Blue', category: 'Query', keywords: ['highlight', 'mark', 'color', 'blue', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Blue', category: 'Query', icon: 'highlight-blue', keywords: ['highlight', 'mark', 'color', 'blue', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 3, title: 'Blue', mnemonic: 'b', when: "outputView == 'grid'" }]
   },
   'output.highlightPurple': {
-    title: 'Highlight Rows Purple', category: 'Query', keywords: ['highlight', 'mark', 'color', 'purple', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Purple', category: 'Query', icon: 'highlight-purple', keywords: ['highlight', 'mark', 'color', 'purple', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 4, title: 'Purple', mnemonic: 'p', when: "outputView == 'grid'" }]
   },
   'output.highlightRed': {
-    title: 'Highlight Rows Red', category: 'Query', keywords: ['highlight', 'mark', 'color', 'red', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Red', category: 'Query', icon: 'highlight-red', keywords: ['highlight', 'mark', 'color', 'red', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 5, title: 'Red', mnemonic: 'r', when: "outputView == 'grid'" }]
   },
   'output.clearHighlight': {

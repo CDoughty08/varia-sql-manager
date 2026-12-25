@@ -160,7 +160,7 @@ describe('query.parse command, service, and QueryBar', () => {
       tone: 'success',
       icon: 'pass',
       outcome: 'Parsed',
-      facts: ['0.004 s', '04:00:00'],
+      facts: ['0.004 s', 'at 04:00:00'],
       sentence: 'Query parsed successfully. · 00:00:00'
     })
     const status = queryStatusModel({

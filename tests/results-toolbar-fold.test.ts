@@ -47,6 +47,15 @@ describe('results toolbar in a narrow pane', () => {
     expect([value('.run-summary', 'flex-wrap'), value('.run-summary', 'height'), value('.output-status', 'overflow')]).toEqual(['wrap', 'var(--varia-line-xs)', 'hidden'])
     expect(value('.run-outcome > strong', 'text-overflow')).toBe('ellipsis')
   })
+  it('keeps the outcome beside the views once a pane under 400 px puts the tools on a second row', () => {
+    const rules = stylesheetRules().filter(rule => rule.at.some(at => at.includes('results-panel') && at.includes('400px')))
+    const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
+    const status = '.output-panel > .output-toolbar > .output-status'
+    expect([value('.output-toolbar > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
+    // The views take what their names need; the outcome never gets less than its icon.
+    expect(value('.output-panel > .output-toolbar', 'grid-template-columns')).toBe('minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto')
+    expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])
+  })
   it('gives a pinned or sorting header its name first, and the selected result its facts before the tabs', () => {
     const rules = stylesheetRules().filter(rule => rule.at.length === 0)
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value

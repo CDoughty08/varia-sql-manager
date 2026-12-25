@@ -65,6 +65,13 @@ button.primary:hover:not(:disabled) { background: var(--varia-button-hoverBackgr
 details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 /* Varia's SVG icons are 1em square, so font-size sizes them as it sizes codicons (src/shared/icons.ts). */
 .icon { display: block; width: 1em; height: 1em; flex: 0 0 1em; font-size: var(--varia-glyph-md); }
+/* A highlight chip has a solid theme color of its own: over a menu the translucent row color would hardly show. */
+.icon[data-icon="highlight-yellow"] { fill: var(--varia-resultsGrid-highlightYellowSwatch); }
+.icon[data-icon="highlight-green"] { fill: var(--varia-resultsGrid-highlightGreenSwatch); }
+.icon[data-icon="highlight-blue"] { fill: var(--varia-resultsGrid-highlightBlueSwatch); }
+.icon[data-icon="highlight-purple"] { fill: var(--varia-resultsGrid-highlightPurpleSwatch); }
+.icon[data-icon="highlight-red"] { fill: var(--varia-resultsGrid-highlightRedSwatch); }
+.icon[data-icon^="highlight-"] { stroke: none; }
 /* Chromium gives svg preserve-parent-color, which keeps a colour set on the svg itself (a tab's kind icon) under forced
    colours, and its stroke's currentColor ignores forced-color-adjust: auto. An inherited colour is the parent's forced
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */
@@ -2004,11 +2011,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-views { max-width: 43%; }
 }
 @container results-panel (width < 400px) {
-  .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0; }
+  .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0 var(--varia-space-1); }
   .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
-  .output-toolbar > .output-tools { grid-area: 1 / 2; }
-  .output-toolbar > :is(.output-status, .output-spacer) { grid-area: 2 / 1 / auto / -1; }
-  .output-toolbar:has(.results-toolbar) > :is(.output-status, .output-spacer) { display: none; }
+  .output-toolbar > .output-tools { grid-area: 1 / 3; }
+  /* The status keeps one place, between the views and the output's buttons, whichever view shows. */
+  .output-panel > .output-toolbar > .output-status { --run-room: 0; grid-area: 1 / 2; container: output-summary / inline-size; }
+  .output-toolbar > .output-spacer { display: none; }
+  /* Plan history, the one button of the Execution plan view. */
+  .output-toolbar > button { grid-area: 2 / 1 / auto / -1; justify-self: start; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
   .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
 }
