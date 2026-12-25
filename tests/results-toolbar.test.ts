@@ -302,6 +302,18 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(document.activeElement).toBe(input())
   })
 
+  it('closes a menu on Tab with the focus back on its button, from where the browser moves it on', async () => {
+    const { trigger, menu } = await setupToolbar()
+    for (const name of ['White space', 'Sort text by'] as const) for (const shiftKey of [false, true]) {
+      await act(async () => { trigger(name).click() })
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      await act(async () => { document.activeElement!.dispatchEvent(tab) })
+      expect(menu(name)).toBeNull()
+      expect(document.activeElement).toBe(trigger(name))
+      expect(tab.defaultPrevented).toBe(false)
+    }
+  })
+
   it('moves the focus into a menu only once it is placed, since a hidden menu cannot take it', async () => {
     const { trigger, items } = await setupToolbar()
     const hidden: boolean[] = []
@@ -342,7 +354,8 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     input.focus()
     await act(async () => { results.begin(tab.id, 'q2') })
     expect(names()).toEqual(before)
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Pivot Results"]')!.disabled).toBe(true)
+    const pivotTool = container.querySelector<HTMLButtonElement>('button[aria-label="Pivot Results"]')!
+    expect([pivotTool.disabled, pivotTool.title]).toEqual([true, 'Pivot Results: available once a result arrives'])
     expect([document.activeElement === input, input.readOnly, input.disabled]).toEqual([true, true, false])
     const set = descriptor(2, { rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
     await act(async () => { resultClient.emit('q2', { type: 'resultSet.opened', descriptor: set }); await results.finish(tab.id, 'q2', { summary: summaryOf([set]) }) })

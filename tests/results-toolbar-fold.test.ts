@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { stylesheetRules } from './fixtures/css-rules'
 import { motion, reducedMotion, reducedMotionRoot } from '../src/shared/theme/metrics'
 import { buildMenuModel, contextMenuIds } from '../src/shared/commands/menus'
-import { fitFold, foldWords, moreIsTabStop, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
+import { fitFold, foldWords, moreIsTabStop, summaryKeeps, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
 import { jobText, progressPosition } from '../src/renderer/src/results/OutputPane'
 import { evaluateWhen } from '../src/shared/commands/when'
 import { menuMargin } from '../src/renderer/src/menus/geometry'
@@ -69,6 +69,9 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value(notice, 'flex-shrink'))).toBeGreaterThanOrEqual(1e3)
     expect(Number(value(notice, 'flex-shrink'))).toBeLessThan(Number(shrink))
     expect([value('.results-toolbar', 'min-width'), value('.results-toolbar[data-fold~="show"]', 'min-width'), value('.results-toolbar[data-fold~="show"] .results-search', 'min-width')]).toEqual(['0', undefined, '0'])
+    // A tool's label may take the facts' room, but never leaves the outcome as its icon alone.
+    const icon = stylesheetRules().filter(rule => rule.at.some(at => at.includes('output-summary'))).flatMap(rule => rule.at)
+    expect(new Set(icon)).toEqual(new Set([`@container output-summary (width < ${summaryKeeps}px)`]))
     // A fact that does not fit wraps below the one line drawn.
     expect([value('.run-summary', 'flex-wrap'), value('.run-summary', 'height'), value('.output-status', 'overflow')]).toEqual(['wrap', 'var(--varia-line-xs)', 'hidden'])
     expect(value('.run-outcome > strong', 'text-overflow')).toBe('ellipsis')
@@ -111,6 +114,14 @@ describe('results toolbar in a narrow pane', () => {
     expect(Object.keys(motion)).toContain(tokens[0])
     expect(reducedMotion).not.toContain(tokens[0])
     expect(reduced?.find(item => item.property === 'animation-timing-function')?.value).toBe('step-end')
+  })
+  it('shows that click in the high contrast colors too, and gives an idle funnel no room in a narrow header', () => {
+    const rules = stylesheetRules()
+    const pulse = rules.find(rule => rule.selector === '.output-tools > button[data-pulse]' && rule.at.some(at => at.includes('forced-colors: active')))?.declarations
+    expect(pulse).toEqual(expect.arrayContaining([
+      { property: '--op-refused', value: 'Highlight' }, { property: '--op-refused-text', value: 'HighlightText' }, { property: 'forced-color-adjust', value: 'none' }
+    ]))
+    expect(rules.find(rule => rule.at.length === 0 && rule.selector === '.rg-ch.narrow .rg-cf:not(.on)')?.declarations).toEqual([{ property: 'display', value: 'none' }])
   })
   it('keeps the progress popover by the trigger and inside its own window in a narrow split', () => {
     const progress = stylesheetRules().find(rule => rule.selector === '.output-progress')

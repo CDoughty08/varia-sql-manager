@@ -89,6 +89,14 @@ describe('query output', () => {
     results.begin(a, 'third')
     expect(views()).toEqual(['messages', 'messages'])
   })
+  it('stays on Messages when the query runs again from there, with Results still beside it', () => {
+    const { results, output, a } = fixture()
+    results.begin(a, 'first')
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    output.show(a, 'messages')
+    results.begin(a, 'again')
+    expect([output.get(a).view, ...output.get(a).available]).toEqual(['messages', 'results', 'messages'])
+  })
   it('opens Execution plan after a run that returned only a plan, though the held Results tab was clicked while it ran', () => {
     const { results, output, a } = fixture()
     const plan = descriptor(1, { kind: 'executionPlan' })

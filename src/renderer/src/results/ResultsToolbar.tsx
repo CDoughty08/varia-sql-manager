@@ -120,8 +120,8 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
  * the ⋯ menu, and Tabs is also in the Window menu), the
  * groups tighten (no icons beside them, the search box's magnifier and Previous and Next go: Enter, Shift+Enter and F3 still
  * step), then Transposed, Headers and Compare, then Sort text by, White space, and the Show group. The search field never
- * narrows past its placeholder until every group has folded, and the run summary keeps its outcome and rows until then; only
- * then do they give up width. Search, Close Results
+ * narrows past its placeholder until every group has folded, and the run summary keeps its outcome and rows until then, or
+ * lends its rows' room to a tool's label (`lentRoom`); only then do they give up width. Search, Close Results
  * and ⋯ (which holds every tool) stay. The toolbar measures its own width, not the window's, so a pane docked beside the
  * editor or popped out into a window of its own folds as a narrow window does, whatever the fonts.
  */
@@ -195,6 +195,32 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
   return avail
 }
 
+/** The room of the run summary that a tool's label never takes: under it the summary shows only its icon (styles.css, the
+ *  output-summary container). */
+export const summaryKeeps = 92
+/**
+ * The room the run summary lends the tools' labels ('1 pinned', 'Spaces', 'Headers: Id'), so that choosing one folds no
+ * tool and moves none before it. Past that a label folds the toolbar as any other width does.
+ */
+export function lentRoom(head: HTMLElement, view: Window | null, headDisplay: string): number {
+  const status = headDisplay === 'grid' || headDisplay === 'inline-grid' ? null : head.querySelector(':scope > .run-status')
+  return status ? Math.max(0, unseenWidth(status, view, '::before') + unseenWidth(status, view, '::after') - summaryKeeps) : 0
+}
+/** What the shown labels of the tools matching `selector` add to them: a trigger's text beside its icon, and Headers whole. */
+export function labelWidth(element: HTMLElement, view: Window | null, selector: string): number {
+  let sum = 0
+  for (const tool of element.querySelectorAll<HTMLElement>(selector)) {
+    const width = tool.getBoundingClientRect().width
+    if (width <= 0) continue
+    if (tool.matches('.results-headers')) { sum += width; continue }
+    const label = tool.querySelector(':scope > span:last-child')
+    const style = view?.getComputedStyle(tool)
+    if (label) sum += label.getBoundingClientRect().width + (parseFloat(style?.columnGap ?? '') || 0) + Math.max(0, (parseFloat(style?.paddingRight ?? '') || 0) - (parseFloat(style?.paddingLeft ?? '') || 0))
+  }
+  return sum
+}
+const labelled = '.results-choice-trigger[data-active]'
+
 /**
  * Folds the toolbar to its width (`fitFold`) whenever its container or toolbar content changes: the pane resized,
  * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (before
@@ -213,6 +239,9 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     let tightNeeds: readonly [number, number, number, number] | undefined
     let tightOverflowing = false
     let tightGain = 0
+    // The labels' part of those widths, by fold.
+    let normalLabels = 0
+    let tightLabels: readonly number[] = []
     let lastFold = -1
     let lastHeadDisplay = ''
     let pendingFrame: number | undefined
@@ -241,23 +270,27 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
         tightOverflowing = false
         tightGain = 0
       }
+      const lent = lentRoom(head, view, headDisplay)
+      const normalNeed = (index: number) => normalNeeds![index] - Math.min(lent, normalLabels)
+      const tightNeed = (index: number) => tightNeeds![index] - Math.min(lent, tightLabels[index])
       let avail = availableWidth(head, element, view, headDisplay)
       let availNormal = lastFold >= tightFold ? avail - tightGain : avail
-      if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeeds[0] - 0.5)) {
+      if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeed(0) - 0.5)) {
         if (element.dataset.fold) element.dataset.fold = ''
         availNormal = availableWidth(head, element, view, headDisplay)
         const need0 = element.scrollWidth
         const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-export'))
         const need2 = Math.max(0, need1 - widthWithGap(element, view, '.results-layout'))
         normalNeeds = [need0, need1, need2]
-        normalOverflowing = need0 > availNormal + 0.5
+        normalLabels = labelWidth(element, view, `${labelled}, .results-headers`)
+        normalOverflowing = normalNeed(0) > availNormal + 0.5
         avail = availNormal
         lastFold = 0
       }
-      let fold = fitFold(index => normalNeeds![index] > availNormal + 0.5, tightFold)
+      let fold = fitFold(index => normalNeed(index) > availNormal + 0.5, tightFold)
       if (fold === tightFold) {
         let availTight = lastFold >= tightFold ? avail : availNormal + tightGain
-        if (!tightNeeds || (!tightOverflowing && availTight < tightNeeds[0] - 0.5)) {
+        if (!tightNeeds || (!tightOverflowing && availTight < tightNeed(0) - 0.5)) {
           const tightWords = foldWords(tightFold)
           if (element.dataset.fold !== tightWords) element.dataset.fold = tightWords
           availTight = availableWidth(head, element, view, headDisplay)
@@ -267,10 +300,12 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
           const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-sort'))
           const need6 = Math.max(0, need5 - widthWithGap(element, view, '.results-space'))
           tightNeeds = [need3, need4, need5, need6]
-          tightOverflowing = need3 > availTight + 0.5
+          const space = labelWidth(element, view, `.results-space${labelled}`), sort = labelWidth(element, view, `.results-sort${labelled}`)
+          tightLabels = [labelWidth(element, view, `${labelled}, .results-headers`), space + sort, space, 0]
+          tightOverflowing = tightNeed(0) > availTight + 0.5
           lastFold = tightFold
         }
-        fold = fitFold(index => tightNeeds![index] > availTight + 0.5, tightNeeds.length) + tightFold
+        fold = fitFold(index => tightNeed(index) > availTight + 0.5, tightNeeds.length) + tightFold
       }
       const words = foldWords(fold)
       if (element.dataset.fold !== words) element.dataset.fold = words
@@ -477,10 +512,8 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
       closeAndFocusTrigger()
       return
     }
-    if (event.key === 'Tab') {
-      onOpenChange(false)
-      return
-    }
+    // From the button, Tab goes on to the control after it: the menu itself is at the end of the document.
+    if (event.key === 'Tab') { closeAndFocusTrigger(); return }
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const count = choices.length
     const next = event.key === 'ArrowDown' ? (activeIndex + 1) % count

@@ -419,9 +419,15 @@ describe('column filter popover', () => {
       const answered = vi.mocked(view.list.read).getMockImplementation()!
       vi.mocked(view.list.read).mockImplementation(async o => o.search ? { total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true } : answered(o))
       await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
-      // The counts of the last search stay until this one's are read.
-      expect(foot()).toContain('10,000 values')
+      // The counts of the last search stay until this one's are read, also once the search has started.
+      view.hold(true)
+      const release = view.reads.length
+      vi.mocked(view.list.read).mockImplementationOnce(o => new Promise(resolve => { view.reads.push({ o, resolve: () => resolve({ total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true }), reject: () => {} }) }))
+      expect(foot()).toBe('10,000 values in 10,000 rows. 10,000 ticked.')
       await act(async () => { vi.advanceTimersByTime(250) })
+      expect(view.reads.length).toBe(release + 1)
+      expect(foot()).toBe('10,000 values in 10,000 rows. 10,000 ticked.')
+      await act(async () => { view.reads[release].resolve() })
       await view.settle()
       expect([says(), foot()]).toEqual(['No values match.', '0 of 10,000 values match. 10,000 ticked.'])
       const matches = [...actionsOf(view).querySelectorAll('[role="option"]')].slice(0, 3)

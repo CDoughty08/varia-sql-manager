@@ -290,7 +290,7 @@ describe('discard results after execution', () => {
     const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
     const operations = new ResultOperations({ timers: manualTimers().timers })
     // Two results sorting: Sort text by waits for both, and one click on it is one pulse.
-    const [first] = ['Result 1', 'Result 2'].map((target, at) => operations.begin('t1', { kind: 'sort', target, entry: `e${at}`, cancel: () => {} }))
+    const [first, second] = ['Result 1', 'Result 2'].map((target, at) => operations.begin('t1', { kind: 'sort', target, entry: `e${at}`, cancel: () => {} }))
     const state = { shown: true, available: [], visible: true, position: 'below' }
     const workbench = {
       settings: settingsStore({}), panes: {}, queries: Object.assign(store({}), { statistics: store({}) }), output: Object.assign(store(0), { get: () => state, register: () => () => {} }), connections: store([]), resultVisibility: { outputChanged: vi.fn() },
@@ -324,6 +324,13 @@ describe('discard results after execution', () => {
     // Played, it goes, so moving the pane's elements to another group does not play it again.
     act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
     expect(pulse()).toBeUndefined()
+    click()
+    expect(pulse()).toBe('a')
+    act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+    // Once every operation has ended the clicks are counted anew: the first one refused by the next sort pulses too.
+    act(() => { second.end('dropped') })
+    expect(host.querySelector('button[aria-label="Output progress"]')).toBeNull()
+    act(() => { operations.begin('t1', { kind: 'sort', target: 'Result 1', entry: 'e0', cancel: () => {} }) })
     click()
     expect(pulse()).toBe('a')
     const hide = () => host.querySelector('[data-output-hide] .codicon')!.className

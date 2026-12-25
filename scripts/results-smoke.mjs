@@ -3356,6 +3356,19 @@ try {
       await expect(page.getByRole('menu', { name, exact: true })).toHaveCount(0)
       await expect(trigger).toBeFocused()
     }
+    // Tab and Shift+Tab leave the menu for the control they reach from its button, not for either end of the window.
+    const focused = () => page.evaluate(() => { const element = document.activeElement; return `${element.tagName} ${element.getAttribute('aria-label') ?? element.textContent}` })
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await trigger.focus()
+      await page.keyboard.press(key)
+      const next = await focused()
+      await trigger.focus()
+      await page.keyboard.press('Enter')
+      await expect(choice(first)).toBeFocused()
+      await page.keyboard.press(key)
+      await expect(page.getByRole('menu', { name, exact: true })).toHaveCount(0)
+      expect(await focused()).toBe(next)
+    }
   }
   // While a tool group is left to fold, the run's rows stay beside its outcome, "Completed with errors" too, and in a
   // window of the default size so does the time it takes. A text of eight letters shows whole in the tightened search box.
@@ -3397,8 +3410,28 @@ try {
   await rm(holdSort)
   await expect(progressButton).toHaveCount(0)
   expect(await places(widths[0])).toEqual(still[0].slice(1))
+  // So does the label of a tool that is not at its default: showing spaces or pinning a column folds nothing and moves no
+  // tool up to its own button, at any of those widths.
+  const chosen = async change => { const all = []; await change(); for (const width of widths) all.push([width, ...await places(width)]); return all }
+  const upTo = (all, name) => all.map(([width, fold, ...tools]) => { const at = tools.findIndex(tool => tool.startsWith(name)); return [width, fold, tools.length, ...tools.slice(0, Math.max(0, at))] })
+  const spaceTool = resultsToolbar(page).getByRole('button', { name: /^White space: / }), columnsTool = resultsToolbar(page).getByRole('button', { name: /^Choose Columns/ })
+  const chooseSpace = async mode => { await resize(1440, 900); await spaceTool.click(); await page.getByRole('menu', { name: 'White space', exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${mode}`) }).click(); await expect(spaceTool).toHaveAccessibleName(`White space: ${mode}`) }
+  const pinName = async verb => {
+    await resize(1440, 900)
+    await columnsTool.click()
+    const picker = page.getByRole('dialog', { name: 'Columns', exact: true })
+    await picker.getByRole('button', { name: `${verb} name`, exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect(picker).toHaveCount(0)
+    await expect(columnsTool).toHaveAccessibleName(verb === 'Pin' ? /1 pinned/ : 'Choose Columns')
+  }
+  expect(upTo(await chosen(() => chooseSpace('Spaces')), 'White space')).toEqual(upTo(still, 'White space'))
+  await chooseSpace('Off')
+  expect(upTo(await chosen(() => pinName('Pin')), 'Choose Columns')).toEqual(upTo(still, 'Choose Columns'))
+  await pinName('Unpin')
+  expect(await places(widths[0])).toEqual(still[0].slice(1))
   await resize(...fullSize)
-  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again, while a search counts and while a sort shows its progress, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
+  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again, while a search counts and while a sort shows its progress, folds none for the label of a tool, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
 
   // 14f. Compare with Previous Result: the second result against the first, aligned by ItemId in the backend, adds their
   // diff as a third result, one row per entry by default: the changed price drawn as its old value struck through, an arrow

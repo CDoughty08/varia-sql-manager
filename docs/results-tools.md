@@ -419,8 +419,8 @@ contrast, changed values are outlined and keep their strikethrough or bold. A co
 Result (Exact Text)** in the palette compares every character. Comparisons share the workbench limit of four jobs with Pivot builds. If the backend is busy, Varia retries after 1, 4 and 16 seconds.
 A run keeps at most 1,000 results, comparisons and Pivots (including those building); past that it is refused.
 
-Escape or **Close** returns focus to the control that opened the popover. The toolbar's Compare button
-also closes it. Clicking outside, moving focus with F6 or F8, hiding output, switching tabs in that group or
+Escape or **Close** returns focus to the control that opened the popover. The toolbar's
+**Compare Results** button also closes it. Clicking outside, moving focus with F6 or F8, hiding output, switching tabs in that group or
 moving the query between windows dismisses it. While its query waits at its BigQuery cost prompt, clicking outside or
 leaving hides it instead, and it comes back after the answer ([Where the prompt shows](bigquery.md#where-the-prompt-shows)). Running the query again or closing the source result also
 closes the popover. Closing a picked result clears the selection.
@@ -639,7 +639,8 @@ count while a tool group is left to fold, a run that ended with errors too, and 
 batches of a script of several, then the time it ended (`at 22:44:51`), the duration, the bytes and cost of a BigQuery job,
 and last the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon. **Output
 progress** and the notice of a finished copy take their room from the summary while they show, so no tool folds or moves
-for them.
+for them. The label of a tool that is not at its default (`1 pinned`, `Spaces`, `Headers: Id`) takes the room of the
+summary's facts the same way, up to the outcome, so choosing one does not fold the toolbar while the summary has that room.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
 result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last

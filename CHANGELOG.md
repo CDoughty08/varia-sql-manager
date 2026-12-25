@@ -188,7 +188,7 @@
 - **Cut numbers say so:** A number too long for a narrowed column now ends in an ellipsis, so it cannot be mistaken for a
   smaller one. Column names do the same.
 - **White space and Sort text by from the keyboard:** Both menus take the focus when they open, so the arrow keys, Enter
-  and Escape work in them.
+  and Escape work in them, and Tab goes on to the next control.
 - **Readable headers while searching:** Column headers that a search dims stay solid, so rows no longer show through
   them as you scroll.
 - **A steady column filter:** The filter popover keeps its size while its values load and as you type, and actions that
@@ -198,7 +198,8 @@
 - **The run summary stays readable:** The outcome and row count now stay beside the results toolbar while its tools fold,
   a run that ended with errors included, instead of shrinking to an icon. The end time goes first, then
   the duration, then the rows, and the tooltip keeps every fact, a BigQuery job's bytes and cost too. A running sort or a
-  copy's notice does not fold or move a tool. To make that room **Export All Results to Excel** is the first tool to move
+  copy's notice does not fold or move a tool, and neither pinning a column nor showing white space folds the
+  tools while the summary has room to give. To make that room **Export All Results to Excel** is the first tool to move
   into **More**. In a pane too narrow for one row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
 - **Headers and result tabs keep what matters:** A pinned, sorted or filtered column ends its name or type in an ellipsis
   instead of cutting it mid-word under the pin, arrow or funnel, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.

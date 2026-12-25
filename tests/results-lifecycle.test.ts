@@ -97,6 +97,18 @@ describe('closing one result', () => {
     const [other] = run(1, 'q4', 4, { columns: columns.map((column, at) => at ? column : { ...column, name: 'other' }) })
     expect(state(other).widths).toBeUndefined()
   })
+  it('measures a re-run anew when a column of the same name has another type, length, precision or scale', () => {
+    const column = { name: 'Amount', dataType: 'decimal', wire: 'text', nullable: true, maxLength: 9, precision: 18, scale: 2 } as const
+    const widthsAfter = (next: object) => {
+      const { results, run } = fixture()
+      const [first] = run(1, 'q1', 1, { columns: [column] })
+      results.gridState('t1', first).measured = Float64Array.of(120)
+      const [again] = run(1, 'q2', 2, { columns: [{ ...column, ...next }] })
+      return results.gridState('t1', again).widths
+    }
+    expect([...widthsAfter({})!]).toEqual([120])
+    for (const next of [{ dataType: 'numeric' }, { maxLength: 17 }, { precision: 38 }, { scale: 6 }]) expect(widthsAfter(next), JSON.stringify(next)).toBeUndefined()
+  })
   it('counts only the query\'s own rows in the run total: a derived result adds none', async () => {
     const { results, pivot, run, tab } = fixture()
     const keys = run(2, 'q1', 1, { rowsRead: 7, rowsStored: 7, rowsAvailable: 7 })
