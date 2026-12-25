@@ -132,7 +132,7 @@ const nightly = {
 
 describe('a document a command opens', () => {
   /** Opens with the server still reading, as a command does, and lets the read land. */
-  async function openAndRead(open: (fixture: Fixture) => string, document: ComponentType<{ documentId: string }>, meanwhile?: () => void) {
+  async function openAndRead(open: (fixture: Fixture) => string, document: ComponentType<{ documentId: string }>, meanwhile?: (fixture: Fixture) => void) {
     const fixture = workbench()
     let land = () => {}
     const reading = new Promise<void>(resolve => { land = resolve })
@@ -141,7 +141,7 @@ describe('a document a command opens', () => {
     await act(async () => { fixture.documents.focusActive(); await settled() })
     const before = window.document.activeElement
     expect(before?.getAttribute('role')).toBe('tab')
-    meanwhile?.()
+    meanwhile?.(fixture)
     await act(async () => { land(); await settled() })
     return { host, before }
   }
@@ -150,6 +150,12 @@ describe('a document a command opens', () => {
     expect(window.document.activeElement).toBe(rowOf(host, 'Name').querySelector('input'))
     const pressed = await openAndRead(open, document, () => vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1))
     expect(window.document.activeElement).toBe(pressed.before)
+  })
+  it('leaves the focus alone once another document is the active one', async () => {
+    const { document, open } = cases.find(({ title }) => title === 'New Alert')!
+    const { host, before } = await openAndRead(open, document, fixture => { fixture.documents.newQuery() })
+    expect(rowOf(host, 'Name').querySelector('input')).not.toBeNull()
+    expect(window.document.activeElement).toBe(before)
   })
   it('takes the focus without bringing its window in front of the application the user has gone to', async () => {
     const { document, open } = cases.find(({ title }) => title === 'New Alert')!

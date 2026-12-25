@@ -82,23 +82,31 @@ async function mount(current = false) {
 }
 
 describe('a run in its own tab', () => {
-  it('takes the focus on a header button, then on its steps once read', async () => {
+  it.each([
+    ['takes the focus on a header button, then on its steps once read', false],
+    ['leaves the focus alone when a run read before is read again', true]
+  ])('%s', async (_, readBefore) => {
     const fixture = workbenchFixture({ windowsClient: true })
     fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
     const id = fixture.agentRuns.open('c1', { job, instance: 40 }, name)
+    // Its columns are measured by the first read, and the tab keeps them while it is hidden and the run is let go.
+    fixture.agentRuns.get(id)!.grid.sized = readBefore
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
     await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(AgentRun, { documentId: id }) })))
     fixture.documents.focusActive()
-    expect(document.activeElement?.textContent).toBe('View activity')
+    const header = document.activeElement
+    expect(header?.textContent).toBe('View activity')
     const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-run:' + id)!
     await sample(handle, 1, { 0: [run(40, true)], 1: [step(39, 40), step(40, 40, true)] })
     await act(async () => { await vi.waitFor(() => expect(fixture.agentRuns.get(id)).toMatchObject({ status: 'finished' })) })
-    expect(document.activeElement).toBe(host.querySelector('[role="grid"]'))
+    const steps = host.querySelector('[role="grid"]')
+    expect(steps).not.toBeNull()
+    expect(document.activeElement).toBe(readBefore ? header : steps)
   })
   it('gives the focus to the tab that has the run already, from the one that finds it open', async () => {
     const fixture = workbenchFixture({ windowsClient: true })

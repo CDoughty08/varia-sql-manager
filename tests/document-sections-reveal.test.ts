@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // AG-16: a link opens a document at a section it lists only once loaded (a job's History); the column scrolls there when it appears.
-import { act, createElement } from 'react'
+import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DocumentSections, type FrameSection } from '../src/renderer/src/kit/DocumentFrame'
@@ -76,5 +76,26 @@ describe('DocumentSections reveal', () => {
     await act(async () => { root.render(render()) })
     await choose()
     expect(column().scrollTop).toBe(300)
+  })
+
+  it('goes to the top for a collapsed first section too, once it has opened', async () => {
+    cleanups.push(laidOut())
+    const all = [history, general]
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    let current = initialFrameState(all, { collapsed: ['history'] })
+    const Guide = () => {
+      const [frame, setFrame] = useState(current)
+      current = frame
+      return createElement(DocumentSections, { id: 'guide', title: 'Guide', lead: 'What this guide covers', sections: all, frame, onFrame: setFrame })
+    }
+    await act(async () => { root.render(createElement(Guide)) })
+    const column = host.querySelector<HTMLElement>('.document-content')!
+    column.scrollTop = 900
+    await act(async () => { host.querySelector<HTMLButtonElement>('nav [data-section="history"]')!.click() })
+    expect(current.collapsed).toEqual([])
+    expect(column.scrollTop).toBe(0)
   })
 })
