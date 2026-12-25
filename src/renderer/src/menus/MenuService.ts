@@ -190,7 +190,7 @@ export class MenuService implements Disposable {
     return windows.hasMainWorkspace() ? windows.workspaceOf(windows.main) : undefined
   }
 
-  /** Visible menubar menus for the main window's active workspace: SSIS Studio hides the SQL-only Query menu. */
+  /** The menubar menus that open in the main window's active workspace: SSIS Studio disables the SQL-only Query menu. */
   visibleMenubarIds(): readonly MenubarId[] {
     const mainWs = this.mainWorkspace()
     return this.options.context.getState(mainWs).activeWorkspace === 'ssis'

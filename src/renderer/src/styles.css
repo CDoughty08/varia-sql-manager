@@ -70,10 +70,12 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */
 @media (forced-colors: active) { :root svg.icon { color: inherit; } }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 4px; }
-.app { display: flex; flex-direction: column; height: 100vh; min-width: 900px; }
+/* The workbench fits its window at every zoom level: its bars fold and shrink, and the page itself never scrolls. */
+html, body { overflow: clip; }
+.app { display: flex; flex-direction: column; height: 100vh; }
 /* The header: one row of menus, the search box and the Standard toolbar, beside the native window controls. */
 .title-bar { height: var(--varia-header); flex-shrink: 0; background: var(--varia-titleBar-activeBackground); border-bottom: 1px solid var(--varia-titleBar-border); user-select: none; }
-.title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; -webkit-app-region: drag; }
+.title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; container: title-bar / inline-size; -webkit-app-region: drag; }
 /* The overlay stops above the bottom border (windowControls), so the border runs under the window buttons too. */
 .title-bar[data-overlay="true"] { height: calc(env(titlebar-area-height, calc(var(--varia-header) - 1px)) + 1px); }
 .title-bar[data-overlay="true"] .title-bar-content { margin-left: env(titlebar-area-x, 0px); width: env(titlebar-area-width, 100%); }
@@ -82,7 +84,7 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 .title-bar-brand { display: grid; place-items: center; width: 26px; color: var(--varia-titleBar-iconForeground); }
 .title-bar-menus { display: flex; align-items: center; height: 100%; -webkit-app-region: no-drag; }
 .title-bar-menus button { height: 28px; padding: 0 9px; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); outline: 1px solid transparent; outline-offset: -1px; }
-.title-bar-menus button:hover, .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
+.title-bar-menus button:hover:not(:disabled), .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
 .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { transition: none; }
 /* A resting pointer highlights its button only while no other one is open or keyboard-focused. */
 .title-bar-menus:has(button[aria-expanded="true"], button:focus-visible) button:hover:not(.active, [aria-expanded="true"], :focus-visible) { background: transparent; color: var(--varia-button-secondaryForeground); outline: none; }
@@ -91,7 +93,10 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 .title-bar-left { min-width: 0; }
 /* A size container, so the search box shows as much of its label as fits in the room the toolbar leaves it. */
 .title-bar-center { flex: 1 1 0; min-width: var(--varia-control); display: flex; justify-content: center; container-type: inline-size; }
-.title-bar-actions { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; }
+/* The toolbars of the two workspaces share one place, as wide as the longer one. */
+.title-bar-actions { flex: none; display: grid; align-items: center; justify-items: start; }
+.title-bar-actions > * { grid-area: 1 / 1; }
+.header-toolbar[inert] { visibility: hidden; }
 .command-centre { width: 100%; max-width: 440px; min-width: var(--varia-control); overflow: hidden; background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); border-color: var(--varia-commandCenter-border); -webkit-app-region: no-drag; }
 .command-centre:hover:not(:disabled) { background: var(--varia-commandCenter-activeBackground); color: var(--varia-commandCenter-foreground); border-color: var(--varia-descriptionForeground); }
 .command-centre-text, .command-centre-short { flex: 1; min-width: 0; overflow: hidden; text-align: start; }
@@ -354,6 +359,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-header { padding: 0 var(--varia-space-0) 0 var(--varia-space-2); }
   .explorer-header .icon-button { width: 22px; padding-inline: var(--varia-space-0); }
 }
+/* Squeezed below that, the title goes before it is a sliver of a letter. */
+@container explorer (width < 120px) { .explorer-header > .pane-title { visibility: hidden; } }
 .pane-menu { flex-shrink: 0; }
 .explorer-header .pane-menu { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }
@@ -1506,23 +1513,39 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab[data-dirty]:hover .tab-close .codicon, .query-tab[data-dirty] .tab-close:focus-visible .codicon { visibility: visible; }
 /* SSMS's query window status bar: the run's state, then server (version), login (SPID), database, time and rows. The
    server gives way first when the bar is narrow; the tooltip holds the whole text. A value's document names its kind. */
-.query-status-bar { display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
+.query-status-bar { container-type: inline-size; position: relative; display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
 .query-status-bar[data-tone="value"] { background: none; color: var(--varia-breadcrumb-foreground); padding: 0 20px; }
 .query-status-bar[data-tone="executing"] { background: var(--varia-queryStatusBar-executingBackground); color: var(--varia-queryStatusBar-executingForeground); }
 .query-status-bar[data-tone="error"] { background: var(--varia-queryStatusBar-errorBackground); color: var(--varia-queryStatusBar-errorForeground); }
+/* The connection color is drawn over the bar, not as its border, so the text sits at one height with and without it. */
+.query-status-bar[data-connection-accent]::after { content: ''; position: absolute; inset: 0 0 auto; border-top: 3px solid var(--status-accent); pointer-events: none; }
+.query-status-bar[data-connection-accent][data-location="top"]::after { inset: auto 0 0; }
 .query-status-state { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .query-status-state .codicon { font-size: var(--varia-glyph-sm); }
 .query-status-segments { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .query-status-segment { flex-shrink: 0; }
 .query-status-bar .query-status-segment + .query-status-segment::before { content: '|'; margin: 0 10px; opacity: 0.55; }
-.query-status .query-status-segment + .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
+.query-status .query-status-segment ~ .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .query-status[data-compact="true"] .query-status-server { font-weight: 600; }
-/* Short of room, the server gives way first, then the login, then the database (each whole in the bar's tooltip); the
-   time and rows keep their size. The weights make the shrinking all but sequential. */
+/* Short of room, the server gives way first, but keeps a start of its name to read, then the login, then the database
+   (each whole in the bar's tooltip); the time and rows keep their size. The weights are a million apart, so none loses the
+   fraction of a pixel that would already end it in an ellipsis before its turn. Where a narrow bar leaves the login out, the
+   server gives up that start too, so the database stays. */
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.query-status-server { flex-shrink: 1000000; }
-.query-status-login { flex-shrink: 1000; }
+.query-status-server { flex-shrink: 1e12; min-width: calc-size(max-content, min(size, 10em, 10cqi)); }
+.query-status-login { flex-shrink: 1e6; }
+/* The separator after the login, in the middle of the room a session id of three digits still needs, so the database stays
+   put when the first run opens a session. Short of room, this blank gives way before any text. */
+.status-spid-room { display: grid; justify-content: center; justify-items: center; flex-shrink: 1e18; min-width: calc(12px + 0.2em); overflow: hidden; white-space: pre; }
+.status-spid-room::before { content: attr(data-room) '·'; grid-area: 1 / 1; margin: 0 6px; visibility: hidden; }
+.status-spid-room::after { content: '·'; grid-area: 1 / 1; opacity: 0.55; }
+.query-status .status-spid-room + .query-status-segment::before { content: none; }
 .query-status-database { flex-shrink: 1; }
+/* Too narrow for any of its name, a fact shows nothing, nor does the separator beside it. Its room stays, so nothing moves. */
+.query-status [data-squeezed], .query-status .query-status-server[data-squeezed] + .query-status-segment::before,
+.query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .status-spid-room, .query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .query-status-segment::before { opacity: 0; }
+/* The query's own bar draws each separator in the fact after it, so one shows only after a fact that does. */
+.query-status-bar [data-squeezed], .query-status-bar .query-status-segment:not(.query-status-segment:not([data-squeezed]) ~ *)::before { opacity: 0; }
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
@@ -2951,7 +2974,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .memory-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-2); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* Discard results after execution (DiscardStatus): shown only while it is on, as plain as the memory control beside it. */
 .discard-status { display: flex; margin-left: var(--varia-space-2); }
-.discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border-color: transparent; background: transparent; cursor: pointer; }
+.discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border: 0; background: transparent; cursor: pointer; }
 .discard-status-button:focus-visible { outline-offset: -2px; }
 .discard-status-button .codicon { font-size: var(--varia-glyph-sm); }
 .memory-indicator { anchor-name: --status-memory; display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); color: inherit; font-size: inherit; font-variant-numeric: tabular-nums; }
@@ -3096,9 +3119,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
   :is(.memory-bar > span, .memory-swatch):is([data-part="returned"], [data-part="reading"]) { background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 4px); }
 }
-.update-status { display: flex; align-items: center; margin-left: 12px; white-space: nowrap; }
-.update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; }
-.update-status > button { color: inherit; border-color: transparent; padding: 0 4px; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
+.update-status { display: flex; align-items: center; margin-left: var(--varia-space-2); white-space: nowrap; }
+.update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; padding: 0 var(--varia-space-2); }
+.update-status > button { height: 20px; color: inherit; border: 0; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
 .update-status .codicon { font-size: var(--varia-glyph-sm); }
 
 .connection-modal.layout-dialog { width: min(560px, calc(100vw - 40px)); }
@@ -3115,8 +3138,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .layout-dialog .ui-button[aria-disabled="true"] { opacity: .5; cursor: default; }
 @media (forced-colors: active) { .layout-dialog .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 
-/* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
+/* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart. A connection color takes that
+   line and one more pixel, drawn over the bar: a wider border would move the contents down. */
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
+.status-bar[data-connection-accent] { border-top-color: var(--status-accent); }
+.status-bar[data-connection-accent]::after { content: ''; position: absolute; inset: 0 0 auto; border-top: 1px solid var(--status-accent); pointer-events: none; }
 /* Monaco names the footer of its error hovers a status bar too: it keeps Monaco's own look. */
 .hover-row.status-bar { display: block; height: auto; padding: 0; border-top: 0; background: none; }
 .status-bar[data-state="executing"] { background: var(--varia-statusBar-executingBackground); color: var(--varia-statusBar-executingForeground); }
@@ -3136,12 +3162,22 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
 .status-bar > :not(.status-scripting) { flex-shrink: 0; white-space: nowrap; }
+/* In SSIS Studio the solution's name gives way first, down to a floor that keeps its trust state, then the host. */
+.status-bar > .ssis-status-segment { flex-shrink: 1; min-width: 0; min-height: 16px; overflow: hidden; }
+.status-bar > .ssis-status-solution { flex-shrink: 100000; min-width: 6em; }
+.status-bar > .ssis-restricted-chip { min-width: 12em; }
+.status-bar > .ssis-status-segment.ssis-status-solution-count, .status-bar > .ssis-status-segment.ssis-status-product { flex-shrink: 0; }
 /* The active query's facts, after the backend's state: its run, then server, login (SPID) and database, time and rows. */
-.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 1; min-width: 0; overflow: hidden; margin-left: 16px; }
+.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 100000; min-width: 0; overflow: hidden; margin-left: 16px; }
 .status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: var(--varia-space-2); }
-.query-status .query-status-segments { margin-left: 0; overflow: hidden; }
-/* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
-.status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
+.query-status .query-status-segments { flex-shrink: 1000000; margin-left: 0; overflow: hidden; }
+/* The run's state gives way last, and then ends in an ellipsis. */
+.query-status .query-status-state { flex-shrink: 1; min-width: 0; }
+.query-status .query-status-state > .codicon { flex-shrink: 0; }
+.query-status .query-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The editor's facts are short and all but keep their size: the query's facts give way (and ellipsize) first. Whatever is
+   left over is cut here, never the memory figure and the bell after them. */
+.status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 1; min-width: 0; overflow: hidden; margin: 0 var(--varia-space-2); }
 /* It starts at the left like the window's own, so a transaction's chip after the facts moves none of them. */
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
@@ -3153,16 +3189,77 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-status-position { display: flex; gap: 8px; }
 .editor-status-action { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: inherit; line-height: inherit; color: inherit; border: 0; }
 .editor-status-action:focus-visible { outline-offset: -2px; }
+/* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
+.editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
+.editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
+/* The last one ends inside the segment, or it would be cut there; the segment's own margin gives that room back. */
+.editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql) { margin-right: 0; }
+.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-right: var(--varia-space-1); }
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
-/* A query window can be far narrower than the main one: the login gives way before the server's name there, and the line
-   endings and encoding before both. */
-.query-popout-footer .query-status-login { flex-shrink: 1000000; }
-.query-popout-footer .query-status-server { flex-shrink: 1000; }
+/* A query window can be far narrower than the main one: the line endings and encoding give way before the names. */
 @media (max-width: 620px) {
   .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > :not(.editor-status-readonly) { display: none; }
   .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+}
+/* The main window is as narrow only zoomed in. Its status bar folds in steps, so the connection, the memory figure and the bell
+   stay: the character, line endings and encoding, then the words of the size warning, then INS and the login, then the words
+   of the SQL chip. The chips keep their icons and names. */
+@media (max-width: 720px) {
+  .status-bar:not(.query-popout-footer) :is(.editor-status-character, .editor-status-file:not(:has(> .editor-status-readonly)), .editor-status-file > :not(.editor-status-readonly)) { display: none; }
+  .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
+  .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
+}
+/* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
+   its room. A BigQuery query's words in the SQL chip are long too ("parameters needed"), so they go next, with the character
+   position. Both chips' names and tooltips still say it all. */
+@media (max-width: 940px) { .status-bar .bigquery-spend-label { display: none; } }
+@media (max-width: 860px) { .status-bar:has(.bigquery-spend-chip) :is(.editor-status-character, .editor-status-sql > [data-icon] + span) { display: none; } }
+@container (max-width: 620px) { .query-status-bar .bigquery-spend-label { display: none; } }
+/* SSIS Studio's: its name, which the title bar has too, then the host's words beside an open solution. The dot and its tooltip stay. */
+@media (max-width: 720px) { .status-bar > .ssis-status-product { display: none; } }
+@media (max-width: 520px) { .status-bar > .ssis-status-segment:has(+ .ssis-status-solution) > .ssis-status-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); } }
+@media (max-width: 620px) { .status-bar:not(.query-popout-footer) .editor-status-size-warning > [data-icon] + span { display: none; } }
+@media (max-width: 560px) {
+  .status-bar:not(.query-popout-footer) :is(.editor-status-mode[aria-pressed="false"], .query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer) .query-status-server { min-width: 0; }
+  .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+/* An open transaction's chip and an environment's tag never give way, so beside either, in both kinds of window, the chip keeps
+   its icon and count alone, a long label is cut sooner, and the rest folds earlier, sooner still beside both, to leave the names
+   room. The main one, narrower still, ends without the line and column, then beside a transaction without the server, whole:
+   there is no room for a separator that shows nothing. */
+@media (max-width: 940px) { .status-environment > .environment-tag { max-width: 7em; } }
+@media (max-width: 860px) { .status-bar:has(.query-txn-status-chip):has(> .status-environment) :is(.query-txn-chip-word, .editor-status-character, .editor-status-mode[aria-pressed="false"], .editor-status-sql > [data-icon] + span) { display: none; } }
+@media (max-width: 620px) {
+  .status-bar:has(.query-txn-status-chip, > .status-environment) :is(.query-txn-chip-word, .editor-status-character, .editor-status-mode[aria-pressed="false"], .editor-status-sql > [data-icon] + span) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+@media (max-width: 520px) {
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position { display: none; }
+}
+@media (max-width: 480px) {
+  .query-popout-footer :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .query-popout-footer .query-status-server { min-width: 0; }
+  .query-popout-footer .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .query-popout-footer .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+@media (max-width: 460px) {
+  .status-environment > .environment-tag { max-width: 5.6em; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .query-status-server:has(~ .query-status-database) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) :is(.query-status-server ~ .query-status-database, .query-status-server + .query-status-login + .status-spid-room + .query-status-segment)::before { content: none; }
+  .status-bar:not(.query-popout-footer) .editor-status-sql > [data-icon] + span { display: none; }
+  /* With no script running, its place leaves its room to the connection. */
+  .status-bar:not(.query-popout-footer) > .status-scripting:empty { margin: 0; padding: 0; }
 }
 .editor-status-size-warning { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); font-weight: 500; }
 .editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
@@ -3241,14 +3338,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .theme-notice-chip { margin-left: var(--varia-space-2); }
 .ssis-restricted-chip { color: var(--varia-warningForeground); font-weight: 600; }
 .notification-bell { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); margin-left: var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
-.notification-bell:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
+.notification-bell:hover:not([aria-disabled="true"]) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .notification-bell[aria-pressed="true"] { transition: none; }
 .notification-bell:focus-visible { outline-offset: -2px; }
 .notification-bell .codicon { font-size: var(--varia-glyph-sm); }
 .notification-bell[data-tone="error"] .codicon { color: var(--varia-errorForeground); }
 .notification-bell[data-tone="warning"] .codicon { color: var(--varia-warningForeground); }
 .notification-bell[data-tone="success"] .codicon { color: var(--varia-successForeground); }
-.notification-bell-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+.notification-bell[aria-disabled="true"] { cursor: default; }
+.notification-bell[aria-disabled="true"] .codicon { opacity: 0.55; }
+/* The count has its badge's room in every state, so hiding the notifications moves nothing. */
+.notification-bell-count { box-sizing: border-box; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); font-variant-numeric: tabular-nums; font-weight: 600; line-height: 16px; text-align: center; }
+.notification-bell[aria-pressed="false"] .notification-bell-count { background: var(--varia-badge-background); color: var(--varia-badge-foreground); }
+@media (forced-colors: active) { .notification-bell[aria-pressed="false"] .notification-bell-count { background: CanvasText; color: Canvas; forced-color-adjust: none; } }
 .state-chip-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - var(--varia-status) - 24px); overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .state-chip-popover[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .state-chip-popover[data-tone="success"] { border-color: var(--varia-notificationsSuccess-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsSuccess-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
@@ -4336,7 +4438,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-job-status::before, .agent-stopped-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 .agent-job-status .codicon, .agent-stopped-status .codicon { font-size: var(--varia-glyph-sm); }
 .agent-job-status .icon { font-size: var(--varia-glyph-sm); }
-.agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
+.agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
 .agent-job-status button:focus-visible, .agent-stopped-status button:focus-visible { outline-offset: -2px; transition: none; }
 .agent-job-status-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
 .agent-job-status-more { color: inherit; opacity: 0.8; flex-shrink: 0; }
@@ -4900,8 +5002,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    makes it a stacking context, so the layer itself carries the z-index: on the stack it would rank only inside the layer,
    under the dock and the grid. */
 .toast-layer { position: fixed; right: 0; bottom: 0; z-index: 14000; }
-.toast-stack { position: fixed; right: var(--varia-space-3); bottom: calc(var(--varia-status) + var(--varia-space-3)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
-.toast-stack[data-minimap-inset="true"] { bottom: calc(var(--varia-status) + 156px); }
+.toast-stack { position: fixed; right: calc(var(--varia-space-3) + var(--toast-left, 0px)); bottom: calc(var(--varia-status) + var(--varia-space-3) + var(--toast-up, 0px)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
+.toast-stack[data-minimap-inset="true"] { bottom: calc(var(--varia-status) + 156px + var(--toast-up, 0px)); }
 .toast { display: flex; align-items: flex-start; gap: var(--varia-space-2); width: 100%; padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); pointer-events: auto; background: var(--varia-notifications-background); color: var(--varia-notifications-foreground); border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .toast:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .toast > .toast-icon { flex: none; margin-top: 2px; }
@@ -7752,13 +7854,20 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
    ============================================================================ */
 .title-bar-switcher-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-1); flex: none; }
 .title-bar[data-platform="darwin"] .title-bar-left { flex: 0 1 auto; min-width: 0; }
-.title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 auto; max-width: 180px; }
+.title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 180px; }
 .workspace-switcher { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: var(--varia-space-0); background: var(--varia-input-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
 .workspace-switch-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-descriptionForeground); background: transparent; }
 .workspace-switch-btn > .icon { font-size: var(--varia-glyph-sm); }
-.workspace-switch-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
-.workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
-.workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-switch-btn:hover:not(:disabled, .active) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
+.workspace-switch-btn > .status-dot { position: relative; }
+/* A query still running behind SSIS Studio: a ring around the dot's place, which keeps its size. */
+.workspace-switch-btn > .status-dot[data-run="running"] { background: transparent; }
+.workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid var(--varia-badge-background); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
+:root.varia-reduced-motion .workspace-switch-btn > .status-dot[data-run="running"]::before { animation: none; }
+.workspace-switch-btn > .status-dot[data-run="finished"] { background: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
+.workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-switch-count[data-empty] { visibility: hidden; }
 .workspace-switch-btn.active .workspace-switch-count { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
 @media (max-width: 1120px) {
   .title-bar-menus button { padding: 0 6px; }
@@ -7770,6 +7879,36 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .title-bar-menus button { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
   .title-bar-switcher-sep { margin: 0 var(--varia-space-0); }
   .workspace-switch-btn { padding: 0 5px; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+}
+
+/* A small window zoomed in: what no longer fits beside the menus folds away, or it would lie under the window's own buttons.
+   First the toolbars' buttons, all of them in the menus too, then the ends of the workspaces' names. */
+@container title-bar (max-width: 739px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 659px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 599px) {
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name { position: relative; display: inline-grid; }
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name::before { content: attr(data-short) / ''; }
+  /* As in .tab-label: the room the open tab's weight takes. */
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+}
+@container title-bar (max-width: 479px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions > .header-toolbar { display: none; } }
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] :is(.title-bar-brand, .workspace-switch-btn > [data-icon], .workspace-switch-count) { display: none; } }
+/* Without the switcher (SSIS Studio turned off) there is room for the same toolbar in a narrower title bar. */
+@container title-bar (max-width: 509px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 389px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions > .header-toolbar { display: none; } }
+
+/* macOS has its menus outside the window, so the same parts fit in a narrower title bar. The document's name, which its tab
+   has too, goes before it is cut to nothing. The widths leave out the room of the window's buttons. Without the switcher the name alone gives all the room needed. */
+@container title-bar (max-width: 559px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] .title-bar-caption { display: none; } }
+@container title-bar (max-width: 489px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 419px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 369px) {
+  .title-bar[data-platform="darwin"] .workspace-switch-name { position: relative; display: inline-grid; }
+  .title-bar[data-platform="darwin"] .workspace-switch-name > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .title-bar[data-platform="darwin"] .workspace-switch-name::before { content: attr(data-short) / ''; }
+  .title-bar[data-platform="darwin"] .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 }
 
 /* Both Dockview roots stay mounted at full size; the inactive one uses visibility: hidden + pointer-events: none + inert, never display: none. */
@@ -7801,8 +7940,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Off the icon's top right corner, where a longer count grows away from the icon. */
 .ssis-icon-count { position: absolute; top: calc(-1 * var(--varia-space-1)); left: 50%; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); line-height: 14px; font-weight: 700; text-align: center; pointer-events: none; }
 
-.ssis-explorer-search { flex: 1; }
-.ssis-explorer-filter-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
+/* In a squeezed panel the buttons take a row of their own, so the box keeps room for its text. */
+.ssis-explorer-search { flex: 1 1 72px; min-width: 72px; }
+.ssis-explorer-filter-row > .explorer-toolbar { flex-shrink: 1; min-width: 0; margin-left: auto; }
+.ssis-explorer-filter-row > .explorer-toolbar .icon-button { flex: 0 1 auto; min-width: 0; }
+.ssis-explorer-filter-row { min-height: 36px; flex: none; flex-wrap: wrap; padding: var(--varia-space-0) var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
 /* A field drawn by the box around its input shows the focus as a .ui-field does. */
 .ssis-expr-editor-box:focus-within, .ssis-ed-monaco-box:focus-within { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 /* The editor covers everything inside the border, so half of the ring lies outside it. */
@@ -7883,6 +8025,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-empty-card-desc { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-empty-card-desc code, .ssis-start-card-desc code, .ssis-recent-empty-copy code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-foreground); }
 .ssis-empty-action { width: 100%; justify-content: center; }
+.ssis-empty-action > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-explorer-section { padding-top: var(--varia-space-1); }
 .ssis-explorer-recent-empty { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-disabledForeground); padding: var(--varia-space-1) 0; }
 .ssis-explorer-recent-list { display: flex; flex-direction: column; gap: var(--varia-space-0); }
@@ -8371,7 +8514,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-script-build-log { margin: 0; padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-editorGroup-border); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 
 @media (forced-colors: active) {
-  .workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .ssis-start-card:hover:not(:disabled) { border-color: Highlight; }
 }
 
@@ -8392,6 +8535,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* The name is cut only when every action that can has moved to More actions, and before the bar has to scroll. */
 .ssis-variables-dock .ssis-dock-title-group { display: contents; }
 .ssis-variables-dock .ssis-dock-title-group > * { flex: none; }
+/* With no package open the title is alone, and cut before the buttons. */
+.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-variables-dock .ssis-dock-title-group > * + * { margin-left: calc(var(--varia-space-1) - var(--varia-space-2)); }
 .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { min-width: 48px; }
 .ssis-dock-bar:not(:has([data-overflow-item]:not([data-overflowed]))) .ssis-dock-title-group > .ssis-dock-pkg-name { flex-shrink: 1; }
@@ -14372,13 +14517,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   gap: 5px;
   min-width: 0;
 }
-.ssis-status-solution-name {
-  font-weight: 600;
-  color: var(--varia-statusBar-foreground);
+.ssis-status-label {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+.ssis-status-text, .ssis-status-solution-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 240px;
+}
+.ssis-status-solution-name {
+  flex-shrink: 100000;
 }
 .ssis-status-solution-count {
   padding: 0 5px;

@@ -5,14 +5,14 @@ import type { ApiResult } from '../../../shared/contracts'
 import type { GenericLayoutLoad, GenericLayoutState, GenericWorkspaceLayout } from '../../../shared/dock-layout-schema'
 import type { DockSide } from '../contributions/shell'
 import { focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
-import { requestFrame } from '../core/windows'
+import { observeResize, requestFrame } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { DockingGuides } from '../docking-guides'
 import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, dockLanding, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
+import { dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -89,7 +89,8 @@ function DockShellInner<
     returnLocations.current[id] = saved
     const axis = dockAxis(saved.position)
     if (!axis || api.hasMaximizedGroup()) return
-    for (const pane of ids) dockSizes.current[pane] = { ...dockSizes.current[pane], [axis]: { size: saved[axis], total: api[axis] } }
+    const size = axis === 'width' ? widthToKeep(api, api.getPanel(id)!.group) : { size: saved.height, total: api.height }
+    for (const pane of ids) dockSizes.current[pane] = { ...dockSizes.current[pane], [axis]: size }
   }
 
   /** The size a pane docked here takes: the one it last had there, or its default. */
@@ -290,7 +291,7 @@ function DockShellInner<
   function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null }
   function snapshot(): TLayout {
     const popped = popoutManager.snapshot()
-    return propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...apiRef.current!.toJSON(), ...popped.length ? { windows: popped } : {} }))
+    return propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...dockLayout(apiRef.current!), ...popped.length ? { windows: popped } : {} }))
   }
   function update(next: TState) { stateRef.current = next; setState(next) }
   async function persist(next = stateRef.current) {
@@ -335,8 +336,11 @@ function DockShellInner<
       api.fromJSON(validated, { reuseExistingPanels: true })
       syncHeaders(api)
       if (width > 0 && height > 0) api.layout(width, height)
+      holdSavedWidths(api, validated)
+      fitDock(api)
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
+      holdSavedWidths(api, previous)
       throw err
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
@@ -485,6 +489,7 @@ function DockShellInner<
       if (loaded.warning) workbench.notifications?.notify({ key: layoutErrorKey + '-load', severity: 'warning', priority: 'high', autoHide: false, message: loaded.warning })
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
+        fitDock(api)
         if (hiddenRef.current) {
           if (!restoring.current) publishVisibility(api)
           return
@@ -496,6 +501,7 @@ function DockShellInner<
       const syncPanel = () => { syncHeaders(api); if (!restoring.current) publishVisibility(api) }
       const panelEvents = [api.onDidAddPanel(syncPanel), api.onDidRemovePanel(syncPanel), api.onDidAddGroup(() => syncHeaders(api))]
       const shellRoot = root.current!
+      const narrowed = observeResize(shellRoot, () => fitDock(api, shellRoot.clientWidth))
       guides.current = new DockingGuides(
         api,
         shellRoot,
@@ -547,7 +553,7 @@ function DockShellInner<
       shellRoot.addEventListener('drop', drop, true)
       subscription.current = {
         dispose: () => {
-          layout.dispose(); maximized.dispose()
+          layout.dispose(); maximized.dispose(); narrowed.dispose()
           panelEvents.forEach(item => item.dispose())
           passThrough.forEach(item => item.dispose())
           shellRoot.removeEventListener('dragover', over, true)

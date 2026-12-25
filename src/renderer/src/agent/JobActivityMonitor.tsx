@@ -11,7 +11,9 @@ import {
   agentStatusOverride, jobActivityTitle, overCapText, tileValue, type AgentJobColumnFilter
 } from '../../../shared/agent/jobs'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
-import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import type { WorkspaceId } from '../../../shared/workspace'
+import { scoped } from '../core/useCommand'
+import { useServiceSelector, useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
 import { gridTarget } from '../grid/anchor'
 import Icon from '../Icon'
 import { listFocus } from '../core/focus'
@@ -340,23 +342,24 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
 /** A Job Activity Monitor document. */
 type StartAgentWorkbench = Pick<ReturnType<typeof useWorkbench>, 'explorer' | 'explorerStatus' | 'longRuns' | 'dialogs' | 'commands' | 'jobActivity'>
 /** Start Agent's state on a monitor's Agent stopped chip, as a string that changes only when the button would (AG-10). */
-function startAgentKey(workbench: StartAgentWorkbench, documentId: string): string {
+function startAgentKey(workbench: StartAgentWorkbench, documentId: string, workspace: WorkspaceId | undefined): string {
   const start = workbench.jobActivity.startAgentTarget(documentId)
-  return start ? `${workbench.commands.isEnabled('explorer.startAgent', start.args)}|${start.reason ?? ''}|${!!workbench.dialogs.current}` : ''
+  return start ? `${workbench.commands.isEnabled('explorer.startAgent', scoped(start.args, workspace))}|${start.reason ?? ''}|${!!workbench.dialogs.current}` : ''
 }
 /** Followed only while the chip offers Start (`offered`): otherwise the tree's and the status's publishes cost nothing here. */
 function useStartAgentButton(workbench: StartAgentWorkbench, documentId: string, offered: boolean): string {
+  const workspace = useWorkspaceScope()
   const subscribe = useCallback((listener: () => void) => {
     if (!offered) return () => {}
     const stops = [workbench.explorer.subscribe(listener), workbench.explorerStatus.subscribe(listener), workbench.longRuns.subscribe(listener), workbench.dialogs.subscribe(listener)]
     return () => stops.forEach(stop => stop())
   }, [workbench, offered])
-  const snapshot = () => offered ? startAgentKey(workbench, documentId) : ''
+  const snapshot = () => offered ? startAgentKey(workbench, documentId, workspace) : ''
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
 export default function JobActivityMonitor({ documentId }: { readonly documentId: string }) {
-  const workbench = useWorkbench()
+  const workbench = useWorkbench(), workspace = useWorkspaceScope()
   const service = workbench.jobActivity
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
@@ -391,7 +394,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   // Tiles and the Status note keep the last reading while lost (it is what the grid shows); the header waits.
   const availability = service.availability(documentId), shown = service.shownAvailability(documentId)
   const start = offered ? service.startAgentTarget(documentId) : undefined
-  const canStart = !!start && workbench.commands.isEnabled('explorer.startAgent', start.args)
+  const canStart = !!start && workbench.commands.isEnabled('explorer.startAgent', scoped(start.args, workspace))
   const startWhy = canStart ? undefined : start?.reason ?? (workbench.dialogs.current ? 'Close the open dialog first.' : 'Start SQL Server Agent is not available right now.')
   const banner = agentBanner(shown, state.service, !!start, state.linux)
   const override = agentStatusOverride(availability)

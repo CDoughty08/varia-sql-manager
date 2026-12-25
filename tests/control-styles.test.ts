@@ -33,6 +33,64 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('keeps the fill of the open workspace\'s tab under the pointer, and fills the bell\'s count only while the notifications are hidden', () => {
+    // The hover fill of every button outranks a single class, so the open tab's rule names its hover too, in forced colors as well.
+    const open = rules.filter(({ selector }) => selector === '.workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled)')
+    expect(open.map(({ at, declarations }) => [at.length, declarations.find(({ property }) => property === 'background')?.value])).toEqual([[0, 'var(--varia-list-activeSelectionBackground)'], [1, 'Highlight']])
+    expect(specificity('button.workspace-switch-btn.active:hover:not(:disabled)')).toEqual([0, 4, 1])
+    expect(base.some(({ selector }) => selector === '.workspace-switch-btn:hover:not(:disabled, .active)')).toBe(true)
+    const badge = '.notification-bell[aria-pressed="false"] .notification-bell-count'
+    expect([value('.notification-bell-count', 'background'), value(badge, 'background')]).toEqual([undefined, 'var(--varia-badge-background)'])
+    // Only colors change, so the bell keeps its size.
+    expect(rules.filter(({ selector }) => selector === badge).flatMap(({ at, declarations }) => declarations.map(({ property }) => [at.length, property]))).toEqual([[0, 'background'], [0, 'color'], [1, 'background'], [1, 'color'], [1, 'forced-color-adjust']])
+  })
+
+  it('folds the title bar\'s toolbar with and without the workspace switcher, and the status bar before anything pushes the memory figure and the bell out', () => {
+    const folds = rules.flatMap(({ selector, at, declarations }) => {
+      const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = / \.title-bar-actions (\[data-fold="[12]"\]|> \.header-toolbar)$/.exec(selector)?.[1]
+      return width && part && !selector.includes('.title-bar[data-platform="darwin"]') && declarations.some(({ property, value }) => property === 'display' && value === 'none') ? [[selector.includes('[data-has-switcher]') ? 'with' : 'without', part, Number(width)] as const] : []
+    })
+    const widths = (kind: string) => ['[data-fold="1"]', '[data-fold="2"]', '> .header-toolbar'].map(part => folds.find(fold => fold[0] === kind && fold[1] === part)?.[2] ?? 0)
+    // What the menus, the search box and the buttons still shown need beside each other, without and with the switcher.
+    for (const [kind, needs] of [['without', [479, 414, 358]], ['with', [707, 642, 442]]] as const) widths(kind).forEach((width, index) => expect(width, `${kind} ${index}`).toBeGreaterThanOrEqual(needs[index]!))
+    // macOS has no menus there: its document's name goes first, then the same buttons, then the ends of the workspaces' names.
+    const mac = rules.flatMap(({ selector, at, declarations }) => {
+      const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = /^\.title-bar\[data-platform="darwin"\].* (\.title-bar-caption|\[data-fold="[12]"\]|\.workspace-switch-name > \.tab-label)$/.exec(selector)?.[1]
+      return width && part && declarations.some(({ property, value }) => property === 'display' && value === 'none' || property === 'position' && value === 'absolute') ? [[part, Number(width)] as const] : []
+    })
+    expect(mac.map(([part]) => part)).toEqual(['.title-bar-caption', '[data-fold="1"]', '[data-fold="2"]', '.workspace-switch-name > .tab-label'])
+    for (const [index, need] of [483, 459, 394, 338].entries()) expect(mac[index]![1], mac[index]![0]).toBeGreaterThanOrEqual(need)
+    // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
+    const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
+    expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
+    expect([shrink[1], value('.status-bar > .editor-status', 'min-width'), value('.status-bar > .editor-status', 'overflow'), value('.status-bar > :not(.status-scripting)', 'flex-shrink')]).toEqual([1, '0', 'hidden', '0'])
+    // In SSIS Studio the solution's name goes first, then its trust state and the host, all cut inside their own segment.
+    const segment = '.status-bar > .ssis-status-segment'
+    expect(['flex-shrink', 'min-width', 'overflow'].map(property => value(segment, property))).toEqual(['1', '0', 'hidden'])
+    expect([value('.status-bar > .ssis-status-solution', 'flex-shrink'), value('.ssis-status-solution-name', 'flex-shrink'), value('.ssis-status-text, .ssis-status-solution-name', 'text-overflow')]).toEqual(['100000', '100000', 'ellipsis'])
+  })
+
+  it('cuts the title of a squeezed SSIS Studio panel before the buttons beside it', () => {
+    for (const title of ['.pane-title', '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child']) expect([value(title, 'overflow'), value(title, 'text-overflow')], title).toEqual(['hidden', 'ellipsis'])
+    // A flex item keeps its text's width unless told otherwise.
+    expect([value('.pane-title', 'min-width'), value('.ssis-props-header-lines', 'min-width'), value('.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child', 'min-width')]).toEqual(['0', '0', '0'])
+  })
+
+  it('gives the buttons of a squeezed Solution Explorer a row of their own, so its search box keeps room for text', () => {
+    expect([value('.ssis-explorer-filter-row', 'flex-wrap'), value('.ssis-explorer-filter-row', 'height'), value('.ssis-explorer-filter-row', 'min-height')]).toEqual(['wrap', undefined, '36px'])
+    expect(parseInt(value('.ssis-explorer-search', 'min-width')!)).toBeGreaterThanOrEqual(72)
+    // In the narrowest one the four buttons shrink rather than reach past the edge.
+    expect([value('.ssis-explorer-filter-row > .explorer-toolbar', 'flex-shrink'), value('.ssis-explorer-filter-row > .explorer-toolbar .icon-button', 'flex')]).toEqual(['1', '0 1 auto'])
+  })
+
+  it('keeps the room of the bell\'s count and of the switcher\'s before there is anything to count', () => {
+    const room = 'calc(2ch + 2 * var(--varia-space-1))'
+    expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])
+    expect([value('.notification-bell-count', 'box-sizing'), value('.workspace-switch-count', 'display')]).toEqual(['border-box', 'inline-flex'])
+    // Hidden, not gone: `display: none` would give the room back.
+    expect(rules.filter(({ selector }) => /\.workspace-switch-count\[data-empty\]|\.notification-bell-count:empty/.test(selector)).flatMap(({ declarations }) => declarations)).toEqual([{ property: 'visibility', value: 'hidden' }])
+  })
+
   it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
     const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
     expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
