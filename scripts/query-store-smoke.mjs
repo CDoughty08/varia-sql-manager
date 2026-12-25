@@ -147,6 +147,21 @@ try {
   expect(planFrames.frames).toBeGreaterThan(0)
   expect(planFrames.empty).toBe(0)
 
+  // Remove Plan asks in a popover over the page: the row stays as it is, and Escape gives the button its focus back.
+  const removePlan = planActions.getByRole('button', { name: 'Remove Plan', exact: true })
+  await removePlan.scrollIntoViewIfNeeded()
+  const boxes = () => planActions.getByRole('button').evaluateAll(buttons => buttons.map(button => [button.textContent, button.offsetLeft, button.offsetTop, button.offsetWidth]))
+  const row = await boxes()
+  await removePlan.click()
+  const removeQuestion = page.getByRole('alertdialog', { name: 'Remove Plan', exact: true })
+  await expect(removeQuestion).toContainText('Remove plan #107 and its runtime statistics from Query Store?')
+  await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  expect(await boxes()).toEqual(row)
+  await page.keyboard.press('Escape')
+  await expect(removeQuestion).toHaveCount(0)
+  await expect(removePlan).toBeFocused()
+  expect(await calls('actions.execute')).toHaveLength(0)
+
   // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
   await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()
   const cmpTab = documentTabs(page).getByRole('tab', { name: 'Compare Plans - #107 vs #112', exact: true })

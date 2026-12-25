@@ -79,6 +79,8 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   const multiMode = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.multiMode)
   const [visible, setVisible] = useState(api.isVisible)
   const [group, setGroup] = useState(api.group.id)
+  // The group whose editor holds this document by now: a plan or deadlock view sets up that editor once it is there.
+  const [mounted, setMounted] = useState(api.group.id)
   const [planSource, setPlanSource] = useState(false)
   const [xdlSource, setXdlSource] = useState(false)
   const slot = useRef<HTMLDivElement>(null)
@@ -99,6 +101,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     const element = slot.current
     if (!visible || custom || !element) return
     area.mount(group, element, api.id)
+    setMounted(group)
     return () => area.unmount(group, element)
   }, [area, api.id, group, visible, custom, multiMode])
   if (!custom) {
@@ -113,11 +116,11 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     const bar = visible ? <QueryBar tabId={api.id} onActivate={activatePanel} /> : <div className="query-bar" aria-hidden="true" />
     const editor = <div className="editor-container" ref={slot} hidden={(plan && !planSource) || (xdl && !xdlSource)} data-document-id={api.id} />
     if (plan) return <div className="document-view">
-      {visible && <PlanDocument documentId={api.id} source={planSource} onSource={setPlanSource} />}
+      {visible && <PlanDocument documentId={api.id} place={mounted} source={planSource} onSource={setPlanSource} />}
       {editor}
     </div>
     if (xdl) return <div className="document-view">
-      {visible && <DeadlockDocument documentId={api.id} source={xdlSource} onSource={setXdlSource} />}
+      {visible && <DeadlockDocument documentId={api.id} place={mounted} source={xdlSource} onSource={setXdlSource} />}
       {editor}
     </div>
     if (sql) return <div className="document-view query-document">

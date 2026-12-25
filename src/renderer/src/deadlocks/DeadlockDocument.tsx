@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react'
 import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
 import { deadlockLimits } from '../../../shared/deadlocks/schema'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { measureShownEditor } from '../editor/shown-editor'
 import InlineError from '../kit/InlineError'
 import Segmented from '../kit/Segmented'
 import DeadlockViewer from './DeadlockViewer'
@@ -12,10 +13,13 @@ import DeadlockViewer from './DeadlockViewer'
  */
 export default function DeadlockDocument({
   documentId,
+  place,
   source,
   onSource
 }: {
   readonly documentId: string
+  /** The editor group whose editor shows the XML source. */
+  readonly place?: string
   readonly source: boolean
   readonly onSource: (value: boolean) => void
 }) {
@@ -39,6 +43,8 @@ export default function DeadlockDocument({
       subscription.dispose()
     }
   }, [documents, documentId, model])
+
+  useLayoutEffect(() => { if (source) measureShownEditor(documents.editorOf?.(documentId)) }, [source, documents, documentId, place])
 
   const tooLarge = useMemo(() => {
     if (!model || documents.isFilling(documentId)) return false

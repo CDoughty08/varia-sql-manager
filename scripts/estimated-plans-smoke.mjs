@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -63,14 +63,22 @@ try {
     const retainedValue = await firstCell.innerText()
     await outputView(page, 'Client Statistics').click()
     const statistics = localGrid(outputPane(page), 'Client statistics comparison')
-    // The live sys.objects plan can have a wrapped budget notice above the graph.
+    // The live sys.objects plan can have a budget notice.
     if (!live) await writeFile(join(control, 'estimate-notice'), '')
     await expect(statistics.getByRole('columnheader', { name: 'Run 1', exact: true })).toBeVisible()
     await text('SELECT name FROM sys.objects;')
     await page.keyboard.press(`${mod}+l`)
-    await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
-    if (!live) await expect(planViewer(page).getByText(/Some plan text, properties or diagnostic details/)).toBeInViewport()
-    // A wrapped context and toolbar once consumed the entire output at this size, preventing the first draw.
+    await expect(estimateChip(page)).toHaveText('Estimated · Isolated')
+    if (!live) {
+      const notice = planViewer(page).getByRole('button', { name: '1 Plan Notice', exact: true })
+      // In view beside the controls a narrow toolbar scrolls, not among them.
+      await expect(notice).toBeInViewport({ ratio: 1 })
+      await notice.click()
+      await expect(page.getByRole('listitem').filter({ hasText: /Some plan text, properties or diagnostic details/ })).toBeInViewport()
+      await page.keyboard.press('Escape')
+      await expect(notice).toBeFocused()
+    }
+    // The toolbar keeps to one row, so the graph has most of even a short output.
     await expect(planCanvas(page).locator('canvas')).toBeInViewport({ ratio: 0.95, timeout: 15_000 })
     await expect.poll(async () => (await planCanvas(page).boundingBox())?.height).toBeGreaterThanOrEqual(48)
     console.log('Compact estimated plan height:', (await planCanvas(page).boundingBox()).height)
@@ -198,10 +206,14 @@ try {
       await page.keyboard.press('Home'); await page.keyboard.press('Shift+End')
       await clickQueryPlanOption(page, 'Display Estimated Plan')
       await expect(outputPane(page).locator('[data-estimated-plan]').getByRole('alert')).toContainText('#estimate_ui', { timeout: 15_000 })
-      // Switch mode through the visible pane. The second line stays selected and can see the original session's temp table.
+      // Switch mode through the header's chip. The second line stays selected and can see the original session's temp table.
+      await estimateChip(page).click()
       await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
-      await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated · Query session', { timeout: 15_000 })
-      await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('@@ROWCOUNT and @@ERROR')
+      await expect(estimateChip(page)).toHaveText('Estimated · Query session', { timeout: 15_000 })
+      await estimateChip(page).click()
+      await expect(estimateDetails(page)).toContainText('@@ROWCOUNT and @@ERROR')
+      await page.keyboard.press('Escape')
+      await expect(estimateDetails(page)).toHaveCount(0)
       await expect(planCanvas(page).locator('canvas')).toHaveCount(1, { timeout: 15_000 })
       await page.screenshot({ path: resolve('artifacts', 'estimated-plan-session-live.png') })
       // The dedicated Query menu action uses the same selected statement and session mode.
@@ -236,6 +248,49 @@ try {
     await expect(planCanvas(page)).toBeFocused()
     await page.keyboard.press('Shift+F6')
     await expect(editorTextbox(page)).toBeFocused()
+    // A saved plan is often one long line. Go to XML scrolls to an operator past the columns Monaco draws on its own.
+    // The comment makes the fake backend answer with these node ids.
+    const oneLinePlan = statements => `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5"><!-- large-outline --><BatchSequence><Batch><Statements><StmtSimple StatementText="${'SELECT 1; '.repeat(statements)}" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Stream Aggregate" LogicalOp="Aggregate" EstimateRows="1"><StreamAggregate><RelOp NodeId="1" PhysicalOp="Index Scan" LogicalOp="Index Scan" EstimateRows="1" /></StreamAggregate></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+    const element = page.getByRole('code').getByText('"Index Scan"', { exact: true }).first(), read = page.getByRole('code').getByText('"Stream Aggregate"', { exact: true }).first()
+    const goToElement = async (name, statements) => {
+      const file = join(control, name)
+      await writeFile(file, oneLinePlan(statements))
+      await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, file)
+      await page.keyboard.press(`${mod}+o`)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText(name)
+      await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).first().click()
+      await planViewer(page).getByRole('button', { name: 'Go to XML', exact: true }).click()
+      await expect(element).toBeInViewport()
+    }
+    // Read on along the line, away from the operator, and to another tab: the plan comes back where it was being read.
+    const readOnAndReturn = async name => {
+      await element.hover()
+      await expect(async () => {
+        await page.mouse.wheel(-120, 0)
+        await expect(element).not.toBeInViewport({ timeout: 250 })
+      }).toPass()
+      await expect(read).toBeInViewport()
+      await selectOpenDocument(page, /^SQLQuery2/)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('SQLQuery2')
+      await documentTabs(page).getByRole('tab', { name, exact: true }).click()
+      await expect(read).toBeInViewport()
+      await expect(element).not.toBeInViewport()
+      await page.keyboard.press(`${mod}+w`)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText(name)
+    }
+    // A line Monaco draws whole by itself returns to its caret unless the place is kept.
+    await goToElement('short-line.sqlplan', 500)
+    await readOnAndReturn('short-line.sqlplan')
+    await goToElement('one-line.sqlplan', 1_200)
+    // Each editor group has its own editor: the one the plan moves to draws the line as far and shows the same place.
+    const planTab = documentTabs(page).getByRole('tab', { name: 'one-line.sqlplan', exact: true })
+    for (const [item, groups] of [['Split Right', 2], ['Move to Previous Group', 1]]) {
+      await planTab.click({ button: 'right' })
+      await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: item, exact: true }).click()
+      await expect(editorGroups(page)).toHaveCount(groups)
+      await expect(element).toBeInViewport()
+    }
+    await readOnAndReturn('one-line.sqlplan')
     if (live) {
       // Saved XML uses the same parser and diagnostic UI as captured plans, through the normal Open entry point.
       await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, resolve('tests/fixtures/plans/diagnostics.sqlplan'))
@@ -257,12 +312,14 @@ try {
       await properties.getByText('Predicates (3)', { exact: true }).click()
       await expect(properties).toContainText('Seek Prefix')
       await expect(properties).toContainText('Residual')
+      // The operator's facts come first; the statement's wait in a closed section below them.
+      await properties.getByText(/^Statement properties/).click()
       await properties.getByText('Parameters (2)', { exact: true }).click()
       await expect(properties).toContainText("N'完了'")
       await properties.getByText('Missing indexes (1)', { exact: true }).click()
       await expect(properties).toContainText('INCLUDE')
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('cpu')
-      await expect(viewer.getByRole('treeitem').first()).toContainText('Sort · 18 ms')
+      await expect(viewer.getByRole('treeitem').first()).toContainText('Sort · Warning · 18 ms')
       await expect(viewer.getByRole('treeitem').nth(1)).toContainText('Index Seek · 0 ms')
       await viewer.getByRole('treeitem').first().click()
       await properties.getByText('Spill details (2)', { exact: true }).click()

@@ -181,19 +181,18 @@ describe('keybinding dispatch', () => {
     expect(recorded).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
   })
-  it('runs F5 by focus: Execute in the editor, Refresh in Object Explorer, nothing in Query Output', () => {
+  it('runs F5 by focus: Execute in the editor, Refresh in Object Explorer, Execute again in Query Output', () => {
     for (const platform of platforms) {
       const { press, ran, state } = service(platform, { values: editorText })
       expect(press(key('F5', 'F5')).consumed).toBe(true)
       state.values = { activePanel: 'explorer' }
       expect(press(key('F5', 'F5')).consumed).toBe(true)
-      // macOS menus carry no F5 key equivalent (menus.ts), so the key is left alone there too.
       state.values = { activePanel: 'output' }
-      expect(press(key('F5', 'F5')).consumed, platform).toBe(false)
+      expect(press(key('F5', 'F5')).consumed, platform).toBe(true)
       // A text field in the explorer does not refresh it.
       state.values = { activePanel: 'explorer', inputFocus: true, textInputFocus: true }
       expect(press(key('F5', 'F5')).consumed, platform).toBe(false)
-      expect(ran(), platform).toEqual(['query.execute', 'explorer.refresh'])
+      expect(ran(), platform).toEqual(['query.execute', 'explorer.refresh', 'query.execute'])
     }
   })
   it('runs Ctrl+S as Save Results As in a results grid and as Save everywhere else, consuming it on every platform', () => {

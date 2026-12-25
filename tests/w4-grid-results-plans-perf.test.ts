@@ -708,7 +708,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
         warnings: [], properties: [], estimatedRows: 10, actualRows: null, estimatedCost: 0.01, elapsedMs: null, cpuMs: null, executions: null
       }))
     }
-    const colors = { background: '#000', card: '#111', text: '#fff', muted: '#aaa', border: '#555', accent: '#88f', warning: '#ff0' }
+    const colors = { background: '#000', card: '#111', text: '#fff', muted: '#aaa', border: '#555', accent: '#88f', warning: '#ff0', overview: '#666' }
     const canvas = new PlanCanvas({ root: rootEl, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 }, colors, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('failed') } })
     cleanups.push(() => { canvas.dispose(); frames.mockRestore() })
     await Promise.resolve()

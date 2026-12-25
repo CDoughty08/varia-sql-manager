@@ -101,6 +101,43 @@ describe('shared control styles', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
   })
+  it('writes the plan lists of Plan History and a comparison like the buttons beside them, clear of their labels', () => {
+    const inFile = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    for (const [row, size] of [['.retained-plan-controls', '.retained-plan-controls'], ['.comparison-controls', '.plan-comparison']]) {
+      expect(inFile(size, 'font-size'), row).toBe('var(--varia-size-xs)')
+      for (const part of ['select', 'button']) expect(inFile(`${row} ${part}`, 'font-size'), `${row} ${part}`).toBe('inherit')
+      expect(inFile(`${row} label`, 'font-size'), row).toBeUndefined()
+      expect(inFile(`${row} label`, 'gap'), row).toBe('var(--varia-space-2)')
+    }
+    // The shared field is as tall as a button, and its ring stays inside it.
+    for (const file of ['RetainedPlans', 'PlanComparison']) for (const [tag] of readFileSync(`src/renderer/src/plans/${file}.tsx`, 'utf8').matchAll(/<select\b[^>]*/g)) expect(tag, file).toContain('className="ui-field"')
+    // The state of a running query and the counts keep the row's gap, so a chip joining the end of the toolbar moves neither.
+    expect(inFile('.plan-tools-fact', 'margin-left')).toBeUndefined()
+    expect(inFile('.plan-tools-count', 'justify-content')).toBeUndefined()
+  })
+  it('keeps the plan toolbar one bar high, with its controls in place while a plan loads', () => {
+    // Both rules are for the same element, so the later one wins.
+    const heights = base.filter(rule => ['.scroll-strip', '.plan-tools', '.deadlock-toolbar'].includes(rule.selector) && rule.declarations.some(item => item.property === 'height')).map(rule => rule.selector)
+    expect(heights).toEqual(['.scroll-strip', '.plan-tools', '.deadlock-toolbar'])
+    // The lists have one width whatever they hold, the counts take none, and scroll arrows come after the controls.
+    expect(value('.plan-tools select', 'width')).toMatch(/^\d+px$/)
+    expect(value('.plan-tools select', 'min-width')).toBeUndefined()
+    expect(value('.plan-tools-count', 'width')).toBe('0')
+    // In a narrow toolbar the chips keep their icon and number, without the words. A notice that something is missing keeps its word, to differ from the missing index chip.
+    const narrow = rules.filter(rule => rule.at.join() === '@container plan-tools (max-width: 819px)' && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
+    expect(narrow.flatMap(rule => selectorAlternatives(rule.selector))).toEqual(['.plan-missing-index-word', '.plan-filter-pill-word', '.plan-tools .notices-chip:not([data-tone="warning"]) .notices-chip-word'])
+    expect(readFileSync('src/renderer/src/plans/PlanViewer.tsx', 'utf8')).toMatch(/<ScrollStrip className="plan-tools"[^>]* arrows="after"/)
+    // An operator's second line starts under its name, past the icon.
+    expect(value('.plan-operator-item small', 'padding-left')).toBe('calc(var(--varia-glyph-md) + var(--varia-space-1))')
+  })
+  it('draws no ring around a whole query output, which takes the focus when it is clicked', () => {
+    expect(value('.output-panel', 'outline')).toBe('none')
+  })
+  it('leaves the minimap visible under the pointer', () => {
+    const own = base.find(rule => rule.selector.startsWith('.plan-minimap-control:hover'))!
+    expect(own.declarations).toContainEqual(expect.objectContaining({ property: 'background', value: 'transparent' }))
+    expect(compare(specificity(own.selector), specificity('button:hover:not(:disabled)'))).toBeGreaterThan(0)
+  })
   it('shows what the person stopped in the warning color, and information in the color of information', () => {
     for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
       expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')
@@ -608,6 +645,14 @@ describe('forced colors', () => {
     expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])
     // A disabled one of the buttons that stay in the tab order is gray, as the system's.
     expect(having('.qh-options-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
+    // The theme fades it at rest and under the pointer; both keep the full strength of that gray here.
+    const estimate = '.estimated-plan-popover-actions > .ui-button[aria-disabled="true"]'
+    for (const selector of [estimate, `${estimate}:hover`]) {
+      const own = forced.filter(rule => selectorAlternatives(rule.selector).includes(selector)).flatMap(({ declarations }) => declarations)
+      expect(own, selector).toEqual(expect.arrayContaining([{ property: 'color', value: 'GrayText' }, { property: 'opacity', value: '1' }]))
+    }
+    // Nor does its label take the hover color in the themes.
+    expect(value(`${estimate}, ${estimate}:hover`, 'color')).toBe('var(--varia-button-secondaryForeground)')
   })
 
   it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {
@@ -694,6 +739,8 @@ describe('forced colors', () => {
     expect([...new Set(Object.values(colors))].sort()).toEqual(['rgb(1, 1, 1)', 'rgb(2, 2, 2)', 'rgb(3, 3, 3)', 'rgb(4, 4, 4)'])
     for (const [text, fill] of [[colors.text, colors.card], [colors.victimFg, colors.victimBg], [colors.victimPillFg, colors.victimPillBg], [colors.ownerBadgeFg, colors.ownerBadgeBg], [colors.waiterBadgeFg, colors.waiterBadgeBg]]) expect(text).not.toBe(fill)
     expect(colors.accent).not.toBe(colors.border)
+    // The survivor's badge has the fill of its card, so only its outline shows it.
+    expect(colors.survivorBorder).not.toBe(colors.survivorBg)
   })
 
   it('draws a refused value in the error color under its field, a warning in its own, and Peek\'s notes at the size of the facts', () => {

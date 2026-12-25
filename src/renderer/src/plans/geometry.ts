@@ -1,5 +1,17 @@
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Camera { x: number; y: number; scale: number }
+/** The statement a camera was fitted to. A plan document numbers its statements, so after an edit an id can be another statement's: the text tells them apart. */
+export interface FittedStatement { readonly id: string; readonly text: string }
+/** `fitted` marks a camera that shows the whole batch, or one statement: it is worked out again when the pane is resized or the graph changes. */
+export interface PlanCamera extends Camera { fitted?: 'batch' | FittedStatement }
+/** Where the fitted statement is now, or -1 when it is gone. A live plan may learn a statement's text later, so an empty one matches by id. */
+export function fittedIndex(fitted: FittedStatement, statements: readonly FittedStatement[]): number {
+  const at = statements.findIndex(entry => entry.id === fitted.id && (entry.text === fitted.text || !entry.text || !fitted.text))
+  if (at >= 0 || !fitted.text) return at
+  const same = statements.flatMap((entry, index) => entry.text === fitted.text ? [index] : [])
+  return same.length === 1 ? same[0] : -1
+}
+export const sameFit = (a: PlanCamera['fitted'], b: PlanCamera['fitted']): boolean => a === b || typeof a === 'object' && typeof b === 'object' && a.id === b.id && a.text === b.text
 export interface PlacedNode extends Rect { id: string; statement: number; index: number }
 export interface PlacedStatement extends Rect { index: number }
 export interface PlacedEdge extends Rect { points: { x: number; y: number }[]; childId?: string; statement?: number; index?: number }
@@ -12,9 +24,10 @@ export function union(items: readonly Rect[]): Rect {
   for (const item of items) { x = Math.min(x, item.x); y = Math.min(y, item.y); right = Math.max(right, item.x + item.width); bottom = Math.max(bottom, item.y + item.height) }
   return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) }
 }
-export function fit(rect: Rect, width: number, height: number): Camera {
-  // A small split can be shorter than the usual pair of 24 px margins.
-  const usable = (size: number) => size - Math.min(48, size / 4)
+/** `margin` is the space kept on every side, for a `rect` that brings none of its own. */
+export function fit(rect: Rect, width: number, height: number, margin = 24): Camera {
+  // A small split can be shorter than the usual pair of margins.
+  const usable = (size: number) => size - Math.min(margin * 2, size / 4)
   const scale = Math.max(0.00001, Math.min(1, usable(width) / Math.max(1, rect.width), usable(height) / Math.max(1, rect.height)))
   return { scale, x: (width - rect.width * scale) / 2 - rect.x * scale, y: (height - rect.height * scale) / 2 - rect.y * scale }
 }
