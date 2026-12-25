@@ -185,7 +185,7 @@ const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.m
 export const monitorTitle = (server: string) => `Activity Monitor - ${server}`
 
 export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptions {
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'focusActive'>
   readonly connections: Pick<ConnectionService, 'get'> & Partial<Pick<ConnectionService, 'subscribe'>>
   readonly live: { open(spec: LiveSpec, owner: LiveOwner): LiveHandle }
   /** What a monitor's subscription follows: its tab (documentOwner in the app). */
@@ -540,12 +540,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     if (verb === 'stop' && this.get(id)?.stopping?.includes(session!.job!.jobId)) return `Stop Job is already stopping ${session!.job!.name}.`
     return undefined
   }
-  /** Open Job, or a click on an Agent Job link: the job's document, focused if open, at its History (its run shown live there).
+  /** Open Job, or a click on an Agent Job link: the job's document at its History (its run shown live there), with the focus.
    *  Returns why it could not, for the caller to report. */
   openJob(id: string, session: SessionRef): string | undefined {
     const why = this.jobUnavailable(id, session, 'open'), connectionId = this.options.documents.get(id)?.connectionId
     if (why || !connectionId) return why ?? 'Reconnect this Activity Monitor before opening a job.'
-    try { this.options.openJob!(connectionId, session.job!.name!) } catch (error) { return error instanceof Error ? error.message : 'The job could not be opened.' }
+    try { this.options.openJob!(connectionId, session.job!.name!); this.options.documents.focusActive() } catch (error) { return error instanceof Error ? error.message : 'The job could not be opened.' }
     return undefined
   }
   /** Stop Job: AG-2's `stopJob` on the session's job, by the id its program name carries (the backend refuses a job since replaced

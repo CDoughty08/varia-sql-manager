@@ -17,6 +17,7 @@ type GuideContent<Id extends GuideId> = Readonly<Record<typeof guideCatalog[Id][
 export default function GuidePage<Id extends GuideId>({ id, documentId, content }: { readonly id: Id; readonly documentId: string; readonly content: GuideContent<NoInfer<Id>> }) {
   const { help } = useWorkbench(), { frame, route } = useServiceSnapshot(help), guide = guideMetadata(id)
   return <DocumentSections id={documentId} title={guide.title}
+    lead={<div className="help-intro"><p>{guide.summary}</p><p className="help-muted">Shortcuts, gestures and option values follow settings currently applied in this window. Keys below describe the named workspace context; sample controls use only fictional data.</p></div>}
     sections={[...guide.sections.map(section => ({ ...section, content: <div className="help-prose">{(content as Readonly<Record<string, ReactNode>>)[section.id]}</div> })), { id: 'related', title: 'Continue learning', content: <GuideLinks ids={guide.related.filter(isGuideId)} /> }]}
     frame={frame} onFrame={next => help.setFrame(route, next)} />
 }

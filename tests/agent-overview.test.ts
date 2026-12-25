@@ -376,6 +376,20 @@ describe("the Agent overview's fixes", () => {
     return { fixture, fixes: createAgentOverviewFixes({ ...fixture, explorer, commands: commands ?? (() => fixture.commands) }) }
   }
 
+  it('gives the focus to every document it opens', async () => {
+    const { fixture, fixes: run } = fixes()
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    run.failedJobs('c1')
+    run.jobsView!('c1', 'running')
+    run.alerts!('c1')
+    await run.changeOwner('c1', [{ id: 'J1', name: 'Nightly', owner: 'old' }])
+    run.openJob('c1', 'Nightly', 'notifications')
+    run.recommendedAlerts('c1')
+    run.schedules('c1')
+    expect(focused).toEqual(['agentJobActivity', 'agentJobActivity', 'agentOperators', 'agentJobActivity', 'agentJob', 'agentOperators', 'agentSchedules'])
+  })
+
   it('opens Job Activity Monitor on All, Running, Failed, and Operators and Notifications for Alerts', async () => {
     const { fixture, fixes: run } = fixes()
     run.jobsView!('c1', 'all')
@@ -474,6 +488,10 @@ describe('AgentOverview UI (AP-3)', () => {
       } as never)
       await settled()
     })
+
+    // Opened before its first read, it takes the focus once there is something to act on.
+    expect(host.querySelector('.ov-check button:not(:disabled), .agent-overview-tile:not(:disabled)')).not.toBeNull()
+    expect(document.activeElement?.matches('.ov-check button, .agent-overview-tile')).toBe(true)
 
     // No legacy .agent-overview-head; StatusPill + Properties hoisted into DocumentHeader; FactLine rendered.
     expect(host.querySelector('.agent-overview-head')).toBeNull()

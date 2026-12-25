@@ -5417,23 +5417,38 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 @container pivot-panel (max-height: 200px) { .pivot-aside { display: none; } }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
-.help-home, .help-prose { font-size: var(--varia-size-md); }
+.help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
+/* Read as pages: a title, a guide's section titles and its text go down in size in that order. The home page's header is as tall
+   as a guide's with its button, so going from one to the other moves nothing below, and a narrow one keeps them on one row too. */
+[data-help-document] .document-header, [data-help-document] .document-heading { flex-wrap: nowrap; }
+[data-help-document] .document-actions { flex: none; }
+[data-help-document] .document-header { min-height: calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2)); }
+[data-help-document] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
+[data-help-guide] .document-section-title { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-home { max-width: 72em; margin: 0 auto; padding: var(--varia-space-5); }
 .help-intro p { margin: var(--varia-space-2) 0; max-width: 72em; }
 .help-intro h2 { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 .help-muted { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
+/* The longest title fits beside its button in the narrowest tab; the header keeps its height. */
+@container (max-width: 500px) {
+  [data-help-document] .document-title, .help-intro h2 { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
+  [data-help-document] .document-subtitle { display: none; }
+}
 .help-search { display: flex; flex-direction: column; gap: var(--varia-space-2); margin-top: var(--varia-space-5); }
 .help-search > .search-field { max-width: 40em; }
 .help-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: var(--varia-space-4); }
 .help-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-3); text-align: left; white-space: normal; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .help-card strong { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-card span { line-height: var(--varia-line-md); }
-.help-card-open { margin-top: auto; color: var(--varia-foreground); }
-.help-prose { max-width: 72em; line-height: var(--varia-line-md); }
+.help-card-open { margin-top: auto; color: var(--varia-list-highlightForeground); }
+.help-prose { max-width: 72em; }
 .help-prose p { margin: 0 0 var(--varia-space-4); }
+.help-prose > .document-verb { margin-bottom: var(--varia-space-3); }
 .help-prose li { margin-bottom: var(--varia-space-3); }
 .help-reference { display: inline; overflow-wrap: anywhere; }
-.help-reference button { white-space: normal; border-color: var(--varia-panel-border); }
+.help-reference button { white-space: normal; }
+.help-reference button:not(.link-button) { border-color: var(--varia-panel-border); }
+.help-reference .link-button { font-weight: 600; text-align: start; overflow-wrap: anywhere; }
 .help-sample { margin: var(--varia-space-5) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); }
 .help-sample figcaption { font-weight: 600; margin-bottom: var(--varia-space-4); }
 .help-sample label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); }
@@ -5443,6 +5458,11 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .help-sample-controls { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-bottom: var(--varia-space-3); }
 .help-sample-controls button { border-color: var(--varia-panel-border); white-space: normal; }
 .help-sample-controls button[aria-pressed="true"] { color: var(--varia-button-foreground); background: var(--varia-button-background); transition: none; }
+/* Every variant of a sample in one place, so the sample is as tall as its tallest (Variants.tsx). */
+.help-variants { display: grid; grid-template-columns: minmax(0, 1fr); }
+span.help-variants { display: inline-grid; grid-template-columns: auto; min-width: 0; }
+.help-variants > * { grid-area: 1 / 1; min-width: 0; }
+.help-variants > [aria-hidden="true"] { visibility: hidden; }
 .help-sample-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13em), 1fr)); gap: var(--varia-space-4); }
 .help-sample-fields dt { color: var(--varia-descriptionForeground); }
 .help-sample-fields dd { margin: 0; overflow-wrap: anywhere; }
@@ -5466,15 +5486,25 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .help-ssis-stage-sub { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .help-ssis-stage[aria-pressed="true"] .help-ssis-stage-sub { color: var(--varia-chip-activeForeground); }
 .help-ssis-hero-foot { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.help-ssis-hero-foot > .help-variants { flex: 1; min-width: 0; }
+.help-ssis-stage-line { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.help-ssis-flow { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .help-ssis-stack { display: flex; flex-direction: column; gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
 .help-ssis-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
-.help-ssis-trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
-.help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; }
+/* Wide enough for the environment matrix; a third card beside two takes a row of its own. */
+.help-ssis-trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
+.help-ssis-trio > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; container: help-ssis-card / inline-size; }
 .help-ssis-split > .help-ssis-card, .help-ssis-trio > .help-ssis-card, .help-ssis-stack > .help-ssis-card { margin: 0; }
 .help-ssis-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+/* What follows a title or a row's label ends at the edge, beside it or on a line below, and so does a shorter pill in the room of the longest. */
+:is(.help-ssis-card-head, .help-ssis-hero-head, .help-ssis-compat-head, .help-ssis-cap-row, .help-ssis-hop, .help-ssis-diff-prop, .help-ssis-runbar) > :not(:first-child) { margin-inline-start: auto; }
+.help-ssis-card-head > .help-variants { justify-items: end; }
+.help-ssis-card-head > .help-ssis-legend { justify-content: flex-end; }
 .help-ssis-card-title { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
 .help-ssis-legend { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
-.help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; }
+.help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; min-width: 0; max-width: 100%; overflow-wrap: break-word; }
+.help-ssis-pill > [data-icon], .help-ssis-node-head > [data-icon] { flex: none; }
 .help-ssis-pill.is-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .help-ssis-pill.is-info { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .help-ssis-pill.is-warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
@@ -5505,11 +5535,12 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .help-ssis-node { display: flex; flex-direction: column; gap: var(--varia-space-0); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-tile-background); }
 .help-ssis-node.is-accent { border-color: var(--varia-focusBorder); }
 .help-ssis-node.is-compact { padding: var(--varia-space-1) var(--varia-space-2); }
-.help-ssis-node-head { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
+.help-ssis-node-head { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-sm); }
+.help-ssis-node-head strong { min-width: 0; overflow-wrap: anywhere; }
 .help-ssis-node-meta { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .help-ssis-edge-row { display: flex; justify-content: center; }
 .help-ssis-branch-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-2); }
-.help-ssis-branch { display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); }
+.help-ssis-branch { min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); }
 .help-ssis-inline-toggle { display: inline-flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .help-ssis-inline-toggle button { font-size: var(--varia-size-xs); border-color: var(--varia-panel-border); }
 .help-ssis-inline-toggle button[aria-pressed="true"] { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: var(--varia-button-background); transition: none; }
@@ -5525,9 +5556,17 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .help-ssis-hop-connector { display: flex; justify-content: center; color: var(--varia-descriptionForeground); }
 .help-ssis-steps-3 { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: var(--varia-space-2); }
 .help-ssis-step-box { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
-.help-ssis-step-box p { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.help-ssis-step-box p { margin: 0; overflow-wrap: anywhere; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.help-ssis-step-box > .help-ssis-pill { align-self: flex-start; }
+.help-ssis-branch > .help-ssis-pill { align-self: center; }
 .help-ssis-step-head { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
 .help-ssis-step-arrow { display: flex; align-items: center; justify-content: center; color: var(--varia-descriptionForeground); }
+/* A narrow card puts the steps under one another, and the toolbox above its canvas. */
+@container help-ssis-card (max-width: 560px) {
+  .help-ssis-steps-3 { grid-template-columns: minmax(0, 1fr); }
+  .help-ssis-step-arrow > [data-icon] { rotate: 90deg; }
+}
+@container help-ssis-card (max-width: 460px) { .help-ssis-designer-mini { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-mini-code { display: block; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
 .help-ssis-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-3); margin: 0; }
 .help-ssis-compare-cell { padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); }
@@ -5562,6 +5601,8 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .help-ssis-gantt-stat { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .help-ssis-problems { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .help-ssis-problem-row { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-xs); }
+.help-ssis-problem-row > .help-ssis-pill { flex: none; }
+.help-ssis-problem-row > :not(.help-ssis-pill) { min-width: 0; overflow-wrap: anywhere; }
 .help-ssis-mode-pills { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .help-ssis-diff-mini { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-xs); }
 .help-ssis-diff-prop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -15150,7 +15191,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qh-item.is-selected { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-focusBorder); transition: none; }
 .qh-item.is-selected .qh-item-server { color: var(--varia-list-inactiveSelectionForeground); }
 .qh-item-select { display: flex; flex-direction: column; gap: var(--varia-space-1); min-width: 0; cursor: pointer; border-radius: var(--varia-radius-sm); }
-.qh-item-select:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+/* The ring goes around the whole card, whose time and buttons are not in the focused option. */
+.qh-item-select:focus-visible { outline: none; }
+.qh-item:has(> .qh-item-select:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .qh-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); min-width: 0; }
 .qh-item-target { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
 .qh-item-server { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }
@@ -15187,6 +15230,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 @media (forced-colors: active) {
   .qh-options-actions > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; }
   .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  /* Inside the card's own fill, which shows on both sides of it: at its edge the ring would lie against a page of its color. */
+  .qh-item.is-selected:has(> .qh-item-select:focus-visible) { outline-color: HighlightText; outline-offset: -4px; }
 }
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */
 .qs-root { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: hidden; }

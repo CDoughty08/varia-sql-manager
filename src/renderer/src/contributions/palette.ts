@@ -89,10 +89,11 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       // Titles follow settings ("Select Top 50 Rows") and the selection a shared verb acts on ("Enable Job" for a job, "Enable Login" for a login).
       const command = commandDescriptor(id), title = commands.titleFor(id) ?? commandTitle(id, workbench.settings?.getSnapshot().values), label = command.category ? `${command.category}: ${title}` : title
       // The handler's own reason first (a greyed action's, such as an offline database's Rename), then the catalogue's.
-      const unavailable = commands.isEnabled(id) ? {} : { disabled: true, disabledHint: commands.unavailableReason(id) ?? command.unavailableHint ?? `“${label}” is not available right now.` }
+      const unavailable = commands.isEnabled(id) ? {} : { disabled: true, disabledHint: commands.unavailableReason(id) ?? command.unavailableHint }
       // The category ("Query: ") does not count as the start of the name, so a match there ranks no higher than one in the title.
       return { id, label, titleStart: label.length - title.length, icon: command.icon, keywords: command.keywords, keybinding: keybindings.lookup(id), ...unavailable }
-    }).sort((a, b) => a.label.localeCompare(b.label, 'en'))
+      // What can run now first, so the list does not open on a screen of greyed rows.
+    }).sort((a, b) => Number(!!a.disabled) - Number(!!b.disabled) || a.label.localeCompare(b.label, 'en'))
   }
   const runCommand = (id: string) => {
     if (!isCommandId(id)) return

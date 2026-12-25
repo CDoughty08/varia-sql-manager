@@ -4,6 +4,7 @@ import { settingValueLabel } from '../../../shared/help/references'
 import type { IconId } from '../../../shared/icons'
 import { defaultTierBDisplayName } from '../../../shared/ssis-studio/scripts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import Variants from './Variants'
 import Icon from '../Icon'
 import { revealSection } from '../kit/document-frame'
 import { ssisStudioSampleModes, ssisStudioSampleSummary, type SsisStudioSampleMode } from './Samples'
@@ -80,7 +81,6 @@ function useRevealSsisSection() {
 export function SsisWorkflowRoadmap() {
   const reveal = useRevealSsisSection()
   const [activeIndex, setActiveIndex] = useState(0)
-  const active = ssisWorkflowStages[activeIndex] ?? ssisWorkflowStages[0]
 
   const selectStage = (index: number) => {
     setActiveIndex(index)
@@ -120,8 +120,10 @@ export function SsisWorkflowRoadmap() {
         ))}
       </div>
       <div className="help-ssis-hero-foot" role="status">
-        <Icon name={active.icon} />
-        <span><strong>Stage {active.number} · {active.title}:</strong> {active.summary}</span>
+        <Variants of={ssisWorkflowStages} shown={activeIndex} className="help-ssis-stage-line">{stage => <>
+          <Icon name={stage.icon} />
+          <span><strong>Stage {stage.number} · {stage.title}:</strong> {stage.summary}</span>
+        </>}</Variants>
       </div>
     </figure>
   )
@@ -198,7 +200,6 @@ export function SsisTrustModeVisual() {
   const { settings } = useWorkbench()
   const { values } = useServiceSnapshot(settings)
   const [mode, setMode] = useState<SsisStudioSampleMode>('restricted')
-  const info = ssisStudioSampleSummary(mode)
   const isTrusted = mode !== 'restricted'
   const switcherState = settingValueLabel('ssisStudio.enabled', values)
 
@@ -209,10 +210,10 @@ export function SsisTrustModeVisual() {
           <Icon name={isTrusted ? 'workspace-trusted' : 'shield'} />
           <span>Interactive Workspace Trust &amp; Script Runtime Preview</span>
         </figcaption>
-        <span className={isTrusted ? 'help-ssis-pill is-success' : 'help-ssis-pill is-warning'}>
+        <Variants inline of={[false, true]} shown={isTrusted ? 1 : 0}>{isTrusted => <span className={isTrusted ? 'help-ssis-pill is-success' : 'help-ssis-pill is-warning'}>
           <Icon name={isTrusted ? 'unlock' : 'lock'} />
           <span>{isTrusted ? 'Trusted Folder: ContosoEtl' : 'Restricted Mode: ContosoEtl'}</span>
-        </span>
+        </span>}</Variants>
       </div>
 
       <div className="help-sample-controls" role="group" aria-label="Preview Workspace Trust state">
@@ -223,28 +224,30 @@ export function SsisTrustModeVisual() {
         ))}
       </div>
 
-      <div className="help-ssis-cap-grid" role="list" aria-label="Workspace Trust capabilities">
-        {trustCapabilities.map(cap => {
-          const allowed = isTrusted || cap.allowedInRestricted
-          return (
-            <div key={cap.label} className="help-ssis-cap-row" role="listitem">
-              <div className="help-ssis-cap-main">
-                <strong>{cap.label}</strong>
-                <span>{cap.detail}</span>
+      <Variants of={ssisStudioSampleModes.map(item => ssisStudioSampleSummary(item.id))} shown={ssisStudioSampleModes.findIndex(item => item.id === mode)} className="help-ssis-flow">{info => <>
+        <div className="help-ssis-cap-grid" role="list" aria-label="Workspace Trust capabilities">
+          {trustCapabilities.map(cap => {
+            const allowed = info.canBuildAndDeploy || cap.allowedInRestricted
+            return (
+              <div key={cap.label} className="help-ssis-cap-row" role="listitem">
+                <div className="help-ssis-cap-main">
+                  <strong>{cap.label}</strong>
+                  <span>{cap.detail}</span>
+                </div>
+                <span className={allowed ? 'help-ssis-pill is-success' : 'help-ssis-pill is-warning'}>
+                  <Icon name={allowed ? 'pass' : 'lock'} />
+                  <span>{allowed ? 'Available' : 'Blocked until trusted'}</span>
+                </span>
               </div>
-              <span className={allowed ? 'help-ssis-pill is-success' : 'help-ssis-pill is-warning'}>
-                <Icon name={allowed ? 'pass' : 'lock'} />
-                <span>{allowed ? 'Available' : 'Blocked until trusted'}</span>
-              </span>
-            </div>
-          )
-        })}
-      </div>
+            )
+          })}
+        </div>
 
-      <div className="help-ssis-runtime-strip">
-        <strong>Active Script Target:</strong> <span>{info.scriptRuntime}</span>
-      </div>
-      <p role="status" className="help-ssis-status-line">{info.guidance}</p>
+        <div className="help-ssis-runtime-strip">
+          <strong>Active Script Target:</strong> <span>{info.scriptRuntime}</span>
+        </div>
+        <p role="status" className="help-ssis-status-line">{info.guidance}</p>
+      </>}</Variants>
       <p className="help-muted">Honors your Enable SSIS Studio workspace setting ({switcherState}). Fictional preview only: never trusts folders, compiles scripts or connects to servers.</p>
     </figure>
   )
@@ -253,7 +256,7 @@ export function SsisTrustModeVisual() {
 export function SsisToolboxAndSchemaVisual() {
   const [propagated, setPropagated] = useState(true)
 
-  const hops = [
+  const hopsOf = (propagated: boolean) => [
     {
       name: 'OLE DB Source',
       sub: 'dbo.Orders',
@@ -360,42 +363,44 @@ export function SsisToolboxAndSchemaVisual() {
           </div>
         </div>
 
-        <div className="help-ssis-prop-banner">
-          <Icon name={propagated ? 'pass' : 'refresh'} />
-          <span>
-            {propagated
-              ? 'Applied 3 downstream hops for CustomerName (wstr(50) to wstr(200)) as one undoable DataFlowHistory step.'
-              : 'Refresh Metadata widened CustomerName from wstr(50) to wstr(200) — 3 downstream hops need propagation.'}
-          </span>
-        </div>
+        <Variants of={[false, true].map(propagated => ({ propagated, hops: hopsOf(propagated) }))} shown={propagated ? 1 : 0} className="help-ssis-flow">{({ propagated, hops }) => <>
+          <div className="help-ssis-prop-banner">
+            <Icon name={propagated ? 'pass' : 'refresh'} />
+            <span>
+              {propagated
+                ? 'Applied 3 downstream hops for CustomerName (wstr(50) to wstr(200)) as one undoable DataFlowHistory step.'
+                : 'Refresh Metadata widened CustomerName from wstr(50) to wstr(200) — 3 downstream hops need propagation.'}
+            </span>
+          </div>
 
-        <div className="help-ssis-pipeline" role="list" aria-label="Data Flow schema propagation hops">
-          {hops.map((hop, index) => (
-            <div key={hop.name} className="help-ssis-hop-wrap" role="listitem">
-              <div className="help-ssis-hop">
-                <div className="help-ssis-hop-left">
-                  <Icon name={hop.icon} />
-                  <div>
-                    <strong>{hop.name}</strong>
-                    <span className="help-ssis-hop-sub">{hop.sub}</span>
+          <div className="help-ssis-pipeline" role="list" aria-label="Data Flow schema propagation hops">
+            {hops.map((hop, index) => (
+              <div key={hop.name} className="help-ssis-hop-wrap" role="listitem">
+                <div className="help-ssis-hop">
+                  <div className="help-ssis-hop-left">
+                    <Icon name={hop.icon} />
+                    <div>
+                      <strong>{hop.name}</strong>
+                      <span className="help-ssis-hop-sub">{hop.sub}</span>
+                    </div>
                   </div>
+                  <code className="help-ssis-hop-col">{propagated ? hop.after : hop.before}</code>
+                  <span className={`help-ssis-pill ${hop.tone}`}>{hop.badge}</span>
                 </div>
-                <code className="help-ssis-hop-col">{propagated ? hop.after : hop.before}</code>
-                <span className={`help-ssis-pill ${hop.tone}`}>{hop.badge}</span>
+                {index < hops.length - 1 && (
+                  <div className="help-ssis-hop-connector" aria-hidden="true">
+                    <Icon name="arrow-down" />
+                  </div>
+                )}
               </div>
-              {index < hops.length - 1 && (
-                <div className="help-ssis-hop-connector" aria-hidden="true">
-                  <Icon name="arrow-down" />
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-        <p role="status" className="help-muted">
-          {propagated
-            ? 'In-memory transaction applied cleanly; press Undo to revert all hops together. Breaking column removals and Script Components are flagged for review rather than silently deleted.'
-            : 'Explicit Refresh Metadata never runs automatically on open; review every hop before applying.'}
-        </p>
+            ))}
+          </div>
+          <p role="status" className="help-muted">
+            {propagated
+              ? 'In-memory transaction applied cleanly; press Undo to revert all hops together. Breaking column removals and Script Components are flagged for review rather than silently deleted.'
+              : 'Explicit Refresh Metadata never runs automatically on open; review every hop before applying.'}
+          </p>
+        </>}</Variants>
       </figure>
     </div>
   )
@@ -443,7 +448,7 @@ export function getSsisReuseMode(id: SsisReuseKind): SsisReuseComparison {
 
 export function SsisReuseWalkthroughVisual() {
   const [selected, setSelected] = useState<SsisReuseKind>('linked-script')
-  const mode = getSsisReuseMode(selected)
+  const shown = ssisReuseModes.findIndex(item => item.id === selected)
 
   return (
     <div className="help-ssis-stack">
@@ -496,7 +501,7 @@ export function SsisReuseWalkthroughVisual() {
             <Icon name="folder-library" />
             <span>Compare · Linked Shared Script vs. Cross-Project Blueprint</span>
           </figcaption>
-          <span className={selected === 'linked-script' ? 'help-ssis-pill is-info' : 'help-ssis-pill is-success'}>{mode.badge}</span>
+          <Variants inline of={ssisReuseModes} shown={shown}>{mode => <span className={mode.id === 'linked-script' ? 'help-ssis-pill is-info' : 'help-ssis-pill is-success'}>{mode.badge}</span>}</Variants>
         </div>
 
         <div className="help-sample-controls" role="group" aria-label="Compare reuse mechanism">
@@ -507,27 +512,29 @@ export function SsisReuseWalkthroughVisual() {
           ))}
         </div>
 
-        <div role="status">
-          <dl className="help-ssis-compare-grid">
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="folder" /> Solution folder</dt>
-              <dd><code>{mode.folder}</code></dd>
-            </div>
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="insert" /> How insertion works</dt>
-              <dd>{mode.whenInserted}</dd>
-            </div>
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="sync" /> Propagating updates</dt>
-              <dd>{mode.updateModel}</dd>
-            </div>
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="verified" /> Visual Studio SSDT &amp; runtime</dt>
-              <dd>{mode.ssdtStory}</dd>
-            </div>
-          </dl>
-        </div>
-        <p className="help-muted"><strong>Best for:</strong> {mode.bestFor}</p>
+        <Variants of={ssisReuseModes} shown={shown} className="help-ssis-flow">{mode => <>
+          <div role="status">
+            <dl className="help-ssis-compare-grid">
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="folder" /> Solution folder</dt>
+                <dd><code>{mode.folder}</code></dd>
+              </div>
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="insert" /> How insertion works</dt>
+                <dd>{mode.whenInserted}</dd>
+              </div>
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="sync" /> Propagating updates</dt>
+                <dd>{mode.updateModel}</dd>
+              </div>
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="verified" /> Visual Studio SSDT &amp; runtime</dt>
+                <dd>{mode.ssdtStory}</dd>
+              </div>
+            </dl>
+          </div>
+          <p className="help-muted"><strong>Best for:</strong> {mode.bestFor}</p>
+        </>}</Variants>
       </figure>
     </div>
   )
@@ -610,7 +617,7 @@ export function getSsisExecutionMode(id: SsisExecutionModeId): SsisExecutionMode
 
 export function SsisCrossPlatformExecutionVisual() {
   const [modeId, setModeId] = useState<SsisExecutionModeId>('local-cp')
-  const mode = getSsisExecutionMode(modeId)
+  const shown = ssisExecutionModes.findIndex(item => item.id === modeId)
 
   return (
     <div className="help-ssis-stack">
@@ -623,16 +630,18 @@ export function SsisCrossPlatformExecutionVisual() {
           <span className="help-ssis-pill is-info">Windows · macOS · Linux</span>
         </div>
 
-        <div className="help-ssis-runbar" aria-label="Interactive RunBar Target and Portability split-pill preview">
-          <div className="help-ssis-runbar-group">
-            <span className="help-ssis-pill is-success"><Icon name="play" /> Run Package</span>
-            <span className="help-ssis-split-pill" role="group" aria-label="Preview Target and Portability split-pill">
-              <span className="help-ssis-split-seg"><Icon name={mode.icon} /> Target: {mode.shortLabel}</span>
-              <span className={`help-ssis-split-seg ${mode.badgeTone}`}>{mode.badgeLabel}</span>
-            </span>
+        <Variants of={ssisExecutionModes} shown={shown} className="help-ssis-flow">{mode => <>
+          <div className="help-ssis-runbar" aria-label="Interactive RunBar Target and Portability split-pill preview">
+            <div className="help-ssis-runbar-group">
+              <span className="help-ssis-pill is-success"><Icon name="play" /> Run Package</span>
+              <span className="help-ssis-split-pill" role="group" aria-label="Preview Target and Portability split-pill">
+                <span className="help-ssis-split-seg"><Icon name={mode.icon} /> Target: {mode.shortLabel}</span>
+                <span className={`help-ssis-split-seg ${mode.badgeTone}`}>{mode.badgeLabel}</span>
+              </span>
+            </div>
+            <span className="help-ssis-runbar-note">Telemetry tag: <code>{mode.telemetryTag}</code></span>
           </div>
-          <span className="help-ssis-runbar-note">Telemetry tag: <code>{mode.telemetryTag}</code></span>
-        </div>
+        </>}</Variants>
 
         <div className="help-sample-controls" role="group" aria-label="Inspect SSIS execution mode">
           {ssisExecutionModes.map(item => (
@@ -642,26 +651,28 @@ export function SsisCrossPlatformExecutionVisual() {
           ))}
         </div>
 
-        <div role="status">
-          <dl className="help-ssis-compare-grid">
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name={mode.icon} /> Execution engine</dt>
-              <dd>{mode.engine}</dd>
-            </div>
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="database" /> OLE DB &amp; driver policy</dt>
-              <dd>{mode.oleDbPolicy}</dd>
-            </div>
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="server" /> Supported platforms</dt>
-              <dd>{mode.platforms}</dd>
-            </div>
-            <div className="help-ssis-compare-cell">
-              <dt><Icon name="verified" /> Key capabilities</dt>
-              <dd>{mode.highlights}</dd>
-            </div>
-          </dl>
-        </div>
+        <Variants of={ssisExecutionModes} shown={shown} className="help-ssis-flow">{mode => <>
+          <div role="status">
+            <dl className="help-ssis-compare-grid">
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name={mode.icon} /> Execution engine</dt>
+                <dd>{mode.engine}</dd>
+              </div>
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="database" /> OLE DB &amp; driver policy</dt>
+                <dd>{mode.oleDbPolicy}</dd>
+              </div>
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="server" /> Supported platforms</dt>
+                <dd>{mode.platforms}</dd>
+              </div>
+              <div className="help-ssis-compare-cell">
+                <dt><Icon name="verified" /> Key capabilities</dt>
+                <dd>{mode.highlights}</dd>
+              </div>
+            </dl>
+          </div>
+        </>}</Variants>
         <p className="help-muted">Click the right half of the RunBar split-pill at any time to open the <strong>Portability Drawer</strong> (<code>PORT000</code>–<code>PORT017</code>), jump to any flagged node, switch targets, or preview 1-click <strong>Tier A to Tier B</strong> Roslyn C# script migrations.</p>
       </figure>
 
@@ -725,19 +736,21 @@ export function SsisRunAndGanttVisual() {
   const [bufferIndex, setBufferIndex] = useState(1)
   const [ganttSource, setGanttSource] = useState<'local' | 'ssisdb'>('ssisdb')
 
-  const sampleRows = bufferIndex === 1
-    ? [
+  const buffers = [
+    [
         { key: '10421', customer: 'Contoso North', amount: '1,420.50', region: 'US-East' },
         { key: '10422', customer: 'Fabrikam West', amount: '890.00', region: 'US-West' },
         { key: '10423', customer: 'Northwind East', amount: '3,115.25', region: 'EU-West' }
-      ]
-    : [
+      ],
+    [
         { key: '10424', customer: 'Adventure Retail', amount: '640.00', region: 'US-Central' },
         { key: '10425', customer: 'Tailspin Supply', amount: '2,280.75', region: 'AP-South' },
         { key: '10426', customer: 'Woodgrove Labs', amount: '510.10', region: 'EU-North' }
       ]
+  ]
 
-  const ganttBars = ganttSource === 'ssisdb'
+  const ganttSources = ['local', 'ssisdb'] as const
+  const ganttBarsOf = (source: typeof ganttSources[number]) => source === 'ssisdb'
     ? [
         { name: 'DF_Orders', container: 'Seq_LoadWarehouse', duration: '48.2s', rate: '184k rows/s', delta: '+42% vs avg', tone: 'is-critical', barClass: 'is-wide is-hot' },
         { name: 'DF_Customers', container: 'Seq_LoadWarehouse', duration: '11.4s', rate: '92k rows/s', delta: '-4% vs avg', tone: 'is-success', barClass: 'is-med is-cool' },
@@ -765,13 +778,13 @@ export function SsisRunAndGanttVisual() {
         <div className="help-ssis-subpanel">
           <div className="help-ssis-card-head">
             <strong className="help-ssis-card-title"><Icon name="eye" /> Live Data Viewer · Derived Column to FactOrders</strong>
-            <span className={viewerPaused ? 'help-ssis-pill is-warning' : 'help-ssis-pill is-running'}>
-              {viewerPaused ? `Paused · Buffer #${bufferIndex}` : `Streaming · Buffer #${bufferIndex}`}
-            </span>
+            <Variants inline of={[false, true]} shown={viewerPaused ? 1 : 0}>{paused => <span className={paused ? 'help-ssis-pill is-warning' : 'help-ssis-pill is-running'}>
+              {paused ? `Paused · Buffer #${bufferIndex}` : `Streaming · Buffer #${bufferIndex}`}
+            </span>}</Variants>
           </div>
           <div className="help-sample-controls" role="group" aria-label="Sample Data Viewer controls">
             <button type="button" aria-pressed={viewerPaused} onClick={() => setViewerPaused(!viewerPaused)}>
-              {viewerPaused ? 'Resume' : 'Pause'}
+              <Variants inline of={['Pause', 'Resume']} shown={viewerPaused ? 1 : 0}>{label => label}</Variants>
             </button>
             <button type="button" onClick={() => { setViewerPaused(true); setBufferIndex(index => index === 1 ? 2 : 1) }}>
               Next Buffer
@@ -779,12 +792,12 @@ export function SsisRunAndGanttVisual() {
             <span className="help-ssis-pill is-neutral"><Icon name="debug-disconnect" /> Detach</span>
             <span className="help-ssis-pill is-neutral"><Icon name="export" /> Export CSV</span>
           </div>
-          <table className="help-ssis-mini-table" aria-label="Fictional Data Viewer rows">
+          <Variants of={buffers} shown={bufferIndex - 1}>{rows => <table className="help-ssis-mini-table" aria-label="Fictional Data Viewer rows">
             <thead>
               <tr><th>OrderKey</th><th>CustomerName</th><th>NetAmount</th><th>Region</th></tr>
             </thead>
             <tbody>
-              {sampleRows.map(row => (
+              {rows.map(row => (
                 <tr key={row.key}>
                   <td><code>{row.key}</code></td>
                   <td>{row.customer}</td>
@@ -793,12 +806,12 @@ export function SsisRunAndGanttVisual() {
                 </tr>
               ))}
             </tbody>
-          </table>
-          <p role="status" className="help-muted">
-            {viewerPaused
+          </table>}</Variants>
+          <Variants of={[false, true]} shown={viewerPaused ? 1 : 0}>{paused => <p role="status" className="help-muted">
+            {paused
               ? `Backpressure active on Buffer #${bufferIndex} (fictional rows). Click Next Buffer to step or Resume to continue streaming.`
               : `Streaming bounded rows on Buffer #${bufferIndex} into GridView without mutating source .dtsx files.`}
-          </p>
+          </p>}</Variants>
         </div>
 
         <div className="help-ssis-subpanel">
@@ -810,28 +823,30 @@ export function SsisRunAndGanttVisual() {
             </div>
           </div>
 
-          <div className="help-ssis-gantt" role="list" aria-label="Sample parallel container Gantt bars">
-            {ganttBars.map(bar => (
-              <div key={bar.name} className="help-ssis-gantt-row" role="listitem">
-                <div className="help-ssis-gantt-meta">
-                  <strong>{bar.name}</strong>
-                  <span className="help-ssis-hop-sub">{bar.container} · {bar.rate}</span>
+          <Variants of={ganttSources} shown={ganttSources.indexOf(ganttSource)} className="help-ssis-flow">{source => <>
+            <div className="help-ssis-gantt" role="list" aria-label="Sample parallel container Gantt bars">
+              {ganttBarsOf(source).map(bar => (
+                <div key={bar.name} className="help-ssis-gantt-row" role="listitem">
+                  <div className="help-ssis-gantt-meta">
+                    <strong>{bar.name}</strong>
+                    <span className="help-ssis-hop-sub">{bar.container} · {bar.rate}</span>
+                  </div>
+                  <div className="help-ssis-gantt-track" aria-hidden="true">
+                    <div className={`help-ssis-gantt-bar ${bar.barClass}`} />
+                  </div>
+                  <div className="help-ssis-gantt-stat">
+                    <code>{bar.duration}</code>
+                    <span className={`help-ssis-pill ${bar.tone}`}>{bar.delta}</span>
+                  </div>
                 </div>
-                <div className="help-ssis-gantt-track" aria-hidden="true">
-                  <div className={`help-ssis-gantt-bar ${bar.barClass}`} />
-                </div>
-                <div className="help-ssis-gantt-stat">
-                  <code>{bar.duration}</code>
-                  <span className={`help-ssis-pill ${bar.tone}`}>{bar.delta}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-          <p className="help-muted">
-            {ganttSource === 'ssisdb'
-              ? 'Imported historical SSISDB execution compared against 30-run baseline medians (works on Windows, Linux and macOS).'
-              : 'Live coalesce-safe spans captured from Local Windows, Local .NET, Remote Windows, or Hybrid Split runs; clicking any bar pans straight to that node on the canvas.'}
-          </p>
+              ))}
+            </div>
+            <p className="help-muted">
+              {source === 'ssisdb'
+                ? 'Imported historical SSISDB execution compared against 30-run baseline medians (works on Windows, Linux and macOS).'
+                : 'Live coalesce-safe spans captured from Local Windows, Local .NET, Remote Windows, or Hybrid Split runs; clicking any bar pans straight to that node on the canvas.'}
+            </p>
+          </>}</Variants>
         </div>
       </div>
     </figure>

@@ -13,6 +13,7 @@ import InlineError from '../kit/InlineError'
 import StatusPill from '../kit/StatusPill'
 import Tile, { failureTone, tileName } from '../kit/Tile'
 import { formatClock, liveLabel } from '../kit/format'
+import { useFocusWhenRead } from '../kit/held-focus'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import type { AgentOverviewService } from './AgentOverviewService'
@@ -81,6 +82,7 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
   const handle = service.handle(documentId)
+  useFocusWhenRead(workbench.documents, documentId, !!state?.facts)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   if (!state || !handle) return <EmptyState className="workspace-empty" icon="agent" title={agentOverviewTitle} detail="This document has closed." />
   const end = service.ended(documentId)

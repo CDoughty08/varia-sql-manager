@@ -1807,7 +1807,7 @@ export const quickInputBox = page => quickInput(page).getByRole('combobox')
 export const quickInputRows = page => quickInput(page).getByRole('option')
 /** The row the input's active descendant names. */
 export const quickInputActive = page => quickInput(page).getByRole('option', { selected: true })
-/** The live region for a hint or an error under the input; it stays in place while empty. */
+/** The live region for a hint or an error under the rows; it stays in place while empty. */
 export const quickInputMessage = page => quickInput(page).locator('[aria-live="polite"]')
 
 // Live charts (src/renderer/src/live/LiveChart.tsx), inside the box a suite mounted one in.

@@ -851,7 +851,7 @@ Messages).
   **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
   tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
   reload)** (and resets automatically at local midnight, or via **Reset Today** in the popover / **BigQuery: Reset
-  Today's Spend** in the Command Palette). It counts only top-level BigQuery jobs started by Varia since startup/reload
+  Today's Spend** in the Command Palette, available once something has been counted). It counts only top-level BigQuery jobs started by Varia since startup/reload
   across single-tab queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and
   cancelled, timed-out, or detached jobs once BigQuery reports their final billed bytes—deduplicated by BigQuery job
   identity (`project`, `jobId`) and excluding script child jobs so multi-statement scripts are never double-counted.

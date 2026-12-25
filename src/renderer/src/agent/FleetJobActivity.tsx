@@ -17,6 +17,7 @@ import type { LiveTone } from '../../../shared/live/catalog'
 import { boundTable, LocalCopyTooLarge, localCopyText, type LocalTableData } from '../../../shared/results/local-table'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { onUnexpectedError } from '../core/errors'
+import { listFocus } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import { gridTarget } from '../grid/anchor'
@@ -31,6 +32,7 @@ import Icon from '../Icon'
 import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
+import { useHeldFocus } from '../kit/held-focus'
 import StateChipPopover from '../kit/StateChipPopover'
 import Tile, { failureTone, tileName } from '../kit/Tile'
 import SearchField from '../kit/SearchField'
@@ -444,9 +446,13 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
 
   const handleSelection = useCallback((rows: readonly FleetJobRow[]) => service.setSelection(rows), [service])
   const handleActivate = useCallback((row: FleetJobRow) => {
-    try { workbench.jobDocuments.openJob(row.connectionId, row.name) }
+    try { workbench.jobDocuments.openJob(row.connectionId, row.name); workbench.documents.focusActive() }
     catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'The job could not be opened.') }
   }, [workbench])
+
+  const body = useRef<HTMLDivElement>(null)
+  // The list goes with the last server: the header has the focus then.
+  const heldFocus = useHeldFocus(body, () => listFocus(body.current?.closest('[data-agent-fleet]')))
 
   if (state.documentId !== documentId) {
     return <EmptyState className="workspace-empty" icon="agent-activity" title={fleetJobActivityTitle} detail="This document has closed." />
@@ -524,7 +530,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     verbs={headerVerbs}
     attributes={{ 'data-agent-fleet': documentId }}
   >
-    <div className="agent-jobs fleet-jobs">
+    <div className="agent-jobs fleet-jobs" ref={body} {...heldFocus}>
       <div className="agent-tiles" role="group" aria-label="Fleet job counts">
         <button type="button" className="agent-tile" data-tone={state.kpis.running > 0 ? 'accent' : undefined} aria-pressed={state.filter.view === 'running'}
           aria-label={tileName({ caption: 'Running', value: formatCount(state.kpis.running) })}

@@ -249,7 +249,7 @@ function NewAlertForJob({ state, jobId, jobName }: { readonly state: JobDocument
   const connectionId = documents.get(state.id)?.connectionId
   return <span className="agent-job-alerts-new">
     <button type="button" disabled={!connectionId || !state.model?.sysadmin} title={agentJobText.alertsNewHint}
-      onClick={() => { try { if (connectionId) alertDocuments.openNew(connectionId, { jobId, jobName }) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'New Alert could not open.') } }}><Icon name="add" />{agentJobText.alertsNew}</button>
+      onClick={() => { try { if (connectionId) { alertDocuments.openNew(connectionId, { jobId, jobName }); documents.focusActive() } } catch (error) { commands.reportError(error instanceof Error ? error.message : 'New Alert could not open.') } }}><Icon name="add" />{agentJobText.alertsNew}</button>
   </span>
 }
 

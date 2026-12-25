@@ -86,6 +86,7 @@ export default function WatchingStatus() {
       if (workspace.active !== 'sql') throw new Error('SQL Workbench is unavailable.')
       if (!connected(entry)) throw new Error('The connection changed. Check activity on the original server.')
       action()
+      documents.focusActive()
     } catch (error) { report(error instanceof Error ? error.message : 'The monitor could not open.') }
   }
   const groups = new Map<string, { title: string; sections: Map<Workload, Item[]> }>()

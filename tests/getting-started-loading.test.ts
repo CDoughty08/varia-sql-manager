@@ -217,10 +217,13 @@ it.each([
   } finally { view.dispose(); clock.mockRestore() }
 })
 
+/** What a sample shows: its other variants keep their room unseen (Variants.tsx). */
+const shown = (host: HTMLElement, selector: string) => [...host.querySelectorAll(selector)].filter(element => !element.closest('[aria-hidden="true"]'))
+
 it('sorts numeric ranks consistently while text-sort and copy settings change live', async () => {
   const view = await mount(createElement(ResultsSample))
   const button = (name: string) => [...view.host.querySelectorAll('button')].find(button => button.textContent === name)!
-  const ranks = () => [...view.host.querySelectorAll('tbody tr')].map(row => row.firstElementChild?.textContent)
+  const ranks = () => shown(view.host, 'tbody tr').map(row => row.firstElementChild?.textContent)
   try {
     await act(async () => button('Sort Rank ascending').click())
     for (const mode of ['chars', 'bytes', 'value'] as const) {
@@ -240,7 +243,7 @@ it('sorts numeric ranks consistently while text-sort and copy settings change li
 it('reads the SQL Server Agent schedule sample through the production schedule rules, on a fictional clock, without SQL', async () => {
   const view = await mount(createElement(AgentScheduleSample))
   const button = (name: string) => [...view.host.querySelectorAll('button')].find(button => button.textContent === name)!
-  const runs = () => [...view.host.querySelectorAll('[aria-label="Sample next runs"] li')].map(item => item.textContent)
+  const runs = () => shown(view.host, '[aria-label="Sample next runs"] li').map(item => item.textContent)
   const sentence = () => view.host.querySelector('[role="status"]')?.textContent
   try {
     expect(sentence()).toBe('Occurs every day at 02:30. Schedule will be used starting on 2026-01-05.')
@@ -260,14 +263,15 @@ it('exercises every MultiServerSample scenario through production classifiers wi
   const view = await mount(createElement(MultiServerSample))
   const button = (name: string) => [...view.host.querySelectorAll('button')].find(button => button.textContent === name)!
   const status = () => view.host.querySelector('[role="status"]')?.textContent ?? ''
+  const text = () => shown(view.host, 'p').map(item => item.textContent).join('\n')
   try {
-    expect(view.host.textContent).toContain('Detected: 1 DML (UPDATE) · 1 SELECT')
+    expect(text()).toContain('Detected: 1 DML (UPDATE) · 1 SELECT')
     expect(status()).toContain('Coordinated Transaction is available')
     await act(async () => button('BigQuery permanent DDL').click())
-    expect(view.host.textContent).toContain('Detected: 1 permanent DDL (Line 1: CREATE VIEW)')
+    expect(text()).toContain('Detected: 1 permanent DDL (Line 1: CREATE VIEW)')
     expect(status()).toContain('Coordinated Transaction is disabled for permanent BigQuery DDL')
     await act(async () => button('Cross-Engine blocked write').click())
-    expect(view.host.textContent).not.toContain('Detected:')
+    expect(text()).not.toContain('Detected:')
     expect(status()).toContain('Blocked before sending (1 violation on Line 1):')
     expect(view.fixture.api.execute).not.toHaveBeenCalled()
   } finally { view.dispose() }
