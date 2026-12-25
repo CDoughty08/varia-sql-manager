@@ -1,7 +1,12 @@
 import { globSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { dialogSpecs, type ModalDialogId } from '../src/shared/actions/catalog'
 import type { DeleteTarget } from '../src/shared/actions/schema'
+import { definitionOf } from '../src/renderer/src/dialogs/definitions'
+import { loginPropertiesModelOf } from '../src/renderer/src/dialogs/login-properties'
+import type { SecretState } from '../src/renderer/src/dialogs/new-login'
 import { agentServiceSteps, deleteSteps, detachSteps, dialogStepTitles, loginPropertiesSteps, newLoginSteps, unlockSteps, type PlannedStep } from '../src/renderer/src/dialogs/planned-steps'
+import { loginPropertiesDescribe, propertiesNewLogin } from './fixtures/login-properties'
 
 const lines = (steps: readonly PlannedStep[]) => steps.map(step => step.detail ? `${step.title}: ${step.detail}` : step.title)
 const target = (changes: Partial<DeleteTarget> = {}): DeleteTarget => ({ name: 'AppData', type: 'Database', owner: 'sa', warnings: [], dependentsTruncated: false, ...changes } as DeleteTarget)
@@ -18,6 +23,30 @@ describe('the steps a dialog lists before its run answers', () => {
     expect(lines(deleteSteps({ dropMappedUsers: true }, target(), 'login', users))).toEqual(['Drop the database user: app in AppData', 'Drop the database user: hr_app in Hr', 'Drop the login'])
     expect(lines(deleteSteps({ dropMappedUsers: false }, target(), 'login', users))).toEqual(['Drop the login'])
     expect(deleteSteps({}, target(), 'table', [])).toEqual([])
+  })
+  it('is asked by every dialog that shows steps and can take more than one, for the request its OK sends', () => {
+    const set: SecretState = { password: 'set', matches: true, wellFormed: true, tooLong: false }
+    const login = loginPropertiesModelOf(loginPropertiesDescribe())!, database = { name: 'AppData', identity: { id: 7, created: '2026-01-02T03:04:05.000' }, warnings: [] }
+    const stop = ['Stop SQL Server Agent: Agent', 'Wait for it to stop: Agent'], start = ['Start SQL Server Agent: Agent', 'Wait for it to run: Agent']
+    const runs: { readonly [D in ModalDialogId]?: { readonly kind: string; readonly model: unknown; readonly draft?: object; readonly steps: readonly string[] } } = {
+      deleteObject: { kind: 'database', model: target(), draft: { closeConnections: true, deleteHistory: false }, steps: ['Close existing connections', 'Drop the database'] },
+      newLogin: { kind: 'server', model: propertiesNewLogin(), draft: { auth: 'sql', name: 'app', enabled: false }, steps: ['Create the login', 'Disable the login'] },
+      detachDatabase: { kind: 'database', model: database, draft: { dropConnections: true }, steps: ['Close existing connections', 'Detach the database'] },
+      unlockLogin: { kind: 'login', model: login, draft: { mode: 'keepPassword' }, steps: ['Turn off the password policy', 'Turn the password policy and expiration back on', 'Commit'] },
+      loginProperties: { kind: 'login', model: login, draft: { enabled: false, serverRoles: ['bulkadmin', 'sysadmin'] }, steps: ['Change the password', 'Disable the login', 'Add to a server role: sysadmin'] },
+      startAgent: { kind: 'agent', model: { service: 'Agent' }, steps: start },
+      stopAgent: { kind: 'agent', model: { service: 'Agent' }, steps: stop },
+      restartAgent: { kind: 'agent', model: { service: 'Agent' }, steps: [...stop, ...start] }
+    }
+    for (const [dialog, run] of Object.entries(runs)) {
+      const definition = definitionOf(dialog as ModalDialogId), on = { kind: run.kind, name: 'AppData' } as never
+      const draft = { ...definition.initialDraft(run.model as never, on), ...run.draft } as never
+      const request = definition.request(on, run.model as never, draft, set)
+      expect(request, dialog).toMatchObject({ action: dialogSpecs[dialog as ModalDialogId].action })
+      expect(lines(definition.plannedSteps?.(request as never, run.model as never) ?? []), dialog).toEqual(run.steps)
+    }
+    // SET OFFLINE and SET ONLINE are one statement each.
+    expect(Object.entries(dialogSpecs).filter(([dialog, spec]) => 'steps' in spec && spec.steps && !(dialog in runs)).map(([dialog]) => dialog)).toEqual(['takeOffline', 'bringOnline'])
   })
   it('plans Detach, Unlock and the Agent service\'s runs', () => {
     expect(lines(detachSteps(true))).toEqual(['Close existing connections', 'Detach the database'])

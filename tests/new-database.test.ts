@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { actionLimits } from '../src/shared/actions/catalog'
 import {
@@ -6,11 +8,15 @@ import {
 } from '../src/shared/actions/new-database'
 import { actionRequestSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type ActionScriptResult } from '../src/shared/actions/schema'
 import type { ApiResult } from '../src/shared/contracts'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import NewDatabase from '../src/renderer/src/new-database/NewDatabase'
 import { filegroupsFor, fileTypesFor, newDatabaseDesign, newDatabaseKey, newDatabaseMessages, newDatabaseStateProblems, previewDelayMs } from '../src/renderer/src/new-database/NewDatabaseService'
 import { databaseModel } from './fixtures/database-properties'
 import { deferred } from './fixtures/documents'
+import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, manualTimers, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
@@ -237,7 +243,7 @@ describe('New Database as a document', () => {
     expect(reconcile).toHaveBeenCalledTimes(1)
   })
   it('refuses OK with a problem and marks the fields, and Stop cancels the run in SQL Server', async () => {
-    const { newDatabase, id, state, api, executes } = opened()
+    const fixture = opened(), { newDatabase, id, state, api, executes } = fixture
     await settled()
     expect(await newDatabase.create(id)).toBe(false)
     expect(executes()).toEqual([])
@@ -251,6 +257,7 @@ describe('New Database as a document', () => {
     answer.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
     expect(await running).toBe(false)
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED', message: newDatabaseMessages.stopped } })
+    expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(NewDatabase, { documentId: id }) })), newDatabaseMessages.stopped)
   })
   it('says the outcome is unknown when its server disconnects while it runs', async () => {
     const { newDatabase, connections, id, state, api } = opened()

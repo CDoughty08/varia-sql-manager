@@ -149,6 +149,7 @@ describe('the dialog definition', () => {
   it('builds nothing when nothing changed or the login may only look, and the problem for a bad size', () => {
     expect(agentPropertiesDefinition.request(agentRef, model(), draft())).toBeUndefined()
     expect(agentPropertiesDefinition.request(agentRef, model(), draft({ sqlserverRestart: false }))).toEqual({ action: 'agentProperties', target: agentRef, agentProperties: { sqlserverRestart: false } })
+    expect(agentPropertiesDefinition.request(agentRef, model(), draft({ maxRows: '1' }))).toEqual({ problem: agentPropertiesText.maxRowsRange, page: 'history' })
     expect(agentPropertiesDefinition.request(agentRef, model({ readOnly: agentPropertiesText.notSysadmin }), draft({ sqlserverRestart: false }))).toBeUndefined()
     expect(agentPropertiesDefinition.blocked!(model(), draft({ maxRows: '1' }))).toBe(agentPropertiesText.maxRowsRange)
     expect(agentPropertiesDefinition.blocked!(model({ readOnly: 'x' }), draft({ maxRows: '1' }))).toBeUndefined()

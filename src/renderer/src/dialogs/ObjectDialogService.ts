@@ -59,6 +59,8 @@ export interface OpenObjectDialog {
   readonly problemField?: string
   /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
   readonly reconnectError?: string
+  /** What the lost server's own connection is doing while the dialog waits for it: connecting, however that began, or no longer listed. */
+  readonly reconnection?: Reconnection
   readonly steps?: readonly ActionStep[]
   /** The steps the run in progress takes, until its reply's `steps` replace them (definition.plannedSteps). */
   readonly planned?: readonly PlannedStep[]
@@ -98,6 +100,7 @@ export type EffectiveLookup = { readonly state: 'loading' } | { readonly state: 
  * detached one (D3b) carries the files it left on the server (`filesKept`, possibly none listed), which a deleted one never has.
  */
 export interface DatabaseGone { readonly connectionId: string; readonly server: string; readonly database: string; readonly filesKept?: readonly DatabaseFileRef[] }
+export type Reconnection = 'connecting' | 'gone'
 export interface ObjectDialogSnapshot { readonly open?: OpenObjectDialog }
 export interface ObjectDialogServiceOptions {
   readonly starts?: AgentJobStarts
@@ -142,6 +145,7 @@ export const dialogMessages = {
   disconnected: 'The server was disconnected. Close this dialog, reconnect, and open it again.',
   resumable: (secrets: boolean) => `The server was disconnected. Reconnect to continue: what you entered is kept${secrets ? ', except passwords' : ''}.`,
   waitingForBackend: 'Waiting for the SQL backend to restart…',
+  reconnecting: 'Reconnecting…',
   cannotReconnect: 'This server cannot be reconnected from here. Close this dialog and connect again.',
   resumed: 'Reconnected. What you entered was kept.',
   resumedSecrets: 'Reconnected. What you entered was kept, except the password: enter it again.',
@@ -218,6 +222,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
       ...(connection.login ? { login: connection.login } : {}), page: dialogSpecs[dialog].pages[0].id, phase: 'loading', ...(definition.secrets ? { secretState: emptySecrets } : {})
     }
     this.secrets.clear()
+    this.secretsLost = false
     this.node = node
     this.startBinding = dialog === 'startJobAtStep' ? agentBinding(this.options.connections, node.connectionId) : undefined
     this.patch = patch ? { dialog: open.id, value: patch } : undefined
@@ -257,6 +262,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (!open?.secretState || open.phase === 'executing' || open.phase === 'disconnected') return
     if (value) this.secrets.set(field, value)
     else this.secrets.delete(field)
+    if (value && field === 'password') this.secretsLost = false
     if (open.notice !== undefined) this.update(open, { notice: undefined })
     const password = this.secrets.get('password') ?? ''
     const secretState: SecretState = {
@@ -657,9 +663,9 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     // Check Again keeps what the user chose; a hand-off's patch goes over the first draft.
     const patch = this.patch?.dialog === open.id ? this.patch.value : undefined
     this.patch = undefined
-    this.update(open, { phase: resumed && open.error ? 'failed' : 'ready', model, draft: kept ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft })
+    this.update(open, { phase: resumed && open.error ? 'failed' : 'ready', model, draft: kept ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft,
+      ...resumed && kept && !open.error ? { notice: this.secretsLost ? dialogMessages.resumedSecrets : dialogMessages.resumed } : {} })
     if (resumed && kept) {
-      if (!open.error) this.update(open, { notice: this.secretsLost ? dialogMessages.resumedSecrets : dialogMessages.resumed })
       const selected = (kept as Partial<NewLoginDraft>).mappingDatabase
       if (selected !== undefined) this.loadDatabaseRoles(selected)
     }
@@ -793,6 +799,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   }
   /** The open dialog waits for its lost server, and Reconnect brings it back. */
   get canResume(): boolean { return this.current?.phase === 'disconnected' && this.resumes(this.current) }
+  /** A lost connection emptied the password, and nothing has been typed there since. */
+  get passwordLost(): boolean { return this.secretsLost }
   /** A Reconnect that failed says so in the dialog that waits for that connection (undefined clears it); false when none does. */
   reconnectFailed(connectionId: string, message: string | undefined): boolean {
     const open = this.current
@@ -802,6 +810,10 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   }
   /** Whether a lost connection leaves the dialog waiting for its server, with what was typed. */
   private resumes(open: OpenObjectDialog): boolean { return !!open.targetId && !!definitionOf(open.dialog).resume }
+  private reconnection(open: OpenObjectDialog): Reconnection | undefined {
+    const connection = this.options.connections.getSnapshot().find(item => item.targetId === open.targetId)
+    return !connection || connection.inExplorer === false ? 'gone' : connection.lifecycle?.state === 'connecting' ? 'connecting' : undefined
+  }
   /** Connect found that the server it reconnected is one Varia knew under another target. */
   coalesceTarget(from: string, to: string): void {
     const open = this.current
@@ -813,7 +825,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   private resume(open: OpenObjectDialog, connection: LiveConnection): void {
     // Whether an action the disconnect interrupted completed is still unknown, so that message stays.
     const unknown = open.error?.message === unknownOutcomeMessage ? open.error : undefined
-    this.update(open, { connectionId: connection.id, server: connection.server, login: connection.login || undefined, phase: 'loading', error: unknown, reconnectError: undefined, notice: undefined, steps: undefined, databaseRoles: undefined, checkNames: undefined })
+    this.update(open, { connectionId: connection.id, server: connection.server, login: connection.login || undefined, phase: 'loading', error: unknown, reconnectError: undefined, reconnection: undefined, notice: undefined, steps: undefined, databaseRoles: undefined, checkNames: undefined })
     const current = this.current
     if (current) void this.describe(current, true).catch(onUnexpectedError)
   }
@@ -823,6 +835,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (open?.phase === 'disconnected' && this.resumes(open)) {
       const connection = this.options.connections.getSnapshot().find(item => item.targetId === open.targetId && isLiveConnection(item))
       if (connection) this.resume(open, connection)
+      else if (open.reconnection !== this.reconnection(open)) this.update(open, { reconnection: this.reconnection(open) })
       return
     }
     if (!open || open.phase === 'disconnected' || (this.startBinding ? this.startBinding.current()
@@ -830,13 +843,13 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (this.request?.dialog === open.id) { this.cancel([this.request.id]); this.request = undefined }
     this.cancelLookup()
     const secrets = !!definitionOf(open.dialog).secrets
-    this.secretsLost = this.secrets.size > 0
+    this.secretsLost ||= this.secrets.size > 0
     this.secrets.clear()
     this.cancelExtra()
     // An action that was running, or whose answer was the lost backend's, may or may not have finished.
     const unknown = open.phase === 'executing' || open.error?.message === unknownOutcomeMessage
     this.update(open, {
-      phase: 'disconnected', notice: undefined, error: error('CONNECTION_LOST', unknown ? unknownOutcomeMessage : this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
+      phase: 'disconnected', notice: undefined, ...this.resumes(open) ? { reconnection: this.reconnection(open) } : {}, error: error('CONNECTION_LOST', unknown ? unknownOutcomeMessage : this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
       // The fields empty with the slot, so none shows a password OK would not send.
       ...open.secretState ? { secretState: emptySecrets, secretEpoch: (open.secretEpoch ?? 0) + 1 } : {}
     })

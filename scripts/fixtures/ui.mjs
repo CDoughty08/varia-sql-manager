@@ -1437,6 +1437,9 @@ export const objectDialogSessionsToggle = dialog => dialog.getByRole('button', {
 /** An object dialog's page tabs, where the dialog is narrow ("Select a page" is then a tablist), and the page it shows. */
 export const objectDialogTabs = dialog => dialog.getByRole('tablist', { name: 'Select a page', exact: true }).getByRole('tab')
 export const objectDialogPage = dialog => dialog.locator(part.objectDialogPage)
+/** Where a one-page object dialog's parts are, top and height: its page's captions, notes and table cells, then the Connection and Progress line, its texts, and the footer. */
+export const objectDialogPlaces = dialog => dialog.evaluate(form => [form, ...form.querySelectorAll(':is(.object-dialog-page, .object-dialog-side) :is(.object-dialog-caption, .object-dialog-note, th, td, dt, dd), .object-dialog-side, .dialog-footer')]
+  .map(element => { const { top, height } = element.getBoundingClientRect(); return [/^T[DH]$/.test(element.tagName) ? element.tagName : element.className || element.textContent, Math.round(top * 10) / 10, Math.round(height * 10) / 10].join(' ') }))
 /** A masked password input by its label (New Login's Password and Confirm password): password inputs have no textbox role. */
 export const passwordField = (scope, label) => scope.locator('input[type="password"]').and(scope.getByLabel(label, { exact: true }))
 

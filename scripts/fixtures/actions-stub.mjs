@@ -50,7 +50,7 @@ import { explorerStatics } from './explorer-tree.mjs'
  * Connections, or none left), it lists as "(Offline)" until Bring Online. With `holding` set, a SET OFFLINE without Drop All
  * Active Connections waits, as on a session that joined after the describe, until its Stop arrives.
  * Detach Database describes AppData with the same sessions and `detachFiles`; detached, it leaves Databases and the result
- * keeps its files, until AppData is put back in `databases` (as if it were attached again) and Databases is refreshed.
+ * keeps its files (with `holding` set it waits for its Stop too), until AppData is put back in `databases` (as if it were attached again) and Databases is refreshed.
  * A database's rename (D3c) reads `renameSessions` other sessions (none at first) and renames it in the listings; a name
  * another database has (ignoring case, as SQL Server's default collation does) is refused with NAME_IN_USE, as the backend's
  * preflight refuses it, so a suite cannot leave two databases of one name in the tree.
@@ -412,11 +412,15 @@ GO
   }
   /** Detach: AppData leaves Databases; the result lists the files that stay on the server. */
   function detach(params) {
+    if (stub.holding) return held(params, 'Detach the database')
     stub.databases = stub.databases.filter(name => name !== params.target.name)
     stub.sessions = []
     const steps = [...params.dropConnections ? [{ status: 'done', title: 'Close existing connections' }] : [], { status: 'done', title: 'Detach the database' }]
     return ok({ steps, messages: [], elapsedMs: 1, filesKept: detachFiles })
   }
+  /** A run that waits, at its step `title`, until its Stop arrives. */
+  const held = (params, title) => new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
+    error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server canceled that statement.`, retryable: true } }))))
   /** SET OFFLINE (waiting until Stop while `holding`, without Drop All Active Connections) and SET ONLINE. */
   function databaseStateChange(params) {
     if (params.action === 'bringOnline') {
@@ -424,8 +428,7 @@ GO
       return ok({ steps: [{ status: 'done', title: 'Bring database online' }], messages: [], elapsedMs: 1 })
     }
     const title = params.dropConnections ? 'Close connections and take database offline' : 'Take database offline'
-    if (!params.dropConnections && stub.holding) return new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server canceled that statement.`, retryable: true } }))))
+    if (!params.dropConnections && stub.holding) return held(params, title)
     stub.offline = true
     stub.sessions = []
     return ok({ steps: [{ status: 'done', title }], messages: [], elapsedMs: 1 })

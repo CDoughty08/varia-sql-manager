@@ -264,16 +264,24 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     if (id) document.getElementById(id)?.focus()
   }, [open.phase, open.model, open.draft, open.dialog])
   // A run disables the page and the field that had focus, which drops focus to the body. When it ends, focus comes back: to the
-  // password after the server's policy refused it (it must be retyped), else to the dialog, so Enter and Escape work again.
-  const wasBusy = useRef(false)
+  // password after the server's policy refused it or a lost connection emptied it (it must be retyped), after any other reconnect
+  // to the field the user was in, else to the dialog, so Enter and Escape work again.
+  const wasBusy = useRef(false), resuming = useRef(false), lastField = useRef<HTMLElement | null>(null)
   useEffect(() => {
     if (busy) { wasBusy.current = true; return }
     if (!wasBusy.current) return
     wasBusy.current = false
+    const resumed = resuming.current
+    resuming.current = false
     const active = document.activeElement
-    if (active && active !== document.body && form.current?.contains(active)) return
-    const password = open.error?.code === 'PASSWORD_POLICY' ? form.current?.querySelector<HTMLInputElement>('.object-dialog-page:not([hidden]) input[type="password"]:not(:disabled)') : null
-    if (password) { password.focus(); password.select() } else form.current?.focus()
+    // The dialog itself counts as nowhere: focus went there when the control that had it was disabled or left.
+    if (active && active !== document.body && active !== form.current && form.current?.contains(active)) return
+    const password = open.error?.code === 'PASSWORD_POLICY' || (resumed && dialogs.passwordLost) ? form.current?.querySelector<HTMLInputElement>('.object-dialog-page:not([hidden]) input[type="password"]:not(:disabled)') : null
+    if (password) { password.focus(); password.select(); return }
+    const usable = (field: HTMLElement | null) => field?.isConnected && !field.matches(':disabled') && !field.closest('[hidden]') ? field : undefined
+    const initial = resumed && open.model && open.draft && definitionOf(open.dialog).initialFocus?.(open.model, open.draft)
+    const field = resumed ? usable(lastField.current) ?? (initial ? usable(document.getElementById(initial)) : undefined) : undefined
+    ;(field ?? form.current)?.focus()
   }, [busy, open.error])
   // The page a problem is on opens (ObjectDialogService.showProblem) and the field to correct takes focus. Without one, focus stays
   // unless the page that had it is hidden now.
@@ -286,21 +294,30 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
   }, [open.error])
   // A lost server greys the page, and the field that had focus with it: the dialog's next step takes it.
   const lost = open.phase === 'disconnected', resumable = lost && dialogs.canResume
-  const [reconnecting, setReconnecting] = useState(false)
-  useEffect(() => { if (lost) (resumable ? reconnectButton : closeButton).current?.focus() }, [lost])
+  const [requested, setRequested] = useState(false)
+  useEffect(() => {
+    if (!lost) return
+    resuming.current = true
+    ;(resumable ? reconnectButton : closeButton).current?.focus()
+  }, [lost])
   const reconnectArgs = useMemo((): CommandArgs => ({
     target: { kind: 'explorer', node: { id: 0, kind: 'server', connectionId: open.connectionId, ref: { type: 'object', object: { kind: 'server' } }, label: open.server, lost: true } }
   }), [open.connectionId, open.server])
   const canReconnect = useCommandEnabled('connection.reconnect', reconnectArgs)
-  // The command is off until a lost backend has restarted, and for a server Object Explorer no longer lists.
-  const waiting = resumable && !canReconnect ? backendState.status === 'ready' ? dialogMessages.cannotReconnect : dialogMessages.waitingForBackend : undefined
+  // The command is off while the server connects (this Reconnect, or one begun elsewhere), until a lost backend has restarted, and
+  // for good for a server Object Explorer no longer lists.
+  const reconnecting = resumable && (requested || open.reconnection === 'connecting')
+  const waiting = !resumable ? undefined
+    : open.reconnection === 'gone' ? dialogMessages.cannotReconnect
+    : reconnecting ? dialogMessages.reconnecting
+    : backendState.status !== 'ready' ? dialogMessages.waitingForBackend : undefined
   const reconnect = () => {
     if (reconnecting || !canReconnect) return
-    setReconnecting(true)
+    setRequested(true)
     dialogs.reconnectFailed(open.connectionId, undefined)
     void commands.execute('connection.reconnect', reconnectArgs, 'api')
       .then(ran => { if (!ran) dialogs.reconnectFailed(open.connectionId, commands.getSnapshot().error || dialogMessages.cannotReconnect) })
-      .finally(() => setReconnecting(false))
+      .finally(() => setRequested(false))
   }
   const pageKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const next = pageForKey(pages, open.page, event.key, tabs)
@@ -336,6 +353,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     </section>
   </>
   return <div className="modal-backdrop"><form ref={form} className={'connection-modal object-dialog' + (spec.size === 'large' ? ' large' : '') + (tabs ? ' narrow' : '') + (paged ? '' : ' one-page')} role="dialog" aria-modal="true" aria-labelledby="object-dialog-title" noValidate tabIndex={-1}
+    onFocusCapture={event => { if (event.target.closest('.object-dialog-page')) lastField.current = event.target }}
     onSubmit={event => { event.preventDefault(); if (resumable) reconnect(); else void dialogs.ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="object-dialog-title">{title}</h2>
       <button type="button" className="icon-button" aria-label={'Close ' + title} disabled={executing} onClick={close}><Icon name="close" /></button></div>
@@ -364,7 +382,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     </div>
     <DialogFooter
       status={<span className="object-dialog-blocked" id="object-dialog-blocked">{waiting ?? (!busy && blocked)}</span>}
-      trailing={<DialogButtons phase={open.phase} busy={busy} blocked={blocked} closeRef={closeButton} reconnect={resumable ? { run: reconnect, running: reconnecting, waiting: !!waiting, ref: reconnectButton } : undefined} stopRef={stopButton} onClose={close} onStop={() => dialogs.stop()} okLabel={okLabel} destructive={spec.destructive} readOnly={!!readOnly} />}
+      trailing={<DialogButtons phase={open.phase} busy={busy} blocked={blocked} closeRef={closeButton} reconnect={resumable ? { run: reconnect, running: reconnecting, waiting: !canReconnect, ref: reconnectButton } : undefined} stopRef={stopButton} onClose={close} onStop={() => dialogs.stop()} okLabel={okLabel} destructive={spec.destructive} readOnly={!!readOnly} />}
     />
   </form></div>
 }
@@ -394,7 +412,7 @@ interface DialogButtonsProps {
 export function DialogButtons({ phase, busy, blocked, okLabel = 'OK', destructive, readOnly, reconnect, closeRef, stopRef, onClose, onStop }: DialogButtonsProps) {
   if (phase === 'succeeded' || (readOnly && phase !== 'executing')) return <button key="close" ref={closeRef} className="primary" type="button" onClick={onClose}>Close</button>
   if (reconnect) return <>
-    <button key="reconnect" ref={reconnect.ref} className="primary" type="button" aria-disabled={reconnect.running || reconnect.waiting || undefined} aria-describedby={reconnect.waiting ? 'object-dialog-blocked' : undefined} onClick={reconnect.run}>{reconnect.running ? 'Reconnecting…' : 'Reconnect'}</button>
+    <button key="reconnect" ref={reconnect.ref} className="primary" type="button" aria-disabled={reconnect.running || reconnect.waiting || undefined} aria-describedby={reconnect.waiting && !reconnect.running ? 'object-dialog-blocked' : undefined} onClick={reconnect.run}>{reconnect.running ? 'Reconnecting…' : 'Reconnect'}</button>
     <button key="cancel" type="button" onClick={onClose}>Close</button>
   </>
   return <>

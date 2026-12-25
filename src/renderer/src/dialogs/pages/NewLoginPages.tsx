@@ -39,6 +39,11 @@ export function LoginBlockedNote({ open }: Pick<PageProps, 'open'>) {
 /** Marks the field the dialog's message is about (ObjectDialogService.showProblem), which the message then describes. */
 const invalid = (open: PageProps['open'], id: string) => open.problemField === id ? { 'aria-invalid': true, 'aria-errormessage': dialogMessageId } as const : {}
 
+/** The draft's choice when the server's list, read again, no longer has it: the list shows what OK would send, not its first row. */
+function UnlistedOption({ value, listed }: { value: string | undefined; listed: readonly { readonly name: string }[] }) {
+  return value === undefined || listed.some(item => item.name === value) ? null : <option value={value}>{displayText(value)}</option>
+}
+
 /** The kind radios: on New Login the kinds the server offers, on Login Properties the login's own kind checked among them, all read-only. */
 function AuthRadios({ auths, checked, onChoose, describedBy }: { auths: readonly NewLoginAuth[]; checked: NewLoginAuth; onChoose?(auth: NewLoginAuth): void; describedBy?: string }) {
   return <div className="new-login-auth" role="radiogroup" aria-label="Authentication" aria-describedby={describedBy}>
@@ -69,7 +74,7 @@ function SigningRows({ open, model, draft, editable }: { open: PageProps['open']
  * Map to Credential (D2e): the box enables the server's credentials and Add, which appends the chosen one to Mapped Credentials
  * (Credential and Provider); Remove takes the selected row out. The grid is one tab stop: arrows move its selection, Delete removes.
  */
-function CredentialRows({ model, draft, enabled, editable, note }: { model: NewLoginModel; draft: NewLoginDraft; enabled: { readonly mapCredential: boolean; readonly credential: boolean }; editable: boolean; note?: string }) {
+function CredentialRows({ open, model, draft, enabled, editable, note }: { open: PageProps['open']; model: NewLoginModel; draft: NewLoginDraft; enabled: { readonly mapCredential: boolean; readonly credential: boolean }; editable: boolean; note?: string }) {
   const copyRow = useDomRowCopy()
   const { dialogs } = useWorkbench()
   const [selected, setSelected] = useState<string>()
@@ -107,7 +112,7 @@ function CredentialRows({ model, draft, enabled, editable, note }: { model: NewL
       </div></div>
     <div className="new-login-credentials">
       <span className="new-login-caption" id="new-login-credentials-label">Mapped Credentials</span>
-      <table id="new-login-credentials" onCopy={copyRow} className="new-login-credentials-grid" role="grid" aria-labelledby="new-login-credentials-label" aria-rowcount={draft.credentials.length + 1} tabIndex={0}
+      <table id="new-login-credentials" {...invalid(open, 'new-login-credentials')} onCopy={copyRow} className="new-login-credentials-grid" role="grid" aria-labelledby="new-login-credentials-label" aria-rowcount={draft.credentials.length + 1} tabIndex={0}
         aria-activedescendant={current === undefined ? undefined : `new-login-credential-${draft.credentials.indexOf(current)}`} onKeyDown={keyDown}>
         <thead><tr role="row"><th role="columnheader">Credential</th><th role="columnheader">Provider</th></tr></thead>
         <tbody>
@@ -223,14 +228,16 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
         <div id="new-login-kind-notes"><LoginNotes label={notes.password ? 'Password notes' : 'Authentication notes'} notes={notes.notes} every={notes.every} idle={notes.idle} /></div>
       </div>
       {offeredAuths(model.server).includes('certificate') && <SigningRows open={open} model={model} draft={draft} editable={editable} />}
-      <CredentialRows model={model} draft={draft} enabled={enabled} editable={editable} />
+      <CredentialRows open={open} model={model} draft={draft} enabled={enabled} editable={editable} />
       <div className="property-row"><label htmlFor="new-login-database">Default database</label>
         <select id="new-login-database" {...invalid(open, 'new-login-database')} value={draft.defaultDatabase} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
+          <UnlistedOption value={draft.defaultDatabase} listed={model.databases} />
           {model.databases.map(database => <option key={database.name} value={database.name}>{displayText(database.name)}</option>)}
         </select></div>
       <div className="property-row"><label htmlFor="new-login-language">Default language</label>
         <select id="new-login-language" {...invalid(open, 'new-login-language')} value={draft.defaultLanguage ?? ''} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
           <option value="">{'<default>'}</option>
+          <UnlistedOption value={draft.defaultLanguage} listed={model.languages} />
           {model.languages.map(language => <option key={language.name} value={language.name}>{language.alias && language.alias !== language.name ? `${language.name} – ${language.alias}` : language.name}</option>)}
         </select></div>
     </fieldset>
@@ -295,15 +302,16 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
         {hints.length > 0 && <LoginNotes label="Password notes" notes={hints} every={everyLoginPropertiesHint(model, draft)} firstId="login-properties-keep" />}
       </div>
       {(auth === 'certificate' || auth === 'asymmetricKey' || offeredAuths(model.server).includes('certificate')) && <SigningRows open={open} model={model} draft={draft} editable={false} />}
-      <CredentialRows model={model} draft={draft} enabled={{ mapCredential: enabled.mapCredential, credential: enabled.credential }} editable={editable && !blocked} note={enabled.mapCredential ? undefined : newLoginMessages.credentialsEntra} />
+      <CredentialRows open={open} model={model} draft={draft} enabled={{ mapCredential: enabled.mapCredential, credential: enabled.credential }} editable={editable && !blocked} note={enabled.mapCredential ? undefined : newLoginMessages.credentialsEntra} />
       <div className="property-row"><label htmlFor="new-login-database">Default database</label>
         <select id="new-login-database" {...invalid(open, 'new-login-database')} value={draft.defaultDatabase} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
-          {!model.databases.some(database => database.name === draft.defaultDatabase) && <option value={draft.defaultDatabase}>{displayText(draft.defaultDatabase)}</option>}
+          <UnlistedOption value={draft.defaultDatabase} listed={model.databases} />
           {model.databases.map(database => <option key={database.name} value={database.name}>{displayText(database.name)}</option>)}
         </select></div>
       <div className="property-row"><label htmlFor="new-login-language">Default language</label>
         <select id="new-login-language" {...invalid(open, 'new-login-language')} value={draft.defaultLanguage ?? ''} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
           {draft.defaultLanguage === undefined && <option value="" disabled>{''}</option>}
+          <UnlistedOption value={draft.defaultLanguage} listed={model.languages} />
           {model.languages.map(language => <option key={language.name} value={language.name}>{language.alias && language.alias !== language.name ? `${language.name} – ${language.alias}` : language.name}</option>)}
         </select></div>
     </fieldset>

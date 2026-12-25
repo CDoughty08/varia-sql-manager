@@ -171,6 +171,13 @@ describe('Restore Files and Filegroups as a document', () => {
     expect(html).toContain('aria-label="Specify backup devices" title="Specify backup devices"')
     expect(html).not.toContain('Select backup devices')
   })
+  it('says to check files, and keeps the line\'s room once some are checked', async () => {
+    const { state, restore, check } = await opened()
+    const hint = () => renderToStaticMarkup(createElement(FilesGeneralSection, { state: state(), draft: state().draft!, facts: state().facts, service: restore, problems: [], browse: async () => undefined })).match(/<p class="field-note restore-files-hint"[^>]*>[^<]*/)?.[0]
+    expect(hint()).toBe(`<p class="field-note restore-files-hint">${restoreMessages.noFiles}`)
+    check(uuid(2), 'Sales_2')
+    expect(hint()).toBe(`<p class="field-note restore-files-hint" data-answered="true">${restoreMessages.noFiles}`)
+  })
   it('restores the checked files from one backup set and its logs, starting again from another set\'s row, and scripts the request through actions.script', async () => {
     const { restore, id, state, draft, check, request, scripts } = await opened()
     check(uuid(2), 'Sales_2')

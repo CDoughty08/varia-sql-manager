@@ -219,6 +219,31 @@ describe('ServerFilePickerService', () => {
     expect(notes(pickerRows(plain.service.current!))).toEqual(['This folder is empty, or the server\'s account cannot list it.'])
     expect([pickerMessages.filtered('database'), pickerMessages.filtered('log')]).toEqual(['No *.mdf files here. Choose All Files to see everything.', 'No *.ldf files here. Choose All Files to see everything.'])
   })
+  it('counts the folder selected in the footer, also one listed before, a file\'s folder, and one not listed by the folder that shows it', async () => {
+    const { service, api, settle, paths } = setup()
+    void service.pick({ connectionId: 'server-a', purpose: 'backup' })
+    await settle()
+    const count = () => pickerStatus(service.current!).split(' · ')[0]
+    const go = async (path: string) => { service.setFileName(path); void service.ok(); await settle(); return count() }
+    expect(count()).toBe('3 items')
+    expect(await go('D:\\Backups\\Nightly\\')).toBe('1 item')
+    expect(await go('D:\\SQLData\\')).toBe('0 items')
+    const listed = paths().length
+    expect(await go('D:\\Backups\\')).toBe('3 items')
+    expect(paths()).toHaveLength(listed)
+    service.select('D:\\Backups\\Nightly\\Sales.bak')
+    expect(count()).toBe('1 item')
+    service.select('D:\\Backups\\AppData.bak')
+    expect(count()).toBe('3 items')
+    // A drive not opened yet is one of the roots.
+    service.select('C:\\')
+    expect(count()).toBe('3 items')
+    // A folder that cannot be listed has nothing to count.
+    api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The device is not ready.' })
+    service.toggle('C:\\')
+    await settle()
+    expect(count()).toBe('type a path or a UNC name to go there')
+  })
   it('leads the view with the folder a typed path reached, and says in the footer that it still lists', async () => {
     vi.useFakeTimers()
     const { service, settle, hold } = setup()

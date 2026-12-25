@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
 import { loginMessages, type LoginFacts, type LoginLockFacts } from '../src/shared/actions/logins'
@@ -8,7 +9,8 @@ import { dialogMessages, ObjectDialogService } from '../src/renderer/src/dialogs
 import { unlockChooseMode, unlockLoginDefinition, unlockSuccessNotice } from '../src/renderer/src/dialogs/definitions'
 import { unlockStateLines } from '../src/renderer/src/dialogs/pages/UnlockLoginPage'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
-import { ConnectionService } from '../src/renderer/src/services/connections'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import { ConnectionService, type LiveConnection } from '../src/renderer/src/services/connections'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions } from './fixtures/workbench'
 import { loginPropertiesDescribe } from './fixtures/login-properties'
@@ -394,8 +396,9 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await settle()
     await dialogs.script('clipboard')
     expect(dialogs.current?.notice).toBe('Script copied to the clipboard.')
-    // The same value again is no edit.
+    // Neither the same value again nor another row shown is an edit.
     dialogs.updateDraft({ closeConnections: false })
+    for (const shown of ['selected', 'selectedFile', 'securable', 'mappingDatabase']) dialogs.updateDraft({ [shown]: 1 } as never)
     expect(dialogs.current?.notice).toBeDefined()
     dialogs.updateDraft({ closeConnections: true })
     expect(dialogs.current?.notice).toBeUndefined()
@@ -408,6 +411,27 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     execute.resolve({ ok: true, value: { steps: planned.map((title, index) => ({ status: index ? 'skipped' : 'failed', title })), messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'No.', retryable: true } } })
     await run
     expect(dialogs.current?.steps?.map(step => step.title)).toEqual(planned)
+  })
+  it('says what its lost server is doing: connecting, no longer listed, or back, also as another server Varia knew', () => {
+    const { api, explorer, documents, files } = setup()
+    const server = (targetId: string, state: string, changes: object = {}) => ({ ...connectionInfo('live-' + targetId), id: 'live-' + targetId, targetId, inExplorer: true, options: connectionOptions, lifecycle: { state }, ...state === 'connected' ? {} : { lost: true }, ...changes }) as unknown as LiveConnection
+    class Connections extends SnapshotStore<readonly LiveConnection[]> { set(...value: LiveConnection[]) { this.publish(value) } }
+    const connections = new Connections([server('one', 'connected')])
+    const dialogs = new ObjectDialogService({ api, connections, explorer, documents, files })
+    cleanups.push(() => dialogs.dispose())
+    dialogs.open('newLogin', { ...node(databaseRef), connectionId: 'live-one', ref: { type: 'folder', owner: { kind: 'server' }, folder: 'logins' }, kind: 'folder', folder: 'logins', engine: 'box' })
+    const states = [server('one', 'lost'), server('one', 'connecting'), server('one', 'disconnected'), server('one', 'disconnected', { inExplorer: false })].map(connection => { connections.set(connection); return dialogs.current?.reconnection })
+    expect([dialogs.current?.phase, ...states]).toEqual(['disconnected', undefined, 'connecting', undefined, 'gone'])
+    // Connect found the server under another target: the dialog follows it there.
+    connections.set(server('two', 'connected'))
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', reconnection: 'gone' })
+    dialogs.coalesceTarget('other', 'two')
+    expect(dialogs.current?.phase).toBe('disconnected')
+    dialogs.coalesceTarget('one', 'two')
+    expect(dialogs.current).toMatchObject({ phase: 'loading', targetId: 'two', connectionId: 'live-two' })
+    expect(dialogs.current?.reconnection).toBeUndefined()
+    // The workbench tells it.
+    expect(readFileSync('src/renderer/src/core/workbench.ts', 'utf8')).toContain('targets.onCoalesced((from, to) => dialogs.coalesceTarget(from, to))')
   })
   it('stays disconnected if the connection drops while deliverScript is pending (both resolve and reject)', async () => {
     const first = setup()

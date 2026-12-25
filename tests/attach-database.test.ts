@@ -1,5 +1,7 @@
 // Attach Databases (PR D1d): the request's schema, the page's operations and row statuses, and the dialog service on the
 // Databases folder (its describes, the picker, the long run and the listing it reloads).
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { actionLimits } from '../src/shared/actions/catalog'
 import { actionDescribeSchema, actionRequestSchema, actionTargetProblems, attachProblems, type ActionDescribeResult, type ActionExecuteResult, type ActionStep, type AttachDescribeModel } from '../src/shared/actions/schema'
@@ -9,8 +11,11 @@ import {
   addAttachDatabase, attachBlocked, attachMessages, attachRequest, attachRowStates, browseAttachFile, checkAttachFile, initialAttachDraft, resumeAttach, removeAttachDatabase, removeAttachFile, setAttachFilePath,
   setAttachName, setAttachOwner, type AttachDraft, type AttachHost, type AttachRow
 } from '../src/renderer/src/dialogs/attach-database'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import AttachDatabasePage from '../src/renderer/src/dialogs/pages/AttachDatabasePage'
 import { attachDatabaseDefinition } from '../src/renderer/src/dialogs/definitions'
-import { ObjectDialogService, type DialogPhase } from '../src/renderer/src/dialogs/ObjectDialogService'
+import { dialogMessages, ObjectDialogService, type DialogPhase, type OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { deferred } from './fixtures/documents'
@@ -235,7 +240,7 @@ describe('Attach Databases dialog', () => {
     }
     const connections = new ConnectionService()
     connections.add({ ...connectionInfo('server-a'), login: 'sa' }, connectionOptions)
-    const explorer = { listingFolderOf: vi.fn(() => 99 as number | undefined), reconcile: vi.fn() }
+    const explorer = { listingFolderOf: vi.fn(() => 99 as number | undefined), reconcile: vi.fn(), folderNode: vi.fn((_connectionId: string) => undefined as number | undefined) }
     const run = { dispose: vi.fn() }
     const longRuns = { begin: vi.fn((_run: { readonly kind: string; readonly connectionId: string; readonly server: string }) => run) }
     const serverFiles = { pick: vi.fn(async () => 'C:\\Data\\Sales.mdf' as string | undefined) }
@@ -243,7 +248,7 @@ describe('Attach Databases dialog', () => {
     const dialogs = new ObjectDialogService({ api, connections, explorer, documents: { newQuery: vi.fn() }, files: { saveCopy: vi.fn() }, serverFiles, longRuns, newId: () => `id-${++count}` })
     cleanups.push(() => dialogs.dispose())
     const settle = () => new Promise(resolve => setImmediate(resolve))
-    return { dialogs, api, explorer, longRuns, run, serverFiles, execute, settle }
+    return { dialogs, api, connections, explorer, longRuns, run, serverFiles, execute, settle }
   }
   const folder: ExplorerMenuNode = { id: 5, connectionId: 'server-a', ref: { type: 'folder', owner: server, folder: 'databases' }, kind: 'folder', folder: 'databases', label: 'Databases', lost: false }
 
@@ -252,6 +257,32 @@ describe('Attach Databases dialog', () => {
     const resumed = resumeAttach({ rows: [row], adding: 'reading' } as unknown as AttachDraft)
     expect(resumed.adding).toBeUndefined()
     expect(resumed.rows[0].files).toEqual([{ original: 'a', current: 'a', type: 'data', checking: undefined, unchecked: true }, row.files[1]])
+  })
+  it('offers Reconnect when its server is lost, and then attaches the rows it kept on the new connection', async () => {
+    const { dialogs, api, connections, explorer, execute, settle } = setup()
+    dialogs.open('attachDatabase', folder)
+    await settle()
+    dialogs.updateDraft({ rows: [row(1, 'Sales')], nextKey: 2 } as Partial<AttachDraft>)
+    connections.markLostBefore(2)
+    expect(dialogs.current?.phase).toBe('disconnected')
+    expect(dialogs.canResume).toBe(true)
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'ready', connectionId: 'server-b', notice: dialogMessages.resumed })
+    expect((dialogs.current?.draft as AttachDraft).rows.map(item => item.name)).toEqual(['Sales'])
+    // Object Explorer listed the server anew, so the folder the dialog opened on (5) is another node now.
+    explorer.folderNode.mockImplementation(connectionId => connectionId === 'server-b' ? 42 : undefined)
+    const ok = dialogs.ok()
+    execute.resolve({ ok: true, value: { steps: [{ title: 'Attach the database', status: 'done', detail: 'Sales' }], messages: [], elapsedMs: 1 } })
+    await ok
+    expect(api.executeObjectAction.mock.calls.at(-1)![0]).toMatchObject({ connectionId: 'server-b', databases: [{ name: 'Sales' }] })
+    expect(explorer.reconcile.mock.calls).toEqual([[42, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
+  })
+  it('says it reads a file only once one is chosen, not while the picker is open', () => {
+    const empty = (adding: AttachDraft['adding']) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { dialogs: {} } as unknown as Workbench, children: createElement(AttachDatabasePage, {
+      editable: true, open: { id: 1, dialog: 'attachDatabase', phase: 'ready', model: facts, draft: draftOf([], { adding }) } as unknown as OpenObjectDialog
+    }) })).match(/attach-database-empty">([^<]*)/)?.[1]
+    expect([undefined, 'choosing' as const, 'reading' as const].map(empty)).toEqual(['Add a primary data file (.mdf) to attach its database.', 'Add a primary data file (.mdf) to attach its database.', attachMessages.reading])
   })
   it('opens on the Databases folder with the server as its target, and nowhere else', async () => {
     const { dialogs, api, settle } = setup()

@@ -254,6 +254,11 @@ describe('New Login\'s General page', () => {
     const fields = (html: string) => html.replace(/<div class="new-login-notes".*?<\/ul><\/div>/, '').match(/<(?:input|select|p|table)\b/g)
     for (const html of kinds) expect(fields(html)).toEqual(fields(kinds[0]))
   })
+  it('shows a default database and language the server no longer lists, as the draft and OK have them', () => {
+    const of = model(), html = render(NewLoginGeneralPage, newLoginOpen(of, draft(of, { auth: 'sql', defaultDatabase: 'Gone', defaultLanguage: 'Klingon' })))
+    for (const value of ['Gone', 'Klingon']) expect(html).toContain(`<option value="${value}" selected="">${value}</option>`)
+    expect(render(NewLoginGeneralPage, newLoginOpen(of, draft(of))).match(/<option[^>]*selected=""[^>]*>/g)).toContain('<option value="master" selected="">')
+  })
   it('enables the chosen kind\'s list, greys the defaults for a certificate login, and lists Mapped Credentials with their providers', () => {
     const of = model(), value = draft(of, { auth: 'certificate', credentials: ['Vault'], mapCredential: true })
     const html = render(NewLoginGeneralPage, newLoginOpen(of, value))

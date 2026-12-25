@@ -3451,8 +3451,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .new-login-sql > .checkbox-label, .new-login-sql > .field-note, .new-login-notes { margin-left: 168px; }
 .new-login-sql .property-row { grid-template-columns: 156px minmax(0, 1fr); }
 /* The field a message below the page is about, which also has the focus. */
-.new-login-page :is(input, select)[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
-@media (forced-colors: active) { .new-login-page :is(input, select)[aria-invalid="true"]:not(:focus) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
+.new-login-page :is(input, select, table)[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
+@media (forced-colors: active) { .new-login-page :is(input, select, table)[aria-invalid="true"]:not(:focus) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 /* A greyed field's label greys with it, as the option checkboxes do. */
 :is(.new-login-page, .create-catalog-dialog) .property-row:has(:is(input, select):disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { :is(.new-login-page, .create-catalog-dialog) .property-row:has(:is(input, select):disabled) > label:not(.checkbox-label) { color: GrayText; } }
@@ -3567,7 +3567,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-database-grid .attach-col-note { width: 12%; }
 .attach-database-grid .attach-col-type { width: 10%; }
 /* Status fits "In progress" with its icon at any width, and Message takes what the names leave: a server's error is a sentence or two. */
-.attach-database-grid .attach-col-status, .object-dialog-delete-object .object-dialog-col-status { width: calc(11ch + var(--varia-space-6) * 1.5); }
+:is(.attach-database-grid .attach-col-status, .object-dialog-delete-object .object-dialog-col-status, .object-dialog-state .object-dialog-col-status, .object-dialog-detach .object-dialog-col-status) { width: calc(11ch + var(--varia-space-6) * 1.5); }
 .object-dialog-delete-object .object-dialog-col-name { width: 24%; }
 /* As tall as a row with its Status chip, so the run's start moves nothing below. */
 .object-dialog-delete-object td { height: calc(var(--varia-space-5) + 2px); }
@@ -3601,14 +3601,12 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* The Databases grid: Status fits its longest chip ("In progress" with its spinner, a border under forced colours); Message takes the rest. */
 .object-dialog-state .object-dialog-col-name { width: 24%; }
 .object-dialog-state .object-dialog-col-drop { width: 20%; }
-.object-dialog-state .object-dialog-col-status { width: 22%; }
 /* The Sessions grid: a narrow id, the names that say who is disconnected, and the count right-aligned. */
 .object-dialog-state .object-dialog-col-session { width: 12%; }
 .object-dialog-state .object-dialog-col-count { width: 16%; }
 /* D3b: Detach Database's grid has two check columns, then the files that stay on the server. */
 .object-dialog-detach .object-dialog-col-name { width: 20%; }
 .object-dialog-detach .object-dialog-col-check { width: 13%; }
-.object-dialog-detach .object-dialog-col-status { width: 22%; }
 .object-dialog-detach .object-dialog-col-file { width: 26%; }
 .object-dialog-detach .object-dialog-col-type { width: 20%; }
 .object-dialog-files-caption { padding: 10px 0 4px; }
@@ -3684,10 +3682,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-tabs > button[aria-selected="true"] { border-bottom-color: var(--varia-focusBorder); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .object-dialog-tabs > button:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 /* A dialog with one page has no list: the page takes the whole width, and Connection and Progress are a line above the buttons.
-   Progress is last, so its changing words move nothing. */
+   Progress is last, so its changing words move nothing, and the line is as tall as its spinner from the start. */
 .object-dialog.one-page .object-dialog-body { flex-direction: column; }
 .object-dialog.one-page .object-dialog-side { flex: 0 0 auto; flex-flow: row wrap; gap: var(--varia-space-0) var(--varia-space-5); padding: var(--varia-space-1) var(--varia-space-4); border-right: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); border-bottom: 0; }
-.object-dialog.one-page .object-dialog-box { flex: 0 1 auto; display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0; border-top: 0; }
+.object-dialog.one-page .object-dialog-box { flex: 0 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: var(--varia-space-4); padding: 0; border-top: 0; }
 .object-dialog.one-page .object-dialog-box > .object-dialog-caption { padding: 0; font-weight: 400; color: var(--varia-dialog-labelForeground); }
 .object-dialog.one-page .object-dialog-box > dl { display: flex; flex-wrap: wrap; column-gap: 6px; padding: 0; }
 .object-dialog.one-page .object-dialog-box dd:not(:last-child) { margin-right: calc(var(--varia-space-5) - 6px); }

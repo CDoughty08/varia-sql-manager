@@ -7,7 +7,7 @@ import { resizeWindow } from './fixtures/window-resize.mjs'
 import { actionsStubData, caution, dependentsMessage, detachFiles, detachScript, installActionsStub, longDatabase, longRole, offlineScript, offlineWarning, propertiesScript, restoreFilesScript, restoreScript, scriptText, stubServerFiles, stubSessions, tablePropertiesScript } from './fixtures/actions-stub.mjs'
 import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
-  errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
+  errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogPlaces, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
   passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
   warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
@@ -50,6 +50,16 @@ async function connect(server) {
 /** Opens a row's menu (explorerMenuItems) and returns its item labels; the menu stays open. */
 async function menuOf(...path) {
   return (await explorerMenuItems(page, ...path)).names
+}
+/** The places of what a one-page dialog shows before OK (its page's parts, and the Connection and Progress line with its texts), and a check that the run moved none. */
+async function runMovesNothing(dialog) {
+  const places = () => objectDialogPlaces(dialog)
+  const before = await places()
+  expect(before.length, 'the dialog has parts to compare').toBeGreaterThan(5)
+  return async () => {
+    expect(await objectDialogProgress(dialog).textContent()).toBe('Executing')
+    expect(await places(), 'a run moves nothing in the dialog').toEqual(before)
+  }
 }
 async function closeMenu() {
   await page.keyboard.press('Escape')
@@ -2157,13 +2167,15 @@ try {
   await offlineDialog().getByRole('button', { name: 'Check Again', exact: true }).click()
   await expect(stateCells(offlineDialog())).toHaveText(['AppData', '', 'Ready', 'No active connections.'])
   await expect(dropBox()).toBeDisabled()
+  const offlineStill = await runMovesNothing(offlineDialog())
   // Enter on OK: OK disables itself as the run starts, so focus moves to Stop, the only way out of a wait.
   await okButton(offlineDialog()).focus()
   await page.keyboard.press('Enter')
   await expect(offlineDialog().getByRole('button', { name: 'Stop', exact: true })).toBeFocused()
-  await expect(stateCells(offlineDialog()).nth(3)).toHaveText('Waiting for other connections to leave the database. Stop to give up.')
+  await expect(stateCells(offlineDialog()).nth(3)).toHaveText('Waiting for connections to close. Stop to give up.')
   expect(await stateCells(offlineDialog()).nth(3).evaluate(cell => cell.firstElementChild?.getAttribute('aria-live')), 'the waiting message is announced').toBe('polite')
   await expect(stateCells(offlineDialog()).nth(2)).toHaveText('In progress')
+  await offlineStill()
   expect(await statusChipFits(offlineDialog()), 'the In progress chip fits').toBe(true)
   await page.emulateMedia({ forcedColors: 'active' })
   expect(await statusChipFits(offlineDialog()), 'the In progress chip fits under forced colours').toBe(true)
@@ -2349,6 +2361,16 @@ try {
   await detachDialog().getByRole('button', { name: 'Copy paths', exact: true }).click()
   await expect.poll(clipboard).toBe(filePaths.join('\n'))
   await detachStatistics().uncheck()
+  // Closing connections is the longest message; it too fits the row's one line.
+  await application.evaluate(() => { globalThis.variaStub.holding = true })
+  const detachStill = await runMovesNothing(detachDialog())
+  await okButton(detachDialog()).click()
+  await expect(detachRow().nth(3)).toHaveText('In progress')
+  await expect(detachRow().nth(4)).toHaveText('Closing connections and detaching the database…')
+  await detachStill()
+  await application.evaluate(() => { globalThis.variaStub.holding = false })
+  await detachDialog().getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(objectDialogProgress(detachDialog())).toHaveText('Stopped')
   await okButton(detachDialog()).click()
   await expect(objectDialogProgress(detachDialog())).toHaveText('Success')
   await expect(detachRow()).toHaveText(['AppData', '', '', 'Success', 'The database was detached.'])
@@ -2546,6 +2568,8 @@ try {
   await expect(loginName()).toHaveValue('kept_reader')
   await expect(loginName()).toBeEnabled()
   await expect(passwordField(loginDialog(), 'Password')).toHaveValue('')
+  // It asks for the password again, and typing goes there.
+  await expect(passwordField(loginDialog(), 'Password')).toBeFocused()
   await loginDialog().getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(loginDialog()).toHaveCount(0)
   console.log('Object action checks: a database\'s Delete Object offers SSMS\'s options with their defaults, and a lost server leaves only Close, or Reconnect in New Login.')

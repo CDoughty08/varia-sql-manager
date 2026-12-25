@@ -138,27 +138,14 @@
 
 #### Object dialogs and designers
 
-- **New Login is ready to type in and stays still:** it opens with the caret in Login name, and choosing an authentication or matching the passwords no longer moves the fields below. **Passwords match** shows inside the field.
-- **New Login takes you to the problem:** when OK finds something to correct, the page it is on opens and the field is focused and marked.
-- **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on with what you entered, except passwords. Other object dialogs say how to continue.
-- **Dialog messages no longer move the form:** errors and notices show under the page instead of pushing its fields down.
-- **Dialogs list their steps from the start:** New Login, Login Properties, Delete, Detach, Unlock and SQL Server Agent runs with several steps show what they will do as they begin, then how each step ended.
-- **Stop never looks like an error:** what you stopped has one stop icon in the warning color in object dialogs, New Database, properties, Table Designer and Restore.
-- **Notices leave when they no longer apply:** a dialog's notice, such as "There is no action to be scripted", goes with your next edit and uses the color of information.
-- **Restore Files and Filegroups opens without an error:** it asks you to check a file in a neutral line, and checking the first one no longer moves the list.
-- **Clearer actions in New Login:** Search, Add and Remove on General are framed buttons, and the names of lists you cannot use are dimmed.
-- **Tidier Table Designer and New Database:** the column grid no longer shows part of a second outline, and New Database lists its steps in the size of the text around them.
-- **Attach Databases shows its file paths:** Current File Path no longer looks empty when a path is longer than its box.
-- **Whole status words and readable errors:** Attach, Detach and Delete show "In progress" in full and give the message column more room.
-- **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it.
-- **A clearer server file picker:** an empty folder says when no file of the chosen type is there and points to All Files. A folder you go to by typing its path moves up so you see what is in it, and the footer says when it is still listing.
-- **Delete looks like what it does:** OK in Delete Object is red, as in Varia's other destructive dialogs. Enter still presses it, as in SSMS.
-- **One look for object dialogs and property pages:** a run's Status is the same colored label in Delete, Attach, Detach and Take Offline. In Database Properties, New Database and Restore, facts and fields share one column and one label style, under headings that stand out. Values you cannot edit, such as Selected path and Restore to, look the same everywhere and unlike the fields beside them. **Specify old password** has one layout in New Login and Login Properties.
-- **Readable choices in New Database:** File Type and Filegroup show their whole value for the files you add.
-- **More room in dialogs with one page:** Delete Object, Attach, Detach, Take Offline, Bring Online, Unlock Login and the SQL Server Agent confirmations no longer give a quarter of their width to a page list with one entry. The connection and the progress are on one line above the buttons.
-- **Database Properties and Table Properties match:** both have the same headings, say True or False beside every switch, and count your changes on **Apply**.
-- **Selected rows reach the edge:** in User Mapping and Securables, rows fill a grid that is too short to scroll.
-- **Attach Databases says what it is doing:** "Reading the file…" shows only once you have chosen a file.
+- **New Login guides you:** it opens with the caret in Login name, and when OK finds something to correct, that page opens with the field focused and marked. Its buttons are framed, and the names of lists you cannot use are dimmed.
+- **Dialogs stay still:** choosing an authentication, matching the passwords, a message, a notice or pressing OK no longer moves the fields. Messages show under the page, and a notice goes with your next edit.
+- **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on where you were with what you entered, except passwords. Other object dialogs say how to continue.
+- **Runs are easier to follow:** a dialog with several steps lists them as it begins, then shows how each ended. Status words show in full, error messages have more room, and what you stopped has a stop icon in the warning color instead of looking like an error.
+- **One look for object dialogs and property pages:** Status is the same colored label in every dialog, OK in Delete Object is red, and a dialog with one page has its connection and progress on one line. Database Properties, Table Properties, New Database and Restore share their headings, columns and labels, say True or False beside every switch, count your changes on **Apply**, and show values you cannot edit in one way.
+- **Clearer Attach Databases and server file picker:** Attach shows where a long path ends, and says "Reading the file…" only once you have chosen one. In the picker, an empty folder points to All Files when none of the chosen type is there, a folder you type the path of moves up to show what is in it, and the footer counts the folder you are in.
+- **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it. Restore Files and Filegroups asks you to check a file in a neutral line instead of an error, and checking one no longer moves the list.
+- **Tidier grids:** New Database shows File Type and Filegroup in full for the files you add and lists its steps in the size of the text around them. Table Designer's column grid no longer shows part of a second outline, and rows fill User Mapping and Securables to the edge.
 
 <!-- ui-fixes:diffs -->
 

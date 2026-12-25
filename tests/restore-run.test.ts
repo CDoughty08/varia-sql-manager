@@ -1,5 +1,7 @@
+// @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { createElement } from 'react'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateRequest } from '../src/main/validation'
@@ -16,6 +18,7 @@ import { closesConnections, draftProblems, sameDatabase } from '../src/renderer/
 import { confirmLines, confirmTabNames, outcomeOf, overallPercent, plannedSteps, restoredText, runSteps, sectionSummaries, setWhere, stopQuestion } from '../src/renderer/src/restore/run'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 const settled = async () => { for (let turn = 0; turn < 12; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -70,7 +73,36 @@ async function opened(options: { readonly facts?: () => RestoreServerFacts | und
   return { ...fixture, id, state, sent, pending, progress, keys, reconcile }
 }
 
+function mount(fixture: Awaited<ReturnType<typeof opened>>): HTMLElement {
+  const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+  act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) })) })
+  cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
+  return container
+}
+
 describe('Restore Database\'s page while it checks', () => {
+  it('gives focus back to the field the user was in when the check ends without a run, not one taken elsewhere meanwhile', async () => {
+    const fixture = await opened(), page = mount(fixture)
+    const field = () => page.querySelector<HTMLElement>('[data-restore-section] input:not(:disabled)')!
+    /** A check that fails; the lock blurs the field, as the browser does with an inert one. */
+    const check = async (meanwhile?: () => void) => {
+      const held = deferred<ApiResult<ActionDescribeResult>>()
+      fixture.api.describeObject.mockImplementation(() => held.promise)
+      field().focus()
+      await act(async () => { void fixture.restore.run(fixture.id); await settled() })
+      expect(fixture.state().run?.phase).toBe('checking')
+      field().blur()
+      meanwhile?.()
+      await act(async () => { held.resolve({ ok: false, error: 'The server could not be read.' }); await settled() })
+      expect(fixture.state().run?.phase).not.toBe('checking')
+      expect(fixture.state().run?.phase).not.toBe('running')
+      return document.activeElement
+    }
+    expect(await check()).toBe(field())
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    cleanups.push(() => elsewhere.remove())
+    expect(await check(() => elsewhere.focus())).toBe(elsewhere)
+  })
   it('keeps its fields on screen, locked, and shows the summaries only once the restore runs', async () => {
     const fixture = await opened()
     const markup = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) }))
@@ -292,7 +324,7 @@ describe('Restore Database\'s run and Stop', () => {
     expect(keys()).toMatchObject({ running: false, runnable: true, refreshable: true })
   })
   it('asks before stopping over a database that existed, Keep restoring leaving it running (critic A11c)', async () => {
-    const { restore, id, state, sent, pending, api, reconcile } = await opened()
+    const fixture = await opened(), { restore, id, state, sent, pending, api, reconcile } = fixture
     restore.updateDraft(id, { closeConnections: false })
     void restore.run(id)
     await settled()
@@ -309,6 +341,11 @@ describe('Restore Database\'s run and Stop', () => {
     pending.resolve(reply({ steps: [{ status: 'done', title: restoreStepTitles.tailLog }, { status: 'cancelled', title: restoreStepTitles.full }], error: { code: 'CANCELLED', message: 'Stopped.', retryable: true }, restored: { state: 1, userAccess: 0 } }))
     await settled()
     expect(state().run).toMatchObject({ phase: 'stopped', restored: { state: 1, userAccess: 0 } })
+    // Stopped, not failed: the stop icon at the panel's title, beside its message and in the header's pill.
+    const page = mount(fixture), icons = (selector: string) => [...page.querySelectorAll(`${selector} .codicon-stop-circle`)].length
+    expect([icons('.restore-run-head'), icons('.restore-run-warning'), icons('.status-pill[data-tone="warning"]')]).toEqual([1, 1, 1])
+    expect(page.querySelector('.status-pill[data-tone="warning"]')?.textContent).toBe('Stopped')
+    expect(page.querySelector('[role="alert"]')).toBeNull()
     expect(restoredText('Sales', state().run!.restored, state().run!.steps)).toBe('Sales is restoring and cannot be used until a restore finishes.')
     expect(reconcile).toHaveBeenCalledWith(2, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } })
   })

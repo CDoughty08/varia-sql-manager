@@ -117,7 +117,7 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
   const failed = open.steps?.find(step => step.status === 'failed')
   const message = open.phase === 'executing'
     ? offline
-      ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for other connections to leave the database. Stop to give up.' : 'Taking the database offline…'
+      ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for connections to close. Stop to give up.' : 'Taking the database offline…'
       : 'Bringing the database online…'
     : open.phase === 'succeeded' ? offline ? 'The database is offline.' : 'The database is online.'
     : open.phase === 'failed' ? failed?.message ?? open.error?.message ?? ''

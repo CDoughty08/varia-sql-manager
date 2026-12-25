@@ -228,6 +228,7 @@ describe('Login Properties drafts', () => {
     const fresh = model()
     expect(loginMappingUnread(fresh, draft)).toBe('AppData')
     expect(loginPropertiesProblem(fresh, draft)).toBe(loginPropertiesMessages.readAgain('AppData'))
+    expect(loginPropertiesRequest(appLogin, fresh, draft)).toEqual({ problem: loginPropertiesMessages.readAgain('AppData'), page: 'userMapping' })
     // Once read again, the change is sent.
     const again = withDatabaseRoles(fresh, draft, 'AppData', read)
     expect(loginPropertiesProblem(again.model, again.draft)).toBeUndefined()
@@ -514,6 +515,19 @@ describe('Login Properties pages', () => {
     expect(group).toContain('<p class="field-note new-login-kind" id="login-properties-kind">Windows group</p>')
     expect(group).toContain('<input id="new-login-name" type="text" readOnly="" aria-describedby="login-properties-kind" value="app_login"/>')
     expect(cleared).toContain('<input id="new-login-name" type="text" readOnly="" value="app_login"/>')
+  })
+  it('keeps room for its longest notes, so no option, password or lock-out moves a field; a language it no longer lists shows', () => {
+    const page = (changes: Partial<LoginPropertiesDraft> = {}, secretState?: OpenObjectDialog['secretState']) => render(NewLoginGeneralPage, opened(model(), { draft: draftOf(model(), changes), ...secretState ? { secretState } : {} }))
+    const reserved = (html: string) => html.match(/<ul class="new-login-hints reserved" aria-hidden="true">.*?<\/ul>/g)
+    const shown = (html: string) => [...html.match(/<ul class="new-login-hints" aria-label="Password notes">.*?<\/ul>/)![0].matchAll(/<span>(.*?)<\/span>/g)].map(match => match[1])
+    const first = page(), lists = reserved(first)!.map(list => [...list.matchAll(/data-text="(.*?)"/g)].map(match => match[1]))
+    expect(lists).toHaveLength(2)
+    const typed = { password: 'set', matches: false, wellFormed: true, tooLong: false } as const
+    for (const html of [first, page({ checkPolicy: false }), page({ checkExpiration: false }), page({ specifyOld: true }), page({ locked: false }), page({ locked: false }, typed), page({}, typed)]) {
+      expect(reserved(html)).toEqual(reserved(first))
+      expect(lists.some(list => shown(html).every(note => list.includes(note)))).toBe(true)
+    }
+    expect(page({ defaultLanguage: 'Klingon' })).toContain('<option value="Klingon" selected="">Klingon</option>')
   })
   it('marks a database not read yet, and says why through its cell (finding 14)', () => {
     const html = render(UserMappingPage, opened(model(), { page: 'userMapping' }))

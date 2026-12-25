@@ -298,6 +298,11 @@ describe('shared control styles', () => {
     for (const { selector } of hovered) for (const part of selector.split(/, (?=select|input|textarea)/)) expect(part).toContain(':not(.ui-field')
   })
 
+  it('marks every kind of field New Login sends you to, a grid with a frame included', () => {
+    expect(value('.new-login-page :is(input, select, table)[aria-invalid="true"]', 'border-color')).toBe('var(--varia-errorForeground)')
+    expect(value('.new-login-credentials-grid', 'border')).toMatch(/^1px solid /)
+  })
+
   it('gives every dialog the width its own rule asks for', () => {
     const width = (rule: typeof base[number]) => rule.declarations.some(({ property }) => property === 'width')
     const modal = base.findIndex(rule => rule.selector === '.connection-modal' && width(rule))
