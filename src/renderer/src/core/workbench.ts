@@ -139,7 +139,7 @@ import { createFormatOnSaveGate, revealFormattedDocumentLine, SqlFormattingServi
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
-import { ScriptingService } from '../scripting/ScriptingService'
+import { ScriptingService, scriptWarnings } from '../scripting/ScriptingService'
 import { objectActionNoticeKey, ObjectActionService } from '../actions/ObjectActionService'
 import { databaseRenameHooks } from '../actions/database-rename'
 import { databaseGoneHandler } from '../dialogs/database-gone'
@@ -831,7 +831,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   // A document focuses itself once drawn, unless a dialog, the palette or a menu has focus by then (focusWhenDrawn).
   const focusLater = (focus: () => void) => focusWhenDrawn(nextFrame, focus)
-  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor: () => focusLater(() => documents.focusActive()),
+  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, warn: scriptWarnings(notifications), focusEditor: () => focusLater(() => documents.focusActive()),
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   // The column profile's Ctrl+hover peek at the selected columns; the key dispatcher below feeds it held keys.
   const profilePeek = new ProfilePeekService({ gestures: gesturesFor(platform) })
@@ -1646,7 +1646,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       compare.dispose()
       pivot.dispose()
       resultsSearch.dispose()
-      // Before the results: each tab's view and Table Properties' Preview Rows release their Top rows there (the card's are released with it below, or by the results).
+      // Before the results: each tab's view and Table Properties release their Preview Rows there (the card's are released with it below, or by the results).
       peekTabs.dispose()
       tableProperties.dispose()
       bigQueryProperties.dispose()

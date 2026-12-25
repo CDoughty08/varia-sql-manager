@@ -40,7 +40,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 /* Outside, where a ring inside would touch what it surrounds (check boxes, sliders, disclosures and buttons that are only text
    or a color) or vanish in the button's own accent fill. */
 input:where([type="checkbox"], [type="radio"], [type="range"]):focus-visible, summary:focus-visible,
-button:where(.link-button, .mouse-link, .shortcuts-link, .shortcuts-group-toggle, .options-back-link, .index-status-text, .rg-strip-link, .activity-job-link, .agent-schedules-row, .agent-schedules-link.inline, .deadlock-matrix-link, .table-inspector-dep-link, .ssis-exec-log-src.is-jumpable, .ssis-lineage-clear-link, .ssis-prop-hop-comp-btn, .ssis-props-desc-toggle, .ssis-conn-tile-name, .ssis-run-section-toggle, .agent-step-fold, .status-scripting-notice, .document-section-title > button):focus-visible,
+button:where(.link-button, .mouse-link, .shortcuts-link, .shortcuts-group-toggle, .options-back-link, .index-status-text, .rg-strip-link, .activity-job-link, .agent-schedules-row, .agent-schedules-link.inline, .deadlock-matrix-link, .table-inspector-dep-link, .ssis-exec-log-src.is-jumpable, .ssis-lineage-clear-link, .ssis-prop-hop-comp-btn, .ssis-props-desc-toggle, .ssis-conn-tile-name, .ssis-run-section-toggle, .agent-step-fold, .document-section-title > button):focus-visible,
 button:where(.connect-swatch-btn, .tab-studio-swatch, .ssis-gantt-bar):focus-visible,
 button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-accent, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
@@ -155,12 +155,16 @@ select, input, textarea.property-input { background: var(--varia-input-backgroun
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
 select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
+/* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
+@media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
 /* Shared control styles. The containing layout owns the width and chooses the density. */
 .ui-field, .ui-button, .dialog-footer > :where(button) { --ui-control-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); border-radius: var(--varia-radius-sm); }
 :is(.ui-field, .ui-button)[data-control-size="dense"] { --ui-control-height: calc(var(--varia-control) - var(--varia-space-1)); }
 .ui-field { --ui-field-border: var(--varia-input-border); height: var(--ui-control-height); min-width: 0; padding: 0 var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--ui-field-border); }
 .ui-field:hover:not(:disabled, [aria-invalid="true"], :focus-visible) { --ui-field-border: var(--varia-descriptionForeground); }
 .ui-field[aria-invalid="true"] { --ui-field-border: var(--varia-errorForeground); }
+/* The focus ring covers the border: while an invalid field has it, the error color shows as a line inside the ring. */
+:is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible)) { box-shadow: inset 0 0 0 calc(var(--varia-space-0) + 1px) var(--varia-errorForeground); }
 textarea.ui-field { height: auto; min-height: var(--varia-control); padding-block: var(--varia-space-1); }
 /* The native arrow follows the inner border. Reserve the focus stroke without adding an outer gap. */
 select.ui-field { padding: 0; border-inline: var(--varia-space-0) solid transparent; }
@@ -180,10 +184,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .search-field { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); min-height: var(--varia-control); padding: 0 var(--varia-space-0) 0 var(--varia-space-2); background: var(--varia-input-background); color: var(--varia-descriptionForeground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); cursor: text; }
 .search-field:hover:not(:focus-within, [data-disabled]) { border-color: var(--varia-descriptionForeground); }
 .search-field:has(input:focus-visible) { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+.search-field:has(input.ui-field[aria-invalid="true"]) { border-color: var(--varia-errorForeground); }
 .search-field[data-disabled] { opacity: .5; cursor: default; }
 .search-field > [data-icon] { flex: none; pointer-events: none; }
 .search-field > input.ui-field { flex: 1 1 auto; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.search-field > input.ui-field:focus-visible { outline: none; }
+.search-field > input.ui-field:focus-visible { outline: none; box-shadow: none; }
 .search-field > input.ui-field:disabled { opacity: 1; }
 .search-field input::-webkit-search-cancel-button { display: none; }
 /* Every button inside, the clear button or a surface's options, keeps clear of the box's border. */
@@ -369,7 +374,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-pane .object-search-query { gap: 0; padding: 0; }
 .object-search-pane .object-search-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-tools-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
-.oe-multi-bar { height: 26px; flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); background: var(--varia-list-inactiveSelectionBackground); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-list-inactiveSelectionForeground); }
+/* The selection bar lies over the footer, whose height it takes, so no row moves under the pointer while servers are picked. */
+.oe-multi-bar { position: absolute; inset: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) 0 var(--varia-space-3); background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); color: var(--varia-list-inactiveSelectionForeground); }
 .oe-multi-bar-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); font-weight: 600; }
 .oe-multi-bar-action { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); line-height: 1; }
 .oe-multi-bar-clear { width: 20px; height: 20px; padding: 0; }
@@ -384,11 +390,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-pane .object-search-path { grid-column: 2; max-width: none; text-align: start; }
 .object-search-pane .empty-state { flex: none; padding: var(--varia-space-2) var(--varia-space-3); }
 /*
- * The footer: how fresh the selection's listing is, then the connected servers pinned right so the server count never
- * disappears on long listing names while the freshness scope ellipsizes. Height stays fixed to the stale badge's 20 px
- * pill so a failed refresh never moves the tree's bottom edge.
+ * The footer: how fresh the selection's listing is, then the connected servers pinned right, so the server count stays beside
+ * a long listing name, which ellipsizes. Height stays fixed to the stale badge's 20 px pill so a failed refresh never moves
+ * the tree's bottom edge.
  */
-.explorer-footer { container-type: inline-size; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
+.explorer-footer { position: relative; container-type: inline-size; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-freshness { display: flex; align-items: center; gap: var(--varia-space-1); flex: 1 1 0; height: 20px; min-width: 0; overflow: hidden; }
 .explorer-freshness-scope { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
 /* All of the badge, or what the pane has: shrinking it beside the name would cost it a fraction of a pixel, and so its last letters. */
@@ -406,36 +412,64 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-freshness ~ .explorer-servers > .oe-dot { display: inline-block; }
   .explorer-freshness ~ .explorer-servers .explorer-servers-state { position: absolute; clip-path: inset(50%); }
 }
+/* A live notice stays whole, before the listing's age, which shows beside it only when all of it fits: the reversed wrap puts
+   what does not on a line that the fixed height hides, a gap below the padding. The name gives way the same way inside its
+   part, to the age: it shows with room for its first letters or all of it, and never sends the age away. */
+.explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; row-gap: var(--varia-space-2); }
+.explorer-footer:has(> .explorer-live) .explorer-freshness { flex-basis: min-content; flex-wrap: wrap-reverse; align-content: flex-end; line-height: 20px; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness-scope { flex: 1 1 5em; width: 0; max-width: max-content; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness > .stale-badge { max-width: 100%; line-height: 20px; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 .explorer-live[data-state="slowed"] .live-dot { background: transparent; box-shadow: inset 0 0 0 2px var(--varia-live-indicator); }
 /* Alone on its line (no listing yet), the count may still ellipsize in a very narrow pane. */
 .explorer-servers:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Dockview's 4 px sash covers a docked pane's outer 2 px beside a neighbor. The tree, its rows' outline and the lists'
+   scrollbars stay clear of it, as Search Objects' results do of the one before their details; at the window's left edge
+   there is no sash, and rows reach the edge. */
+.dv-render-overlay :is(.explorer-tree-frame, .object-search-hits) { margin-right: 2px; }
+.dv-render-overlay:not([style*="left: 0px"]) :is(.explorer-tree-frame, .object-search-hits) { margin-left: 2px; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* Windowed rows over a spacer as tall as every row: only the rows in view (and the selected one) are in the DOM. */
-.explorer-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; contain: strict; outline: none; padding: 0; }
+/* The scrollbar's room is kept while nothing scrolls, so the ends of the rows hold still when it appears. */
+.explorer-tree { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; contain: strict; outline: none; padding: 0; }
 .explorer-spacer { position: relative; width: 100%; }
-.explorer-row { position: absolute; top: 0; left: 0; right: 0; container-type: inline-size; height: var(--varia-row); display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-md); line-height: var(--varia-line-md); white-space: nowrap; cursor: default; }
+.explorer-row { position: absolute; top: 0; left: 0; right: 0; container: explorer-row / inline-size; height: var(--varia-row); display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-md); line-height: var(--varia-line-md); white-space: nowrap; cursor: default; }
 /* A server leads its tree as a flush 44 px 2-line band (explorerLimits.serverRowHeight) for 1:1 jump-free sticky handoff. */
-.explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; box-shadow: inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); isolation: isolate; }
+.explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; isolation: isolate; }
+/* Its hairlines, one between two servers: tree-model.ts (serverLines) says which edges are the band's. A `pane` edge already
+   has a line of the pane's own, which only a connection color adds to. The lines and the wash lie under the focus ring. */
+.explorer-row.server::after { content: ''; position: absolute; inset: 0; z-index: -1; border: 0 solid var(--varia-sideBarSectionHeader-border); pointer-events: none; }
+.explorer-row.server:is([data-lines~="above"], [data-accent][data-lines~="pane"])::after { border-top-width: 1px; }
+.explorer-row.server[data-lines~="below"]::after { border-bottom-width: 1px; }
 /* Unified connection-color hairline and soft directional wash: driven strictly by --server-accent, neutral when unset. */
-.explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: 0; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
+.explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::before { opacity: 0.08; }
 .explorer-row.server[data-accent]:hover::before { opacity: 0.14; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]:hover::before { opacity: 0.11; }
-.explorer-row.server[data-accent]::after { content: ''; position: absolute; inset: 0; z-index: 0; border-top: 1px solid var(--server-accent); border-bottom: 1px solid var(--server-accent); opacity: 0.36; pointer-events: none; }
+.explorer-row.server[data-accent]::after { border-color: var(--server-accent); opacity: 0.36; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::after { opacity: 0.32; }
 .oe-server-top { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-md); min-width: 0; }
 .oe-server-sub { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-xs); padding-left: 44px; min-width: 0; }
-.explorer-row.server[data-has-check] .oe-server-sub { padding-left: 62px; }
-.oe-server-check { width: 14px; height: 14px; flex: none; display: inline-grid; place-items: center; box-sizing: border-box; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
+/* As wide as the icon it stands in for, with its margins. */
+.oe-server-check { width: 14px; height: 14px; margin: 0 1px; flex: none; display: inline-grid; place-items: center; box-sizing: border-box; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
 .oe-server-check[data-checked] { background: var(--varia-button-background); border-color: var(--varia-button-background); color: var(--varia-button-foreground); }
 .oe-server-check .codicon { font-size: var(--varia-glyph-sm); line-height: 1; }
 .oe-icon-muted { opacity: 0.55; display: inline-flex; flex: none; }
-.oe-server-sub .oe-sublabel { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.oe-server-sub-end { display: flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; margin-left: auto; }
-.oe-server-sub-end:empty { display: none; }
+/* The address keeps its text and the chips give way beside it: a word that does not fit whole goes, and a chip after the
+   first with it, and only when the first is its glyph and count is the address cut. The end's parts are laid out with the address (display: contents), so the glyph and the buttons never shrink. */
+.oe-server-sub .oe-sublabel { flex: 0 1 auto; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.oe-server-sub-end { display: contents; }
+.oe-server-sub-end > :first-child { margin-left: auto; }
+.oe-server-sub .oe-chips {
+  --oe-chip-least: calc(var(--varia-space-3) + var(--varia-glyph-sm) + var(--varia-space-1) + var(--oe-chip-digits, 0) * 1ch);
+  container: oe-server-chips / inline-size; flex: 1 0 var(--oe-chip-least); flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px;
+  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.oe-server-sub .oe-chips > .status-pill { flex: none; }
+/* The word is as wide as its text or gone; its gap goes with it. */
+.oe-server-sub .oe-chips > .status-pill > .status-pill-label { flex: none; margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; width: calc-size(max-content, clamp(0px, (100cqi - var(--oe-chip-least) + 1px - size) * 9999, size)); }
 /* The active query's server (untinted by default; its glyph, .oe-active, marks it): hover and selection still show on it. */
 .explorer-row.active-connection { background: var(--varia-objectExplorer-activeConnectionBackground); transition: none; }
 .explorer-row:hover { background: var(--varia-list-hoverBackground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
@@ -444,8 +478,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-tree:focus .explorer-row[data-focused] { outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px; }
 /* Pinned shortcuts overlay a fixed scroll window, stopping before its native scrollbars. */
 .explorer-pin-band { position: absolute; left: 0; z-index: 1; width: var(--explorer-tree-width); overflow: clip; background: var(--varia-sideBar-background); }
-.explorer-pin-band[data-edge="top"] { top: 0; anchor-name: --explorer-pins-top; }
-.explorer-pin-band[data-edge="bottom"] { bottom: var(--explorer-scrollbar-height); anchor-name: --explorer-pins-bottom; }
+.explorer-pin-band[data-edge="top"] { top: 0; }
+.explorer-pin-band[data-edge="bottom"] { bottom: var(--explorer-scrollbar-height); }
 .explorer-pinned-server.explorer-row { position: relative; width: 100%; border: 0; border-radius: 0; color: inherit; text-align: start; cursor: pointer; }
 .explorer-pin-more { position: relative; width: 100%; padding: 0 var(--varia-space-2) 0 0; border: 0; border-radius: 0; color: inherit; text-align: start; cursor: pointer; }
 .explorer-pin-band > .explorer-pinned-server { position: absolute; }
@@ -453,17 +487,19 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-pin-band[data-edge="top"] > .explorer-pin-overflow { top: 0; }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow { bottom: 0; }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow > .explorer-pin-more { position: absolute; bottom: 0; }
-.explorer-pin-band > .explorer-pinned-server, .explorer-pin-more { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
-.explorer-pin-band[data-edge="bottom"] > .explorer-pinned-server, .explorer-pin-band[data-edge="bottom"] .explorer-pin-more { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
-.explorer-pin-band > .explorer-pinned-server[data-current-section] { background: var(--varia-list-inactiveSelectionBackground); box-shadow: inset 0 1px 0 var(--varia-sideBarSectionHeader-border), inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); transition: none; }
+.explorer-pin-more[data-lined] { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-more[data-lined] { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
 .explorer-pin-more { display: flex; align-items: center; justify-content: space-between; height: var(--varia-row); padding-inline-start: var(--varia-space-2); color: var(--varia-descriptionForeground); }
 .explorer-pinned-server.explorer-row:hover, .explorer-pin-more:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: inherit; }
-.explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
-.explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+.explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
+.explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .explorer-pinned-server:focus-visible, .explorer-pin-more:focus-visible { outline-offset: -2px; }
-.explorer-pin-menu { position: fixed; inset: auto; margin: 0; width: anchor-size(width); max-height: var(--explorer-tree-height); padding: 2px 0; overflow: auto; overscroll-behavior: contain; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
-.explorer-pin-band[data-edge="top"] .explorer-pin-menu { position-anchor: --explorer-pins-top; position-area: bottom; }
-.explorer-pin-band[data-edge="bottom"] .explorer-pin-menu { position-anchor: --explorer-pins-bottom; position-area: top; }
+/* The list opens against the row that was clicked, over the pinned servers, and is as tall as the rest of the tree at most. */
+.explorer-pin-band[data-edge="top"] .explorer-pin-more { anchor-name: --explorer-more-above; }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-more { anchor-name: --explorer-more-below; }
+.explorer-pin-menu { position: fixed; inset: auto; margin: 0; width: anchor-size(width); max-height: calc(var(--explorer-tree-height) - var(--varia-row)); padding: 2px 0; overflow: auto; overscroll-behavior: contain; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.explorer-pin-band[data-edge="top"] .explorer-pin-menu { position-anchor: --explorer-more-above; position-area: bottom; }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-menu { position-anchor: --explorer-more-below; position-area: top; }
 /* 1 px vertical tree indent guides aligned beneath each ancestor chevron (16 px indent steps). */
 .oe-indent { flex: none; align-self: stretch; background-image: repeating-linear-gradient(to right, transparent 0, transparent 15px, var(--varia-tree-indentGuidesStroke) 15px, var(--varia-tree-indentGuidesStroke) 16px); }
 .oe-twistie { flex: none; width: 16px; height: 16px; display: grid; place-items: center; margin-left: 4px; color: var(--varia-objectExplorer-chevronForeground); }
@@ -471,14 +507,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
 .oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
-.oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-disabledForeground); }
+.oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
 /* The badge's disc takes the row's fill, laid over the side bar as the row's is, so no ring of side bar shows around it on
    the active server's, a hovered or a selected row. The order and states follow the row's own rules above. */
 .explorer-row.active-connection .oe-badge { background: linear-gradient(var(--varia-objectExplorer-activeConnectionBackground), var(--varia-objectExplorer-activeConnectionBackground)) var(--varia-sideBar-background); }
 .explorer-row:hover .oe-badge { background: linear-gradient(var(--varia-list-hoverBackground), var(--varia-list-hoverBackground)) var(--varia-sideBar-background); }
-.explorer-row[aria-selected="true"] .oe-badge, .explorer-pinned-server[data-multi-selected] .oe-badge { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); }
-.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-multi-selected] .oe-badge { background: linear-gradient(var(--varia-list-activeSelectionBackground), var(--varia-list-activeSelectionBackground)) var(--varia-sideBar-background); }
+.explorer-row[aria-selected="true"] .oe-badge, .explorer-pinned-server[data-selected] .oe-badge { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); }
+.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-selected] .oe-badge { background: linear-gradient(var(--varia-list-activeSelectionBackground), var(--varia-list-activeSelectionBackground)) var(--varia-sideBar-background); }
 .oe-badge[data-badge="loading"] { animation: oe-spin var(--varia-motion-spin) steps(30) infinite; }
 @keyframes oe-spin { to { transform: rotate(360deg); } }
 :root.varia-reduced-motion .oe-badge[data-badge="loading"] { animation: none; }
@@ -486,24 +522,68 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * The label grows from nothing to its text (basis 0, max-width max-content), ahead of the sublabel (its grow factor), and
  * the row's end takes the rest; when the row is short of room the label keeps the smaller of its text and its width, min(35
  * cqw, 10em): the automatic minimum of a flex item that clips rather than scrolls (overflow: clip) is the smaller of its
- * min-content and its specified width. So the end's chips show whole beside a short name, and a long name keeps a share.
+ * min-content and its specified width. So a server's tag shows whole beside a short name, and a long name keeps a share. The
+ * share is no more than a row has after its indent, arrow, icon and gaps (48 px; cqw leaves out the padding), so a deep
+ * row's name is cut in the pane instead of making it scroll sideways. The row holds both, so a kind of row can set its own
+ * share: declared on the label, they would win over the row's.
  */
-.oe-label { flex: 1000 1 0; width: min(35cqw, 10em); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
+.explorer-row { --oe-label-room: max(0px, 100cqw - var(--oe-indent, 0px) - 49px); --oe-label-share: min(35cqw, 10em, var(--oe-label-room)); }
+.oe-label { flex: 1000 1 0; width: var(--oe-label-share); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-row.folder .oe-label { color: var(--varia-objectExplorer-headingForeground); }
 .explorer-row.system-folder .oe-label { color: var(--varia-objectExplorer-sublabelForeground); }
 .explorer-row.system-folder .oe-icon.folder { opacity: 0.72; }
 .explorer-row.server .oe-label { font-weight: 600; }
-.explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: var(--varia-disabledForeground); }
+.explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-sublabel { color: var(--varia-disabledForeground); }
 /* Column rows prioritize column names ahead of SQL type sublabels so names stay legible before types truncate. */
 .explorer-row.column .oe-label { flex: 0 1 auto; width: auto; max-width: max-content; min-width: 0; }
 .explorer-row.column .oe-sublabel { flex: 1 1000 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
-/* A login's static chips (M5): its name stays whole up to 65 % of the row, and the chips give way first (the end's shrink
-   factor dwarfs the label's), each ending in an ellipsis; only a name longer than the room left after them shrinks. */
-.explorer-row.static-chips .oe-label { flex: 0 1 auto; width: auto; max-width: 65cqw; min-width: 0; }
-.explorer-row.static-chips .oe-end { flex-shrink: 1000; }
+.oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
+/*
+ * A one-line row with chips. The label starts at its share, a login's or another static chip's up to 65 % of the row (M5),
+ * and the end at its first chip whole. Where both fit they share a line, and the label takes what is left before a second
+ * chip does. Where they do not, the end wraps: the label then has the first line to itself but for .oe-chips-room, as wide
+ * as the end with that chip's glyph and count alone, and the end lies over that room. So a cut name reaches up to its chip.
+ * The end adds no height and stands on the bottom of the lines: the room makes the first a row high and a second one
+ * nothing, unless the room itself wrapped, when the end falls below the row, which clips it.
+ */
+/* The most is the row less its indent, arrow, icon, gaps and padding (54 px), so the name never leaves its icon's line,
+   and less about what .oe-chips-room takes: only a login's chip, never a pinned row's button, goes away for the name. */
+.explorer-row.has-chips { --oe-label-spared: calc(34px + var(--oe-first-digits, 0) * 0.65em); --oe-label-most: calc(100cqw - var(--oe-indent) - 55px - var(--oe-label-spared)); --oe-label-share: min(35cqw, 10em); flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row.static-chips { --oe-label-share: 65cqw; --oe-label-spared: 0px; }
+.explorer-row.has-chips.oe-pinned-item { --oe-label-spared: calc(58px + var(--oe-first-digits, 0) * 0.65em); }
+.explorer-row:is(.has-chips, .counted, .filtered) > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
+/* The label's lead over the sublabel is the base rules' 1000 to 1, and the sublabel's over the end 100 to 1. */
+.explorer-row.has-chips > .oe-label { flex: 100000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most)))); min-width: 0; }
+.explorer-row.has-chips > .explorer-rename { flex: 100000 1 clamp(0px, var(--oe-label-most), 9em); }
+.explorer-row.has-chips > .oe-sublabel { flex-grow: 100; max-width: max-content; }
+/* The first chip's least: its glyph, and its count when it has one. The room and the end share the chips' font, so its ch is the
+   same length in both, and what is inside the end inherits it. */
+.oe-chips-room, .explorer-row.has-chips > .oe-end {
+  --oe-chip-pad: clamp(3px, 12cqw - 25px, 6px); --oe-chip-least: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm) + min(1, var(--oe-first-digits, 0)) * (var(--varia-space-1) + 1px) + var(--oe-first-digits, 0) * 1ch);
+  --oe-room: calc(var(--varia-space-1) + var(--oe-chip-least));
+  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+/* A pinned row's button takes its 20 px and a gap there too. */
+.explorer-row.oe-pinned-item > :is(.oe-chips-room, .oe-end) { --oe-room: calc(2 * var(--varia-space-1) + var(--oe-chip-least) + 20px); }
+.oe-chips-room { flex: none; box-sizing: border-box; width: var(--oe-room); height: var(--varia-row); visibility: hidden; }
+.explorer-row.has-chips > .oe-end { flex: 1 0 auto; align-self: flex-end; height: var(--varia-row); margin: calc(-1 * var(--varia-row)) 0 0 calc(-1 * var(--oe-room) - var(--varia-space-1)); justify-content: flex-end; pointer-events: none; }
+.explorer-row.has-chips > .oe-end :is(.status-pill, .oe-actions) { pointer-events: auto; }
 /* The sublabel takes only the space the label leaves (basis 0), so a label that fits never ellipsizes for its sublabel. */
 .oe-sublabel { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-sm); color: var(--varia-objectExplorer-sublabelForeground); }
+/*
+ * A listing folder's name comes first, then "(filtered)", then the item count, the last two whole or not at all: the name asks
+ * for its whole text, up to the row's room, and what does not fit beside it wraps below the row, which clips it. So widening
+ * the pane never shortens the name, and the tooltip still says what is missing.
+ */
+.explorer-row:is(.counted, .filtered) { flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row:is(.counted, .filtered) > .oe-label { flex: 1000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-room))); min-width: 0; }
+/*
+ * A wrapped "(filtered)" starts at the row's left edge, one row down, and its badge, one row up from there, lands on the folder
+ * icon's top right corner (47 px after the indent; a status badge has the bottom one). Beside the name, the badge is above the
+ * row and clipped. So a folder never looks unfiltered.
+ */
+.oe-filtered { position: relative; flex: none; height: var(--varia-row); line-height: var(--varia-row); }
+.oe-filtered .oe-badge { position: absolute; top: calc((var(--varia-row) - 16px) / 2 - 2px - var(--varia-row)); left: calc(var(--oe-indent) + 47px - var(--varia-glyph-badge)); font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-filtered, .explorer-row.progress .oe-text { color: var(--varia-objectExplorer-countForeground); }
 .explorer-row[aria-selected="true"] .oe-label, .explorer-row[aria-selected="true"] .oe-filtered, .explorer-row[aria-selected="true"] .oe-text, .explorer-row[aria-selected="true"] .oe-actions button, .explorer-row[aria-selected="true"] .oe-count { color: inherit; }
 .oe-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
@@ -511,12 +591,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.error .oe-icon { color: var(--varia-errorForeground); }
 /*
  * The row's end: chips and tags (E2, E3), the item count and the connection dot, then a lost server's buttons. It takes all
- * the row the label leaves (see .oe-label). The chips in it give way first (their shrink factor dwarfs the tag's), then the
- * tag, so the count and dot stay; an item's cap is an em size or a share of the row in cqw (each row is an inline-size
- * container), since a percentage would resolve against this content-sized box and clamp an item to a share of its width.
+ * the row the label leaves (see .oe-label). The chips in it give way first, then the tag, so the count and dot stay; an
+ * item's cap is an em size or a share of the row in cqw (each row is an inline-size container), since a percentage would
+ * resolve against this content-sized box and clamp an item to a share of its width.
  */
 .oe-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: var(--varia-space-1); margin-left: auto; padding-left: var(--varia-space-1); }
 .oe-end:empty { display: none; }
+/* A preset environment is a word of four to seven letters, whole at any width: the server's name gives way beside it. */
+.oe-end > .environment-tag:not([data-custom]) { flex: none; max-width: none; }
+.oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-end { flex-shrink: 0; }
+.oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-label { min-width: 0; }
 .oe-count { flex: none; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .oe-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin: 0 var(--varia-space-1); border: 2px solid var(--varia-objectExplorer-connectedIndicator); border-radius: 50%; background: var(--varia-objectExplorer-connectedIndicator); }
 .oe-dot[data-state="error"] { border-color: var(--varia-objectExplorer-connectionErrorIndicator); background: transparent; }
@@ -524,13 +608,36 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The active query's server: a small accent glyph, on every row state (the dot says the connection, the weight a server). */
 .oe-active { flex: none; display: grid; place-items: center; color: var(--varia-objectExplorer-activeConnectionForeground); }
 .oe-active > .codicon { font-size: var(--varia-glyph-sm); }
-/* Live status chips (ExplorerStatusService), before the environment tag: the first part of the row's end to give way, each
-   chip's word ending in an ellipsis before its number; the row's accessible name and tooltip say them all. */
+/* Live status chips (ExplorerStatusService), before the environment tag: the first part of the row's end to give way; the
+   row's accessible name and tooltip say them all. */
 .oe-chips { display: flex; flex: 0 1000 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
-.oe-chips > .status-pill { flex: 0 1 auto; min-width: 0; }
+.oe-chips > .status-pill { flex: none; }
+/* A length, so its ch is the chip's font's wherever it is read, the glyph's included. */
+@property --oe-chip-least { syntax: '<length>'; inherits: true; initial-value: 0px; }
+/* On a one-line row a chip shows its word whole, or only its glyph and count. An end as wide as the row has wrapped for want
+   of room, so its chips are held to that least; a chip after the first then wraps away. In a narrow pane a chip's padding
+   shrinks, more slowly than the row, so a wider pane never takes a word away again. */
+.oe-end > .oe-chips {
+  flex: 1 1 auto; flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px;
+  max-width: clamp(var(--oe-chip-least), (100cqw - 30px - 100%) * 9999, 100cqw);
+}
+.oe-end > .oe-chips > .status-pill { padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
+/* While the end measures what it needs, 100% is nothing: the first chip then asks for its whole word, and a later one for no
+   room, its padding and gap included. */
+.oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); margin-left: min(0px, 100% * 9999 - 2 * var(--oe-chip-pad) - var(--varia-space-1)); }
+/* The word's gap goes with it. */
+.oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
-@container (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+@container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+/* A pinned row also holds its pin button, so its chips leave out their glyph beside their word. The first chip's is out of
+   the flow: the glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. At every
+   width: a pane where the glyph came back beside the word could have no room for both, and would take the word away again. */
+.oe-pinned-item .oe-chips > .status-pill:first-child { position: relative; justify-content: flex-end; }
+.oe-pinned-item .oe-chips > .status-pill:first-child > :is(.codicon, .icon) { position: absolute; inset-inline-start: clamp(-100px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--oe-chip-pad)); }
+.oe-pinned-item .oe-chips > .status-pill:first-child > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
+/* A later chip shows whole or not at all, and the least width is the first chip's, so its word never depends on that. */
+.oe-pinned-item .oe-chips > .status-pill:not(:first-child) > :is(.codicon, .icon) { display: none; }
 /* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
 .oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .oe-actions { display: flex; gap: 2px; flex: none; }
@@ -679,16 +786,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .go-to-line-dialog input { width: 100%; }
 .go-to-line-dialog .field-note { margin-top: 8px; }
 .filter-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 7px 8px 3px 0; vertical-align: top; line-height: 20px; }
+.filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 3px 8px 3px 0; vertical-align: top; line-height: var(--varia-control); }
 .filter-grid thead th { width: 112px; padding: 0 8px 6px 0; }
 .filter-grid thead th:nth-child(2) { width: 176px; }
 .filter-grid thead th:last-child { width: auto; }
 .filter-grid td { padding: 3px 8px 3px 0; vertical-align: top; min-width: 0; }
 .filter-grid td:last-child { padding-right: 0; }
-.filter-grid input, .filter-grid select { width: 100%; min-width: 0; height: 28px; }
+.filter-grid .ui-field { width: 100%; }
 .filter-dates { display: flex; gap: 6px; }
 .filter-dates input { flex: 1; }
-.filter-problem { margin-top: 4px; font-size: var(--varia-size-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
+/* Held open below the dates, whose values can be wrong or missing, so the message moves nothing. */
+.filter-problem { min-height: var(--varia-line-xs); margin-top: var(--varia-space-0); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
 .filter-dialog .field-note { margin-top: 12px; }
 .filter-dialog .connect-error { margin: 12px 0 0; }
 /* Recover Unsaved Queries: a row a query, long names and paths cut with an ellipsis (whole in their tooltips). */
@@ -1134,7 +1242,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .explorer-row[aria-selected="true"], .explorer-tree:focus .explorer-row[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .explorer-row[aria-selected="true"] .oe-sublabel, .explorer-row[aria-selected="true"] .oe-icon, .explorer-row[aria-selected="true"] .oe-twistie { color: HighlightText; }
-  .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-row[aria-selected="true"] .oe-filtered .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-filtered .oe-badge { color: HighlightText; background: Highlight; }
   /* The connection dot keeps its shape: filled while connected, a ring otherwise. */
   .oe-dot { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; }
   .oe-dot[data-state="error"], .oe-dot[data-state="lost"], .oe-dot[data-state="connecting"], .oe-dot[data-state="disconnecting"] { border-color: CanvasText; background: Canvas; }
@@ -1142,29 +1250,31 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-row[aria-selected="true"] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   .explorer-row[aria-selected="true"] .oe-count, .explorer-row[aria-selected="true"] .oe-active { color: HighlightText; }
   /* Offline, inaccessible and disabled rows stay dimmed, as disabled menu items are. */
-  .explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: GrayText; }
+  .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-sublabel { color: GrayText; }
   .oe-icon-muted { opacity: 1; }
   .oe-icon-muted .oe-icon { color: GrayText; }
-  .oe-multi-bar { background: Canvas; color: CanvasText; border-bottom-color: CanvasText; }
+  .oe-multi-bar { background: Canvas; color: CanvasText; }
   .oe-multi-bar-action { border-color: ButtonText; }
   .oe-multi-bar-action:disabled { border-color: GrayText; color: GrayText; opacity: 1; }
   .oe-server-check { forced-color-adjust: none; background: Canvas; border-color: CanvasText; color: CanvasText; }
   .oe-server-check[data-checked] { background: Highlight; border-color: HighlightText; color: HighlightText; }
-  .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected]:hover,
-  .explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
-  .explorer-pinned-server[data-multi-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
-  .explorer-pinned-server[data-multi-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
-  .explorer-pinned-server[data-multi-selected] .oe-sublabel, .explorer-pinned-server[data-multi-selected] .oe-icon, .explorer-pinned-server[data-multi-selected] .oe-twistie, .explorer-pinned-server[data-multi-selected] .oe-active { color: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
+  .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover,
+  .explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .explorer-pinned-server[data-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
+  .explorer-pinned-server[data-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
+  .explorer-pinned-server[data-selected] .oe-sublabel, .explorer-pinned-server[data-selected] .oe-icon, .explorer-pinned-server[data-selected] .oe-twistie, .explorer-pinned-server[data-selected] .oe-active { color: HighlightText; }
+  .explorer-pinned-server[data-selected] .oe-icon .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-pinned-server[data-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
+  .explorer-pinned-server[data-selected] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   /* The theme's outline can vanish on the system's selection colour; the focused row gets a 2 px outline in CanvasText, or HighlightText when selected. */
   .explorer-tree:focus .explorer-row[data-focused] { outline: 2px solid CanvasText; outline-offset: -2px; }
   .explorer-tree:focus .explorer-row[data-focused][aria-selected="true"] { outline: 2px solid HighlightText; outline-offset: -2px; }
   .oe-indent { background-image: none; }
   .explorer-row.server[data-accent]::before { display: none; }
-  .explorer-row.server[data-accent]::after { border-color: CanvasText; opacity: 1; }
+  .explorer-row.server::after, :root[data-theme-type] .explorer-row.server[data-accent]::after { border-color: CanvasText; opacity: 1; }
   .oe-pk-badge { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  /* The box is not part of the selected fill around it, whose colors opt out of the system's. */
+  .explorer-rename { forced-color-adjust: auto; }
   .explorer-row[aria-selected="true"] .oe-pk-badge { border-color: HighlightText; background: Highlight; color: HighlightText; }
 }
 .workspace { flex: 1; height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -1895,6 +2005,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .rg-cs.busy > .codicon { background: Highlight; forced-color-adjust: none; }
   .rg[data-held] .rg-cs, .rg[data-held] .rg-cf { color: GrayText; opacity: 1; }
 }
+/* Text cut in its middle (MiddleEllipsis): where it does not fit, the start gives way, down to an ellipsis, and only then the end.
+   The start's shrink factor dwarfs the end's, so rounding leaves the end whole until then. */
+/* Holds the text for screen readers, or a list that scrolls would not clip it and the page would grow by its rows. */
+.middle-ellipsis-spoken { display: block; position: relative; }
+.middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
+.middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.middle-ellipsis > span:first-child { flex: 0 1000000 auto; min-width: calc-size(max-content, min(size, 1.25em)); }
+.middle-ellipsis > span:last-child { flex: 0 1 auto; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
    app, it would make the page 1px taller than the window and scroll it. */
@@ -3101,15 +3219,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .intellisense-popover-bar, .intellisense-popover-pill { border: 1px solid CanvasText; }
   .intellisense-popover-bar > span { forced-color-adjust: none; background: CanvasText; }
 }
-.status-scripting { display: flex; align-items: center; align-self: stretch; justify-content: safe center; gap: 8px; flex: 1 1 0; min-width: 0; overflow: hidden; margin: 0 8px; padding: 0 4px; }
+.status-scripting { display: flex; align-items: center; align-self: stretch; gap: 8px; flex: 1 1 0; min-width: 0; overflow: hidden; margin: 0 8px; padding: 0 4px; }
 .status-scripting:not(:empty) { min-width: 20em; }
 /* Its own left gap: the status bar's second child otherwise loses it to the auto margin above. */
 .status-bar > .status-scripting:not(:empty) { margin-left: 8px; }
+.status-scripting .codicon { flex-shrink: 0; font-size: var(--varia-glyph-sm); }
 .status-scripting-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A notice, which has no spinner, stands where the text it follows stood. */
+.status-scripting-text:first-child { margin-left: calc(var(--varia-glyph-sm) + 8px); }
 .status-scripting-more { flex-shrink: 0; white-space: nowrap; }
 .status-scripting button { flex-shrink: 0; color: inherit; border-color: currentColor; padding: 0 6px; font-size: var(--varia-size-xs); line-height: 14px; }
-.status-scripting button.status-scripting-notice { flex-shrink: 1; min-width: 0; border-color: transparent; padding: 0; text-align: start; cursor: pointer; }
-.status-scripting button.status-scripting-notice:hover { text-decoration: underline; }
 .global-error { display: flex; align-items: center; justify-content: space-between; background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); padding: 6px 12px; font-size: var(--varia-size-sm); }
 .global-error.warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 /* Tier 2 zero-shift state chip triggers & anchored floating popovers (StateChipPopover.tsx). */
@@ -3424,8 +3543,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .quick-input-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Object dialogs (Delete Object) and Object Explorer's inline Rename box. */
-.explorer-rename { min-width: 120px; flex: 1 1 auto; height: 20px; padding: 0 4px; font-size: var(--varia-size-sm); line-height: 16px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
-.explorer-rename:focus-visible { outline: none; }
+/* The box starts its border and padding before the label's place, so the name keeps its spot and size; the schema, which
+   stays, is muted in front of what can be edited. An input ignores the line height, so its text shares the baseline of a
+   line like the label's (::before, which is there without a schema too). */
+.explorer-rename { min-width: 0; flex: 1 1 auto; display: flex; align-items: baseline; height: 20px; margin-inline-start: -5px; padding: 0 4px; overflow: hidden; line-height: 18px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
+.explorer-rename::before { content: '\200b'; width: 0; }
+.explorer-rename > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); }
+/* Short of room, the typed name gives way before the schema, down to a few letters, so the name stays where it was. */
+.explorer-rename > input { flex: 1 1000 80px; width: 80px; min-width: min(40px, 100%); padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
 .connection-modal.object-dialog { width: min(820px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus, .connection-modal.layout-dialog:focus { outline: none; }
 .object-dialog-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); }
@@ -4782,6 +4907,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .toast[data-severity="error"] > .toast-icon { color: var(--varia-notificationsErrorIcon-foreground); }
 .toast-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; padding-top: 2px; }
 .toast-message { margin: 0; overflow-wrap: anywhere; user-select: text; }
+/* Long text to read whole scrolls in the card; the browser makes it a tab stop while it does, and the ring needs room beside the text. */
+.toast-message[data-whole] { margin: 0 calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); max-height: min(240px, 40vh); overflow-y: auto; white-space: pre-line; }
 .toast-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .toast-actions button { padding: 2px 8px; border-color: var(--varia-button-border); }
 .toast-status { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
@@ -4960,6 +5087,13 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-chosen-types > button { flex: none; padding: 0 var(--varia-space-1); color: var(--varia-chip-activeForeground); font-size: inherit; }
 .object-search-pane-status { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-search-pane-status > .object-search-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* With the searched server's name: the name gives way first, down to room for its first letter and the end it keeps (--kept-end,
+   in characters). Where that is still too long the counts take a line of their own, so the name is not cut twice. The dot is in
+   the name's margin, before the counts: on a line of their own that is outside the summary, which clips it. */
+.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; flex-wrap: wrap; overflow-x: clip; white-space: pre; }
+.object-search-scope-server { flex: 1 1 max(5em, 1.25em + var(--kept-end, 0) * 0.65em); min-width: 0; max-width: max-content; margin-inline-end: 1em; overflow: hidden; text-overflow: ellipsis; }
+.object-search-scope-summary { position: relative; flex: none; max-width: 100%; white-space: pre-wrap; }
+.object-search-scope-dot { position: absolute; inset-inline-end: 100%; width: 1em; text-align: center; white-space: pre; }
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
@@ -5011,7 +5145,6 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-cold-subhead { padding-left: calc(var(--varia-space-3) + var(--varia-space-1)); border-top-style: dashed; }
 .object-search-cold-title { font-weight: 600; color: var(--varia-objectExplorer-sublabelForeground); }
 .object-search-cold-count, .object-search-cold-progress { color: var(--varia-objectExplorer-countForeground); }
-.object-search-summary:empty { display: none; }
 .object-search-hits { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0 0 var(--varia-space-2); list-style: none; }
 .object-search-hit { display: flex; align-items: start; gap: var(--varia-space-1); padding: 0 var(--varia-space-3) 0 var(--varia-space-2); }
 /* All servers: a group per server, its header a disclosure button with the server's colour, name, environment tag and note. */
@@ -5030,7 +5163,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-hit:has(> [aria-selected="true"]) { color: var(--varia-list-inactiveSelectionForeground); background: var(--varia-list-inactiveSelectionBackground); }
 .object-search-hit:has(> [aria-selected="true"]:focus) { color: var(--varia-list-activeSelectionForeground); background: var(--varia-list-activeSelectionBackground); }
 .object-search-open { flex: 1; min-width: 0; display: grid; grid-template-columns: var(--varia-glyph-md) minmax(0, 1fr) auto; column-gap: var(--varia-space-2); align-items: center; padding: var(--varia-space-1); text-align: start; color: inherit; background: transparent; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); cursor: pointer; }
-.object-search-open:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* The ring is the row's, not the option's, so it follows the fill to the list's edges. */
+.object-search-open:focus-visible { outline: none; }
+.object-search-hit:has(> .object-search-open:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .object-search-kind { display: grid; place-items: center; width: var(--varia-glyph-md); height: var(--varia-glyph-md); border-radius: var(--varia-radius-sm); color: var(--varia-searchKind-foreground); font: 700 var(--varia-size-xs)/var(--varia-line-xs) var(--varia-font-mono); letter-spacing: -0.04em; }
 .object-search-kind[data-tone="table"] { background: var(--varia-searchKind-tableBackground); }
 .object-search-kind[data-tone="view"] { background: var(--varia-searchKind-viewBackground); }
@@ -5047,7 +5182,18 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-search-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50cqw; text-align: end; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); }
 .object-search-line { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: pre; font: var(--varia-size-xs) var(--varia-font-mono); color: var(--varia-descriptionForeground); }
-.object-search-line-number { margin-inline-end: var(--varia-space-1); }
+.object-search-line:has(> .object-search-match) { display: flex; align-items: baseline; }
+.object-search-line > .object-search-match { flex: 1; }
+.object-search-line-number { flex: none; margin-inline-end: var(--varia-space-1); }
+/* A marked line keeps its match in view: the text after the match gives way first, down to an ellipsis, then the start of the
+   text before it, whose box runs right to left so that its ellipsis stands at the start. */
+.object-search-match { display: flex; align-items: baseline; min-width: 0; white-space: pre; }
+.object-search-match > * { overflow: hidden; text-overflow: ellipsis; }
+.object-search-match-lead { flex: 0 1 auto; min-width: 0; direction: rtl; }
+/* A left-to-right mark after the text: a space that ended the line would move to its other end. */
+.object-search-match-lead > bdi::after { content: '\200e'; }
+.object-search-match > mark { flex: none; max-width: calc(100% - 2.5em); }
+.object-search-match-rest { flex: 0 1000000 auto; min-width: 3ch; }
 .object-search-more { font-family: var(--varia-font-ui); }
 .object-search mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
 .object-search mark[data-approximate] { font-weight: inherit; text-decoration: underline dotted; }
@@ -5065,7 +5211,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
   .object-search-details-sash { display: none; }
   .object-search-details { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); }
 }
-.search-details { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.search-details { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); }
 .search-details-head { height: auto; min-height: var(--varia-bar); flex-wrap: wrap; row-gap: var(--varia-space-1); padding-block: var(--varia-space-1); }
 .search-details-head > .peek-title { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 120px; flex: 1 1 140px; }
 @media (forced-colors: active) { .object-search-kind { border: 1px solid CanvasText; } }
@@ -7848,7 +7994,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-status-segment { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-statusBar-foreground); white-space: nowrap; }
 .status-bar > .backend-status + .ssis-status-segment,
 .status-bar > .ssis-status-segment + .ssis-status-segment { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
-.ssis-status-spacer { flex: 1; }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
 .ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }

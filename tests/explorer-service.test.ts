@@ -2290,7 +2290,8 @@ describe('ExplorerService: server rows and freshness', () => {
     f.connect()
     await settle()
     const root = f.explorer.node(f.find('server-a.example'))!
-    expect([root.brief, root.sublabel]).toEqual(['16.0 · sa', '(SQL Server 16.0.4135.4 - sa)'])
+    // Its first line leaves out the domain, which leads the second.
+    expect([root.serverName, root.brief, root.sublabel]).toEqual([{ name: 'server-a', domain: 'example' }, 'example · 16.0 · sa', '(SQL Server 16.0.4135.4 - sa)'])
     expect(serverBrief({ serverVersion: '15.00.2000', productVersion: undefined, login: undefined })).toBe('15.0')
     // A Windows login shows without its domain or machine, which the tooltip keeps.
     expect(serverBrief({ serverVersion: '17.00.1000', productVersion: '17.0.1000.7', login: 'CONTOSO\\dba' })).toBe('17.0 · dba')

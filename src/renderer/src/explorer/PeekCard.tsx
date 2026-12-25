@@ -425,7 +425,7 @@ export function PeekRowsPart({ part }: { part: PeekPart<PeekRows> | undefined })
   // Only this run's entry: other tabs' results streaming do not draw the card again.
   const key = part?.status === 'ready' ? part.value.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
-  if (part?.status !== 'ready') return <Pending part={part} loading="Reading the top rows…" />
+  if (part?.status !== 'ready') return <Pending part={part} loading="Reading the preview rows…" />
   if (!tab?.sets.length) return <p className="peek-note">{peekMessages.rowsUnavailable}</p>
   const read = tab.summary?.resultSets[0]?.rowsRead
   return <div className="peek-rows" data-peek-rows="">
@@ -647,6 +647,12 @@ export class PeekBoundary extends Component<{ readonly peekId?: number; readonly
   render(): ReactNode { return this.state.failed ? null : this.props.children }
 }
 
+/** The room a card has in its window: all of it above the status bar, where there is one. */
+export function peekRoom(view: Window): { width: number; height: number } {
+  const bar = view.document.querySelector('.status-bar')?.getBoundingClientRect()
+  return { width: view.innerWidth, height: bar && bar.height > 0 ? Math.min(view.innerHeight, bar.top) : view.innerHeight }
+}
+
 /**
  * Places a card at its anchor, again as the anchor moves (the editor scrolls) or the window resizes, once a frame; the anchor
  * going away (its text changed, its editor closed) closes the card. Returns the cleanup.
@@ -655,7 +661,7 @@ function placeAtAnchor(anchor: PeekAnchor, setPlace: (update: (last: ReturnType<
   const view = anchor.document.defaultView
   if (!view) return () => {}
   let frame = 0
-  const measure = () => { frame = 0; setPlace(last => placePeekAt(anchor.rect(), { width: view.innerWidth, height: view.innerHeight }, last)) }
+  const measure = () => { frame = 0; setPlace(last => placePeekAt(anchor.rect(), peekRoom(view), last)) }
   const schedule = () => { if (!frame) frame = view.requestAnimationFrame(measure) }
   measure()
   const unwatch = anchor.watch(schedule, close)
@@ -705,7 +711,7 @@ function PeekCardView({ placement }: { readonly placement: PeekPlacement }) {
     const measure = () => {
       frame = 0
       const pane = (tree ?? here).getBoundingClientRect(), row = here.ownerDocument.getElementById(`oe-${open.rowId}`)?.getBoundingClientRect()
-      setPlace(last => placePeek(row && row.bottom > pane.top && row.top < pane.bottom ? row : undefined, pane, { width: view.innerWidth, height: view.innerHeight }, last))
+      setPlace(last => placePeek(row && row.bottom > pane.top && row.top < pane.bottom ? row : undefined, pane, peekRoom(view), last))
     }
     const schedule = () => { if (!frame) frame = view.requestAnimationFrame(measure) }
     measure()

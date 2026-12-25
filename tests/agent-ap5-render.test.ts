@@ -227,7 +227,8 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(credTabs.map(tab => tab.querySelector('.inspector-tab-label')?.textContent)).toEqual(['Credential', 'Used by'])
     const changeSwitch = credHost.querySelector<HTMLInputElement>('[role="switch"][data-credential-focus]')!
     expect(changeSwitch).not.toBeNull()
-    expect(credHost.querySelector('.fact-grid')?.textContent).toContain('2025-03-02 10:20:00')
+    // The names and the format Peek, Properties and Search Objects use.
+    expect(credHost.querySelector('.fact-grid')?.textContent).toBe('Created2025-03-02 10:20Last modified2026-11-08 16:02')
     await act(async () => { fixture.credentialDocuments.setChange(credId, true) })
     const credPwd = credHost.querySelector<HTMLInputElement>('input.password-field')!
     credPwd.value = 'CredSecret-2'

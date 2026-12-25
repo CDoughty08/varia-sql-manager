@@ -46,7 +46,7 @@ export interface PeekDependencies {
   readonly usedBy: readonly PeekDependency[]
   readonly usedByTruncated: boolean
 }
-/** Top rows: the ResultsService entry the view's run owns, by its key, which the results grid shows. */
+/** Preview Rows: the ResultsService entry the view's run owns, by its key, which the results grid shows. */
 export interface PeekRows { readonly key: string }
 /** A card the user moved on from by following a dependency or cross-object link, which Back returns to. */
 export interface PeekStep { readonly node: ExplorerMenuNode; readonly kind: AnyPeekKind; readonly tab: AnyPeekTab }
@@ -63,7 +63,7 @@ export interface OpenPeek {
   readonly refused?: PeekResult['refused']
   readonly definition: PeekPart<PeekDefinition>
   /**
-   * The tab shown; Dependencies and Top rows (or BigQuery Preview Rows) are read the first time they are chosen,
+   * The tab shown; Dependencies and Preview Rows are read the first time they are chosen,
    * and again when chosen after failing.
    */
   readonly tab: AnyPeekTab
@@ -99,7 +99,7 @@ export type PeekChange = Partial<{ readonly facts: PeekPart<PeekResult['facts']>
  * unless `keep` and the facts gave its modified time, when it finishes in the background to be cached.
  */
 export interface PeekReader { release(keep: boolean): void }
-/** What a view's Top rows run needs of the results: it follows its run as a query tab's, under a key of its own, and releases it. */
+/** What a view's Preview Rows run needs of the results: it follows its run as a query tab's, under a key of its own, and releases it. */
 export type PeekResults = Pick<ResultsService, 'begin' | 'finish' | 'release'>
 
 export interface PeekServiceOptions {
@@ -108,7 +108,7 @@ export interface PeekServiceOptions {
   readonly connections: ExternalStore<readonly (ConnectionAvailability & { readonly id: string })[]>
   /** Tools › Options › Scripting, which a table's CREATE script follows, as Script As does. */
   readonly scriptingOptions: ExternalStore<{ readonly options: ScriptingOptions }>
-  /** Where Top rows' and BigQuery Preview Rows' result sets live; without it the tab says it cannot read them. */
+  /** Where Preview Rows' result sets live; without it the tab says it cannot read them. */
   readonly results?: PeekResults
   /** BigQuery's cost prompts before on-demand CREATE DDL runs its billed INFORMATION_SCHEMA query (BigQueryCostService.beforeScript). */
   readonly billedGate?: (connectionId: string, estimate: BigQueryDryRunResult, signal: AbortSignal) => Promise<{ readonly run: boolean; readonly maximumBytesBilled?: number }>
@@ -132,7 +132,7 @@ export const peekMessages = {
   noRows: 'It has no rows.',
   noDependencies: 'None found.',
   noResult: 'The query returned no result set. See Select Top 1000 Rows for its messages.',
-  rowsUnavailable: 'The top rows cannot be read here.'
+  rowsUnavailable: 'The preview rows cannot be read here.'
 } as const
 
 type ScriptReply = Awaited<ReturnType<VariaApi['scriptObjects']>>
@@ -162,7 +162,7 @@ interface ScriptJob {
   done: boolean
 }
 /**
- * A view's Top rows run: `key` names both its query session and its ResultsService entry, so nothing else (no query tab, no
+ * A view's Preview Rows run: `key` names both its query session and its ResultsService entry, so nothing else (no query tab, no
  * other view) can own either; `session` while the session may still be open.
  */
 interface RowsRun { readonly key: string; readonly queryId: string; session: boolean }
@@ -431,7 +431,7 @@ const bigQueryPreviewSql = (view: Pick<BigQueryPropertiesView, 'project' | 'data
 
 /**
  * One object's Peek, as the card or a promoted tab shows it: its properties and definition, its tabs' parts, the dependencies
- * followed (Back), and its Top rows run (or BigQuery's free `bigquery.properties`, on-demand DDL and free `tabledata.list`
+ * followed (Back), and its Preview Rows run (or BigQuery's free `bigquery.properties`, on-demand DDL and free `tabledata.list`
  * Preview Rows).
  */
 export class PeekView extends SnapshotStore<PeekSnapshot> {
@@ -848,7 +848,7 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
 
   /**
    * Reads the shown tab's part when this view has none or its read failed: the dependencies (apart from the properties, since
-   * a login may read those and not sys.sql_expression_dependencies), or the top rows.
+   * a login may read those and not sys.sql_expression_dependencies), or the preview rows.
    */
   private loadTab(): void {
     const open = this.getSnapshot().open
@@ -980,7 +980,7 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
   }
 
   /**
-   * Top rows: the table's or view's columns (tables.columns, as Select Top 1000 Rows lists them), then SSMS's Select Top N Rows
+   * Preview Rows: the table's or view's columns (tables.columns, as Select Top 1000 Rows lists them), then SSMS's Select Top N Rows
    * script with `peekLimits.rows` through query.execute in a session and under a ResultsService key of the run's own. A run
    * with a result set shows it in the results grid; one without says why and keeps nothing.
    */

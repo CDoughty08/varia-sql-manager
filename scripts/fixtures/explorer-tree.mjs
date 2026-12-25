@@ -19,7 +19,8 @@ const renderedRows = page => page.evaluate(part => {
     const box = row.getBoundingClientRect()
     return {
       id: row.id, top: Math.round(box.top - origin), height: Math.round(box.height), level: Number(row.getAttribute('aria-level')),
-      label: row.querySelector(part.explorerLabel)?.textContent ?? row.querySelector(part.explorerText)?.textContent ?? ''
+      // A server's label can leave out its domain; `data-name` is its whole name.
+      label: row.querySelector(part.explorerLabel)?.dataset.name ?? row.querySelector(part.explorerLabel)?.textContent ?? row.querySelector(part.explorerText)?.textContent ?? ''
     }
   })
 }, part)
