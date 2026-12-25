@@ -117,7 +117,11 @@ describe('CI workflow', () => {
     expect(yaml).toContain('options: [none, docs, dialogs, results, tail, all, activity]')
     expect(docs.needs).toBe('scope')
     expect(docs.if).toBe("needs.scope.outputs.mode == 'docs'")
-    expect(docs.steps.map(step => step.run).filter(Boolean)).toEqual(['npm ci --ignore-scripts --no-audit --no-fund', "npx vitest run --exclude tests/backend-sidecar.test.ts --exclude 'tests/*-live.test.ts'"])
+    // Vitest splits the files among the shards, so the matrix must run every shard its command counts, or tests go missing.
+    const shards = docs.matrix.get('shard')!.split(', ').map(Number)
+    expect(shards).toEqual([1, 2, 3])
+    expect(docs.name).toBe(`Documentation checks (\${{ matrix.shard }}/${shards.length})`)
+    expect(docs.steps.map(step => step.run).filter(Boolean)).toEqual(['npm ci --ignore-scripts --no-audit --no-fund', `npx vitest run --exclude tests/backend-sidecar.test.ts --exclude 'tests/*-live.test.ts' --shard \${{ matrix.shard }}/${shards.length}`])
     expect(result.if).toBe('always()')
     expect(result.needs).toBe('[scope, docs, check, live, smoke-linux, smoke-windows, bench-linux, regressions]')
     expect(result.steps.some(step => step.run === 'node scripts/ci-result.mjs')).toBe(true)
