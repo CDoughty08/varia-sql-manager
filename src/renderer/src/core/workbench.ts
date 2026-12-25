@@ -865,6 +865,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }),
     refreshStatus: connectionId => explorerStatus.refresh(connectionId)
   })
+  const stopDialogMigration = targets.onCoalesced((from, to) => dialogs.coalesceTarget(from, to))
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
   const layoutHosts = new Set<LayoutCloseHost>()
   const layoutHost: LayoutCloseHost = {
@@ -1675,6 +1676,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       logViewer.dispose()
       agentOverview.dispose()
       stopTargetMigration()
+      stopDialogMigration()
       starts.dispose()
       agentJobs.dispose()
       jobDocuments.dispose()

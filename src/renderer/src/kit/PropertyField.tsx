@@ -137,10 +137,3 @@ export default function PropertyField({ id, label, changed, labelFor = true, des
     {!error && reserve && <p className="property-field-note property-field-reserve" data-reserve={reserve} aria-hidden="true" />}
   </div>
 }
-
-/** Read-only facts as text, label and value pairs (General's backups, size and owner), never as greyed inputs. */
-export function FactList({ facts }: { readonly facts: readonly { readonly label: string; readonly value: string; readonly title?: string }[] }) {
-  return <dl className="property-facts">
-    {facts.map(fact => <div key={fact.label} className="property-fact" title={fact.title}><dt>{fact.label}</dt><dd>{fact.value || '—'}</dd></div>)}
-  </dl>
-}

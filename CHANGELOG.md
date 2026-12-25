@@ -203,7 +203,14 @@
 
 #### Object dialogs and designers
 
-<!-- ui-fixes:dialogs -->
+- **New Login guides you:** it opens with the caret in Login name. In New Login and Login Properties, when OK finds something to correct, that page opens with the field focused and marked; SQL Server Agent Properties opens the page too. New Login's buttons are framed, and the names of lists you cannot use are dimmed.
+- **Dialogs stay still:** choosing an authentication, matching the passwords, a message, a notice or pressing OK no longer moves the fields. Messages show under the page, and a notice goes with your next edit.
+- **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on where you were with what you entered, except passwords. If the connection went while OK ran, or SQL Server did not confirm Stop in time, the dialog keeps saying that the outcome is unknown until OK runs again, and a retry that cannot reach the server does not hide it. Every object dialog also says how to continue.
+- **Runs are easier to follow:** a dialog with several steps lists them as it begins, then shows how each ended. Status words show in full, error messages have more room, and what you stopped has a stop icon in the warning color instead of looking like an error.
+- **One look for object dialogs and property pages:** Status is the same colored label in every dialog, OK in Delete Object is red, and a dialog with one page has its connection and progress on one line. Database Properties, Table Properties, New Database and Restore share their headings, columns and labels, and show values you cannot edit in one way. Database Properties, Table Properties and New Database say True or False beside every switch, and the two Properties pages count your changes on **Apply**.
+- **Clearer Attach Databases and server file picker:** Attach shows where a long path ends, and says "Reading the file…" only once you have chosen one. In the picker, an empty folder points to All Files when none of the chosen type is there, a folder you type the path of moves up to show what is in it, and the footer counts the folder you are in.
+- **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it, and after a run it goes back to the section you were in. Restore Files and Filegroups asks you to check a file in a neutral line instead of an error, and checking one no longer moves the list.
+- **Tidier grids:** New Database shows File Type and Filegroup in full for the files you add and lists its steps in the size of the text around them. Table Designer's column grid no longer shows part of a second outline, and rows fill User Mapping and Securables to the edge.
 
 <!-- ui-fixes:diffs -->
 

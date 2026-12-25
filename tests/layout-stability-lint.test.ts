@@ -19,6 +19,22 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(between).not.toMatch(/<BackendBanner|<ThemeNotice|<GlobalErrorBanners|className="[^"]*global-error|role="alert"|role="status"/)
   })
 
+  it('leaves an object dialog that waits for its server in front: it hears of a failed Reconnect and keeps the focus, under the dialogs Reconnect opens', () => {
+    const app = read('src', 'renderer', 'src', 'App.tsx')
+    expect(app).toContain('if (!workbench.dialogs.reconnectFailed(id, result.failure.error)) setExplorerError(result.failure.error)')
+    // Both ways back, from Object Explorer's Reconnect and from the Connect window, leave the focus with it.
+    expect(sliceBetween(app, "if (result.status === 'connected') {", "if (result.status === 'review')", 'App.tsx')).toContain('&& !workbench.dialogs.current) {')
+    const followUp = sliceBetween(app, 'const bridgeSql = pendingBridgeSqlRef.current', 'if (!next.document) {', 'App.tsx')
+    expect(followUp).toContain('dialog: workbench.dialogs.current })')
+    expect(followUp).toContain('if (next.focusExplorer) focusConnected(connectKeepsFocusRef.current)')
+    // Nothing returns before the SQL that SSIS Studio handed over has its query.
+    expect(followUp.slice(0, followUp.indexOf('documents.newQuery(bridgeSql.sql'))).not.toContain('return')
+    // The topmost modal is the last one drawn, and the ones before it are inert.
+    const dialog = app.indexOf('<ObjectDialog />')
+    expect(dialog).toBeGreaterThan(-1)
+    for (const above of ['<ConnectDialog ', '<ConnectionDetailsDialog ', '<DisconnectDialog ', '<ServerFilePicker />']) expect(app.indexOf(above), above).toBeGreaterThan(dialog)
+  })
+
   it('mounts no conditional flow-level banners, errors, or notices above .ssis-designer-body in PackageDesignerTab.tsx', () => {
     const pkgSrc = read('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'PackageDesignerTab.tsx')
     const between = sliceBetween(pkgSrc, '<RunBar', 'className="ssis-designer-body"', 'PackageDesignerTab.tsx')
@@ -284,7 +300,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toContain('\nlabel.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
     expect(css.match(/[^\n]*\.checkbox-label:has\((?:> )?input:disabled\)[^\n]*/g)).toHaveLength(2)
     // The label of a field that cannot change is greyed with it, under forced colors too.
-    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(input:disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
+    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(:is\\(input, select\\):disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
     expect(css).toMatch(new RegExp(`${label}var\\(--varia-disabledForeground\\); \\}`))
     expect(css).toMatch(new RegExp(`${label}GrayText; \\}`))
   })

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
 import { deltaEOK, hexColor } from '../src/shared/theme/color'
+import { spaceScale } from '../src/shared/theme/metrics'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
@@ -38,7 +39,64 @@ describe('shared control styles', () => {
     expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
     expect(value(':is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible))', 'box-shadow')).toContain(red)
   })
-
+  it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
+    expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
+    expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
+  })
+  it('shows what the person stopped in the warning color, and information in the color of information', () => {
+    for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
+      expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')
+    for (const selector of ['.object-dialog-message.stopped', '.table-designer-bar.warning']) expect(value(selector, 'background'), selector).toBe('var(--varia-banner-warningBackground)')
+    expect(value('.object-dialog-message.info', 'background')).toBe('var(--varia-statusPill-infoBackground)')
+    expect(value('.object-dialog-message.info', 'color')).toBe('var(--varia-statusPill-infoForeground)')
+  })
+  it('draws the Table Designer grid\'s own ring only while it has no active cell, whose outline shows whole', () => {
+    expect(value('.designer-grid:focus-visible:not(:has([data-active]))', 'outline')).toBe('2px solid var(--varia-focusBorder)')
+    expect(value('.designer-grid:focus-visible', 'outline')).toBeUndefined()
+  })
+  it('frames New Login\'s Search, Add and Remove like the same buttons on its other pages', () => {
+    expect(value('.securables-actions button, .new-login-inline button', 'border-color')).toBe('var(--varia-button-border)')
+  })
+  it('draws every read-only field alike, apart from the fields that take typing', () => {
+    const readOnly = ':is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to'
+    expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'var(--varia-dialog-separatorBackground)'])
+    expect(value('select, input, textarea.property-input', 'background')).not.toBe('transparent')
+    expect(value('.property-value.restore-to', 'border-style')).toBe('solid')
+    expect(rules.some(({ selector, at }) => selector === readOnly && at.some(rule => rule.includes('forced-colors')))).toBe(true)
+  })
+  it('draws an object dialog\'s destructive button as the ones of the dialogs over it', () => {
+    expect(value(':is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled)', 'color')).toBe('var(--varia-errorForeground)')
+  })
+  it('gives Delete Object\'s row the height of its Status chip before there is one', () => {
+    expect(value('.object-dialog-delete-object td', 'height')).toBe('calc(var(--varia-space-5) + 2px)')
+  })
+  it('keeps New Login\'s fields in place: the unseen lists of notes take their room, and Passwords match lies inside its field', () => {
+    expect([value('.new-login-notes', 'display'), value('.new-login-notes > .new-login-hints', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([value('.new-login-notes > .reserved', 'visibility'), value('.new-login-notes > .reserved', 'display')]).toEqual(['hidden', undefined])
+    expect([value('.new-login-confirm', 'position'), value('.new-login-match', 'position')]).toEqual(['relative', 'absolute'])
+    // The field's padding, which keeps a long password clear of those words, wins over every dialog input's.
+    const at = (test: (selector: string) => boolean, property: string) => base.findIndex(rule => test(rule.selector) && rule.declarations.some(item => item.property === property))
+    const room = at(selector => selector.includes(':has(> .new-login-match)'), 'padding-inline-end'), dialogs = at(selector => selector.startsWith('.connection-modal input:not('), 'padding')
+    expect(Math.min(room, dialogs)).toBeGreaterThan(-1)
+    expect(compare(specificity(base[room].selector), specificity(base[dialogs].selector)) || room - dialogs).toBeGreaterThan(0)
+  })
+  it('keeps an object dialog\'s page as wide with a scroll bar as without, its grids ending at the message below', () => {
+    expect([value('.object-dialog-page', 'overflow'), value('.object-dialog-page', 'scrollbar-gutter')]).toEqual(['auto', 'stable'])
+    // The scroll bar is as wide as the padding it leaves: together they are the margin of the message and the toolbar.
+    const bar = rules.find(({ selector, at }) => selector === '::-webkit-scrollbar' && at.some(rule => rule.includes('forced-colors: none')))!.declarations.find(({ property }) => property === 'width')!.value
+    expect([value('.object-dialog-page', 'padding'), bar, spaceScale[2] + parseInt(bar)]).toEqual(['4px var(--varia-space-2) 10px var(--varia-space-4)', '8px', spaceScale[4]])
+  })
+  it('dims a footer button that waits, and marks a field to correct in high contrast too', () => {
+    const forced = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.some(at => at.includes('forced-colors: active'))).flatMap(rule => rule.declarations).map(({ property, value: set }) => `${property}: ${set}`)
+    const waiting = '.dialog-footer button[aria-disabled="true"]'
+    expect([value(waiting, 'opacity'), value(waiting, 'opacity')]).toEqual([value('button:disabled', 'opacity'), '.4'])
+    expect(forced(waiting)).toEqual(['opacity: 1', 'color: GrayText'])
+    expect(forced('.new-login-page :is(input, select, table)[aria-invalid="true"]:not(:focus)')).toEqual(['outline: 2px dashed CanvasText', 'outline-offset: -2px'])
+  })
+  it('keeps the place of the line that asks for a file to restore once one is checked', () => {
+    expect(value('.restore-files-hint[data-answered]', 'visibility')).toBe('hidden')
+    expect(value('.restore-files-hint[data-answered]', 'display')).toBeUndefined()
+  })
   it('frames a tab\'s rename box once, inside the strip that would cut a ring around it', () => {
     expect([value('.tab-rename', 'border-color'), value('.tab-rename:focus-visible', 'outline'), value('.editor-groups .dv-tab:has(.tab-rename)::after', 'display')]).toEqual(['var(--varia-focusBorder)', 'none', 'none'])
     const forced = rules.find(({ selector, at }) => selector === '.tab-rename:focus-visible' && at.some(rule => rule.includes('forced-colors')))
@@ -265,6 +323,11 @@ describe('shared control styles', () => {
     for (const { selector } of hovered) for (const part of selector.split(/, (?=select|input|textarea)/)) expect(part).toContain(':not(.ui-field')
   })
 
+  it('marks every kind of field New Login sends you to, a grid with a frame included', () => {
+    expect(value('.new-login-page :is(input, select, table)[aria-invalid="true"]', 'border-color')).toBe('var(--varia-errorForeground)')
+    expect(value('.new-login-credentials-grid', 'border')).toMatch(/^1px solid /)
+  })
+
   it('gives every dialog the width its own rule asks for', () => {
     const width = (rule: typeof base[number]) => rule.declarations.some(({ property }) => property === 'width')
     const modal = base.findIndex(rule => rule.selector === '.connection-modal' && width(rule))
@@ -307,7 +370,7 @@ describe('shared control styles', () => {
     // A message is a box of its own, so its margin holds the edge.
     expect(value('.object-dialog-message', 'margin')?.split(' ')[1]).toBe('var(--varia-space-4)')
     // Their right edge meets the footer's last button.
-    for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
+    expect(value('.object-dialog-toolbar', 'padding')?.split(' ')[1]).toBe('var(--varia-space-4)')
   })
 
   it('starts the statements a production confirmation lists at one x', () => {
@@ -512,6 +575,17 @@ describe('forced colors', () => {
     expect(having('.varia-dock .dv-tab.dv-active-tab .pane-tab::before', 'background', 'Highlight')).toBe(true)
     // An opt-out would leave the open tab's icon and close button in the theme's colors.
     expect(having('.query-tab.active', 'forced-color-adjust', 'none')).toBe(false)
+  })
+
+  it('shows the values of the object dialogs\' and documents\' grids: paths scrolled to their end, statuses and choices whole', () => {
+    // An input scrolled to its end paints nothing with an ellipsis, which every input has.
+    expect(value('input', 'text-overflow')).toBe('ellipsis')
+    expect(value('.attach-database-path > .attach-database-cell', 'text-overflow')).toBe('clip')
+    // One rule sizes Status for its longest word, in Attach Databases and Delete Object; Detach's holds Take Offline's chip.
+    const status = base.filter(rule => rule.selector.includes('.attach-col-status') && rule.selector.includes('.object-dialog-delete-object')).flatMap(rule => rule.declarations)
+    expect(status.map(({ property, value }) => `${property} ${value}`)).toEqual(['width calc(11ch + var(--varia-space-6) * 1.5)'])
+    expect(value('.object-dialog-detach .object-dialog-col-status', 'width')).toBe(value('.object-dialog-state .object-dialog-col-status', 'width'))
+    expect([value('.new-database-cell.new-database-type', 'min-width'), value('.new-database-cell.new-database-filegroup', 'min-width')]).toEqual(['max-content', '14ch'])
   })
 
   it('draws the deadlock graph in the system colors alone', () => {

@@ -129,11 +129,13 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); setSplit(value => Math.min(0.85, Math.max(0.15, value + (event.key === 'ArrowUp' ? -0.05 : 0.05)))) }
   }
   const prompt = state.prompt
+  // A Stop is the person's own, not a failure.
+  const stopped = state.error === designerStrings.stopped || state.error === designerStrings.stoppedUnknown
   return <div className="table-designer" data-designer={state.id}>
     <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} />
     {state.phase === 'loading' && <div className="table-designer-bar" role="status">Reading the database…</div>}
     {state.phase === 'saving' && <div className="table-designer-bar" role="status">Saving the table… <button onClick={() => void workbench.commands.execute('tableDesigner.stop', { tabId: state.id }, 'toolbar')}>Stop</button></div>}
-    {state.error && <div className="table-designer-bar error" role="alert"><span>{state.error}</span>{state.phase !== 'loadFailed' && <button aria-label="Dismiss" onClick={() => service.dismissError(state.id)}><Icon name="close" /></button>}</div>}
+    {state.error && <div className={`table-designer-bar ${stopped ? 'warning' : 'error'}`} role={stopped ? 'status' : 'alert'}>{stopped && <Icon name="stop-circle" />}<span>{state.error}</span>{state.phase !== 'loadFailed' && <button aria-label="Dismiss" onClick={() => service.dismissError(state.id)}><Icon name="close" /></button>}</div>}
     {state.notice && <div className="table-designer-bar info" role="status"><Icon name="info" /><span>{state.notice}</span></div>}
     <div className="table-designer-main">
       <div className="table-designer-content" ref={content}>
