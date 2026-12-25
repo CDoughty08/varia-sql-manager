@@ -148,6 +148,8 @@ time, so the designer suggests a Data Flow when the items are really rows.
 | **Zip** | Same as Copy | Same as Copy |
 | **Unzip** | Same as Copy, for each file. It refuses paths that lead outside its folder | Skips files that already have the size and checksum noted in the zip, and unpacks the rest |
 
+**List reports the files it skipped:** how many, and why, such as *2 still being written*.
+
 *Archive* is a Move with a date in the path, in C#: `$"archive/{file.Modified:yyyy-MM}/{file.Name}"`. Put **Make
 folder** before it, because a missing folder is an error. If the same name comes back, such as `orders.csv` every day,
 put the time in the new name too.

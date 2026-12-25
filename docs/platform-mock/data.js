@@ -46,8 +46,9 @@ const WORK = {}
 /** Where a run on this computer pauses: path of a file, then step, then {when, off}. It belongs to the computer, so it is in no file, and Undo does not touch it. */
 const DOTS = new Map(), DOTS0 = { 'finance/orders/load-orders.graph': { priceAndLoad: { when: 'part == 4' } }, 'finance/orders/price-line.function': { run: {} } }
 const dotsOf = path => { if (!DOTS.has(path)) DOTS.set(path, new Map(Object.entries(DOTS0[path] || {}).map(([k, x]) => [k, { ...x }]))); return DOTS.get(path) }
-const workClear = () => Object.assign((DOTS.clear(), WORK), { swept: null, sweptAt: '', by: [], ops: [], folders: [], git: {}, sigs: new Map(), at: '', tests: {}, taken: new Set(), options: {}, fix: '', asked: {}, src: new Map(), checked: new Map(), live: new Map(), base: new Map(), commits: new Map(), same: new Map(), mine: null, rule: '', ruleOk: '', at58: null })
+const workClear = () => Object.assign((DOTS.clear(), WORK), { swept: null, sweptAt: '', by: [], ops: [], folders: [], git: {}, sigs: new Map(), at: '', tests: {}, taken: new Set(), options: {}, fix: '', asked: {}, src: new Map(), checked: new Map(), live: new Map(), base: new Map(), commits: new Map(), same: new Map(), mine: null, rule: '', ruleOk: '', at58: null, scripts: new Map() })
 workClear()
+// scripts: the C# files that were made here, path: which starter they came from.
 /** The name of a file in the list of Git: rune.project of another project than finance keeps its folder. */
 const gitName = path => { const [project, ...rest] = path.split('/'), name = rest.at(-1); return /^rune\./.test(name) && project !== 'finance' ? `${project}/${name}` : name }
 const sigOf = path => WORK.src.has(path) ? 'text ' + WORK.src.get(path) : [...new Set(WORK.by.filter(r => r.marks[path]).map(r => r.stamp))].join('|') + '#' + WORK.ops.filter(o => o.to === path || o.refs?.includes(path)).length
@@ -71,6 +72,7 @@ function filesNow() {
     refs.forEach(mark)
   }
   for (const path of WORK.src.keys()) mark(pathNow(path))
+  for (const path of WORK.scripts.keys()) if (!files.has(path)) { BORN.has(path) || BORN.set(path, BORN.size); files.set(path, newFile(path)) }
   for (const { marks } of WORK.by) for (const [old, as] of Object.entries(marks)) { const path = pathNow(old); if (path.startsWith('samples/')) continue; as === 'D' ? drop(path) : files.has(path) ? mark(path) : goneFiles.includes(path) || (BORN.has(path) || BORN.set(path, BORN.size), files.set(path, newFile(path))) }
   for (const [path, f] of files) if (f.git && out.includes(gitName(path))) { const now = sigOf(path); if (!WORK.sigs.has(path)) WORK.sigs.set(path, now); if (WORK.sigs.get(path) === now || asCommitted(f, now)) { if (f.git === 'A' && undone.includes(gitName(path))) files.delete(path); f.git = undefined } else if (!undone.includes(gitName(path))) f.git = 'M' } else WORK.sigs.delete(path)
   const born = f => BORN.get(f.path) ?? -1; REPO_FILES.splice(0, 1e9, ...[...files.values()].sort((a, b) => born(a) - born(b)))
@@ -93,7 +95,10 @@ const fileNamed = (name, list = REPO_FILES) => list.find(f => f.path === name) |
 /** Where a file that was just made opens, when it has a page: path: address. */
 const MADE_GO = new Map()
 /** A file that somebody just made and has not committed: newFile('finance/orders/new-function.function'). For extra.add of engineTree() and sideEngine(). */
-const newFile = path => ({ path, made: true, name: path.split('/').pop(), dir: path.split('/').slice(0, -1).join('/'), project: path.split('/')[0], kind: path.split('.').pop(), go: MADE_GO.get(path), uses: '', git: 'A' })
+const scriptGo = path => { const at = path.lastIndexOf('/'); return `code/script-editor?which=own&kind=${WORK.scripts.get(path)}&ownat=${path.slice(0, at)}&ownfile=${path.slice(at + 1)}&dock=used` }
+/** The file that was made here from this starter for a Script, when it is still there. */
+const scriptAt = kind => [...WORK.scripts].find(([path, k]) => k === kind && REPO_FILES.some(f => f.path === path))?.[0]
+const newFile = path => ({ path, made: true, name: path.split('/').pop(), dir: path.split('/').slice(0, -1).join('/'), project: path.split('/')[0], kind: path.split('.').pop(), go: WORK.scripts.has(path) ? scriptGo(path) : MADE_GO.get(path), uses: '', git: 'A' })
 
 /** The name of a new file: what was typed in the field id, when it can be a name and is free. The file, its tab and its row in the tree follow. */
 const takeFileName = (s, id, first, ext) => { const now = String(FIELDS.get(id)?.value ?? CHOSEN.get(chosenKey(id))?.now ?? s.fname ?? first).trim(); if (now !== (s.fname || first) && /^[a-z][a-z0-9-]*$/.test(now) && !BASE_FILES.some(f => f.name === now + ext)) { s.fname = now; queueMicrotask(render) } return s.fname || first }
@@ -449,10 +454,20 @@ const LOCAL_RUNS = [
 const lastLocal = graph => LOCAL_RUNS.filter(r => r[1] === graph).at(-1)
 /** Runs that were started here since: the last one of each graph. Every run and every pause gets the next number. */
 const RAN_HERE = new Map(); let localRun = LOCAL_RUNS.at(-1)[0]
-const nextRunHere = graph => { const n = String(++localRun); RAN_HERE.set(graph, n); return n }
+const nextRunHere = graph => { const n = keepsNow(String(++localRun)); RAN_HERE.set(graph, n); return n }
+/** Runs that still go on: graph: {was: the last run started here that has ended, or nothing}. Until the new one ends, pages speak of that one. */
+const GOING_HERE = new Map(), endedHere = graph => GOING_HERE.has(graph) ? GOING_HERE.get(graph).was : RAN_HERE.get(graph)
+/** go() starts the run and gives its number. Answers [number, end()]. */
+const goHere = (graph, go = () => nextRunHere(graph)) => { const run = { was: endedHere(graph) }, n = go(); GOING_HERE.set(graph, run); return [n, () => { if (GOING_HERE.get(graph) === run) GOING_HERE.delete(graph) }] }
+/** A run that was stopped is not the last one: that is again the one before. */
+const stopHere = graph => { const run = GOING_HERE.get(graph); if (!run) return; GOING_HERE.delete(graph); run.was ? RAN_HERE.set(graph, run.was) : RAN_HERE.delete(graph) }
+/** How many rows after a step each run started here keeps: the setting as it was when the run began. Runs from before kept 200. */
+const KEPT_IN = new Map(), keepsNow = no => { if (!KEPT_IN.has(String(no))) KEPT_IN.set(String(no), rowsKept()); return no }, keptIn = no => KEPT_IN.get(String(no)) ?? ROWS_KEPT
+/** What a run kept of the rows it had, as a sentence: 'first 50 of 4,262'. rows: those that the mock can show. */
+const keptSays = (no, total, rows) => { const all = Number(String(total).replace(/,/g, '')) || rows.length, n = Math.min(keptIn(no), rows.length < ROWS_KEPT ? rows.length : all, all), say = x => x.toLocaleString('en'); return n >= all ? `all ${plural(all, 'row').replace(/^\d+/, say(all))}` : `first ${say(n)} of ${say(all)}` }
 /** The number of the run that pauses. 58 waits since 08:38; a pause after it has ended, or after another run, is of a run of its own. */
 let pausedRun = '58', pausedOver = false
-const pauseHere = graph => { if (graph !== 'load-orders' || pausedOver || localRun > LOCAL_RUNS.at(-1)[0]) pausedRun = String(++localRun); pausedOver = false; return pausedRun }
+const pauseHere = graph => { if (graph !== 'load-orders' || pausedOver || localRun > LOCAL_RUNS.at(-1)[0]) pausedRun = keepsNow(String(++localRun)); pausedOver = false; return pausedRun }
 /** 'Last run here: 57, today 08:36', or 'Not run on this computer'. */
 const lastLocalText = graph => { const r = lastLocal(graph); return r ? `Last run here: ${r[0]}, ${r[3]}` : 'Not run on this computer' }
 
@@ -550,7 +565,7 @@ const KEEPING = [
   { id: 'logs', name: 'Detailed logs', icon: 'output', kept: '30 days', limit: '', gb: [5.2, 0.5], gone: 0.2, last: 'only warnings and errors are kept', more: 0.04, top: 'Sync loyalty, 1.9 GB', of: 'execution' },
   { id: 'results', name: 'Large results', icon: 'symbol-array', kept: '30 days', limit: '50', gb: [14.9, 0.9], gone: 0.8, first: 1, room: 1, more: 0.12, top: 'Sync loyalty, 9.8 GB', of: 'execution' },
   { id: 'events', name: 'Event bodies', icon: 'mail', kept: '30 days', limit: '10', gb: [0.001, 0], gone: 0, first: 1, last: 'the sender is told to try again later', more: 0.08, top: 'Carrier update', of: 'event' },
-  { id: 'rows', name: 'Captured rows', icon: 'table', kept: '30 days', limit: '10', gb: [0.000248, 0], gone: 0, first: 1, last: 'new rows are not captured. The execution carries on and says so', more: 1, top: 'Import invoices 1172', of: 'set' },
+  { id: 'rows', name: 'Captured rows', icon: 'table', kept: '30 days', limit: '10', gb: [0.000116, 0], gone: 0, first: 1, last: 'new rows are not captured. The execution carries on and says so', more: 1, top: 'Import invoices 1172', of: 'set' },
   { id: 'stages', name: 'Stages', icon: 'layers', kept: '24 hours', after: ' after the last failure', limit: '50', gb: [0.065, 0], gone: 0, room: 1, stage: 1, more: 0.3, top: 'Nightly orders 1234, 64 MB', of: 'Stage' },
   { id: 'built', name: 'Built files', icon: 'package', kept: '30 days', limit: '100', gb: [12.4, 2.1], gone: 0.15, last: 'new files are refused', more: 0.3, top: 'shop, 7 versions', of: 'version' },
   { id: 'audit', name: 'Audit record', icon: 'law', kept: '', limit: '', gb: [0.4, 0.1], gone: 0, last: 'an alert opens, nothing goes', more: 0.1, top: '', of: 'entry' },
@@ -558,7 +573,7 @@ const KEEPING = [
 ]
 const kindOf = id => KEEPING.find(k => k.id === id)
 /** The other settings of cleanup: of an environment, and of a server. */
-const KEEP_MORE = { env: { msg: 'Information', logmb: '10', big: '1', vers: '3' }, srv: { days: 'every night', clock: '04:30', near: '80', disk: '10', early: 'on', room: 'waits', left: '1 day' } }
+const KEEP_MORE = { env: { msg: 'Information', logmb: '10', big: '1', vers: '3', look: '200' }, srv: { days: 'every night', clock: '04:30', near: '80', disk: '10', early: 'on', room: 'waits', left: '1 day' } }
 const KEEP_UNITS = ['hours', 'days', 'months', 'years', 'for ever']
 /** What was saved while the mock is open: 'prod.logs' a time, 'prod.limit.results' a limit, 'prod.near' a setting, 'job.Nightly orders.logs' the time of one job. */
 const keepSaved = key => (typeof SAVED === 'undefined' ? null : SAVED.get('keeping'))?.[key], keepSave = more => { SAVED.set('keeping', { ...SAVED.get('keeping'), ...more }); SAVED.set('keeping at', nowTime()) }
@@ -811,7 +826,7 @@ function serverTree(sel = '') {
     ...isOpen('rune-prod') ? [
       r(1, 'ssis-environment', 'Production', 'servers/environment', 'environment', { open: isOpen('prod'), fold: '$sb:server:prod', tag: maintNow() ? `<span class="warn" title="Maintenance until ${maintNow().until}">${icon('wrench', 's')}</span>${env('prod')}` : env('prod') }),
       ...isOpen('prod') ? [
-        r(2, 'agent-job', 'Jobs', 'jobs/list', 'jobs', { n: JOBS.length - (SAVED.get('jobs/acted')?.deleted?.length || 0) }), r(2, 'agent-schedule', 'Events', 'jobs/events', 'events', { n: eventsThere() }), r(2, 'timeline', 'Timeline', 'jobs/timeline', 'timeline'), r(2, 'calendar', 'Calendars', 'jobs/calendar', 'calendars', { n: 2 }),
+        r(2, 'agent-job', 'Jobs', 'jobs/list', 'jobs', { n: jobsThere().length }), r(2, 'agent-schedule', 'Events', 'jobs/events', 'events', { n: eventsThere() }), r(2, 'timeline', 'Timeline', 'jobs/timeline', 'timeline'), r(2, 'calendar', 'Calendars', 'jobs/calendar', 'calendars', { n: calsAt('prod').length }),
         r(2, 'history', 'Executions', 'runs/executions', 'executions', { n: f.running ? `${f.running} running` : undefined }), ...(SAVED.get('searches') || []).map(([name, q]) => r(3, 'search', name, `runs/executions?${q}`, 'search:' + name, { ctx: '$search:' + name, off: away || undefined })), r(2, 'watch', 'Running and waiting', 'runs/queue', 'queue', { n: n(f.queue ?? f.running + (f.waiting ?? TODAY_COUNTS.wait + TODAY_COUNTS.unk + STARTS_WAITING.length)) }), r(2, 'warning', 'Alerts', 'jobs/alerts', 'alerts', { n: f.alerts ? `${f.alerts} open` : undefined }),
         r(2, 'ssis-deploy', 'Releases', 'servers/releases', 'releases', { n: f.releases ?? '1 waiting' }), r(2, 'plug', 'Connections and values', 'servers/environment', 'connections', { n: Object.keys(CONNECTIONS).length }), r(2, 'key', 'Secrets', 'servers/secrets', 'secrets', { n: SECRETS.length }),
         r(2, 'remote', 'Machines', 'hosts/machines', 'machines', { n: MACHINES.length }), r(2, 'package', 'Built files', 'hosts/built-files', 'built-files', { n: 3 }), r(2, 'bookmark', 'Saved values', 'runs/saved-values', 'saved'), r(2, 'lock', 'Shared limits', 'jobs/limits', 'limits', { n: Object.keys(LIMITS).length })
@@ -822,9 +837,9 @@ function serverTree(sel = '') {
     r(0, 'server', 'rune-dev', 'servers/server?srv=dev', 'rune-dev', { hd: true, n: nickOf('rune-dev') || undefined, open: isOpen('rune-dev'), fold: '$sb:server:rune-dev', tag: dot(devAway), ctx: '$server:rune-dev' }), ...devAway ? [since('rune-dev')] : [],
     ...isOpen('rune-dev') ? [
       dev(1, 'ssis-environment', 'Test', 'servers/environment?env=test', 'test', { open: isOpen('test'), fold: '$sb:server:test', tag: env('test') }),
-      ...isOpen('test') ? [dev(2, 'agent-job', 'Jobs', 'jobs/list?env=test', 'test/jobs', { n: JOBS_TEST.length }), dev(2, 'agent-schedule', 'Events', 'jobs/events?env=test', 'test/events'), dev(2, 'history', 'Executions', 'runs/executions?env=test', 'test/executions', { n: testRuns ? `${testRuns} running` : undefined }), dev(2, 'ssis-deploy', 'Releases', 'servers/releases?view=history&henv=test', 'test/releases'), dev(2, 'plug', 'Connections and values', 'servers/environment?env=test', 'test/connections'), dev(2, 'package', 'Built files', 'hosts/built-files?env=test', 'test/built-files')] : [],
+      ...isOpen('test') ? [dev(2, 'agent-job', 'Jobs', 'jobs/list?env=test', 'test/jobs', { n: jobsThere('test').length }), dev(2, 'agent-schedule', 'Events', 'jobs/events?env=test', 'test/events'), dev(2, 'calendar', 'Calendars', 'jobs/calendar?env=test', 'test/calendars', { n: calsAt('test').length }), dev(2, 'history', 'Executions', 'runs/executions?env=test', 'test/executions', { n: testRuns ? `${testRuns} running` : undefined }), dev(2, 'ssis-deploy', 'Releases', 'servers/releases?view=history&henv=test', 'test/releases'), dev(2, 'plug', 'Connections and values', 'servers/environment?env=test', 'test/connections'), dev(2, 'package', 'Built files', 'hosts/built-files?env=test', 'test/built-files')] : [],
       dev(1, 'ssis-environment', 'Development', 'servers/environment?env=dev', 'dev', { open: isOpen('dev'), fold: '$sb:server:dev', tag: env('dev') }),
-      ...isOpen('dev') ? [dev(2, 'agent-job', 'Jobs', 'jobs/list?env=dev', 'dev/jobs', { n: JOBS_AT.dev.jobs.length || 'none' }), dev(2, 'history', 'Executions', 'runs/executions?env=dev', 'dev/executions'), dev(2, 'plug', 'Connections and values', 'servers/environment?env=dev', 'dev/connections')] : []
+      ...isOpen('dev') ? [dev(2, 'agent-job', 'Jobs', 'jobs/list?env=dev', 'dev/jobs', { n: JOBS_AT.dev.jobs.length || 'none' }), dev(2, 'calendar', 'Calendars', 'jobs/calendar?env=dev', 'dev/calendars', { n: calsAt('dev').length || 'none' }), dev(2, 'history', 'Executions', 'runs/executions?env=dev', 'dev/executions'), dev(2, 'plug', 'Connections and values', 'servers/environment?env=dev', 'dev/connections')] : []
     ] : []
   ]
 }
@@ -845,7 +860,7 @@ const serverFind = text => {
   const q = text.trim().toLowerCase(), hit = x => String(x).toLowerCase().includes(q), rows = [], group = (label, list) => { if (list.length) rows.push({ d: 0, l: label, hd: true, n: list.length }, ...list.slice(0, 8).map(x => ({ d: 1, ...x }))) }
   const all = [...PAST, ...EXECS.map(e => [...e, 'today'])].reverse(), job = (j, where) => ({ i: 'agent-job', l: j[0], sub: where === 'prod' ? '' : `${JOBS_AT[where].server}, ${JOBS_AT[where].name}`, tag: stIcon(j[1]), go: where === 'prod' ? 'jobs/job?job=' + j[0] : where === 'test' ? 'jobs/list?env=test&sel=' + j[0] : where === 'dev' ? 'jobs/list?env=dev' : 'servers/tree?env=us' })
   group('Places', serverTree().filter(r => r.go && hit(r.l)).map(r => ({ i: r.i, l: r.l, tag: r.tag, n: r.n, go: r.go })))
-  group('Jobs', Object.entries(JOBS_AT).flatMap(([k, p]) => p.jobs.filter(j => hit(j[0])).map(j => job(j, k))))
+  group('Jobs', Object.keys(JOBS_AT).flatMap(k => jobsThere(k).filter(j => hit(j[0])).map(j => job(j, k))))
   group('Machines', MACHINES.filter(m => hit(m[0]) || hit(m[1])).map(m => ({ i: 'remote', l: m[0], sub: m[1], go: 'hosts/machine?m=' + m[0] })))
   group('Executions', all.filter(e => /^\d+$/.test(q) ? String(e[0]).startsWith(q) : q.length > 2 && (hit(e[1]) || hit(e[6]))).map(e => ({ i: 'history', l: `${e[0]} ${e[1]}`, sub: `${e[8]} ${e[3].slice(0, 5)}`, tag: stIcon(execSt(e[0])), go: { 1234: 'runs/execution', 1238: 'runs/unknown', 1240: 'runs/waiting', 1250: 'runs/waiting?kind=patch', 1257: 'runs/waiting?kind=track', 1260: 'hosts/rollout-live', 1261: 'runs/live?no=1261' }[e[0]] || 'runs/executions?q=' + e[0] })))
   group('Connections', Object.entries(CONNECTIONS).filter(([k, c]) => hit(k) || hit(c.prod)).map(([k, c]) => ({ i: c.icon, l: k, sub: c.prod, go: 'servers/environment?c=' + k })))
@@ -853,7 +868,7 @@ const serverFind = text => {
 }
 const sideServers = (sel = '') => () => {
   // The marked row is the one of the server and environment that the page shows. What has no row of its own there marks the environment.
-  sideKeys(); const f = frameOf(), has = { test: ['jobs', 'events', 'executions', 'releases', 'connections', 'built-files'], dev: ['jobs', 'executions', 'connections'] }[f.env], inEnv = ['environment', 'jobs', 'events', 'timeline', 'calendars', 'executions', 'queue', 'alerts', 'releases', 'connections', 'secrets', 'machines', 'built-files', 'saved', 'limits'].includes(sel), onServer = ['server', 'rune-prod', 'workers', 'capacity', 'access', 'trust', 'audit', 'logs', 'backup'].includes(sel)
+  sideKeys(); const f = frameOf(), has = { test: ['jobs', 'events', 'calendars', 'executions', 'releases', 'connections', 'built-files'], dev: ['jobs', 'calendars', 'executions', 'connections'] }[f.env], inEnv = ['environment', 'jobs', 'events', 'timeline', 'calendars', 'executions', 'queue', 'alerts', 'releases', 'connections', 'secrets', 'machines', 'built-files', 'saved', 'limits'].includes(sel), onServer = ['server', 'rune-prod', 'workers', 'capacity', 'access', 'trust', 'audit', 'logs', 'backup'].includes(sel)
   const at = f.env === 'us' && (inEnv || onServer) ? 'rune-prod-us' : has && inEnv ? f.env + (has.includes(sel) ? '/' + sel : '') : has && onServer ? 'rune-dev' : sel, found = SIDE.sq.trim() ? serverFind(SIDE.sq) : null
   return `<div class="side-h"><span>Rune Servers</span>${ib('plug', 'Connect to a server', { go: 'servers/connect' })}${ib('refresh', 'Refresh', { toast: 'Up to date' })}${ib('ellipsis', 'More', { menu: '$servers' })}</div><div class="side-s">${sideBox('sq', 'Find a job, execution or machine')}</div><div class="fill scroll" data-keep="side">${found ? found.length ? sideTree(found, SIDE.sq) : `<div class="pad sm dim">Nothing on the servers that answer is called "${esc(SIDE.sq)}".</div>` : sideTree(serverTree(at))}</div><div class="side-f"><span>Updated ${esc(f.updated)}</span><span>${f.answering} of ${f.servers} answering</span></div>`
 }
@@ -917,7 +932,7 @@ const MENUS = {
   $engine: () => menu([['new-file', 'New graph, Blueprint, Function...', { go: 'shell/new-project?dlg=&file=1', key: 'Ctrl+N' }], ['project', 'New project...', { go: 'shell/new-project' }], '-', ['checklist', 'Find to-dos', { go: 'shell/explorer?todo=1' }], ['references', 'Find what uses this', { go: 'shell/uses', key: 'Shift+F12' }], ['check', 'Check the whole workspace', { toast: checkSays(), key: 'Ctrl+Shift+B' }], ['refresh', 'Read the folder again', { toast: 'The folder is read again' }], '-', ['ssis-deploy', `Deploy ${frameOf().project}...`, deployHere()]]),
   $repos: () => menu([['repo', 'acme-data', { go: 'shell/explorer', on: true, r: frameOf().branch || 'main' }], ['repo', 'acme-web', { toast: 'acme-web opens with its own tabs' }], ['repo', 'bi-reports', { toast: 'bi-reports opens with its own tabs' }], '-', ['worktree', 'Fix for finance 40', { go: 'shell/fix-release?done=1', r: 'fix/finance-40' }], '-', ['folder-opened', 'Open...', { go: 'shell/open-repository?from=folder' }], ['repo-clone', 'Clone...', { go: 'shell/open-repository?from=git' }]]),
   $file: (s, at = '') => {
-    const f = fileNamed(at) || REPO_FILES[1], graph = f.kind === 'graph', [use, tab] = FILE_KEYS[f.was || f.path] || [], main = (f.was || f.path) === 'finance/orders/load-orders.graph', plain = f.name.replace('.graph', ''), path = encodeURIComponent(f.path), clean = frameOf().changed === 0, test = f.kind === 'fixture' ? f.go.startsWith('code/tests') && f : [...PANELS.testsOf(f.path), .../\.cs$/.test(f.path) ? (USERS[f.was || f.path] || []).flatMap(u => PANELS.testsOf(pathNow(u[0]))) : []].find(x => x.go.startsWith('code/tests'))
+    const f = fileNamed(at) || REPO_FILES[1], graph = f.kind === 'graph', [use, tab] = FILE_KEYS[f.was || f.path] || [], main = (f.was || f.path) === 'finance/orders/load-orders.graph', plain = f.name.replace('.graph', ''), path = encodeURIComponent(f.path), clean = frameOf().changed === 0, test = f.kind === 'fixture' ? f.go.startsWith('code/tests') && f : [...PANELS.testsOf(f.path), .../\.cs$/.test(f.path) ? (USERS[f.was || f.path] || PANELS.scriptUsers(f.path)).flatMap(u => PANELS.testsOf(pathNow(u[0]))) : []].find(x => x.go.startsWith('code/tests'))
     return menu([['go-to-file', 'Open', { do: '$open:' + f.path, key: 'Enter' }], ['split-horizontal', 'Open beside', { go: 'shell/tabs?split=' + (tab || path), key: 'Ctrl+Enter' }], '-', ...graph ? [['play', 'Run on this computer', main ? { go: 'graph/before-run', key: 'F5' } : { toast: `${plain} starts on this computer. ${lastLocalText(plain)}`, key: 'F5' }], ['server', 'Run on rune-dev, Development...', main ? { go: 'graph/before-run?where=dev' } : { toast: `${plain} starts on rune-dev, Development` }]] : [], ...(run => run ? [[stateOf(run[0])[2], `Open execution ${run[1]}`, { go: run[2] }]] : [])(graphRun(f)), ['beaker', 'Test', test ? { go: test.go, r: test === f ? '' : test.name } : { off: true, r: 'no test runs it' }], '-', ['references', 'Find what uses this', { ...PANELS.usersGo(f), key: 'Shift+F12' }], ...use ? [['type-hierarchy-sub', 'What does this reach', { go: `shell/uses?of=${use}&tab=reaches&sel=` }]] : [], ['diff', 'Compare with the last commit', f.git && !clean ? { go: main ? 'shell/git' : `shell/git?f=${encodeURIComponent(f.name)}` } : { off: true, r: 'not changed' }], ['history', 'History of this file', { go: main ? 'shell/git?hist=1' : 'shell/git?hist=1&f=' + path }], '-', ['edit', 'Rename', { go: `shell/move-rename?rename=1&what=${path}`, key: 'F2' }], ['move', 'Move...', { go: `shell/move-rename?ask=move&what=${path}`, key: 'Ctrl+X' }], ['copy', 'Copy path', { toast: `${f.path} is copied|ok` }], ['trash', 'Delete', { go: `shell/move-rename?ask=delete&what=${path}`, key: 'Delete' }]])
   },
   $folder: (s, at = '') => menu([['new-file', 'New file...', { go: `shell/new-project?dlg=&file=1&dir=${at}`, key: 'Ctrl+N' }], ['new-folder', 'New folder...', { go: `shell/new-project?dlg=&file=1&kind=folder&dir=${at}` }], '-', ['play', 'Run all tests in here', REPO_FILES.some(f => f.kind === 'fixture' && f.path.startsWith(at + '/')) ? { do: '$tests:' + at } : { off: true, r: 'none here' }], ['search', 'Find in this folder...', { go: 'shell/search?find=1', key: 'Ctrl+Shift+F' }], ['edit', 'Rename', { go: 'shell/move-rename?rename=1&what=' + encodeURIComponent(at), key: 'F2' }]]),

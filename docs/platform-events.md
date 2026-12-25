@@ -521,6 +521,7 @@ Cleanup runs every night from the first day. These are the values it starts with
 | Also a setting | Starts as |
 | --- | --- |
 | When cleanup runs | 04:30 every night |
+| Rows kept to look at later | 200 per step |
 | Alert when something nears its size limit | At 80% |
 | Alert when the server's disk is nearly full | Under 10% free |
 | Remove the oldest before their time when a limit is reached | On |

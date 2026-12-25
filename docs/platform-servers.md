@@ -256,13 +256,13 @@ job as it is, but not edit it or give it other values.
 
 *See row data* is a separate switch on any grant. Without it, you see an error's number or type, step, table and column,
 but not its text. You also do not see what your own code wrote to the log, what an event brought, step results, variables,
-or SQL and settings worked out from them. Any of these may hold a value: a database error often prints the row's key. For
-a long wait you read *waited 21 min for a lock on SALES01*, but not which login held it. Alert notices leave such text
-out, because Rune cannot check who reads them. Only someone with *See row data* can switch it on for a receiver, and a
-changed address turns it off again. A step that waits for approval names the role or people who may answer it. A release
-cannot go live where that role is missing, and a role cannot be renamed or deleted while a live release or a waiting step
-names it. Where a second person is required, whoever started the execution cannot answer. Who may edit a graph is decided
-by Git, not by Rune.
+or SQL and settings worked out from them. Any of these may hold a value: a database error often prints the row's key.
+Whoever may see an execution also sees what its query is waiting for, such as *waited 21 min for a lock on SALES01*, but
+not the SQL text in it, nor which login held the lock. Alert notices leave such text out, because Rune cannot check who
+reads them. Only someone with *See row data* can switch it on for a receiver, and a changed address turns it off again. A
+step that waits for approval names the role or people who may answer it. A release cannot go live where that role is
+missing, and a role cannot be renamed or deleted while a live release or a waiting step names it. Where a second person is
+required, whoever started the execution cannot answer. Who may edit a graph is decided by Git, not by Rune.
 
 **The first person can do everything.** Setup asks which account you will work with, and ticks all six roles, the two
 rights below and *See row data* for it. Untick what somebody else will do.
@@ -337,8 +337,13 @@ While it is off, one person can take a change into Production alone, and the his
 | A release, a connection or an [address](#which-values-are-addresses) | Another release approver. If a pipeline submitted the release, two people |
 | A job, an event, a calendar, a plain value or a [list of targets](platform-targets.md) | Somebody else who may make that change. A new job is enabled at that moment |
 
-Nothing else needs one. Disabling and enabling count at once. So do access, passwords and the switches of the environment,
-which have rights of their own. Built files and extensions need the one approval that they always need.
+Apart from ending maintenance after a restore, nothing else needs one. Disabling and enabling count at once. So do access,
+passwords and the switches of the environment, which have rights of their own. Built files and extensions need the one
+approval that they always need.
+
+**After a [restore](platform-operating.md#restoring-step-by-step)** the rule still applies: another administrator confirms
+the end of maintenance. If only one administrator is left, they can end it alone, with a reason and a fresh sign-in, and
+the [audit record](platform-operating.md#the-audit-record) says so.
 
 ### What needs a fresh sign-in
 
@@ -352,7 +357,7 @@ One sign-in counts for 10 minutes, for everything in the same row:
 | **Access** | Roles, grants, how anyone signs in, and your own passkeys and authenticator apps |
 | **Debugging** | Attaching a debugger |
 | **Tests** | **Test connection,** if anything in the connection is not approved yet, because it really sends the password or token there |
-| **What the server accepts** | Builders, workers and the keys they join with, and tokens for scripts and pipelines |
+| **What the server accepts** | Builders, workers and the keys they join with, and tokens for scripts and pipelines. Removing a worker counts too, but draining one does not |
 | **Settings of the server** | Who must approve, the *Production* mark, the switches for debugging and unsaved work, sending error texts or results outside, and where backups go |
 
 - **Who can test:** only people who may change a connection. Everybody sees the last result.

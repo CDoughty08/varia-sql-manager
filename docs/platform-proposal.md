@@ -125,7 +125,8 @@ Production](platform-designer.md#running-on-your-own-computer).
 A **web version** of Rune Operation comes last in the [build order](#build-order). It is for watching and repair: see what
 runs and what failed, stop, retry or run a job, enable or disable it, and answer a waiting step. Approving a Production
 release, entering passwords, editing jobs and designing graphs stay in the desktop app and command line. That keeps the
-first web version small. Until then, the person on call needs one of those two.
+first web version small. It does not come earlier for people on call: until then, they need one of those two. On a phone
+they can at first only see an unknown result, not [settle it](platform-recovery.md#did-it-arrive).
 
 ### The same on every screen
 
@@ -324,7 +325,8 @@ before **Finish**, because the result can still be wrong. It does not run them b
   designer writes it, and `rune check` reports a wrong one. Without it, a clean text merge can put a step outside its
   transaction.
 - **The visual diff says where a change sits:** the step, its containers, and moves in words, such as *close-batch moved
-  out of publish (transaction)*. Plain text often hides this, in any format.
+  out of publish (transaction)*. Plain text often hides this, in any format. Beside a change, **What that means** is
+  written by Varia from fixed rules, with no AI.
 
 In one small test on a graph of 61 steps, the same edits changed 200 lines in KDL and 249 in YAML.
 
@@ -379,7 +381,8 @@ in both.
 **Two destinations** on the same database connection can be marked *commit together*, which the designer suggests. They
 then publish in one transaction, in the order you list them, which covers order headers with lines and expire-then-insert
 dimensions. One connection can load only one table at a time, so rows for the later ones wait on the worker until the one
-before has all of its rows. The locks on both tables last until the end.
+before has all of its rows. The locks on both tables last until the end. Two Stages cannot be marked this way in the first
+version.
 
 Without the mark they commit separately, and a retry
 skips the finished one. That is safe only if the second attempt sees identical rows and every step in between gives the
@@ -518,8 +521,8 @@ public static class TaxRules
 }
 ```
 
-That file is enough to put a **Net** node in the palette. A Script can also transform rows, or be a source that yields
-batches. It gets its connections from slots.
+That file is enough to put a **Net** node in the palette. A Script can also transform rows, write rows out, or be a source
+that yields batches. For writing rows out there is a small starter. A Script gets its connections from slots.
 
 Extensions can add [much more](platform-extensions.md#what-is-an-extension). None runs inside the server, because the
 server decides what runs and sees all history. They describe their settings and Varia draws the panel, so third-party
@@ -542,9 +545,10 @@ you [edit and run that step again](platform-designer.md#changing-code-while-paus
 1. **Inspect.** Open any execution, successful or not, on its own graph version: row counts, timings, memory, processor
    time and bytes moved, the plan chosen, and a reason for every step that failed, was skipped or was never reached.
 2. **Replay.** Run the same bundle on a development worker against development connections, from a Stage or captured
-   batch. To get a batch from Production, click a wire on **Run now** or **Retry** and ask for its first rows, which needs
-   *See row data*. You can pause on wires and Function nodes. For C# lines you attach [a C#
-   debugger](platform-designer.md#which-debugger-for-c-lines). Production is untouched.
+   batch. To get a batch from Production, click a wire on **Run now** or **Retry** and ask for its first rows, [200 per
+   step](platform-events.md#cleanup-and-size-limits) unless you change it. That needs *See row data*. You can pause on
+   wires and Function nodes. For C# lines you attach [a C# debugger](platform-designer.md#which-debugger-for-c-lines).
+   Production is untouched.
 3. **Attach.** Debug a live remote execution, for people whose role allows debugging and who have *See row data* there.
    It holds locks and exposes the execution's secrets, so it has a time limit and an audit entry.
 

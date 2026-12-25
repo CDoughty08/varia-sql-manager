@@ -243,7 +243,7 @@ function go(target, push = true) {
 }
 /** Opens a state by address, as the guide does: nobody typed anything yet, and the screen's own person looks. */
 function visit(target, push = true) {
-  forgetActs(); RAN_HERE.clear(); localRun = LOCAL_RUNS.at(-1)[0]; pausedRun = '58'; pausedOver = false
+  forgetActs(); RAN_HERE.clear(); GOING_HERE.clear(); KEPT_IN.clear(); localRun = LOCAL_RUNS.at(-1)[0]; pausedRun = '58'; pausedOver = false
   FIELD_STORE.clear(); FIELDS.clear(); SAVED.clear(); CHOSEN.clear(); SCROLLS.clear(); DONE.clear(); UNSAVED.clear(); MAPS.clear(); EDITS.clear(); movedBack = null; for (const list of Object.values(OPEN)) for (const x of list) delete x.s?.e; CLOSED.length = 0; workClear(); filesNow(); shutDown = false; planFor = ''; ACTED.clear(); clockMin = ''; base = messages = moving = asking = recording = opened = drawnFor = null; bellSeen = new Set(); visiting = true; toasts = []
   Object.assign(SIDE, { q: '', sq: '', dq: '', pq: '', changed: false }); SIDE.shown.clear()
   // Nothing of the screen before is under it: neither what an overlay stood on, nor its clock.
@@ -256,7 +256,7 @@ function change(text, s = holdOf(current)) {
 }
 
 /* ---- overlays: search, Options, New project, a sign-in ---- */
-/** Closes the box over the screen. What lies below was never redrawn, so it has its place and its focus. */
+/** Closes the box over the screen. What lies below was not redrawn, so it has its place and its focus. It is drawn again only when Options changed something. */
 function closeOver() {
   const scene = SCENES.get(current); if (!scene || !overOf(scene, holdOf(current))) return
   delete holdOf(current).seen
@@ -265,6 +265,7 @@ function closeOver() {
   if (!layer || drawnFor?.id !== b.id || drawnFor.s !== b.s) return render()
   layer.remove(); for (const e of app.children) e.inert = false
   drawing = { id: b.id, state: b.s }; enterFields(SCENES.get(b.id), b.s); drawGuide(); if (b.focus?.isConnected && app.contains(b.focus)) b.focus.focus({ preventScroll: true })
+  if (drawnFor.opt !== JSON.stringify(WORK.options)) return render()
   drawToasts()
 }
 
@@ -380,7 +381,7 @@ const movedName = (key, p) => WORK.ops.length && REPO_FILES.some(f => f.path ===
 /** After files were moved, renamed or deleted: the open tabs follow, and a file that is gone has none. */
 function filesMoved() { filesNow(); setDocs('rune', openDocs('rune').filter(e => { try { e.key = docKey(SCENES.get(e.id), e.s) } catch { /* It keeps the key it had. */ } return !isGone(e.key) })) }
 /** A file that was made here has its name in the state of the page that made it, so a new name goes there. madeHere(path) is that page, or nothing. */
-const madeHere = path => BASE_FILES.some(f => f.path === path) ? undefined : WORK.by.findLast(r => r.key === path && r.marks[path] === 'A' && (r.id === 'shell/file' ? r.s.new : r.s.g === 'blank' || r.s.file === 'new' || r.s.empty))
+const madeHere = path => BASE_FILES.some(f => f.path === path) ? undefined : WORK.scripts.has(path) || WORK.by.findLast(r => r.key === path && r.marks[path] === 'A' && (r.id === 'shell/file' ? r.s.new : r.s.g === 'blank' || r.s.file === 'new' || r.s.empty))
 const isGone = path => goneFiles.includes(path) || WORK.ops.some(o => o.made?.[0] === path && !o.made[1]) && !WORK.by.some(r => r.key === path)
 /** Ctrl+Z and Ctrl+Y take a move, a rename or a delete of a file back too, in the order things were done. after: when the page made its own last change, or 0. */
 let movedBack = null
@@ -392,13 +393,13 @@ const redoMove = () => { if (!canRedoMove()) return false; if (sqlSaved()?.undon
 
 function renameMade(from, to) {
   const cut = p => { const at = p.lastIndexOf('/'); return [p.slice(0, at), p.slice(at + 1).replace(/\.\w+$/, '')] }, [dir, name] = cut(to), [dir0, name0] = cut(from), all = [...[...HOLD].map(([id, s]) => ({ id, s })), ...openDocs('rune'), ...WORK.by, ...TRAIL.values()]
-  const states = new Set(all.filter(({ id, s }) => { try { return s && SCENES.has(id) && (s.f === from || s.g === 'blank' || s.file === 'new' || s.empty) && docKey(SCENES.get(id), s) === from } catch { return false } }).map(x => x.s))
-  for (const s of states) if (s.f === from) s.f = to; else Object.assign(s, { dir, fname: name })
+  const states = new Set(all.filter(({ id, s }) => { try { return s && SCENES.has(id) && (s.f === from || s.g === 'blank' || s.file === 'new' || s.which === 'own' || s.empty) && docKey(SCENES.get(id), s) === from } catch { return false } }).map(x => x.s))
+  for (const s of states) if (s.f === from) s.f = to; else if (s.which === 'own') Object.assign(s, { ownat: dir, ownfile: to.split('/').pop() }); else Object.assign(s, { dir, fname: name })
   // What belongs to the document goes along. A name that was typed in its panel counts no longer.
   const move = (map, a, b) => { if (map.has(a)) { map.set(b, map.get(a)); map.delete(a) } }, typed = ['nf.name', 'bn.name', 'ty.name']
   if (scopeNow === 'doc ' + from) { scopeNow = 'doc ' + to; for (const k of typed) FIELDS.delete(k) } else { for (const k of typed) FIELD_STORE.get('doc ' + from)?.delete(k); move(FIELD_STORE, 'doc ' + from, 'doc ' + to) }
   for (const k of [...CHOSEN.keys()]) if (typed.some(x => k.endsWith('|' + x))) CHOSEN.delete(k)
-  for (const map of [EDITS, DOTS, UNSAVED, WORK.live, WORK.sigs]) move(map, from, to)
+  for (const map of [EDITS, DOTS, UNSAVED, WORK.live, WORK.sigs, WORK.scripts, WORK.src]) move(map, from, to)
   WORK.live.set(to, (WORK.live.get(to) || []).map(p => ({ ...p, path: to, project: dir.split('/')[0], graph: name, go: p.go?.replace(`fname=${name0}`, `fname=${name}`).replace(`dir=${dir0}`, `dir=${dir}`) }))); if (!WORK.live.get(to).length) WORK.live.delete(to)
   for (const r of WORK.by) if (r.key === from) { r.key = to; r.marks = Object.fromEntries(Object.entries(r.marks).map(([k, x]) => [k === from ? to : k, x])) }
   if (LASTDOC.rune === from) LASTDOC.rune = to
@@ -488,7 +489,7 @@ function drawBase(scene, over) {
   if (fixed && base?.target !== fixed) { const [id, values] = parse(fixed); base = { id, s: { ...SCENES.get(id).start, ...values }, target: fixed, hash: '#' + fixed }; asPerson(id, base.s); enterDoc(SCENES.get(id), base.s) }
   if (!base || !SCENES.has(base.id)) { const [id, values] = parse(typeof over === 'string' ? over : 'graph/canvas'), was = holdOf(id); for (const k of Object.keys(was)) delete was[k]; base = { id, s: Object.assign(was, SCENES.get(id).start, values), hash: '#' + id }; asPerson(id, base.s); enterDoc(SCENES.get(id), base.s) }
   if (drawnFor?.id === base.id && drawnFor.s === base.s && app.querySelector(':scope>.work')) { app.querySelector(':scope>.inovr')?.remove(); return }
-  app.innerHTML = drawAs(base.id, base.s, () => shell(SCENES.get(base.id), base.s)); drawnFor = { id: base.id, s: base.s }; settleAll()
+  app.innerHTML = drawAs(base.id, base.s, () => shell(SCENES.get(base.id), base.s)); drawnFor = { id: base.id, s: base.s, opt: JSON.stringify(WORK.options) }; settleAll()
 }
 /** True while the html is replaced: the browser then tells that the focused box was left, which nobody did. */
 let redrawing = false
@@ -523,7 +524,7 @@ function drawAll() {
     } else {
       overlaid = ''; DRAWN.clear()
       if (scene) { if (!read(scene.notab, s)) enterDoc(scene, s); drawing = { id: current, state: s } }
-      app.innerHTML = scene ? shell(scene, s) : guidePage(current); drawnFor = scene ? { id: current, s } : null
+      app.innerHTML = scene ? shell(scene, s) : guidePage(current); drawnFor = scene ? { id: current, s, opt: JSON.stringify(WORK.options) } : null
     }
   } catch (error) { console.error(current, error); drawnFor = null; app.innerHTML = `<div class="guide"><h1>This screen failed to draw</h1>${scene ? `<p>${btn('Close this tab', { do: `$shut:${wsOf(scene, s)}>${docKey(scene, s)}` })}</p>` : ''}<pre>${esc(error.stack)}</pre></div>` }
   if (floating && !floating.isConnected) floating = null

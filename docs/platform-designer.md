@@ -197,8 +197,8 @@ Production. The **Run** button then carries the red *PROD* tag.
   procedure or a program shows as *may change more on DWH01 / Warehouse*. The question says how many such steps there are.
 - **It is your own access.** The run uses your sign-in, not a worker's, and is not an execution of the Production
   environment, which [never runs unsaved work](platform-servers.md#permissions).
-- **The first 200 rows of each wire** are kept on your computer, encrypted, for 7 days. On a server this happens only when
-  somebody asks for it.
+- **The first rows of each step,** [200 unless you change it](platform-events.md#cleanup-and-size-limits), are kept on
+  your computer, encrypted, for 7 days. On a server this happens only when somebody asks for it.
 
 ## Debugging
 

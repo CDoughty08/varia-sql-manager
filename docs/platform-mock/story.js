@@ -627,8 +627,9 @@ const leftToAllow = () => !WORK.git.pull || WORK.git.allowed ? 0 : WORK.rule ? 1
 const mergeProblems = () => WORK.git.merging && !WORK.git.mended ? [{ project: 'finance', graph: 'load-orders', path: 'git:merge load-orders.graph', sev: 'Error', msg: 'For each region has no result "loaded". Mateo renamed it to rowsLoaded.', where: 'Mail the data team, Text', from: 'C#', go: 'shell/merge?q=r' }] : []
 /** A C# file with an error stops each Function and Blueprint that names it, as a deleted one does. The graphs that call those come with usedProblems(). */
 const brokenCs = () => Object.entries(USERS).flatMap(([used, list]) => { const no = /\.cs$/.test(used) && (WORK.live.get(pathNow(used)) || []).find(p => p.sev === 'Error'); return !no ? [] : list.filter(u => /\.(function|blueprint)$/.test(u[0])).map(u => { const f = fileNamed(pathNow(u[0])); return f && { project: f.project, graph: f.name.replace(/\.\w+$/, ''), path: f.path, sev: 'Error', msg: `${pathNow(used).split('/').pop()}: ${no.msg}`, where: u[1], step: u[2] || '', from: 'C#', go: no.go || f.go, gone: true } }) })
+/** A step that calls a Script made here says itself that the file is gone, so it is left out here. */
 /** What a deleted file leaves behind: an error in each file that still names it, until the delete is undone or the file is there again. */
-const goneProblems = path => [...new Set(WORK.ops.filter(o => o.from && !o.to && !REPO_FILES.some(f => f.path === o.from) || o.made && !o.made[1]).map(o => o.g))].flatMap(g => g.changes[2].map(([at, place]) => { const f = fileNamed(pathNow(at)), name = g.s.what.split('/').pop(), step = USERS[pathFirst(g.s.what)]?.find(u => pathNow(u[0]) === f?.path && u[1] === place)?.[2] || ''; return f && { project: f.project, graph: f.name.replace('.graph', ''), path: f.path, sev: 'Error', msg: `${name} is deleted, and this names it.`, where: place, step, from: 'Rune', go: f.kind === 'graph' && f.go ? `${f.go}${f.go.includes('?') ? '&' : '?'}${step ? `sel=${step}&` : ''}low=problems` : f.go, gone: true } })).concat(brokenCs()).filter(p => p && (!path || p.path === path))
+const goneProblems = path => [...new Set(WORK.ops.filter(o => o.from && !o.to && !REPO_FILES.some(f => f.path === o.from) || o.made && !o.made[1]).map(o => o.g))].flatMap(g => g.changes[2].filter(c => c[4] !== 'script').map(([at, place]) => { const f = fileNamed(pathNow(at)), name = g.s.what.split('/').pop(), step = USERS[pathFirst(g.s.what)]?.find(u => pathNow(u[0]) === f?.path && u[1] === place)?.[2] || ''; return f && { project: f.project, graph: f.name.replace('.graph', ''), path: f.path, sev: 'Error', msg: `${name} is deleted, and this names it.`, where: place, step, from: 'Rune', go: f.kind === 'graph' && f.go ? `${f.go}${f.go.includes('?') ? '&' : '?'}${step ? `sel=${step}&` : ''}low=problems` : f.go, gone: true } })).concat(brokenCs()).filter(p => p && (!path || p.path === path))
 /** Why a Function, a Blueprint or a C# file does not build now: a reason and the page that shows it, or nothing. The reason can be in a file that it uses. */
 const cannotBuild = (path, seen = []) => {
   if (seen.includes(path)) return; const f = REPO_FILES.find(x => x.path === path); if (!f || !/\.(function|blueprint|cs)$/.test(path)) return
@@ -957,6 +958,8 @@ function worldNow(time = nowTime()) {
 /** The sign-ins of the last minutes: 'kind|person|server' and the mock's clock at that moment. */
 const SIGNED = new Map()
 /** The kinds that share a sign-in. approve: releases and packages. machine: lists, groups and commands of machines. rows: rows that leave the server. access: roles, keys, builders. debug: a debugger that attaches. */
+/** Rows that a run keeps from each step, to look at them later: 200 when nobody changed it. rowsKept() is the setting of this computer, in Options, Runs on this computer. */
+const ROWS_KEPT = 200, rowsWrong = v => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 10000 ? '' : 'Type a whole number from 1 to 10000', rowsKept = () => { const v = WORK.options['runs.6']; return v !== undefined && !rowsWrong(v) ? Number(v) : ROWS_KEPT }
 const SIGN_KINDS = { approve: 'approvals and going back to a release', machine: 'changes to machines', rows: 'rows that leave the server', access: 'changes to access', debug: 'attaching a debugger', test: 'tests at a new address', trust: 'what this server accepts', server: 'settings of this server' }
 const signKey = (kind, srv, by) => [kind, by || (typeof person === 'undefined' ? 'kari' : person) || 'kari', srv || 'prod'].join('|')
 const minutesOf = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m }
@@ -992,6 +995,11 @@ function tickAt(at) {
 }
 /** Notes a change as a version: who is a key of PEOPLE, changes are [[thing, part, before, after]], kind is Jobs, Events, Calendars or Values. o: {why, job, plain (no number, for on and off), undo: {what the page needs to put it back}}. Gives the number. */
 function noteVersion(who, title, changes, kind, o = {}) { const no = o.plain ? '' : String(nextVersion()); SAVED.set('versions', [Object.assign([no, `Wed 23 Dec ${o.at || nowTime()}`, who, title, o.why || '', changes, kind, o.job || ''], { undo: o.undo }), ...SAVED.get('versions') || []]); tellAudit(who, o.did || (kind === 'Values' ? 'Changed connections and values' : `Changed ${kind.toLowerCase().replace(/s$/, '')}`), title + (no ? `, version ${no}` : ''), { g: kind === 'Jobs' && o.plain ? 'x' : 'r', why: o.why, was: changes.map(c => `${c[1]} ${c[2]}`).join(', '), now: changes.map(c => `${c[1]} ${c[3]}`).join(', ') }); worldNow(); return no }
+/* Test and Development have one counter each as well. lowSaves gives what was saved there since the mock was opened, the newest first: {no, by, at, what, kind, rows}. noteLow adds to it and gives the number. */
+const lowSaves = at => SAVED.get('low ' + at) || [], lowVersion = at => ({ test: 88, dev: 87 })[at] + lowSaves(at).length
+const noteLow = (at, by, what = '', kind = '', rows = []) => { const no = String(lowVersion(at) + 1); SAVED.set('low ' + at, [{ no, by, at: nowTime(), what, kind, rows }, ...lowSaves(at)]); return no }
+/** The calendars that were copied to an environment. The two of the story are in Production and Test from the start. */
+const calsAt = at => [...new Set([...at === 'dev' ? [] : ['Norway', 'Banks'], ...Object.keys((SAVED.get('cal copies') || {})[at] || {}).filter(k => k !== 'stock')])]
 /** What became of the version that a changed connection or value was saved in: approved (live), or ended before it ever counted. An ended change has no way back to offer. */
 function noteFate(c, say, live = false) { const v = c?.ver && (SAVED.get('versions') || []).find(x => x[0] === c.ver); if (!v) return; v.fate = { id: c.id, say, live, parts: c.rows.map(r => r[0]), pw: !!c.pw }; if (!live) for (const k of Object.keys(v.undo || {})) if (k === 'v_' + c.id || k.startsWith(`c_${c.id}_`)) delete v.undo[k] }
 /** The rows of a version that counted: without those of a change that waits for its approval, was taken back, sent back or replaced. */
@@ -1041,6 +1049,8 @@ const lastOf14 = j => {
 }
 /** The jobs that were deleted here since the mock was opened, by name. */
 const deletedJobs = test => SAVED.get('jobs/acted')?.[test ? 'test:deleted' : 'deleted'] || []
+/** The jobs that an environment has now, without the deleted ones. at is a key of JOBS_AT. Every count and choice of jobs reads it. */
+const jobsThere = (at = 'prod') => { const gone = at === 'prod' || at === 'test' ? deletedJobs(at === 'test') : []; return JOBS_AT[at].jobs.filter(j => !gone.includes(j[0])) }
 /** What needs a person first, then what runs, waits and the rest: the order of every list of jobs. */
 const jobOrder = list => { const at = j => ({ bad: 0, unk: 0, run: 1, wait: 2 })[j[1]] ?? (j[0] === 'Patch hosts' && stillOpen(j[0]) && !j.test ? 0 : 3); return [...list].sort((a, b) => at(a) - at(b)) }
 /** The list of all connections of Production, the same beside every one of them. o: {bad: names whose last test failed, dirty: whether a name has unsaved changes, attrs: what a press does}. */

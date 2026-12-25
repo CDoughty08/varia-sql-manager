@@ -235,7 +235,8 @@ removes it again.
    workers, joining keys, installed runners, builders and extensions are accepted, because the backup may bring back
    someone who has left, or a worker that was removed. No worker gets a password before that.
 4. Go through the list below, review jobs, lists of targets and access, and end maintenance. A job that was disabled or
-   deleted since the backup is back and enabled.
+   deleted since the backup is back and enabled. Where an environment asks for a second person, [that still
+   applies](platform-servers.md#a-second-person).
 
 | The list shows | What you do |
 | --- | --- |

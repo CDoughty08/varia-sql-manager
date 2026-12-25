@@ -310,7 +310,7 @@ const nChanges = n => `${n} change${n === 1 ? '' : 's'}`
 /** How many values were typed here and not saved. */
 const unsavedCount = () => FIELDS.size
 /** The version of what is on the screen: base, and one more for every save since the mock was opened. */
-const versionOf = base => Number(base) + (SAVED.get(fieldScope())?.times || 0)
+const versionOf = base => { const low = fieldScope().match(/^doc (test|dev)\//)?.[1]; return low ? lowVersion(low) : Number(base) + (SAVED.get(fieldScope())?.times || 0) }
 const unsavedChip = (o = {}) => { const n = o.n ?? unsavedCount(); return n ? chip(`${nChanges(n)} not saved`, { cls: 'warn', icon: 'edit', set: 'pop=save' }) : '' }
 /** Discard and Save, for the right end of head({save}) or a bar. {on:'rune-prod', n, label, do:'its own save', discard:'its own discard', off:'reason', beside:true} beside writes the reason next to the buttons. */
 let savingNow = null

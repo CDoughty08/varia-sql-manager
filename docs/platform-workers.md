@@ -85,10 +85,10 @@ the first scheduled run.
   you can stop the rest at any time. A stopped piece starts again on another worker, once the first has said whether it
   committed. If it cannot say, the piece is Unknown. A Function that had [already done
   something](platform-recovery.md#functions) does not start again by itself.
-- **If a worker may be hacked,** press **Remove**. The server refuses it from its next request, and its pieces count as
-  lost. Then replace the pool's joining key, if it has one, remove any worker that you do not know, and change the passwords
-  that the pool uses. The machine still has the pool's own account, cloud identity, certificates and key files, so block or
-  replace those outside Varia.
+- **If a worker may be hacked,** press **Remove** and [sign in again](platform-servers.md#what-needs-a-fresh-sign-in). The
+  server refuses it from its next request, and its pieces count as lost. Then replace the pool's joining key, if it has
+  one, remove any worker that you do not know, and change the passwords that the pool uses. The machine still has the
+  pool's own account, cloud identity, certificates and key files, so block or replace those outside Varia.
 - **Updates start with the servers,** which accept workers one version older, and then drain as many workers at a time
   as you choose.
 - **Grow and shrink by itself.** Rune publishes one number per pool, *workers needed*, which Kubernetes or a cloud

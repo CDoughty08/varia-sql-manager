@@ -157,10 +157,10 @@ lines, only that line is bad.
 
 ## The panel
 
-**Send one request** shows the answer beside the rows. Click a field or list to add it. A path that finds nothing is
-marked. Types are only guessed, so check lengths. The steps need *Describe*, *Sample*, *Check*, *Show* and *Button* from
-[the public methods](platform-extensions.md#forms-and-looks), and one new control for the public list: a tree to pick
-fields from.
+**Send one request** shows the answer beside the rows. It becomes a sample file only when you press **Save**, with a
+warning that it may hold personal data. Click a field or list to add it. A path that finds nothing is marked. Types are
+only guessed, so check lengths. The steps need *Describe*, *Sample*, *Check*, *Show* and *Button* from [the public
+methods](platform-extensions.md#forms-and-looks), and one new control for the public list: a tree to pick fields from.
 
 **Left out for now:** client certificates, signed requests, SOAP, OpenAPI and XSD files, and filters inside paths.
 

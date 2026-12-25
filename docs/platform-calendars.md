@@ -3,9 +3,9 @@
 Part of the [platform proposal](platform-proposal.md). Status: my proposal, for stage 3. Only the date rules were tried,
 in C#.
 
-A calendar says which days are working days, and which fiscal period a day is in. It belongs to an environment in Varia
-Server, has versions, and is [exported](platform-events.md#copies-in-git) like jobs. Saving a change lists every start
-that moves.
+A calendar says which days are working days, and which fiscal period a day is in. It belongs to an environment, not to the
+whole server, and can be copied to another environment. It has versions, and is
+[exported](platform-events.md#copies-in-git) like jobs. Saving a change lists every start that moves.
 
 ```kdl
 calendar norway id=c5n2r {
