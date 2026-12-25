@@ -529,8 +529,10 @@ export interface ObjectSearchResult {
   readonly partial: boolean
   readonly elapsedMs: number
   readonly index: ObjectIndexStatus
-  /** Why the pattern cannot be searched for. */
+  /** Why the search has no answer: the pattern cannot be searched for, or (`timedOut`) a valid one took too long on this server. */
   readonly problem?: string
+  /** `problem` is about one server's definitions, not the pattern. */
+  readonly timedOut?: true
   /** Present on a `tab:` search when on-disk tiers remain to scan via explorer.search.more. */
   readonly cold?: ObjectSearchColdState
   /** Present when relevant items are on disk (used by Ctrl+Q and Object Explorer's box for D15 notes). */

@@ -100,7 +100,7 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
     onFocus={() => notifications.hold(toast.id, true)} onBlur={blur}>
     <Icon name={severity.icon} className="toast-icon" />
     <div className="toast-body">
-      <p id={messageId} className="toast-message" title={toast.full}>{toast.message}</p>
+      <p id={messageId} className="toast-message" data-whole={toast.whole ? '' : undefined} title={toast.whole ? undefined : toast.full}>{toast.whole ? toast.full ?? toast.message : toast.message}</p>
       {(!!toast.actions?.length || details !== undefined) && <div className="toast-actions">
         {toast.actions?.map(action => <button key={action.label} type="button" onClick={() => { leave(box.current, true); notifications.run(toast.id, action) }}>{action.label}</button>)}
         {details !== undefined && <button type="button" onClick={() => { void copyText(writeClipboard, details).then(setCopied) }}>Copy details</button>}

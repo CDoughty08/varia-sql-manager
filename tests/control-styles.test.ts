@@ -91,6 +91,12 @@ describe('shared control styles', () => {
     expect(rules.filter(({ selector }) => /\.workspace-switch-count\[data-empty\]|\.notification-bell-count:empty/.test(selector)).flatMap(({ declarations }) => declarations)).toEqual([{ property: 'visibility', value: 'hidden' }])
   })
 
+  it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
+    const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
+    expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
+    expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
+    expect(value(':is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible))', 'box-shadow')).toContain(red)
+  })
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')

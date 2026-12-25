@@ -45,8 +45,11 @@ Modify is ALTER To › New Query Editor Window for the kinds marked Mod below.
 A document's Script drawer (the document frame) offers the same destinations as buttons with the same icons, named in the
 last column; each takes the whole script, not the preview.
 
-A request that takes longer than 300 ms shows in the status bar with Cancel (also Object Explorer: Cancel
-Scripting in the palette). At most 4 run at once; a cancelled request, or one whose server disconnects, opens nothing.
+A request that takes longer than 300 ms shows in the status bar with a spinner and Cancel (also Object
+Explorer: Cancel Scripting in the palette), after the connection's text in SQL Workbench and in SSIS Studio. At most 4 run
+at once; a cancelled request, or one whose server disconnects, opens nothing.
+A script that comes with warnings, such as parts left out because the login cannot see them, shows them whole in a
+notification that stays until it is dismissed (a long one scrolls); a new warning for the same object replaces it.
 
 ## Object kinds
 
@@ -242,7 +245,6 @@ Failures come back as values in the result. Retryable ones can succeed when trie
 | `rendererJobs` | 4 | Scripting operations a window runs at once |
 | `statusDelayMs` | 300 | Delay before the status bar shows a running script, in ms |
 | `noticeMs` | 4,000 | How long a notice stays in the status bar, in ms |
-| `warningNoticeMs` | 8,000 | How long a warning notice stays, in ms |
 | `warnings` | 8 | Warnings per result |
 | `warningChars` | 512 | Characters in a warning |
 | `messageChars` | 2,048 | Characters in an error message |

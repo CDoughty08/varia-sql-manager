@@ -2,7 +2,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExplorerNodeRef } from '../src/shared/explorer/refs'
-import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, schemaPrefix, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerPinnedBand from '../src/renderer/src/explorer/ExplorerPinnedBand'
 import { onlineStatus, type RowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/shared/explorer/status'
 import { RowKind } from '../src/renderer/src/explorer/tree-model'
@@ -11,6 +12,7 @@ import { stylesheetRules } from './fixtures/css-rules'
 import { computed, selectorParts } from './fixtures/css-cascade'
 import { colorKeys, cssVariable } from '../src/shared/theme/registry'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
+import { serverNameParts } from '../src/shared/server-name'
 import { serverConnectionStatus } from '../src/renderer/src/explorer/connection-state'
 
 // A server row draws its connection colour through the theme, which server rendering has no store for.
@@ -48,14 +50,17 @@ describe('Object Explorer rows', () => {
     expect(recoveryLabel({ type: 'none' })).toBeUndefined()
   })
 
-  it("pass a row's click to Open Peek as Tab's gesture, but not a twistie's or a double-click's second click", () => {
+  it("pass a row's click to Open Peek as Tab's gesture, but not an arrow's or a double-click's second click", () => {
     const actions = { click: vi.fn() }
     const target = (twistie: boolean) => ({ closest: (selector: string) => twistie && selector === '.oe-twistie' ? {} : null }) as unknown as EventTarget
-    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(false) })
-    rowClick(actions, 7, { ctrlKey: true, detail: 2, target: target(false) })
-    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(true) })
+    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(false) }, true)
+    rowClick(actions, 7, { ctrlKey: true, detail: 2, target: target(false) }, true)
+    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(true) }, true)
     expect(actions.click).toHaveBeenCalledTimes(1)
     expect(actions.click).toHaveBeenCalledWith(7, expect.objectContaining({ ctrlKey: true }))
+    // A row that does not expand has no arrow: its empty slot is the row's.
+    rowClick(actions, 8, { ctrlKey: true, detail: 1, target: target(true) }, false)
+    expect(actions.click).toHaveBeenLastCalledWith(8, expect.anything())
   })
   it('name a row by its label and sublabel as shown, then its state', () => {
     expect(rowName(node({ sublabel: '(System-Versioned)' }))).toBe('dbo.Orders (System-Versioned)')
@@ -70,7 +75,7 @@ describe('Object Explorer rows', () => {
     expect(rowName(node({ label: 'dbo.‮sredro' }))).toBe('dbo.⟨U+202E⟩sredro')
   })
   it('give a tooltip with the kind, creation date, facts, status, and any error, within the detail limit', () => {
-    expect(rowTooltip(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('dbo.Orders (System-Versioned)\nTable · Created 2024-05-01 09:30:00\nOwner dbo')
+    expect(rowTooltip(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('dbo.Orders (System-Versioned)\nTable · Created 2024-05-01 09:30\nOwner dbo')
     expect(rowTooltip(node({ kind: 'folder', folder: 'audits', label: 'Audits', load: 'error', error: { code: 'PERMISSION_DENIED', message: 'You do not have permission to view Audits.', retryable: true } })))
       .toBe('Audits\nCould not load: You do not have permission to view Audits.')
     expect(rowTooltip(node({ kind: 'database', label: 'Legacy', status: 'unavailable' }))).toBe('Legacy\nDatabase\nThe database is not available. Bring it online, then refresh Databases.')
@@ -83,7 +88,7 @@ describe('Object Explorer rows', () => {
     expect(long.endsWith('…')).toBe(true)
   })
   it('describe a row with its tooltip after the name, which the accessible name already says', () => {
-    expect(rowDescription(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('Table · Created 2024-05-01 09:30:00\nOwner dbo')
+    expect(rowDescription(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('Table · Created 2024-05-01 09:30\nOwner dbo')
     expect(rowDescription(node({ kind: 'database', label: 'Legacy', sublabel: '(Offline)', status: 'unavailable' })))
       .toBe('Database\nThe database is not available. Bring it online, then refresh Databases.')
     expect(rowDescription(node({ kind: 'folder', folder: 'tables', label: 'Tables' }))).toBeUndefined()
@@ -114,17 +119,20 @@ describe('Object Explorer rows', () => {
     }))
     expect(html).toContain('<span class="oe-sublabel">(not updating)</span>')
   })
-  it('render the inline Rename box in place of the label: the name without its schema, at most 128 units, named for the kind', () => {
+  it('render the inline Rename box in place of the label: the name after its schema, at most 128 units, named for the kind', () => {
     const actions: RowActions = { select: vi.fn(), toggle: vi.fn(), activate: vi.fn(), reconnect: vi.fn(), remove: vi.fn(), dragStart: vi.fn(() => true), commitRename: vi.fn(async () => true), cancelRename: vi.fn(), peekHover: vi.fn(), click: vi.fn(), dragOver: vi.fn(), dragEnd: vi.fn() }
-    const render = (renaming: boolean) => renderToStaticMarkup(createElement(ExplorerRow, {
-      rowId: 7, kind: RowKind.Node, top: 0, level: 5, posinset: 1, setsize: 1, node: node(), rev: 0, text: '', selected: true, draggable: true, active: false, color: undefined, actions, menuTarget: () => {}, renaming
+    const render = (renaming: boolean, fields: Partial<TreeNode> = {}) => renderToStaticMarkup(createElement(ExplorerRow, {
+      rowId: 7, kind: RowKind.Node, top: 0, level: 5, posinset: 1, setsize: 1, node: node(fields), rev: 0, text: '', selected: true, draggable: true, active: false, color: undefined, actions, menuTarget: () => {}, renaming
     }))
     const editing = render(true)
-    expect(editing).toContain('<input class="explorer-rename" maxLength="128" aria-label="Rename Table"')
+    expect(editing).toContain('<span class="explorer-rename"><bdi>dbo.</bdi><input maxLength="128" aria-label="Rename Table"')
     expect(editing).toContain('value="Orders"')
     expect(editing).not.toContain('oe-label')
     // While editing, the row cannot be dragged into a query, so selecting text in the box never starts a drag.
     expect(editing).not.toContain('draggable')
+    // Under a schema's own folder the label is the name alone.
+    expect(render(true, { label: 'Orders' })).toContain('<span class="explorer-rename"><input')
+    expect([schemaPrefix('Sales.dbo.Orders', 'Orders'), schemaPrefix('corp.ann', 'corp.ann'), schemaPrefix('Orders', undefined)]).toEqual(['Sales.dbo.', '', ''])
     const plain = render(false)
     expect(plain).toContain('<bdi class="oe-label">dbo.Orders</bdi>')
     expect(plain).not.toContain('explorer-rename')
@@ -169,6 +177,20 @@ describe('Object Explorer row visuals', () => {
     expect(markup).toContain('transform:translateY(52px)')
     expect(render(node())).toContain('<span class="oe-end"></span>')
   })
+  it('mark a row that ends with a count, and say its indent, which its name\'s room depends on', () => {
+    const markup = render(tables({ level: 4, total: 13 }))
+    expect(markup).toContain('class="explorer-row folder counted"')
+    expect(markup).toContain('--oe-indent:48px')
+    expect(render(tables({ level: 4 }))).not.toContain('counted')
+    expect(render(tables({ level: 4 }))).toContain('--oe-indent:48px')
+  })
+  it('mark a filtered folder in its name, its tooltip and with the badge that stands in for the word', () => {
+    const markup = render(tables({ filtered: true }))
+    expect(markup).toContain('class="explorer-row folder filtered"')
+    expect(markup).toMatch(/<span class="oe-filtered">\(filtered\)<span class="oe-badge [^"]*codicon-filter-filled" data-badge="filtered" aria-hidden="true"><\/span><\/span>/)
+    expect(rowTooltip(tables({ filtered: true, total: 3 }))).toBe('Tables (filtered)\n3 items')
+    expect(render(tables())).not.toContain('filtered')
+  })
   it('show a server\'s version and login in brief, keeping SSMS\'s text for its name and tooltip, and end with its connection', () => {
     expect(shownSublabel(server())).toBe('17.0 · sa')
     expect(shownSublabel(server({ lost: true }))).toBe('(Disconnected)')
@@ -193,7 +215,7 @@ describe('Object Explorer row visuals', () => {
     }
     expect(dot('connecting', false).get('border-color')).toBe('var(--varia-objectExplorer-disconnectedIndicator)')
     // Selected rows in forced colors draw the same shapes.
-    for (const state of ['connecting', 'disconnecting', 'lost', 'error']) for (const row of ['.explorer-row[aria-selected="true"]', '.explorer-pinned-server[data-multi-selected]'])
+    for (const state of ['connecting', 'disconnecting', 'lost', 'error']) for (const row of ['.explorer-row[aria-selected="true"]', '.explorer-pinned-server[data-selected]'])
       expect(stylesheetRules().flatMap(rule => rule.selector.startsWith(`${row} .oe-dot`) && rule.selector.includes(`[data-state="${state}"]`) ? rule.declarations.map(value => `${value.property}: ${value.value}`) : [])).toContain('background: Highlight')
   })
   it('show a database\'s live state as chips in place of its listed sublabel, and say when it differs from the list', () => {
@@ -201,12 +223,12 @@ describe('Object Explorer row visuals', () => {
     const restoring: RowStatus = { chips: databaseChips({ name: 'Sales', state: 1, userAccess: 1, readOnly: false, standby: false }, { name: 'Sales', command: 'RESTORE DATABASE', percent: 42 }), live: true, words: 'Restoring 42 %, Single user', state: 'unavailable' }
     // Listed online, now restoring: chips at the row's end, no sublabel, dimmed with the unavailable badge, and a note.
     const markup = render(database(), { status: restoring })
-    expect(markup).toContain('<span class="oe-end"><span class="oe-chips" aria-hidden="true"><span class="status-pill small" data-tone="running" title="The database is being restored, or waits for more backups to restore (WITH NORECOVERY). RESTORE DATABASE: 42 % done.">')
-    // The percentage never gives way: the word beside it ends in an ellipsis first, and the pill still reads the whole label.
+    expect(markup).toContain('<span class="oe-end"><span class="oe-chips" aria-hidden="true" style="--oe-chip-digits:4"><span class="status-pill small" data-tone="running" title="The database is being restored, or waits for more backups to restore (WITH NORECOVERY). RESTORE DATABASE: 42 % done.">')
+    // The percentage never gives way: the word beside it goes first, and the pill still reads the whole label.
     expect(markup).toContain('<span class="status-pill-label">RESTORING </span><span class="status-pill-value">42 %</span>')
     expect(markup).toContain('<span class="status-pill-label">SINGLE USER</span>')
     expect(markup).not.toContain('oe-sublabel')
-    expect(markup).toContain('class="explorer-row dimmed"')
+    expect(markup).toContain('class="explorer-row dimmed has-chips"')
     expect(markup).toContain('aria-label="Sales (Restoring 42 %, Single user), unavailable"')
     expect(markup).toContain(`aria-description="Database\nThe database is not available. Bring it online, then refresh Databases.\n${changedSentence}"`)
     // Listed offline, now online: no chips, no sublabel, not dimmed, and the note says to refresh.
@@ -291,8 +313,8 @@ describe('Object Explorer row visuals', () => {
     expect(deniedRow).toContain('<span class="status-pill-label">CONNECT DENIED</span>')
     expect(deniedRow).toContain('data-badge="noAccess"')
     // A row with static chips keeps its name whole up to 65 % of the row while the chips give way (styles.css, M5).
-    for (const markup of [disabledRow, deniedRow]) expect(markup).toContain('class="explorer-row dimmed static-chips"')
-    expect(plainRow).not.toMatch(/oe-chips|dimmed|data-badge|static-chips/)
+    for (const markup of [disabledRow, deniedRow]) expect(markup).toContain('class="explorer-row dimmed has-chips static-chips"')
+    expect(plainRow).not.toMatch(/oe-chips|dimmed|data-badge|static-chips|has-chips/)
     expect(plainRow).toContain('aria-label="AppUser"')
     // Disabled and denied permission to connect: the disabled badge, both chips and both phrases, since Enable alone would
     // leave it unable to connect.
@@ -312,7 +334,7 @@ describe('Object Explorer row visuals', () => {
     const chips = serverChips(2, [{ name: 'AG‮1', health: 1, role: 1 }])
     const status: RowStatus = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }
     const markup = render(server(), { status })
-    expect(markup).toContain('<span class="status-pill-value">2</span><span class="status-pill-label"> Agent jobs running</span>')
+    expect(markup).toContain('<span class="status-pill-value">2</span><span class="status-pill-label"> Agent jobs</span>')
     // Group names are the server's text: markers for hidden characters, in the chip and its tooltip.
     expect(markup).toContain('<span class="status-pill-label">AG⟨U+202E⟩1 partially healthy</span>')
     expect(markup).toContain('title="Availability groups\nAG⟨U+202E⟩1: partially healthy, primary"')
@@ -334,7 +356,27 @@ describe('Object Explorer row visuals', () => {
     expect(markup).toContain('<span class="status-pill-label">PROD</span>')
     expect(markup).toContain('<span class="oe-sublabel">prod-sql-01 · 16.0 · sa</span>')
     expect(markup).toContain('<span class="oe-active" title="Server of the active query"')
-    expect(markup).toContain('Agent jobs running')
+    expect(markup).toContain('Agent jobs</span>')
+  })
+  it('shortens a server\'s own name in its middle, with its domain on the second line, and leaves a custom name as given', () => {
+    const own = server({ label: 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', brief: 'corp.contoso.local · 16.0', serverName: serverNameParts('PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local') })
+    const markup = render(own)
+    expect(markup).toContain('<bdi class="oe-label" data-name="PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local"><span class="middle-ellipsis"><span>PROD-SQLCLUSTER-EU</span><span>-WEST-01</span></span></bdi>')
+    expect(markup).toContain('<span class="oe-sublabel">corp.contoso.local · 16.0</span>')
+    expect(markup).toMatch(/aria-label="PROD-SQLCLUSTER-EU-WEST-01\.corp\.contoso\.local \(SQL Server/)
+    expect(markup).toMatch(/title="PROD-SQLCLUSTER-EU-WEST-01\.corp\.contoso\.local /)
+    // A connection's state reads the same with and without a domain; the accessible name keeps its parentheses.
+    const connecting = { connectionLifecycle: { state: 'connecting' } } as Partial<TreeNode>, withDomain = render({ ...own, ...connecting }), plain = render(server(connecting))
+    expect(withDomain).toContain('<span class="oe-sublabel">corp.contoso.local · Connecting…</span>')
+    expect(plain).toContain('<span class="oe-sublabel">Connecting…</span>')
+    expect([withDomain, plain].map(text => /aria-label="[^"]* \(Connecting…\)"/.test(text))).toEqual([true, true])
+    expect(render(server({ label: 'Reporting for everyone in the west' }))).toContain('<bdi class="oe-label">Reporting for everyone in the west</bdi>')
+  })
+  it('puts the check box in the icon\'s place while servers are picked, so names stay where they are', () => {
+    const icons = (markup: string) => (markup.match(/class="oe-icon[ "]/g) ?? []).length
+    expect([icons(render(server())), render(server()).includes('oe-server-check')]).toEqual([1, false])
+    const picking = render(server(), { inMultiSelect: true })
+    expect([icons(picking), picking.includes('oe-server-check')]).toEqual([0, true])
   })
   it('renders a compact PK badge on primary-key columns and marks column rows and static system folders', () => {
     const pkCol = node({ kind: 'column', label: 'OrderId', icon: 'key', sublabel: '(PK, int, not null)', level: 6, hasChildren: false })
@@ -358,10 +400,122 @@ describe('Object Explorer row styles', () => {
   /** The top-level declarations of `property` on rules that list `selector` (one part of a selector list, exactly). */
   const declared = (selector: string, property: string) => rules.filter(rule => selectorParts(rule.selector).includes(selector))
     .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
+  it('let a server\'s chips give way before its address, by whole words, down to a glyph and a count', () => {
+    const shrink = (selector: string) => Number(declared(selector, 'flex')[0].split(' ')[1])
+    expect([shrink('.oe-server-sub .oe-sublabel'), declared('.oe-server-sub .oe-chips', 'flex')]).toEqual([1, ['1 0 var(--oe-chip-least)']])
+    expect(declared('.oe-server-sub .oe-chips', 'flex-wrap')).toEqual(['wrap'])
+    expect(declared('.oe-server-sub .oe-chips > .status-pill > .status-pill-label', 'width')).toEqual(['calc-size(max-content, clamp(0px, (100cqi - var(--oe-chip-least) + 1px - size) * 9999, size))'])
+    // The end's parts share the line with the address; as one box they would hold their whole width.
+    expect(declared('.oe-server-sub-end', 'display')).toEqual(['contents'])
+  })
+  it('show a one-line row\'s chip whole, or as its glyph and count: never part of its word', () => {
+    // Its most is its own width or the glyph's, by the room the chips have; live-smoke sweeps the widths.
+    expect(declared('.oe-end > .oe-chips > .status-pill', 'max-width')).toEqual(['calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size))'])
+    // Where the word does not fit, the end wraps over the room the name leaves for the glyph and count, so no other space is left.
+    const row = '.explorer-row.has-chips'
+    expect([declared(row, 'flex-wrap'), declared(row, 'overflow'), declared('.oe-chips-room', 'width'), declared(row + ' > .oe-end', 'margin')]).toEqual([['wrap'], ['clip'], ['var(--oe-room)'], ['calc(-1 * var(--varia-row)) 0 0 calc(-1 * var(--oe-room) - var(--varia-space-1))']])
+    expect([declared('.oe-chips > .status-pill', 'flex'), declared('.oe-end > .oe-chips', 'flex-wrap')]).toEqual([['none'], ['wrap']])
+  })
+  it('show an item count whole or not at all, and cut a deep row\'s name inside the pane', () => {
+    // The end wraps below the row, which clips it; explorer-smoke measures it in the narrowest pane.
+    const row = '.explorer-row:is(.counted, .filtered)'
+    expect([declared(row, 'flex-wrap'), declared(row, 'align-content'), declared(row, 'overflow'), declared('.oe-count', 'flex')]).toEqual([['wrap'], ['flex-start'], ['clip'], ['none']])
+    expect([declared('.oe-label', 'width'), declared('.explorer-row', '--oe-label-room')]).toEqual([['var(--oe-label-share)'], ['max(0px, 100cqw - var(--oe-indent, 0px) - 49px)']])
+    // The name asks for all its text, so the count and "(filtered)" never come back at its cost.
+    expect(declared(`${row} > .oe-label`, 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-room)))'])
+    expect(declared('.oe-filtered', 'flex')).toEqual(['none'])
+  })
+  it('leave out a pinned row\'s chip glyph beside its word at every width, as its return in a wider pane could take the word away', () => {
+    const pinned = stylesheetRules().filter(rule => rule.selector.startsWith('.oe-pinned-item .oe-chips'))
+    expect(pinned.flatMap(rule => rule.declarations)).toContainEqual({ property: 'position', value: 'absolute' })
+    expect(pinned.flatMap(rule => rule.at)).toEqual([])
+    // The least width is the first chip's: a later chip measured by it lost a word shorter than the first one's count.
+    expect(pinned.filter(rule => rule.declarations.some(({ value }) => value.includes('--oe-chip-least'))).flatMap(rule => selectorParts(rule.selector)).filter(selector => !selector.includes('.status-pill:first-child'))).toEqual([])
+  })
+  it('give a sublabel beside chips room only once the name is whole, and before the row\'s end', () => {
+    const grow = (selector: string) => Number(declared(selector, 'flex')[0].split(' ')[0])
+    const row = '.explorer-row.has-chips', sublabel = Number(declared(`${row} > .oe-sublabel`, 'flex-grow')[0]), lead = grow('.oe-label') / grow('.oe-sublabel')
+    expect([grow(`${row} > .oe-label`) / sublabel, grow(`${row} > .explorer-rename`) / sublabel]).toEqual([lead, lead])
+    expect(sublabel / grow(`${row} > .oe-end`)).toBeGreaterThanOrEqual(100)
+  })
+  it('leave a chip its word at any width it fits in: no width hides it', () => {
+    expect(stylesheetRules().filter(({ selector, declarations }) => selector.includes('.oe-chips') && selector.includes('.status-pill-label') && declarations.some(({ property }) => property === 'display'))).toEqual([])
+  })
+  it('put a live status notice before the listing\'s name and age in the footer, which wrap away from it', () => {
+    const footer = '.explorer-footer:has(> .explorer-live)'
+    expect([declared('.explorer-footer', 'flex-wrap'), declared(footer, 'flex-wrap'), declared(footer, 'align-content')]).toEqual([['nowrap'], ['wrap-reverse'], ['flex-end']])
+    // Beside it the listing's age asks for its least, so it wraps away whole, past the footer's padding too, rather than
+    // pushing the notice. The name wraps away from the age in turn; explorer-smoke sweeps the widths.
+    const freshness = footer + ' .explorer-freshness'
+    expect([declared(footer, 'row-gap'), declared(freshness, 'flex-basis'), declared(freshness, 'flex-wrap'), declared(freshness, 'align-content')]).toEqual([['var(--varia-space-2)'], ['min-content'], ['wrap-reverse'], ['flex-end']])
+    expect(declared(freshness + ' > .stale-badge', 'max-width')).toEqual(['100%'])
+  })
+  it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
+    expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])
+    const top = '.oe-server-top:has(> .oe-end > .environment-tag:not([data-custom]))'
+    expect([declared(top + ' > .oe-end', 'flex-shrink'), declared(top + ' > .oe-label', 'min-width')]).toEqual([['0'], ['0']])
+  })
+  it('open the list of further pinned servers against the row that was clicked', () => {
+    for (const [edge, side] of [['top', 'bottom'], ['bottom', 'top']]) {
+      const menu = `.explorer-pin-band[data-edge="${edge}"] .explorer-pin-menu`
+      const anchor = declared(`.explorer-pin-band[data-edge="${edge}"] .explorer-pin-more`, 'anchor-name')
+      expect(anchor).toHaveLength(1)
+      expect([declared(menu, 'position-anchor'), declared(menu, 'position-area')]).toEqual([anchor, [side]])
+    }
+    // The row it opens from stays in view, so the list has the rest of the tree's height.
+    expect(declared('.explorer-pin-menu', 'max-height')).toEqual(['calc(var(--explorer-tree-height) - var(--varia-row))'])
+  })
+  it('give the picking check box the icon\'s width, so nothing beside it moves', () => {
+    expect([...declared('.oe-server-check', 'width'), ...declared('.oe-server-check', 'margin'), ...declared('.oe-icon', 'width')]).toEqual(['14px', '0 1px', '16px'])
+    expect(rules.filter(rule => rule.selector.includes('data-has-check'))).toEqual([])
+  })
+  it('draw a server\'s hairlines from the edges its row names, in the connection\'s color when it has one', () => {
+    const line = '.explorer-row.server::after', first = '.explorer-row.server:is([data-lines~="above"], [data-accent][data-lines~="pane"])::after'
+    expect([declared(line, 'border'), declared(first, 'border-top-width'), declared('.explorer-row.server[data-lines~="below"]::after', 'border-bottom-width')])
+      .toEqual([['0 solid var(--varia-sideBarSectionHeader-border)'], ['1px'], ['1px']])
+    expect(declared('.explorer-row.server[data-accent]::after', 'border-color')).toEqual(['var(--server-accent)'])
+    // The row's own outline, its focus ring, is painted over them and the color's wash, so the ring keeps one color.
+    expect([declared(line, 'z-index'), declared('.explorer-row.server[data-accent]::before', 'z-index'), declared('.explorer-row.server', 'isolation')]).toEqual([['-1'], ['-1'], ['isolate']])
+    // In high contrast the lines are the system's text color, a connection's too, and the Rename box keeps the system's colors.
+    const forced = (selector: string) => stylesheetRules().filter(rule => rule.at.join(' ') === '@media (forced-colors: active)' && selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations)
+    for (const server of [line, ':root[data-theme-type] .explorer-row.server[data-accent]::after']) expect(forced(server)).toEqual([{ property: 'border-color', value: 'CanvasText' }, { property: 'opacity', value: '1' }])
+    expect(forced('.explorer-rename')).toEqual([{ property: 'forced-color-adjust', value: 'auto' }])
+    // The row over further pinned servers draws its line only where no server beside it draws one.
+    expect(rules.filter(rule => /\.explorer-pin-(more|overflow)/.test(rule.selector) && rule.declarations.some(({ property, value }) => property === 'box-shadow' && value !== 'none' || /^border-(top|bottom)/.test(property))).map(rule => rule.selector))
+      .toEqual(['.explorer-pin-more[data-lined]', '.explorer-pin-band[data-edge="bottom"] .explorer-pin-more[data-lined]'])
+    const lined = (edge: 'top' | 'bottom', first: number) => renderToStaticMarkup(createElement(ExplorerPinnedBand, { edge, band: { headers: [1], offsets: [first], overflow: [0], overflowHeight: 22, height: 66 }, onWheel: () => {}, renderServer: () => null })).includes('data-lined')
+    expect([lined('top', 22), lined('top', 10), lined('bottom', 0)]).toEqual([false, true, true])
+    const others = rules.filter(rule => /\.explorer-pinned-server|\.explorer-row\.server(?!::after)/.test(rule.selector) && !rule.selector.includes('::after') && rule.declarations.some(({ property, value }) => property === 'box-shadow' && value !== 'none' || /^border-(top|bottom)/.test(property)))
+    expect(others.map(rule => rule.selector)).toEqual([])
+    const html = renderToStaticMarkup(createElement(ExplorerRow, { rowId: 1, kind: RowKind.Node, top: 0, level: 1, posinset: 1, setsize: 1, lines: 'above below', node: node({ id: 1, kind: 'server', ref: { type: 'object', object: { kind: 'server' } }, label: 'server-a', level: 1 }), rev: 0, text: '',
+      selected: false, draggable: false, active: false, color: undefined, actions: {} as RowActions, menuTarget: () => {} }))
+    expect(html).toContain('data-lines="above below"')
+  })
+  it('hold the ends of the rows still when the scrollbar appears', () => {
+    expect(declared('.explorer-tree', 'scrollbar-gutter')).toEqual(['stable'])
+  })
+  it('show a primary key as a fact, not in the amber of a state that needs attention', () => {
+    expect([declared('.oe-pk-badge', 'background'), declared('.oe-pk-badge', 'color')]).toEqual([['var(--varia-statusPill-neutralBackground)'], ['var(--varia-statusPill-neutralForeground)']])
+  })
+  it('start the Rename box its border and padding before the label, so the name stays where it was', () => {
+    const [padding, border, margin] = ['padding', 'border', 'margin-inline-start'].map(property => declared('.explorer-rename', property)[0])
+    expect(parseInt(margin)).toBe(-(parseInt(padding.split(' ')[1]) + parseInt(border)))
+    // The row's own font size, and a selection in the theme's colors.
+    expect([declared('.explorer-rename', 'font-size'), declared('.explorer-rename > input', 'font')]).toEqual([[], ['inherit']])
+    // It never asks for more than the row has, which focusing it would scroll the tree sideways for.
+    expect([declared('.explorer-rename', 'min-width'), declared('.explorer-rename > input', 'flex')]).toEqual([['0'], ['1 1000 80px']])
+    const selection = stylesheetRules().find(rule => selectorParts(rule.selector).includes('input::selection'))
+    expect([selection?.at, selection?.declarations]).toEqual([['@media (forced-colors: none)'], [{ property: 'background', value: 'var(--varia-editor-selectionBackground)' }]])
+  })
+  it('fill a pinned server only when it is selected, not when it is the section above the rows', () => {
+    expect(rules.filter(rule => rule.selector.includes('data-current-section'))).toEqual([])
+    expect(declared('.explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-inactiveSelectionBackground)'])
+    expect(declared('.explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-activeSelectionBackground)'])
+  })
   it('colour each status badge by its state, a denied login and a database the login cannot open in amber', () => {
     const colours = Object.fromEntries(['disabled', 'error', 'unavailable', 'lost', 'noAccess', 'loading'].map(badge => [badge, declared(`.oe-badge[data-badge="${badge}"]`, 'color')]))
     expect(colours).toEqual({
-      disabled: ['var(--varia-errorForeground)'], error: ['var(--varia-errorForeground)'], unavailable: ['var(--varia-disabledForeground)'], lost: ['var(--varia-disabledForeground)'],
+      disabled: ['var(--varia-errorForeground)'], error: ['var(--varia-errorForeground)'], unavailable: ['var(--varia-descriptionForeground)'], lost: ['var(--varia-descriptionForeground)'],
       noAccess: ['var(--varia-warningForeground)'], loading: []
     })
   })
@@ -373,8 +527,8 @@ describe('Object Explorer row styles', () => {
       const [fill] = declared(state, 'background')
       expect(fill, state).toMatch(/^var\(--varia-[\w-]+\)$/)
       expect(declared(`${state} .oe-badge`, 'background'), state).toEqual([`linear-gradient(${fill}, ${fill}) var(--varia-sideBar-background)`])
-      // The red and amber badges are contrast-checked on that disc, as on the plain side bar.
-      for (const foreground of ['errorForeground', 'warningForeground'] as const) {
+      // The red, amber and gray badges are contrast-checked on that disc, as on the plain side bar.
+      for (const foreground of ['errorForeground', 'warningForeground', 'descriptionForeground'] as const) {
         for (const background of [['sideBar.background'], ['sideBar.background', keyOf.get(fill)]]) {
           expect(contrastPairs.some(pair => pair.foreground === foreground && pair.background.join() === background.join()), `${foreground} on ${background.join(' + ')}`).toBe(true)
         }
@@ -384,14 +538,45 @@ describe('Object Explorer row styles', () => {
     expect(badgeOrder.every(at => at >= 0)).toBe(true)
     expect([...badgeOrder].sort((a, b) => a - b)).toEqual(badgeOrder)
     expect([...rowOrder].sort((a, b) => a - b)).toEqual(rowOrder)
-    // Forced colors keep a selected badge on Highlight, the focused tree's too (the more specific rule above would win it).
-    const forced = stylesheetRules().find(rule => rule.at.join(' ') === '@media (forced-colors: active)' && selectorParts(rule.selector).includes('.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge'))
-    expect(forced?.declarations).toContainEqual({ property: 'background', value: 'Highlight' })
+  })
+  it('keep a selected row\'s badge and dot in the system selection colors under forced colors, focused or not, in the tree and pinned', () => {
+    const row = ['.explorer-row', '[aria-selected="true"]', ':hover'], pinned = ['.explorer-pinned-server', '.explorer-row', '[data-selected]', ':hover']
+    const places = { row: [['.explorer-tree'], row], 'focused row': [['.explorer-tree', ':focus'], row], pinned: [['.explorer-tree-frame'], pinned], 'focused pinned': [['.explorer-tree-frame', ':focus-within'], pinned] }
+    for (const [place, ancestors] of Object.entries(places)) {
+      const drawn = (simple: string[], ...parents: string[][]) => { const style = computed(simple, true, [...ancestors, ...parents]); return ['background-color', 'color', 'border-color'].map(property => style.get(property)) }
+      // A folder's filter badge sits beside its icon; a server has none.
+      for (const parent of ancestors[1] === row ? ['.oe-icon', '.oe-filtered'] : ['.oe-icon']) {
+        for (const badge of ['disabled', 'unavailable', 'noAccess']) expect(drawn(['.oe-badge', `[data-badge="${badge}"]`], [parent]).slice(0, 2), `${place} ${parent} ${badge}`).toEqual(['Highlight', 'HighlightText'])
+      }
+      expect([drawn(['.oe-dot']), drawn(['.oe-dot', '[data-state="error"]'])].map(([background, , border]) => [background, border]), place).toEqual([['HighlightText', 'HighlightText'], ['Highlight', 'HighlightText']])
+    }
+  })
+  it('draw a selected row\'s name and second line in the selection\'s color when it is dimmed too, in the tree and pinned', () => {
+    // The dimmed rules' own :not() that hold for a row: those naming none of its selectors.
+    const dimmed = rules.flatMap(rule => [...rule.selector.matchAll(/\.explorer-row\.dimmed(:not\([^)]*\))/g)].map(match => match[1]))
+    expect(dimmed.length).toBeGreaterThan(0)
+    const holding = (row: string[]) => [...row, ...new Set(dimmed.filter(not => !selectorParts(not.slice(5, -1)).some(inner => row.includes(inner))))]
+    const treeRow = ['.explorer-row', '.dimmed', '.server'], pinnedRow = ['.explorer-pinned-server', ...treeRow]
+    const places = { row: ['.explorer-tree', treeRow, '[aria-selected="true"]', ':focus'], pinned: ['.explorer-tree-frame', pinnedRow, '[data-selected]', ':focus-within'] } as const
+    for (const [place, [frame, row, selected, focus]] of Object.entries(places)) {
+      const color = (part: string, forced: boolean, state: string[], frameState: string[] = []) => computed([part], forced, [[frame, ...frameState], holding([...row, ...state])]).get('color')
+      for (const part of ['.oe-label', '.oe-sublabel']) {
+        expect([color(part, false, []), color(part, true, [])], `${place} ${part}`).toEqual(['var(--varia-disabledForeground)', 'GrayText'])
+        for (const frameState of [[], [focus]]) {
+          // The name takes the row's own color; the second line keeps its color, HighlightText under forced colors.
+          expect(color(part, false, [selected], frameState) ?? 'inherit', `${place} ${part} selected ${frameState}`).toBe(part === '.oe-label' ? 'inherit' : 'var(--varia-objectExplorer-sublabelForeground)')
+          expect(color(part, true, [selected], frameState) ?? 'inherit', `${place} ${part} selected ${frameState}, forced colors`).toBe(part === '.oe-label' ? 'inherit' : 'HighlightText')
+        }
+      }
+    }
   })
   it('keep a login\'s name whole up to 65 % of its row while its static chips give way first (M5)', () => {
-    expect(declared('.explorer-row.static-chips .oe-label', 'max-width')).toEqual(['65cqw'])
-    expect(declared('.explorer-row.static-chips .oe-label', 'flex')).toEqual(['0 1 auto'])
-    expect(declared('.explorer-row.static-chips .oe-label', 'min-width')).toEqual(['0'])
-    expect(Number(declared('.explorer-row.static-chips .oe-end', 'flex-shrink')[0])).toBeGreaterThanOrEqual(1000)
+    expect(declared('.explorer-row.static-chips', '--oe-label-share')).toEqual(['65cqw'])
+    // The row's share reaches the name only while the name declares none of its own.
+    const own = (...row: string[]) => computed(['.oe-label'], false, [['.explorer-row', ...row]]), held = (...row: string[]) => computed(['.explorer-row', ...row])
+    expect([own().has('--oe-label-share'), own('.has-chips', '.static-chips').has('--oe-label-share')]).toEqual([false, false])
+    expect([held().get('--oe-label-share'), held('.has-chips', '.static-chips').get('--oe-label-share')]).toEqual(['min(35cqw, 10em, var(--oe-label-room))', '65cqw'])
+    expect(declared('.explorer-row.has-chips > .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most))))'])
+    expect(declared('.explorer-row.has-chips > .oe-label', 'min-width')).toEqual(['0'])
   })
 })

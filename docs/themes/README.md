@@ -234,7 +234,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   placeholders, status pills and environment tags, filter chips, live labels and metric tiles), never with ad-hoc
   colors. A tile that counts failures takes its tone from `failureTone`, so zero stays plain. An empty state's title says
   what is missing ("No schedule selected") without a full stop, and its detail says what to do. A pill has one of six tones (`src/shared/theme/tones.ts`: running, success, warning, critical, info, neutral),
-  each with `statusPill.<tone>Background` and `Foreground` keys, and always carries a word. `contrast-pairs.ts` holds
+  each with `statusPill.<tone>Background` and `Foreground` keys, and always carries a word; only an Object Explorer row
+  without room for it shows a chip as its glyph and count, with the words in the row's tooltip and accessible name. `contrast-pairs.ts` holds
   every tone's text to 4.5:1 over every surface pills sit on (documents, panels, dialogs, tab strips, Object Explorer
   rows hovered, selected or active, every status bar state), so pill text uses the status surface texts
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits
@@ -246,7 +247,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   `busy` while a choice is applied, which keeps the focus `disabled` would lose; icon-only toggles, and choices of more than
   four are drawn otherwise), `RadioCards` for a choice among cards with a preview or a description, with the same keys (and `manual` where a card replaces other values too), the `page-tab` class for a page's or dialog's tabs, the smaller filled
   `ssis-sub-tab` for views of one thing (a package's canvases, a comparison's surfaces), both with `TabLabel`, which keeps
-  the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, and `document-verb` for the actions in a page's header. Two kinds of box
+  the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, `MiddleEllipsis`
+  with `nameEnds` for a name whose end tells it apart (with `spoken`, unless an accessible name already has the full text), and `document-verb` for the actions in a page's header. Two kinds of box
   are not search boxes: the typed line of a picker (the command palette, Go to Result), where Escape closes the picker, and
   the labelled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
   applies. One search box does not use the component: the results toolbar's, which holds a match count, steps and what to

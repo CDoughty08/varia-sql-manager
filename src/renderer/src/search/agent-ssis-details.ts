@@ -10,6 +10,7 @@ import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { operationStatuses, validationStatuses } from '../../../shared/ssis/catalog.ts'
 import type { SsisEnvironmentModel, SsisModel, SsisPackageRunsModel, SsisParameter, SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import type { FactItem } from '../kit/FactGrid'
+import { dateText } from '../properties/fields'
 
 /** Masked display placeholder for sensitive SSIS parameters and environment variables. */
 export const sensitiveMask = '••••••••'
@@ -45,10 +46,10 @@ const notifyMethodsLabel = (bits: number): string => {
   return methods.join(', ')
 }
 
+/** A date as the other hits show theirs (`dateText`). Agent's are the server's own local time, with no offset; one with an offset (SSISDB's) shows in this computer's time. */
 const formatTimestamp = (value: string | undefined): string => {
-  if (!value) return ''
-  const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? new Date(parsed).toLocaleString() : value
+  const parsed = value && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN
+  return dateText(Number.isFinite(parsed) ? new Date(parsed - new Date(parsed).getTimezoneOffset() * 60_000).toISOString() : value)
 }
 
 const formatDuration = (started?: string, ended?: string): string => {
@@ -75,7 +76,7 @@ export function agentJobFacts(model: AgentJobDocumentModel): FactItem[] {
     { id: 'aj-steps', label: 'Steps', value: String(model.steps.length) },
     { id: 'aj-schedules', label: 'Schedules', value: String(model.schedules?.length ?? 0) },
     last ? { id: 'aj-last', label: 'Last run', value: last } : undefined,
-    job.modified ? { id: 'aj-mod', label: 'Modified', value: formatTimestamp(job.modified) } : undefined,
+    job.modified ? { id: 'aj-mod', label: 'Last modified', value: formatTimestamp(job.modified) } : undefined,
     description ? { id: 'aj-desc', label: 'Description', value: description } : undefined
   ])
 }
@@ -120,7 +121,7 @@ export function agentScheduleDetails(model: AgentSchedulesModel, name: string): 
     schedule.owner ? { id: 'sc-owner', label: 'Owner', value: schedule.owner, mono: true } : undefined,
     { id: 'sc-jobs', label: 'Attached jobs', value: String(schedule.jobCount) },
     matches.length > 1 ? { id: 'sc-dups', label: 'Same-name schedules', value: `${matches.length} schedules share this name (showing first)` } : undefined,
-    schedule.modified ? { id: 'sc-mod', label: 'Modified', value: formatTimestamp(schedule.modified) } : undefined
+    schedule.modified ? { id: 'sc-mod', label: 'Last modified', value: formatTimestamp(schedule.modified) } : undefined
   ])
   if (!model.links || !model.jobs) return { facts }
   const jobById = new Map(model.jobs.map(job => [job.id.toLowerCase(), job]))
@@ -168,7 +169,7 @@ export function agentOperatorDetails(model: AgentOperatorDocumentModel): { reado
     operator.email ? { id: 'ao-email', label: 'E-mail', value: operator.email, mono: true } : undefined,
     operator.pager ? { id: 'ao-pager', label: 'Pager', value: operator.pager, mono: true } : undefined,
     operator.netSend ? { id: 'ao-net', label: 'Net send', value: operator.netSend, mono: true } : undefined,
-    operator.lastEmail ? { id: 'ao-last', label: 'Last e-mailed', value: formatTimestamp(operator.lastEmail) } : undefined
+    operator.lastEmail ? { id: 'ao-last', label: 'Last e-mail', value: formatTimestamp(operator.lastEmail) } : undefined
   ])
   if (!model.jobs) return { facts }
   const notified = !operator ? [] : model.jobs.flatMap(job => {

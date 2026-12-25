@@ -32,6 +32,8 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
   const api = {
     loadConnectionLibrary: vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({ ok: true, value: { library: sql, savedPasswords: [], windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: bigQuery } } })),
     saveConnectionProfile: vi.fn<VariaApi['saveConnectionProfile']>(async value => {
+      // Main keeps a SQL Server profile in its own library, never among the BigQuery ones.
+      if (value.options.provider !== 'bigquery') return { ok: true, value: { library: sql, savedPasswords: [], bigQuery: { profiles: bigQuery } } }
       const input = value as BigQueryProfileInput, existing = bigQuery.find(profile => input.id ? profile.id === input.id : connectionKey(profile.options) === connectionKey(input.options))
       const saved: BigQueryConnectionProfile = { id: existing?.id ?? id(70), options: input.options, favorite: input.favorite ?? existing?.favorite ?? false, ...input.saved ? { saved: true } : {}, autoReconnect: input.autoReconnect }
       bigQuery = existing ? bigQuery.map(profile => profile === existing ? saved : profile) : [...bigQuery, saved]

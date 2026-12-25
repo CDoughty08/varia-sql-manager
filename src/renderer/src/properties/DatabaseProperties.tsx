@@ -52,7 +52,7 @@ export function GeneralSection({ model }: Pick<SectionProps, 'model'>) {
     <h3 className="properties-group-title">Database</h3>
     <FactGrid facts={[
       fact('Name', displayText(general.name), { mono: true }), fact('Status', databaseStatusPill(model).label), fact('Owner', general.owner ? displayText(general.owner) : '', { title: 'The owner can be changed in Files.', mono: true }),
-      fact('Date Created', dateText(general.created)), fact('Size', megabytes(general.sizeMb)), fact('Space Available', megabytes(general.spaceAvailableMb)),
+      fact('Created', dateText(general.created)), fact('Size', megabytes(general.sizeMb)), fact('Space Available', megabytes(general.spaceAvailableMb)),
       fact('Number of Users', general.users === undefined ? '' : String(general.users)),
       fact('Memory Allocated To Memory Optimized Objects', megabytes(general.memoryAllocatedMb), { title: 'Needs VIEW DATABASE STATE.' }),
       fact('Memory Used By Memory Optimized Objects', megabytes(general.memoryUsedMb), { title: 'Needs VIEW DATABASE STATE.' })

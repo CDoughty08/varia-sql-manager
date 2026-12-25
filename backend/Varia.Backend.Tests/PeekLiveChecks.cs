@@ -696,7 +696,7 @@ internal static class PeekLiveChecks
         }
     }
 
-    /// <summary>A memory-optimized table's facts, in a database of their own. (Its Top rows run through query.execute in a session of
+    /// <summary>A memory-optimized table's facts, in a database of their own. (Its Preview Rows run through query.execute in a session of
     /// their own, under the session's READ COMMITTED, so the explorer pool's READ UNCOMMITTED never reaches them.)</summary>
     private static async Task MemoryOptimizedAsync(Action<bool, string> check, SqlService service, string connectionId, Func<string, string, Task<SqlRun>> sql, JsonSerializerOptions json,
         Func<Task<string>> create)

@@ -28,7 +28,7 @@ async function pinned(edge: 'top' | 'bottom', overflow = false) {
   const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: () => undefined }
   const renderer = { ...workbench, theme } as unknown as Workbench, root = createRoot(host), jump = vi.fn()
   await act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer,
-    children: createElement(PinnedServerRow, { node, edge, current: false, active: false, color: undefined, menu: overflow, jump }) })))
+    children: createElement(PinnedServerRow, { node, edge, current: false, selected: false, active: false, color: undefined, menu: overflow, jump }) })))
   cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
   const button = host.querySelector<HTMLButtonElement>('button')!, label = button.querySelector('.oe-label')!
   return { workbench, button, label, node, invoker, dismiss, jump, targetId: attempt.operation.targetId }

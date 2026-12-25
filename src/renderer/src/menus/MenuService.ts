@@ -92,6 +92,11 @@ const hasItems = (items: readonly ResolvedMenuItem[]) => items.some(item => item
 const inside = (target: EventTarget | null, selector: string) => typeof (target as Partial<Element> | null)?.closest === 'function' && !!(target as Element).closest(selector)
 /** The banner's words for a menu item chosen after it stopped being available. */
 const unavailableMessage = (title: string) => `“${title.replace(/…$/, '')}” is no longer available: something changed after the menu opened.`
+/**
+ * A one-line text field, whose own scrolling moves only its text: typing past its end scrolls it, and Chromium scrolls it back
+ * to its start as its menu takes the focus, which is no reason to close that menu.
+ */
+const scrollsOnlyText = (target: EventTarget | null) => (target as Partial<Element> | null)?.tagName === 'INPUT'
 /** The element whose scroll offsets `target` reports: a document's scrolling element for viewport scrolls, or the element itself. */
 function scrollElement(target: EventTarget): Partial<Element> {
   const doc = target as Partial<Document>
@@ -329,7 +334,7 @@ export class MenuService implements Disposable {
       if (!inside(pointer.target, '.menu-layer .menu-item')) this.controller.pointerUp(-1, -1, { x: pointer.clientX, y: pointer.clientY }, pointer.button)
     })
     const scrolled = (event: Event) => { if (this.controller.view.levels.length && !inside(event.target, '.menu')) this.close('scroll') }
-    const scroll = (event: Event) => guard(() => { if (!this.unmoved(event.target)) scrolled(event) })
+    const scroll = (event: Event) => guard(() => { if (!scrollsOnlyText(event.target) && !this.unmoved(event.target)) scrolled(event) })
     // Alt with the wheel scrolls faster in the editor; it is not an Alt tap. The wheel is the user scrolling now.
     const wheel = (event: Event) => guard(() => { this.access.disarm(); scrolled(event) })
     const resize = () => guard(() => this.close('resize'))

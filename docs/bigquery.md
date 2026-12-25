@@ -905,7 +905,7 @@ listers; nothing in it runs a job.
   punctuation (300 characters, STRUCT fields up to 15 deep). They hold on BigQuery's branches of the zod schemas and C#
   only; SQL Server's names keep their 128 characters.
 - **Copy and drag.** A node inserts its backtick-quoted path (`` `project.dataset.table` ``; a column each part quoted).
-- **Running jobs.** The connection node's status chip, "N jobs running", counts the connection principal's own pending and
+- **Running jobs.** The connection node's status chip, "N jobs", counts the connection principal's own pending and
   running jobs in the billing project: jobs.list with `stateFilter` pending and running, without `allUsers`, projection
   minimal, top-level jobs only (a running script counts once), through the rate limiter above. It is a free API call, never a
   query. Jobs other principals run in the project, and jobs in starred or session projects, are not counted; Job History's All users
