@@ -59,6 +59,9 @@ describe('shared control styles', () => {
     expect(value('.plan-tools select', 'width')).toMatch(/^\d+px$/)
     expect(value('.plan-tools select', 'min-width')).toBeUndefined()
     expect(value('.plan-tools-count', 'width')).toBe('0')
+    // In a narrow toolbar the chips keep their icon and number, without the words.
+    const narrow = rules.filter(rule => rule.at.join() === '@container plan-tools (max-width: 819px)' && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
+    expect(narrow.flatMap(rule => selectorAlternatives(rule.selector))).toEqual(['.plan-missing-index-word', '.plan-tools .notices-chip-word'])
     expect(readFileSync('src/renderer/src/plans/PlanViewer.tsx', 'utf8')).toMatch(/<ScrollStrip className="plan-tools"[^>]* arrows="after"/)
     // An operator's second line starts under its name, past the icon.
     expect(value('.plan-operator-item small', 'padding-left')).toBe('calc(var(--varia-glyph-md) + var(--varia-space-1))')

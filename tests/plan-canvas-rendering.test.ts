@@ -63,7 +63,7 @@ vi.mock('pixi.js', async original => {
 
 vi.mock('../src/renderer/src/core/windows', () => ({ observeResize: () => ({ dispose() {} }), observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window, windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) } }))
-import { PlanCanvas, minimapRoom } from '../src/renderer/src/plans/PlanCanvas'
+import { PlanCanvas, minimapRoom, minimapSize } from '../src/renderer/src/plans/PlanCanvas'
 import { fit } from '../src/renderer/src/plans/geometry'
 
 it('restores a linked camera during initialization without emitting camera changes', async () => {
@@ -663,18 +663,28 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
   const root = document.createElement('div'), input = largePlan(3), layout = layoutPlans([input])
   Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
   const statement: PlanStatement = { id: input.id, text: '', type: 'SELECT', estimatedCost: null, warnings: [], nodes: input.nodes.map((node, i) => ({ ...node,
-    nodeId: String(i), physicalOp: 'Sort', logicalOp: 'Sort', object: '', warnings: i === 1 ? ['Spill'] : [], properties: [], estimatedRows: 1,
+    nodeId: String(i), physicalOp: i ? 'Clustered Columnstore Index Delete' : 'Sort', logicalOp: 'Sort', object: '', warnings: i === 1 ? ['Spill'] : [], properties: [], estimatedRows: 1,
     actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) }
   const canvas = new PlanCanvas({ root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 },
     colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
     minimap: true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   type Drawn = { rect(...args: number[]): Drawn; stroke(options: { color: string; width: number }): Drawn }
-  const rendering = canvas as unknown as { draw(): void; hovered?: unknown; overlayDirty: boolean; overlay: Drawn; cardIcons: Drawn; overview: Drawn; overviewCamera: Drawn }
+  const rendering = canvas as unknown as { draw(): void; hovered?: unknown; overlayDirty: boolean; overlay: Drawn; cardIcons: Drawn; matchedIcons: Drawn; overview: Drawn; overviewCamera: Drawn
+    pool: { active: Map<string, { text: string }> } }
   try {
     await Promise.resolve()
     const icons = vi.spyOn(rendering.cardIcons, 'stroke'), blocks = vi.spyOn(rendering.overview, 'rect'), frame = vi.spyOn(rendering.overviewCamera, 'stroke')
     rendering.draw()
     expect(icons.mock.calls.filter(([options]) => options.color === '#ffff00')).toHaveLength(1)
+    // A long name ends before the icon, which starts 24 px from the card's end; the mocked font is 7 px a letter.
+    const named = (index: number) => rendering.pool.active.get(layout.nodes[index].id + ':op')!.text.length * 7
+    expect(30 + named(1)).toBeLessThanOrEqual(layout.nodes[1].width - 24)
+    expect(named(1)).toBeLessThan(named(2))
+    // A filtered graph draws its matches again, over the dimmed ones, with the same mark.
+    const matched = vi.spyOn(rendering.matchedIcons, 'stroke')
+    canvas.setFilter(new Set([layout.nodes[0].id, layout.nodes[1].id])); rendering.draw()
+    expect(matched.mock.calls.filter(([options]) => options.color === '#ffff00')).toHaveLength(1)
+    canvas.setFilter(undefined)
     // The first call is the map's own background.
     for (const [x, y, width, height] of blocks.mock.calls.slice(1)) {
       expect(width).toBeGreaterThanOrEqual(6); expect(height).toBeGreaterThanOrEqual(4)
@@ -698,5 +708,25 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
     expect(frame).not.toHaveBeenCalled()
     canvas.setCamera({ x: -100, y: 0, scale: 2 }); rendering.draw()
     expect(frame).toHaveBeenCalledOnce()
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it.each([['chain', 40], ['wide', 30], ['balanced', 341]] as const)('keeps the minimap blocks of a %s plan of %i operators apart, down to 2 px', async (shape, count) => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), input = largePlan(count, shape), layout = layoutPlans([input])
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  const canvas = new PlanCanvas({ root, statements: [seeks(input)], layout, camera: { x: 0, y: 0, scale: 1 }, colors, minimap: true,
+    select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  const rendering = canvas as unknown as { draw(): void; overview: { rect(...args: number[]): unknown } }
+  // The distance between neighboring layers or rows, in the map's pixels.
+  const pitch = (places: number[], scale: number) => { const sorted = [...new Set(places)].sort((a, b) => a - b); return Math.min(...sorted.slice(1).map((place, i) => place - sorted[i])) * scale }
+  const layers = pitch(layout.nodes.map(node => node.x), minimapSize.width / layout.bounds.width), rows = pitch(layout.nodes.map(node => node.y), minimapSize.height / layout.bounds.height)
+  try {
+    await Promise.resolve()
+    const blocks = vi.spyOn(rendering.overview, 'rect')
+    rendering.draw()
+    const [, , width, height] = blocks.mock.calls[1]
+    expect(width).toBeGreaterThanOrEqual(2); expect(height).toBeGreaterThanOrEqual(2)
+    expect(width).toBeLessThan(Math.max(layers, 2.01)); expect(height).toBeLessThan(Math.max(rows, 2.01))
   } finally { canvas.dispose(); frames.mockRestore() }
 })

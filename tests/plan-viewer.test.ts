@@ -981,14 +981,15 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
   const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
   document.body.append(localHost)
   const localRoot = createRoot(localHost)
-  const statement = { ...model.statements[0], sourceKey: input.key, text: 'select 1' }
+  const [scan] = model.statements[0].nodes
+  const statement = { ...model.statements[0], sourceKey: input.key, text: 'select 1', nodes: [scan, { ...scan, id: 'n1', parentId: scan.id, nodeId: '1' }] }
   const button = (name: string) => localHost.querySelector<HTMLButtonElement>(`.plan-tools button[aria-label="${name}"]`)
   try {
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
       children: createElement(PlanViewer, { sources: [input], identity: 'tools', prepared: { statements: [statement], notices: [] } }) })))
     await act(async () => mocks.observe?.(true))
     expect(localHost.querySelector('.plan-tools')?.getAttribute('aria-label')).toBe('Plan navigation')
-    const graphTools = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
+    const graphTools = ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
     for (const name of [...graphTools, 'Outline', 'Properties', 'Statement SQL']) {
       expect(button(name), name).not.toBeNull()
       expect(button(name)!.title, name).toContain(name)
@@ -996,12 +997,13 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     // Not "1 statements".
     expect(localHost.querySelector('.plan-tools-count')?.textContent).toMatch(/^1 statement\b(?!s)/)
     const usable = () => graphTools.filter(name => !button(name)!.disabled)
-    expect(usable()).toContain('Row flow')
+    await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
+    expect(usable()).toEqual(expect.arrayContaining(['Row flow', 'Collapse inputs']))
     await act(async () => button('Statement SQL')!.click())
     expect(usable()).toEqual([])
     expect(button('Outline')!.disabled).toBe(false)
     await act(async () => button('Statement SQL')!.click())
-    expect(usable()).toContain('Minimap')
+    expect(usable()).toEqual(expect.arrayContaining(['Minimap', 'Collapse inputs']))
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
 
@@ -1017,5 +1019,26 @@ it('says why a live plan has nothing to draw yet in the graph\'s place, not in a
     expect(localHost.querySelector('.notices-chip')).toBeNull()
     await show([{ ...model.statements[0], sourceKey: 'live', partial: true }] as unknown as typeof emptyLivePlan.statements)
     expect(localHost.querySelector('.notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
+  } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
+})
+
+it('keeps its toolbar controls in place as a live query ends and a second plan arrives', async () => {
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  const show = (running: boolean, sources: PlanSource[]) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
+    children: createElement(PlanViewer, { sources, identity: 'query:steady', openDocument() {}, live: { queryId: 'q', running, note: '', model: emptyLivePlan } }) })))
+  const fact = () => localHost.querySelector('.plan-tools-fact')!
+  const reserved = () => [...fact().querySelectorAll('[data-reserve]')].map(entry => entry.getAttribute('data-reserve'))
+  try {
+    await show(true, [])
+    expect(fact().textContent).toBe('Query running')
+    expect(reserved()).toEqual(['Query running', 'Query ended'])
+    await show(false, [input, { ...input, key: 'second' }])
+    expect(fact().textContent).toBe('Query ended')
+    expect(reserved()).toEqual(['Query running', 'Query ended'])
+    // The list of plans only shows with several, so it comes after every button.
+    const list = localHost.querySelector('.plan-tools [aria-label="Plan XML source"]')!, last = localHost.querySelector('.plan-tools [aria-label="Statement SQL"]')!
+    expect(last.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })

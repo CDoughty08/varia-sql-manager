@@ -838,7 +838,7 @@ export class PlanCanvas {
       if (this.overviewDirty) {
         this.overview.clear().rect(0, 0, width, height).fill(colors.background).stroke({ color: colors.border, width: 1 })
         const { bounds } = this.options.layout, scaleX = width / bounds.width, scaleY = height / bounds.height
-        // A large plan's blocks stay narrower than its layers and rows, so they never run together.
+        // Blocks shrink in a large plan, down to 2 px, so its layers and rows stay apart as long as they can.
         const block = (own: number, gap: number, least: number, most: number) => Math.min(most, Math.max(2, Math.round(own), Math.min(least, Math.floor(own + gap) - 1)))
         const blockWidth = block(card.width * scaleX, card.layerGap * scaleX, overviewBlock.width, largestOverviewBlock.width), blockHeight = block(card.height * scaleY, card.nodeGap * scaleY, overviewBlock.height, largestOverviewBlock.height)
         // A block smaller than its card's place in the map is in the middle of that place.

@@ -178,3 +178,11 @@ it('starts an outline row\'s second line with the table and index, and keeps the
   expect(row.querySelector('small')!.textContent).toMatch(/^Orders\.IX_Status · /)
   expect(row.getAttribute('title')).toContain(object)
 })
+
+it('says in words and with an icon which outline rows have a warning', async () => {
+  const { host, render } = mount()
+  await render({ prepared: { statements: [statement('s1', [{ ...operator('n1', null, 'Sort'), warnings: ['Spill'] as never[] }, operator('n2', 'n1', 'Table Scan')])], notices: [] } })
+  const rows = [...host.querySelectorAll('[role="treeitem"] .plan-operator-row')]
+  expect(rows.map(row => row.textContent!.includes('Warning'))).toEqual([true, false])
+  expect(rows.map(row => !!row.querySelector('.plan-operator-warning'))).toEqual([true, false])
+})

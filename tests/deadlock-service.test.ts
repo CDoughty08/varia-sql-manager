@@ -508,6 +508,10 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Deadlock collection note"]')!
     expect(chip().dataset.tone).toBe('info')
     expect(chip().textContent).toContain('Ring Buffer Supplemented')
+    // The list names the victim with the badge the viewer uses.
+    const victim = container.querySelector('.deadlock-recent-item .status-pill[data-tone="critical"]')!
+    expect(victim.textContent).toBe('Victim SPID 54')
+    expect(victim.querySelector('.codicon-error')).not.toBeNull()
 
     await act(async () => { await fixture.deadlocks.refresh(tabId) })
     expect(chip().dataset.tone).toBe('warning')

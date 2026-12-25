@@ -25,6 +25,7 @@ import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
 import NoticesChip from '../kit/NoticesChip'
 import StateChipPopover from '../kit/StateChipPopover'
+import ReservedLabel from '../kit/ReservedLabel'
 import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
@@ -753,7 +754,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
           { value: 'live', label: 'Live', disabled: released },
           { value: 'actual', label: 'Actual', disabled: noCapture || live.running && !sources.length }
         ]} />
-        <span className="plan-tools-fact">{live.running ? 'Query running' : 'Query ended'}</span>
+        <span className="plan-tools-fact"><ReservedLabel text={live.running ? 'Query running' : 'Query ended'} options={['Query running', 'Query ended']} /></span>
         <span className="toolbar-divider" aria-hidden="true" />
       </>}
       <div className="plan-tools-group">
@@ -780,15 +781,16 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         <ZoomControls store={zoomStore} disabled={noGraph} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
-      {openDocument && (sources.length > 1 || !selectedSource && sources.length > 0) && <select className="ui-field" aria-label="Plan XML source" title="XML source" value={selectedSource?.key ?? ''} onChange={event => setXmlSource(event.target.value)}>
-        {!selectedSource && <option value="" disabled>Selected plan is unavailable</option>}
-        {sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
-      </select>}
       <div className="plan-tools-group">
         {openDocument && <PlanTool icon="go-to-file" label="Open plan document" disabled={!selectedSource} run={() => { if (selectedSource) openDocument(selectedSource.key) }} />}
         {(navigateXml || openDocument) && <PlanTool icon="code" label="Go to XML" disabled={!xmlTarget} run={() => { if (xmlTarget) { if (navigateXml) navigateXml(xmlTarget); else openDocument?.(current.sourceKey, xmlTarget) } }} />}
         <PlanTool icon="file-code" label="Statement SQL" pressed={showSql} disabled={!current?.text.trim()} run={() => setShowSql(value => !value)} />
       </div>
+      {/* Comes with a second plan, so it follows the buttons that are always there. */}
+      {openDocument && (sources.length > 1 || !selectedSource && sources.length > 0) && <select className="ui-field" aria-label="Plan XML source" title="XML source" value={selectedSource?.key ?? ''} onChange={event => setXmlSource(event.target.value)}>
+        {!selectedSource && <option value="" disabled>Selected plan is unavailable</option>}
+        {sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
+      </select>}
       {!outline && filterActive && <span className="plan-filter-pill" role="status">
         <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter">
           {`Filter: ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}

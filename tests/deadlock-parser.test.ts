@@ -2,7 +2,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Application } from 'pixi.js'
+import { Application, CanvasTextMetrics, Container, GraphicsContext } from 'pixi.js'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -32,6 +32,7 @@ import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { layoutDeadlockGraph } from '../src/renderer/src/deadlocks/layout'
 import { contrast, hexColor } from '../src/shared/theme/color'
 import { DeadlockCanvas, deadlockCanvasColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { PixiCanvasHost } from '../src/renderer/src/core/pixi-canvas'
 import { fit, viewport } from '../src/renderer/src/plans/geometry'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
@@ -371,6 +372,23 @@ describe('DeadlockViewer UI rendering', () => {
 
     await act(async () => { root.unmount() })
     fixture.dispose()
+  })
+
+  it('keeps its notices behind a chip in the toolbar', async () => {
+    const parsed = parseDeadlockXml(sampleDeadlockXml)
+    if (!parsed.ok) throw new Error('The sample did not parse.')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture(), container = document.createElement('div'), root = createRoot(container), notice = 'Showing the first of 3 deadlocks.'
+    document.body.append(container)
+    try {
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockViewer, { graph: { ...parsed.graph, notices: [notice] } }) })))
+      const chip = container.querySelector<HTMLButtonElement>('.deadlock-toolbar button[aria-label="1 Deadlock Notice"]')!
+      expect(chip.dataset.tone).toBe('info')
+      expect(document.body.textContent).not.toContain(notice)
+      await act(async () => chip.click())
+      expect(document.querySelector('[aria-label="Deadlock notices"]')?.textContent).toBe(notice)
+    } finally { await act(async () => root.unmount()); fixture.dispose() }
   })
 
   it('L3: DeadlockDocument checks model.getValueLength() and skips getValue() when showing XML source or oversized files', async () => {
@@ -893,6 +911,33 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
 })
 
 describe('deadlock graph colors', () => {
+  it('draws the victim badge\'s icon on the victim\'s card and on no survivor\'s', () => {
+    const parsed = parseDeadlockXml(sampleDeadlockXml)
+    if (!parsed.ok) throw new Error('The sample did not parse.')
+    const spies = [vi.spyOn(Application.prototype, 'init').mockImplementation(() => new Promise(() => {})),
+      vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7 }) as CanvasTextMetrics)]
+    const stage = new Container(), app = { stage, renderer: { resolution: 1, render() {} } } as unknown as Application
+    const root = document.createElement('div'), colors = { ...deadlockCanvasColors(resolveBuiltin('dark').colors), victimPillFg: '#123456' }
+    Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+    const strokes = vi.spyOn(GraphicsContext.prototype, 'stroke')
+    const drawn = (graph: typeof parsed.graph) => {
+      const canvas = new DeadlockCanvas({ root, graph, layout: layoutDeadlockGraph(graph), colors, select() {}, cameraChanged() {}, failed() {} })
+      const { host, draw } = canvas as unknown as { host: { options: { onReady(app: Application): void } }; draw(): void }
+      const ready = vi.spyOn(PixiCanvasHost.prototype, 'app', 'get').mockReturnValue(app)
+      try {
+        host.options.onReady(app)
+        canvas.setCamera({ x: 0, y: 0, scale: 1 })
+        strokes.mockClear()
+        draw.call(canvas)
+        return strokes.mock.calls.filter(([style]) => (style as { color?: string } | undefined)?.color === '#123456').length
+      } finally { ready.mockRestore(); canvas.dispose() }
+    }
+    try {
+      expect(parsed.graph.processes.map(process => process.isVictim)).toEqual([true, false])
+      expect(drawn(parsed.graph)).toBe(1)
+      expect(drawn({ ...parsed.graph, processes: parsed.graph.processes.map(process => ({ ...process, isVictim: false })) })).toBe(0)
+    } finally { strokes.mockRestore(); for (const spy of spies) spy.mockRestore() }
+  })
   it.each(['dark', 'light'] as const)('keeps red for the victim, and its badge readable on its header, in the %s theme', type => {
     const theme = resolveBuiltin(type).colors, colors = deadlockCanvasColors(theme)
     expect(colors.waiterEdge).toBe(theme.warningForeground)
