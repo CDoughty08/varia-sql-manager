@@ -3211,6 +3211,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
   .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
 }
+/* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
+   its room: sooner beside a transaction's chip or an environment's tag, where the main window's character position goes early
+   too. In the narrowest bars the main window's line and column, and a query window's words of the SQL chip, make up for the
+   icon. Its name and tooltip still say the amount. */
+@media (max-width: 940px) { .status-bar:has(.query-txn-status-chip, > .status-environment) .bigquery-spend-label { display: none; } }
+@media (max-width: 860px) {
+  .status-bar .bigquery-spend-label { display: none; }
+  .status-bar:not(.query-popout-footer):has(.bigquery-spend-chip):has(.query-txn-status-chip, > .status-environment) .editor-status-character { display: none; }
+}
+@container (max-width: 620px) { .query-status-bar .bigquery-spend-label { display: none; } }
 /* SSIS Studio's: its name, which the title bar has too, then the host's words beside an open solution. The dot and its tooltip stay. */
 @media (max-width: 720px) { .status-bar > .ssis-status-product { display: none; } }
 @media (max-width: 520px) { .status-bar > .ssis-status-segment:has(+ .ssis-status-solution) > .ssis-status-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); } }
@@ -3239,13 +3249,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
-  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .editor-status-position { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position { display: none; }
 }
 @media (max-width: 480px) {
   .query-popout-footer :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
   .query-popout-footer .query-status-server { min-width: 0; }
   .query-popout-footer .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .query-popout-footer .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+  .query-popout-footer:has(.bigquery-spend-chip) .editor-status-sql > [data-icon] + span { display: none; }
 }
 @media (max-width: 460px) {
   .status-environment > .environment-tag { max-width: 5.6em; }

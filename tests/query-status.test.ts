@@ -651,4 +651,17 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@media (max-width')) && rule.selector.includes('.query-popout-footer .editor-status-file'))
     expect(narrow.flatMap(rule => rule.declarations.map(d => `${d.property}: ${d.value}`))).toContain('display: none')
   })
+
+  it('folds today\'s BigQuery spend to its icon in every narrow bar, before the dataset loses its room', () => {
+    const folds = stylesheetRules().filter(rule => rule.selector.endsWith('.bigquery-spend-label') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
+    expect(folds.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
+      '@media (max-width: 940px) .status-bar:has(.query-txn-status-chip, > .status-environment) .bigquery-spend-label',
+      '@media (max-width: 860px) .status-bar .bigquery-spend-label',
+      '@container (max-width: 620px) .query-status-bar .bigquery-spend-label'
+    ])
+    // The icon still takes room, so in the narrowest bars something else leaves the project its own.
+    const gone = stylesheetRules().filter(rule => rule.selector.includes('.bigquery-spend-chip') && rule.at.length && rule.declarations.some(d => d.property === 'display' && d.value === 'none')).map(rule => `${rule.at.join()} ${rule.selector.split(' ').slice(1).join(' ')}`)
+    expect(gone.some(rule => rule.startsWith('@media (max-width: 520px)') && rule.endsWith('.editor-status-position'))).toBe(true)
+    expect(gone.some(rule => rule.startsWith('@media (max-width: 480px)') && rule.endsWith('.editor-status-sql > [data-icon] + span'))).toBe(true)
+  })
 })

@@ -848,7 +848,8 @@ Messages).
   3. **Non-leading clustering column filters** (filtering a secondary clustering column without filtering the first
      clustering column).
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
-  **Show cost as: Bytes only**) tracking billed bytes and on-demand estimates **since Varia started today (resets on
+  **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
+  tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
   reload)** (and resets automatically at local midnight, or via **Reset Today** in the popover / **BigQuery: Reset
   Today's Spend** in the Command Palette). It counts only top-level BigQuery jobs started by Varia since startup/reload
   across single-tab queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and
