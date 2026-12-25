@@ -313,6 +313,8 @@ job in Object Explorer and in the job monitors:
 - **Diff toolbar & headers:** Both sides display their server name, environment tag, database or project/dataset, and
   qualified object name. Toolbar actions offer **Swap Sides**, **Open Left in Query**, **Open Right in Query**,
   **Ignore Whitespace**, **Side-by-Side / Inline**, **Refresh**, and **Copy Diff** (unified diff to clipboard).
+  Side by side, each heading covers its own script and follows the divider; inline, the two headings are one, a line for
+  each side. The layout you choose stays at any width, and a narrow pane shows the toolbar as icons.
 - **BigQuery cost protection:** BigQuery views, materialized views, and routines load definitions from free
   `bigquery.properties` metadata (`tables.get` / `routines.get`, 0 bytes billed) and display a **Free metadata** pill.
   BigQuery tables and external tables run a free dry-run estimate first and pass through Varia's shared BigQuery cost
