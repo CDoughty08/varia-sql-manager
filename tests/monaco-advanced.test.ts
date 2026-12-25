@@ -245,7 +245,7 @@ describe('Monaco Advanced editor options', () => {
     const created = createQueryEditor(
       { monaco: fakeMonaco as never, editorOptions, panes: panes as never },
       host,
-      { compact: true, inEditorPane: false }
+      { compact: true, inEditorPane: false, findAboveText: true }
     )
     cleanups.push(() => created.dispose())
 
@@ -254,6 +254,8 @@ describe('Monaco Advanced editor options', () => {
       expect((opts.stickyScroll as { enabled: boolean }).enabled).toBe(false)
       expect(opts.scrollBeyondLastLine).toBe(false)
       expect(opts.rulers).toEqual([])
+      // Find makes room for its box over the text of a small viewer.
+      expect(opts.find).toMatchObject({ addExtraSpaceOnTop: true, loop: true })
     }
     patch({ 'textEditor.monaco.rulerColumn': 120, 'textEditor.monaco.minimapSide': 'left' })
     const updated = seen.at(-1)!
@@ -261,6 +263,7 @@ describe('Monaco Advanced editor options', () => {
     expect((updated.stickyScroll as { enabled: boolean }).enabled).toBe(false)
     expect(updated.scrollBeyondLastLine).toBe(false)
     expect(updated.rulers).toEqual([])
+    expect(updated.find).toMatchObject({ addExtraSpaceOnTop: true })
   })
 
   it('toggles real Monaco model bracketPairColorizationOptions while keeping plain large-value models uncolored', async () => {

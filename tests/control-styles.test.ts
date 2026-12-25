@@ -616,8 +616,13 @@ describe('forced colors', () => {
     expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state))))]).toEqual([])
   })
 
+  it('fills a side panel\'s toggle that is on, as the toolbars do', () => {
+    const pressed = ':is(.profile-head, .cell-preview-actions) .icon-button[aria-pressed="true"]', toolbar = '.table-designer-toolbar .icon-button[aria-pressed="true"]'
+    for (const property of ['background', 'color']) expect([value(pressed, property), !!value(toolbar, property)], property).toEqual([value(toolbar, property), true])
+  })
+
   it('marks what is selected or switched on with the system selection colors', () => {
-    const selected = ['button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
+    const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
       '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
       '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']

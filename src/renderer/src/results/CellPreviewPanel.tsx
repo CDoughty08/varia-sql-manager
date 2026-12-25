@@ -324,7 +324,8 @@ function usePreviewEditor(enabled: boolean) {
       ariaLabel: 'Cell preview editor',
       contextKey: peekEditorContextKey,
       inEditorPane: false,
-      definitionLinks: false
+      definitionLinks: false,
+      findAboveText: true
     })
     const applyLocalOptions = () => {
       const cur = localOptionsRef.current

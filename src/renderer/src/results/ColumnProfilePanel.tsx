@@ -409,6 +409,18 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const card = active === undefined ? undefined : cardEls.current.get(active)
     if (paneVisible && card && scroller.current) revealCard(card, scroller.current)
   }, [active, entry?.key, motionKey, paneVisible])
+  // The cards are short until the entry's first figures arrive, and then push the active one out of view: it is brought back
+  // until those have all arrived, unless the user has moved the list. Later figures leave the list where it is read.
+  const arriving = useRef<EntryKey | undefined>(undefined)
+  useLayoutEffect(() => { arriving.current = entry?.key }, [entry?.key])
+  const figures = shown?.columns, loading = !!shown?.loading
+  useLayoutEffect(() => {
+    if (!paneVisible || !figures?.size || arriving.current === undefined || arriving.current !== entry?.key) return
+    const card = active === undefined ? undefined : cardEls.current.get(active)
+    if (card && scroller.current) revealCard(card, scroller.current)
+    if (!loading) arriving.current = undefined
+  }, [figures, loading, paneVisible])
+  const moved = () => { arriving.current = undefined }
   // Said once when the list narrows or widens, not at every selection move (the grid reads out the selection itself).
   const [said, setSaid] = useState('')
   const count = useRef(list.columns.length)
@@ -493,7 +505,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         /> : null)
       : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
       : nothingSelected ? noColumns : null}
-    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} hidden={nothingSelected} onKeyDown={cardKeys}
+    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} hidden={nothingSelected} onKeyDown={event => { moved(); cardKeys(event) }} onWheel={moved} onPointerDown={moved}
       onFocus={() => { hadFocus.current = true }}
       onBlur={event => { if (!scroller.current?.contains(event.relatedTarget as Node | null)) hadFocus.current = false }}>
       <div className="profile-ghosts" ref={ghosts} aria-hidden="true" />

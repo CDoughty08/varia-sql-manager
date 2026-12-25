@@ -175,9 +175,11 @@ to column commands in Tools > Options > Environment > Shortcuts.
   A query window with Results open can stay visible while the main window is minimized.
 - **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
   widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
-  toolbar, menu or command palette to open a panel over that query’s grid. Use the buttons to switch panels.
+  toolbar, menu or command palette to open a panel over that query’s grid. The toolbar's button is pressed, and the menu's
+  item checked, only while that panel is open there: choosing it again turns the panel off. Use the buttons to switch panels.
   Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
-  return to its button. Widening the group brings the panels back beside the grid at their previous widths.
+  return to its button. Closing a panel that has the focus gives the focus to the grid, or to the next panel's button while
+  others stay folded. Widening the group brings the panels back beside the grid at their previous widths.
 - **Panel widths.** Drag the edge of Column Profile or Cell Preview facing the grid to resize that panel in the
   current query tab. Double-click the edge to use the width in Options again and follow future changes to it.
 - **Column Profile** (results toolbar, or **View** on the grid menu) opens a panel with each column's NULLs, distinct
@@ -191,7 +193,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   side's for removed rows), as its caption says. Each comparison remembers this choice while you view other
   results. Rebuilding the comparison starts with change counts again.
   The panel follows the grid's selection: the cards of the selected columns are tinted, the active cell's column's card
-  is shaded and scrolled into view, and a click, Enter or Space on a card selects its column in the grid. The cards are
+  is shaded and scrolled into view (also as the panel opens and its figures arrive, until you scroll the list), and a click, Enter or Space on a card selects its column in the grid. The cards are
   one Tab stop (the active column's card), with the arrows, Home and End between them. **Selected Columns Only** (the
   panel's filter button, or Column Profile: Selected Columns Only in the ⋯ menu or the palette;
   `queryResults.grid.columnProfileSelectedOnly`) lists only the selected columns' cards. Holding Ctrl (⌘ on macOS) with
@@ -213,7 +215,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   column's SQL type, line count, UTF-8 byte size, stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
   formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted with a
   warning banner), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
-  Space**, **Find** (`Ctrl+F` inside the editor), and **Copy Raw**. Like Column Profile, it docks on the right or left
+  Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down instead of covering it, and counts the matches
+  unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
   220 to 900 px). When Column Profile and Cell Preview fit on the same side, they sit
   side by side with **Column Profile closest to the grid**.
@@ -483,7 +486,7 @@ between them, **Match**, **Rows**, **Layout** (One row, Two rows), **Exact text*
 and **Next difference** with the position ([Moving between differences](#moving-between-differences)), **Column
 Profile** (of the comparison) and **Save Results As**. In a narrow pane the chips first shrink to their sign and count
 and the position hides; then Exact text, Layout, Rows, Match, the sides, Column Profile and Save fold away in that order into
-More results tools (the title, chips and arrows stay), which holds Match Rows By…, Changes Only, One Row per Entry,
+More results tools (the title, chips and arrows stay; the sides and Match shorten only a little before anything folds), which holds Match Rows By…, Changes Only, One Row per Entry,
 Exact Text, Swap Sides, Go to Old Result, Go to New Result, Save Results As and Go to Next and Previous Difference while
 a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each change that comparison in place: the same result
 tab, number and place, renamed when its sides or Exact text change, keeping its column widths (by column name across a
@@ -738,7 +741,7 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | --- | --- |
 | Returns no results | Only in the **Messages** tab, which opens by itself. |
 | Returns results, with only row counts and Varia's own notes | Only in the **Messages** tab. |
-| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it. In a shorter pane it stays one line, with the first error in it if there is one. |
+| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it, with the first error's heading and text in view. In a shorter pane it stays one line, with the first error in it if there is one. |
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their

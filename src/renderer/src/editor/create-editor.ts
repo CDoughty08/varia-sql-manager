@@ -35,6 +35,8 @@ export interface QueryEditorUse {
   readonly widgetHostAttribute?: string
   /** Whether Ctrl/⌘+click opens a definition Peek tab (default true; false for non-SQL viewers like Cell Preview). */
   readonly definitionLinks?: boolean
+  /** Whether Find moves the text down to make room for its box (default false): in a small viewer it would cover the text it finds. */
+  readonly findAboveText?: boolean
 }
 
 /** Safe query-editor defaults before Tools › Options (also keeps partial test doubles on the SSMS defaults). */
@@ -63,7 +65,9 @@ const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions
  */
 export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'editorSelections' | 'statementPreview' | 'queryHints' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
-  const transform = use.compact ? compactEditorOptions : undefined
+  const compact = (options: MonacoEditorOptions) => use.compact ? compactEditorOptions(options) : options
+  const transform = use.findAboveText ? (options: MonacoEditorOptions) => { const next = compact(options); return { ...next, find: { ...next.find, addExtraSpaceOnTop: true } } }
+    : use.compact ? compactEditorOptions : undefined
   const initialOptions = workbench.editorOptions.monacoOptions()
   // Dockview clips panel contents and creates stacking contexts. Keep Monaco's widgets in the document that
   // owns this editor, outside those ancestors; fixed positioning lets Monaco constrain them to the window's edges.

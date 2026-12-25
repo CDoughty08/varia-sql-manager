@@ -213,7 +213,12 @@
 - **Clearer results icons:** **Close Results**, **Hide output** and **Choose Columns** each have an icon of their own, so
   the X only closes a result's tab. **Highlight** in the grid's menu shows each color beside its name on Windows and Linux.
 
-<!-- ui-fixes:output -->
+- **Errors you can read at once:** when the Messages strip under the results opens for an error, it starts at that error, so the message is in view and not only its number, however many messages came before it.
+- **Side panels that answer the first click:** in a narrow output pane, the **Cell Preview Panel**, **Column Profile** and **Pivot Results** buttons are pressed only while their panel is open over the grid, and one click opens or closes it. **Word Wrap**, **Show White Space**, **Pin** and **Selected Columns Only** now show when they are on.
+- **The keyboard stays in the results:** closing Column Profile, Cell Preview or Pivot returns you to the grid, so the arrow keys keep working.
+- **Column Profile opens at your column:** the card of the selected cell's column is in view when the panel opens, and the list stays put once you scroll it.
+- **Find in Cell Preview shows what it finds:** the search box moves the value down instead of covering it, and the number of matches shows at the panel's default width.
+- **Comparisons name both sides:** the comparison toolbar keeps the two result names and the match rule readable, and shortens or folds away its other controls first.
 
 - **Smoother work with large values:** Cell Preview, and tabs opened from a cell, fill a value of many thousands of lines without pausing, moving sideways or wrapping again each time its line numbers gain a digit. Closing or switching to a tab with results takes less time before the editor responds.
 

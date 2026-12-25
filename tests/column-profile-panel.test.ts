@@ -796,6 +796,35 @@ describe('column profile selection peek', () => {
     view.unmount()
   })
 
+  it('brings the active column\'s card back into view as the first figures arrive, unless the list was moved, and not later', async () => {
+    const reveal = vi.spyOn(profileMotion, 'revealCard')
+    const shown = () => { const cards = reveal.mock.calls.map(([card]) => card.getAttribute('aria-label')); reveal.mockClear(); return cards }
+    try {
+      const view = fixture(40, 'e1', undefined, undefined, undefined, false)
+      view.panel.select(columns('e1', 35, 35))
+      view.render(true)
+      expect(shown()).toEqual(['c35'])
+      // 40 columns are asked for in two requests: the cards of each grow as it answers.
+      await view.answer(0, 1000, 100)
+      expect(shown()).toContain('c35')
+      await view.answer(1, 1000, 100)
+      expect(shown()).toContain('c35')
+      // More rows: the list stays where it is read.
+      view.setSnapshot({ state: 'complete', rowsAvailable: 2000 })
+      await view.answer(2, 2000, 100)
+      expect(shown()).toEqual([])
+      view.unmount()
+      const moved = fixture(40, 'e1', undefined, undefined, undefined, false)
+      moved.panel.select(columns('e1', 35, 35))
+      moved.render(true)
+      shown()
+      act(() => { moved.container.querySelector('.profile-cards')!.dispatchEvent(new WheelEvent('wheel', { bubbles: true })) })
+      await moved.answer(0, 1000, 100)
+      expect(shown()).toEqual([])
+      moved.unmount()
+    } finally { reveal.mockRestore() }
+  })
+
   it('lists only the selected columns with Selected Columns Only, follows the selection there, and Show all turns it off', async () => {
     const view = fixture(6)
     view.panel.select(columns('e1', 1, 2))

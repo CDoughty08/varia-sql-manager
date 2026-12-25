@@ -2127,6 +2127,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-panel-overlay .profile-head { gap: 2px; }
 .profile-head > .profile-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .profile-head > .icon-button { flex-shrink: 0; }
+:is(.profile-head, .cell-preview-actions) .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .results-panel-overlay > .profile-panel > .profile-sash { display: none; }
 .cell-preview-subbar { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .cell-preview-type { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
@@ -2143,6 +2144,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .cell-preview-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; background: var(--varia-editor-background); }
 .cell-preview-editor { flex: 1; min-height: 0; }
 .cell-preview-editor[hidden] { display: none; }
+/* Monaco drops Find's match count at the default width. The search text gives way to it there; a narrower box has no room for both. */
+.cell-preview-editor .monaco-editor .find-widget.reduced-find-widget:not(.narrow-find-widget) .matchesCount { display: flex; }
 .cell-preview-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; color: var(--varia-descriptionForeground); }
 .cell-preview-empty.paused { min-height: 0; overflow: auto; justify-content: safe center; }
 .cell-preview-empty.paused > button { flex: none; }
@@ -2713,7 +2716,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    2 px padding each side, 1 px border); the sides' names are cut first. */
 .rg-compare-bar { flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-2); height: 29px; box-sizing: border-box; padding: 2px 8px; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); font: var(--varia-size-xs)/16px var(--varia-font-ui); color: var(--varia-panelTitle-activeForeground); }
 .rg-compare-title { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
-.rg-compare-sides { flex-shrink: 1; min-width: 48px; overflow: hidden; display: inline-flex; align-items: center; gap: 2px; }
+/* As wide as the names, and never cut below what tells the two apart: the controls after them fold away first. */
+.rg-compare-sides { flex-shrink: 1; min-width: calc-size(max-content, min(size, 160px)); overflow: hidden; display: inline-flex; align-items: center; gap: 2px; }
 .rg-compare-side { min-width: 0; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 4px; border: 0; background: none; color: var(--varia-resultsGrid-linkForeground); font: inherit; text-decoration: underline; cursor: pointer; }
 .rg-compare-side.is-closed { color: var(--varia-panelTitle-inactiveForeground); text-decoration: none; cursor: default; }
 .rg-compare-side.is-baseline { display: inline-flex; align-items: center; gap: 3px; color: var(--varia-panelTitle-activeForeground); text-decoration: none; cursor: default; font-weight: 600; }
@@ -2728,7 +2732,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) { .rg-compare-exact[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; } .rg-compare-bar [aria-disabled="true"] { color: GrayText; opacity: 1; } }
 /* The comparison toolbar's Match, Rows, chips, Column Profile and Save; a narrow pane folds them away in order (comparisonFolds),
    into More results tools; the chips first shrink to their sign and count. */
-.rg-compare-match { flex-shrink: 1; display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 200px; height: 22px; overflow: hidden; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-activeForeground); font: inherit; }
+.rg-compare-match { flex-shrink: 1; display: inline-flex; align-items: center; gap: 2px; min-width: calc-size(max-content, min(size, 110px)); max-width: 200px; height: 22px; overflow: hidden; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-activeForeground); font: inherit; }
 .rg-compare-match > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Key columns' ⚷, which the button's name says as "key columns". */
 .rg-compare-match > .rg-compare-key::before { content: "\26B7\00a0" / ""; }
@@ -16122,6 +16126,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .format-profile-widget-item.is-selected,
     .profile-strip-action[aria-pressed="true"],
     .rg-compare-bar .results-icon-toggle[aria-pressed="true"],
+    .profile-head .icon-button[aria-pressed="true"],
+    .cell-preview-actions .icon-button[aria-pressed="true"],
     .comparison-pairing > button[aria-pressed="true"],
     .compare-match-item.active,
     .column-filter-item.selected,

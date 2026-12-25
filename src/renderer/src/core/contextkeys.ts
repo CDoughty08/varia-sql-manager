@@ -7,7 +7,7 @@ import type { DocumentSnapshot } from '../services/documents'
 import type { EditorGroupSnapshot } from '../services/editor-groups'
 import type { BookmarkSnapshot } from '../editor/bookmarks'
 import type { EditorOptions } from '../services/editor-options'
-import type { QueryOutputService } from '../services/query-output'
+import { panelShown, type QueryOutputService } from '../services/query-output'
 import { windows, type WindowRegistry } from './windows'
 import type { ShellOptions } from '../services/shell-options'
 import type { QuerySnapshot } from '../services/queries'
@@ -248,6 +248,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
   }
   const output = active && isQueryDocument(active) ? inputs.output?.get(active.id) : undefined
   const grid = inputs.activeWorkspace === 'ssis' ? undefined : output?.grid
+  const folded = inputs.activeWorkspace === 'ssis' ? undefined : output?.folded
   const resultsWhitespace = grid?.whitespace ?? inputs.resultsWhitespace
   const resultsSortText = grid?.sortText ?? inputs.resultsSortText
   const activeConnection = active?.connectionId ? connections.find(connection => connection.id === active.connectionId) : undefined
@@ -270,8 +271,8 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     editorWhitespace: !!inputs.whitespace, editorLineNumbers: !!inputs.lineNumbers,
     resultsWhitespaceSpaces: resultsWhitespace === 'spaces', resultsWhitespaceAll: resultsWhitespace === 'all',
     resultsSortTextChars: resultsSortText === 'chars', resultsSortTextBytes: resultsSortText === 'bytes',
-    resultsCellPreview: grid?.cellPreview ?? !!inputs.resultsCellPreview, resultsCellPreviewLeft: inputs.resultsCellPreviewPosition === 'left',
-    resultsColumnProfile: grid?.columnProfile ?? !!inputs.resultsColumnProfile, resultsProfileLeft: inputs.resultsProfilePosition === 'left',
+    resultsCellPreview: panelShown(folded, 'preview', grid?.cellPreview ?? !!inputs.resultsCellPreview), resultsCellPreviewLeft: inputs.resultsCellPreviewPosition === 'left',
+    resultsColumnProfile: panelShown(folded, 'profile', grid?.columnProfile ?? !!inputs.resultsColumnProfile), resultsProfileLeft: inputs.resultsProfilePosition === 'left',
     resultsProfileSelectedOnly: grid?.columnProfileSelectedOnly ?? !!inputs.resultsProfileSelectedOnly, resultsRowSize: grid?.rowSize ?? !!inputs.resultsRowSize,
     resultsTabs: (grid?.layout ?? inputs.resultsLayout) === 'tabs', resultsGridTransposed: !!active && !!inputs.resultsTurned?.[active.id],
     resultsGridComparison: !!active && !!inputs.resultsComparing?.[active.id], comparisonInputsOpen: !!active && !!inputs.resultsComparing?.[active.id]?.inputsOpen,

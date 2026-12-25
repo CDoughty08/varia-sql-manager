@@ -681,7 +681,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(dialog()).toBe('Pivot')
     await command('output.toggleCellPreview')
     expect(dialog()).toBe('Cell Preview')
-    await command('output.toggleColumnProfile')
+    // On, but folded away: the toggle opens it rather than turning it off unseen.
     await command('output.toggleColumnProfile')
     expect(dialog()).toBe('Column Profile')
     setWidth(600)
@@ -699,6 +699,54 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     setWidth(1200)
     setWidth(400)
     expect(dialog()).toBeUndefined()
+  })
+
+  it('presses a folded panel\'s tool only while the panel is open, and opens and closes it with one click each', async () => {
+    const { host, command, f, tab } = outputFixture(400)
+    await command('output.toggleCellPreview')
+    await command('output.toggleColumnProfile')
+    await command('output.pivot')
+    const names = { 'Column Profile': 'Column Profile', 'Cell Preview Panel': 'Cell Preview', 'Pivot Results': 'Pivot' }
+    const tool = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="Results tools"] button[aria-label="${name}"]`)!
+    const pressed = () => Object.keys(names).filter(name => tool(name).getAttribute('aria-pressed') === 'true')
+    const checked = () => ['output.toggleColumnProfile', 'output.toggleCellPreview'].filter(id => f.commands.isToggled(id as 'output.toggleColumnProfile', { tabId: tab.id }))
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    const press = async (target: HTMLElement) => { await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); target.click() }) }
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect([dialog(), pressed(), checked()]).toEqual([undefined, [], []])
+    expect(f.context.getState()).toMatchObject({ resultsColumnProfile: false, resultsCellPreview: false })
+    for (const [name, panel] of Object.entries(names)) {
+      await press(tool(name))
+      expect([dialog(), pressed()], name).toEqual([panel, [name]])
+    }
+    // The press alone does not dismiss the panel its own button shows, or the click would only open it again.
+    await press(tool('Pivot Results'))
+    expect([dialog(), pressed(), host.querySelectorAll('.results-panel-buttons > button').length]).toEqual([undefined, [], 2])
+    await press(tool('Column Profile'))
+    expect(checked()).toEqual(['output.toggleColumnProfile'])
+    await press(tool('Column Profile'))
+    expect(f.output.get(tab.id).grid?.columnProfile).toBe(false)
+  })
+
+  it('gives the grid the focus when the side panel that has it closes, and leaves a focus chosen since', async () => {
+    const { host, command } = outputFixture(1600)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
+    HTMLElement.prototype.checkVisibility ??= () => true
+    const close = async (name: string, meanwhile?: () => void) => {
+      const button = host.querySelector<HTMLButtonElement>(`button[aria-label="Close ${name}"]`)!
+      await act(async () => { button.focus(); button.click(); meanwhile?.() })
+      expect(host.querySelector(`button[aria-label="Close ${name}"]`)).toBeNull()
+    }
+    for (const [name, open] of [['Column Profile', 'output.toggleColumnProfile'], ['Pivot', 'output.pivot']] as const) {
+      await command(open)
+      await close(name)
+      expect(document.activeElement?.hasAttribute('data-result-grid'), name).toBe(true)
+    }
+    await command('output.pivot')
+    const messages = host.querySelector<HTMLElement>('[data-output-tab="messages"]')!
+    await close('Pivot', () => messages.focus())
+    expect(document.activeElement).toBe(messages)
   })
 
   it('OutputPane applies quick toggles locally and lets a later Pivot take the folded panel', async () => {

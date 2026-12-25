@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useSyncExternalStore, type Keyboa
 import type { DiffKindName, DiffLayout } from '../../../shared/contracts'
 import Icon from '../Icon'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { useGridSetting } from './useGridSetting'
+import { useGridSetting, usePanelShown } from './useGridSetting'
 import { isElement } from '../core/focus'
 import { observeResize } from '../core/windows'
 import MatchMenu from './MatchMenu'
@@ -58,7 +58,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   // A sort or filter being built for this grid holds kind chips off once shown (matching GridShell and ResultsToolbar).
   const held = useSyncExternalStore(results.operations.subscribe, () => { const op = results.operations.building(tabId, entry.key); return !!op && op.shown })
   const noticeKey = useSyncExternalStore(compare.subscribe, () => { const { notices, refused, dismissed } = compare.getSnapshot(); return `${notices.get(entry.key) ?? ''}|${refused.has(entry.key)}|${[...dismissed.get(entry.key) ?? []].join('|')}` })
-  const profile = useGridSetting(tabId, 'columnProfile')
+  const profile = usePanelShown(tabId, 'profile', useGridSetting(tabId, 'columnProfile'))
   const ref = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null)
   const closed = sources?.find(source => source.entry === undefined && !source.baselineOpen)
   // Why the controls that re-run are unavailable: an input closed or a baseline was unpinned (D10).
@@ -171,7 +171,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
         {positionLabel && <span className="rg-compare-position">{positionLabel}</span>}
       </span>
       <span className="rg-compare-gap" />
-      <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" aria-label="Column Profile" aria-pressed={profile} tabIndex={-1} title="Column Profile of this comparison: each column's changes"
+      <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" data-panel-toggle="profile" aria-label="Column Profile" aria-pressed={profile} tabIndex={-1} title="Column Profile of this comparison: each column's changes"
         onClick={() => { focusGrid(); void commands.execute('output.toggleColumnProfile', { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }, 'toolbar') }}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" data-control="save" data-fold-group="save" aria-label="Save Results As" tabIndex={-1} title="Save Results As: the comparison, with its change markers and input row numbers"
         onClick={event => { focusGrid(); void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar') }}><Icon name="save-as" /></button>

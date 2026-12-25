@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -370,11 +370,13 @@ try {
 
   // 7. The Messages strip opens by itself beside the two rows of tabs when an error arrives and the pane has room.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
-  await run('-- varia-fake: sets=N1*3,W1*2000 messages=2 errors=1')
+  await run('-- varia-fake: sets=N1*3,W1*2000 messages=8 errors=1')
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2'])
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(resultTabPanel(page)).toBeVisible()
-  console.log('Grouped results checks: the Messages strip opens beside the tabs when the pane fits both rows, a grid and the strip.')
+  // The messages before the error leave its text in view, not only its heading.
+  await expect.poll(() => messagesStripShows(page, 'Fake error 1.')).toBe(true)
+  console.log('Grouped results checks: the Messages strip opens beside the tabs, at the error, when the pane fits both rows, a grid and the strip.')
 
   // 8. The palette's Results as Tabs from a grid switches the layout, and the grid of the same view takes the focus
   // back; then Stacked again from the editor: every grid is drawn, nothing was rebuilt.

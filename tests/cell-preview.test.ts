@@ -598,6 +598,7 @@ describe('CellPreviewPanel component', () => {
     const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } })
     if (scenario === 'xml') panel.asXml()
     panel.render(true)
+    expect(create.mock.calls[0]![2]).toMatchObject({ findAboveText: true })
     const text = scenario === 'xml' ? '<a>one\r\ntwo</a>' : 'x'.repeat(prefix) + '\r\nsecond'
     await panel.answer(0, text)
     expect(panel.eol()).toBe('CRLF')
