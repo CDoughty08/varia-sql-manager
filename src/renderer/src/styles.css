@@ -15249,7 +15249,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
-    & :not(.connection-swatch, .connect-live-dot, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & :not(.connection-swatch, .connect-live-dot, .live-dot, .ssis-corner-count, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & .live-dot { background: HighlightText; }
+    /* It covers the icon under it in the fill of the button. */
+    & .ssis-corner-count { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
   }
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   /* The buttons over the end of a row's name cover it in the row's fill. */
