@@ -324,13 +324,13 @@ try {
   await resultsPickerFilter(page).fill('result 4')
   await expect(resultsPicker(page).getByRole('option')).toHaveText([new RegExp(`^${longName}Result 4Table$`)])
   await page.keyboard.press('Escape')
-  // The Compare picker on Result 2 offers each other Table by its name, with its number beside it.
+  // The Compare picker on Result 2 offers each other Table by its name and rows, with its number below.
   await gridCell(resultGrid(page, 'Result 2'), 0, 0).click({ button: 'right' })
   await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   const comparePicker = page.getByRole('dialog', { name: 'Compare', exact: true })
   await expect(comparePicker.getByRole('radio')).toHaveCount(3)
-  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*Result 1\b/ })).toHaveCount(1)
-  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*Result 3\b/ })).toHaveCount(1)
+  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*5 rows\s*Result 1\b/ })).toHaveCount(1)
+  await expect(comparePicker.getByRole('radio', { name: /^Totals\s*5 rows\s*Result 3\b/ })).toHaveCount(1)
   await page.keyboard.press('Escape')
   await expect(comparePicker).toHaveCount(0)
   console.log('Grouped results checks: named results show their names on their tabs (a long one cut short, its whole name in the tooltip), unnamed ones their numbers, and two of one name are told apart by number in Go to Result and the Compare picker.')
