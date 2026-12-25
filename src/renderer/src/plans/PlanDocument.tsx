@@ -32,7 +32,7 @@ interface LeftPlace { scrollLeft: number; scrollTop: number; width: number; heig
 const bookkeeping = new WeakMap<object, SourceBookkeeping>()
 
 /**
- * Scrolls back to a place on a line just drawn farther. Monaco measures a long line only later, and until then scrolls no farther than it knows.
+ * Scrolls back to a place. Monaco measures a long line only later, and until then scrolls no farther than it knows and then to the caret.
  * A selection that was in view there stays in view in a smaller editor too.
  */
 function scrollBack(view: editor.IStandaloneCodeEditor, place: LeftPlace): void {
@@ -101,12 +101,13 @@ export default function PlanDocument({ documentId, place: group, source, onSourc
     const view = source ? documents.editorOf(documentId) : undefined
     measureShownEditor(view)
     if (!view || !model) return
-    // Back from the graph or another tab, or in another group's editor, the kept place can be past what Monaco draws by itself.
-    // A selection made meanwhile, such as by a search, is where to go instead.
+    // Back from the graph or another tab, or in another group's editor, the kept place can be past what Monaco draws by itself,
+    // and Monaco's own return to it stops short on any long line. A selection made meanwhile, such as by a search, is where to go instead.
     const place = view.getSelection(), left = kept.left
-    if (place && drawAsFarAs(view, Math.max(place.startColumn, place.endColumn))) {
+    if (place) {
+      const drawn = drawAsFarAs(view, Math.max(place.startColumn, place.endColumn))
       if (left?.selection.equalsRange(place)) scrollBack(view, left)
-      else view.revealRangeInCenter(place)
+      else if (left || drawn) view.revealRangeInCenter(place)
     }
     // Followed while it shows: by the time this view goes, the editor can hold another document.
     const follow = () => {

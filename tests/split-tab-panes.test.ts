@@ -158,6 +158,22 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
       expect(document.activeElement?.matches('[data-output-tab][aria-selected="true"]')).toBe(true)
     }
     await act(async () => run.finish())
+    // An estimate has no run of its own, and replaces the run's plan, then the estimate before it.
+    const plan = () => host.querySelector<HTMLElement>('[data-plan-stub]')!
+    await act(async () => f.output.show(tab.id, 'plan'))
+    for (let again = 0; again < 2; again++) {
+      const answer = deferred<{ ok: true; value: { plans: { batchNumber: number; iteration: number; xml: string }[]; database: string } }>()
+      Object.assign(f.api, { estimatePlan: () => answer.promise })
+      const old = plan()
+      old.focus()
+      expect(document.activeElement).toBe(old)
+      let estimated!: Promise<void>
+      await act(async () => { estimated = f.queries.estimate(tab.id) })
+      expect(old.isConnected).toBe(false)
+      expect(document.activeElement?.matches('[data-output-tab="plan"][aria-selected="true"]')).toBe(true)
+      await act(async () => { answer.resolve({ ok: true, value: { plans: [{ batchNumber: 1, iteration: 1, xml: '<ShowPlanXML />' }], database: 'master' } }); await estimated })
+      expect(document.activeElement?.matches('[data-output-tab="plan"]')).toBe(true)
+    }
   })
 
   it('registers the displayed run and drops it when a different or released snapshot arrives', async () => {

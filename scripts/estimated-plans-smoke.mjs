@@ -250,15 +250,38 @@ try {
     await expect(editorTextbox(page)).toBeFocused()
     // A saved plan is often one long line. Go to XML scrolls to an operator past the columns Monaco draws on its own.
     // The comment makes the fake backend answer with these node ids.
-    const oneLine = join(control, 'one-line.sqlplan')
-    await writeFile(oneLine, `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5"><!-- large-outline --><BatchSequence><Batch><Statements><StmtSimple StatementText="${'SELECT 1; '.repeat(1_200)}" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Stream Aggregate" LogicalOp="Aggregate" EstimateRows="1"><StreamAggregate><RelOp NodeId="1" PhysicalOp="Index Scan" LogicalOp="Index Scan" EstimateRows="1" /></StreamAggregate></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`)
-    await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, oneLine)
-    await page.keyboard.press(`${mod}+o`)
-    await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('one-line.sqlplan')
-    await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).first().click()
-    await planViewer(page).getByRole('button', { name: 'Go to XML', exact: true }).click()
-    const element = page.getByRole('code').getByText('"Index Scan"', { exact: true }).first()
-    await expect(element).toBeInViewport()
+    const oneLinePlan = statements => `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5"><!-- large-outline --><BatchSequence><Batch><Statements><StmtSimple StatementText="${'SELECT 1; '.repeat(statements)}" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Stream Aggregate" LogicalOp="Aggregate" EstimateRows="1"><StreamAggregate><RelOp NodeId="1" PhysicalOp="Index Scan" LogicalOp="Index Scan" EstimateRows="1" /></StreamAggregate></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+    const element = page.getByRole('code').getByText('"Index Scan"', { exact: true }).first(), read = page.getByRole('code').getByText('"Stream Aggregate"', { exact: true }).first()
+    const goToElement = async (name, statements) => {
+      const file = join(control, name)
+      await writeFile(file, oneLinePlan(statements))
+      await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, file)
+      await page.keyboard.press(`${mod}+o`)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText(name)
+      await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).first().click()
+      await planViewer(page).getByRole('button', { name: 'Go to XML', exact: true }).click()
+      await expect(element).toBeInViewport()
+    }
+    // Read on along the line, away from the operator, and to another tab: the plan comes back where it was being read.
+    const readOnAndReturn = async name => {
+      await element.hover()
+      await expect(async () => {
+        await page.mouse.wheel(-120, 0)
+        await expect(element).not.toBeInViewport({ timeout: 250 })
+      }).toPass()
+      await expect(read).toBeInViewport()
+      await selectOpenDocument(page, /^SQLQuery2/)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('SQLQuery2')
+      await documentTabs(page).getByRole('tab', { name, exact: true }).click()
+      await expect(read).toBeInViewport()
+      await expect(element).not.toBeInViewport()
+      await page.keyboard.press(`${mod}+w`)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText(name)
+    }
+    // A line Monaco draws whole by itself returns to its caret unless the place is kept.
+    await goToElement('short-line.sqlplan', 500)
+    await readOnAndReturn('short-line.sqlplan')
+    await goToElement('one-line.sqlplan', 1_200)
     // Each editor group has its own editor: the one the plan moves to draws the line as far and shows the same place.
     const planTab = documentTabs(page).getByRole('tab', { name: 'one-line.sqlplan', exact: true })
     for (const [item, groups] of [['Split Right', 2], ['Move to Previous Group', 1]]) {
@@ -267,21 +290,7 @@ try {
       await expect(editorGroups(page)).toHaveCount(groups)
       await expect(element).toBeInViewport()
     }
-    // Read on along the line, away from the operator, and to another tab: the plan comes back where it was being read.
-    const read = page.getByRole('code').getByText('"Stream Aggregate"', { exact: true }).first()
-    await element.hover()
-    await expect(async () => {
-      await page.mouse.wheel(-120, 0)
-      await expect(element).not.toBeInViewport({ timeout: 250 })
-    }).toPass()
-    await expect(read).toBeInViewport()
-    await selectOpenDocument(page, /^SQLQuery2/)
-    await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('SQLQuery2')
-    await planTab.click()
-    await expect(read).toBeInViewport()
-    await expect(element).not.toBeInViewport()
-    await page.keyboard.press(`${mod}+w`)
-    await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText('one-line.sqlplan')
+    await readOnAndReturn('one-line.sqlplan')
     if (live) {
       // Saved XML uses the same parser and diagnostic UI as captured plans, through the normal Open entry point.
       await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, resolve('tests/fixtures/plans/diagnostics.sqlplan'))

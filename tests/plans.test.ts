@@ -51,6 +51,8 @@ describe('execution plans', () => {
     expect(result.statements).toHaveLength(maxQueryPlanDocuments)
     expect(result.statements.at(-1)).toMatchObject({ id: 'plan-63:s', sourceKey: 'plan-63' })
     expect(result.notices[0]).toContain('Choose an XML source to open any retained plan.')
+    // Every document drawn is fine, but some are missing.
+    expect(result.incomplete).toBe(true)
   })
   it('allows large plans to save and recover while retaining ordinary SQL document limits', () => {
     const content = 'x'.repeat(5_000_001)

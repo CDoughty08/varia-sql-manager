@@ -1026,14 +1026,15 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     }
     // Not "1 statements".
     expect(localHost.querySelector('.plan-tools-count')?.textContent).toMatch(/^1 statement\b(?!s)/)
-    const usable = () => graphTools.filter(name => button(name)?.disabled === false)
+    // The collapse button is named for what it does next.
+    const usable = () => [...graphTools, 'Expand inputs'].filter(name => button(name)?.disabled === false)
     const withLayout = ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
     await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
     await vi.waitFor(() => expect(usable()).toEqual(withLayout))
     // A comparison asks whether there is a graph to fit.
     await vi.waitFor(() => expect(viewer.current!.drawsGraph()).toBe(true))
     await act(async () => button('Collapse inputs')!.click())
-    const collapsed = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
+    const collapsed = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out', 'Expand inputs']
     expect(usable()).toEqual(collapsed)
     // It turns itself off, which would drop the focus on the page and leave F5 to nobody.
     button('Expand all')!.focus()

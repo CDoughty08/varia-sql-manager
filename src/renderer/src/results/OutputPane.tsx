@@ -302,7 +302,7 @@ export function useLayoutFocus(tabs: boolean, focused: () => string | undefined)
 }
 
 /**
- * A new run, or the view it opens, replaces what had the focus (F5 in a grid, in Messages or on a plan), which would leave
+ * A new run or estimate, or the view it opens, replaces what had the focus (F5 in a grid, in Messages or on a plan), which would leave
  * the focus on the page and the next F5 to nobody. So does a popover of the output (a column's filter, Compare), which is
  * drawn outside the pane and closes with the old run. The shown view's tab takes the focus, unless something else has by then.
  * Read while rendering, before the commit removes the focused element.
@@ -510,7 +510,7 @@ function OutputPane(props: Props) {
   // One view at a time under tabs, or every view stacked (queryResults.grid.layout). Peek's bare runs are never drawn here.
   const tabs = layoutTabs && !tab?.bare
   const summaryActive = isSummaryActive(tab)
-  useRunFocus(root, `${tab?.queryId ?? ''}|${pane}`)
+  useRunFocus(root, `${tab?.queryId ?? ''}|${estimated?.requestId ?? ''}|${estimated?.released ?? ''}|${pane}`)
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
   const planCount = estimated ? estimated.result?.plans.length ?? 0 : plans.length

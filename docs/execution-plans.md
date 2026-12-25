@@ -58,8 +58,8 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
   results grid's copy is.
 - What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip at the end of the toolbar.
-  The chip is a warning when a captured plan could not be displayed, partial snapshots were left out to stay within the
-  viewer's limits, or live sampling failed. Other notices, such as shortened text, are only information. The chip, the filter
+  The chip is a warning when a captured plan could not be displayed, the run has more than the 64 plan documents the canvas
+  shows, partial snapshots were left out to stay within the viewer's limits, or live sampling failed. Other notices, such as shortened text, are only information. The chip, the filter
   and **Missing Index** stay in view while a narrow toolbar scrolls.
 - **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to graph** keeps selection and
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.

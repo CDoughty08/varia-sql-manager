@@ -216,11 +216,11 @@ it('comes back to where the XML was scrolled, and to its selection when that cha
   const model = { getValue: () => text, getVersionId: () => 1, onDidChangeContent: () => ({ dispose() {} }) }
   const range = (startColumn: number) => ({ startLineNumber: 1, startColumn, endLineNumber: 1, endColumn: startColumn + 20, equalsRange: (value: { startColumn: number }) => value.startColumn === startColumn })
   // As Monaco does, it scrolls no farther than the width it knows, and forgets a long line's width with another limit.
-  let shown: object = model, place = range(20_000), limit = 10_000, known = 0, left = 0, top = 0, width = 800
+  let shown: object = model, place = range(5_000), limit = 10_000, known = 0, left = 0, top = 0, width = 800
   const listeners = new Set<() => void>(), calls: string[] = []
   const listen = (listener: () => void) => { listeners.add(listener); return { dispose: () => { listeners.delete(listener) } } }
   const scroll = (scrollLeft: number) => { left = Math.min(scrollLeft, known); for (const listener of [...listeners]) listener() }
-  const editor = { layout() {}, getModel: () => shown, getSelection: () => place, onDidScrollChange: listen, onDidChangeCursorSelection: listen,
+  const editor = { resetLineWidthCaches: () => { known = 0 }, layout: () => scroll(left), getModel: () => shown, getSelection: () => place, onDidScrollChange: listen, onDidChangeCursorSelection: listen,
     updateOptions: (options: { stopRenderingLineAfter: number }) => { limit = options.stopRenderingLineAfter; known = 0; scroll(left) },
     getVisibleRanges: () => [{ startLineNumber: 1, endLineNumber: 1 }], getWidthOfLine: () => known = limit,
     getOffsetForColumn: (_line: number, column: number) => column, getTopForLineNumber: () => 0, getLayoutInfo: () => ({ contentWidth: width, height: 400 }),
@@ -230,6 +230,21 @@ it('comes back to where the XML was scrolled, and to its selection when that cha
   const show = (visible: boolean, source = true) => act(async () => root.render(createElement(WorkbenchProvider, { workbench,
     children: visible ? createElement(PlanDocument, { documentId: 'read', source, onSource() {} }) : null })))
   try {
+    // A place Monaco draws by itself is kept too, though it returns to the caret of a line it has not measured.
+    await show(true)
+    editor.getWidthOfLine(); scroll(3_000)
+    shown = other; scroll(0)
+    await show(false)
+    shown = model
+    await show(true)
+    expect([left, calls]).toEqual([3_000, []])
+    await show(false)
+    place = range(6_000)
+    await show(true)
+    expect(calls).toEqual(['reveal 6000'])
+    calls.length = 0
+    await show(false)
+    place = range(20_000)
     await show(true)
     expect(calls).toEqual(['reveal 20000'])
     calls.length = 0
