@@ -356,7 +356,8 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
     expect(items).toHaveLength(5)
     expect(items[0].getAttribute('aria-checked')).toBe('true')
-    expect(items[4].textContent).toContain('off-edge')
+    // A tab out of view reads like the others: its name and its key.
+    expect([...items[4].children].map(part => part.className)).toEqual(['inspector-tab-menu-label', 'inspector-tab-menu-key'])
     expect(items[4].textContent).toContain('Ctrl+5')
 
     // Escape closes and restores focus to moreBtn.

@@ -3816,6 +3816,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .table-designer-section-head .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .table-designer .options-list { font-size: var(--varia-size-sm); }
 .table-designer .options-row input, .table-designer .options-row select { width: 100%; min-width: 0; height: 20px; padding: 0 4px; line-height: 16px; }
+/* The names keep their share of the narrow panel, and a long one wraps; the short values give up the space. */
+.table-designer-properties .options-row { grid-template-columns: minmax(96px, 1fr) minmax(80px, 50%); padding-inline-start: var(--varia-space-4); }
+.table-designer-properties .options-row label { white-space: normal; overflow-wrap: break-word; }
 .table-designer-description { margin: 0; padding: 6px 10px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .table-designer-description { border-top: 1px solid var(--varia-panel-border); color: var(--varia-editorWidget-foreground); }
 .table-designer-script { width: 100%; min-height: 180px; resize: vertical; font: var(--varia-size-sm)/16px var(--varia-font-mono); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--varia-input-border); white-space: pre; overflow: auto; }
@@ -5747,7 +5750,6 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .inspector-tab-menu-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .inspector-tab-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-tab-menu-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
-.inspector-tab-menu-off { padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .inspector-tab-menu-key { flex: none; color: var(--varia-keybindingLabel-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* Main split and single-scroller pane archetypes. */
 .inspector-pane-flow { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-4) var(--varia-space-4) var(--varia-space-5); container: inspector-pane / inline-size; }
@@ -14705,7 +14707,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
 .object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
 .object-diff-monaco-host { position: absolute; inset: 0; }
-.object-diff-monaco-host[data-fits] .diffOverview .diffViewport { visibility: hidden; }
+[data-fits] > .monaco-diff-editor .diffOverview .diffViewport { visibility: hidden; }
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
    sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */

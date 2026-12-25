@@ -10,6 +10,7 @@ import { TableDesignerService } from '../src/renderer/src/designer/TableDesigner
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { designerStrings, tablePropertySpecs } from '../src/shared/designer/catalog'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -188,6 +189,12 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     const dbRow = aside.querySelector<HTMLElement>('[data-setting="databaseName"]')?.closest('.options-row')!
     await act(async () => { dbRow.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
     expect(aside.querySelector('.table-designer-description')?.textContent).toBe(tablePropertySpecs.find(s => s.id === 'databaseName')?.description)
+
+    // In a narrow panel the names keep at least 96 px, the values give up the space, and a long name wraps.
+    const rules = stylesheetRules()
+    const declared = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.length === 0).flatMap(rule => rule.declarations)
+    expect(declared('.table-designer-properties .options-row')).toContainEqual({ property: 'grid-template-columns', value: 'minmax(96px, 1fr) minmax(80px, 50%)' })
+    expect(declared('.table-designer-properties .options-row label')).toContainEqual({ property: 'white-space', value: 'normal' })
 
     // Identity Specification parent row in Column Properties has data-parent so .options-row:not([data-parent]):has(:disabled) does not grey it out.
     const identityRow = host.querySelector('.table-designer-column-properties [data-setting="identitySpecification"]')?.closest('.options-row')

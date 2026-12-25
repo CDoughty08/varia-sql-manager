@@ -6,7 +6,7 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { ssisDiffLanguages, type SsisDiffLanguage } from '../../../shared/ssis-studio/diff'
 import { typeScale } from '../../../shared/theme/metrics'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
-import { ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
@@ -150,6 +150,7 @@ export default function MonacoDiffField({
     )
     modelsRef.current = models
     diffEditorRef.current = diffEditor
+    const overview = markWhenItFits(diffEditor, container)
 
     const unsubscribeOptions = editorOptionsService?.subscribe
       ? editorOptionsService.subscribe(() => {
@@ -172,6 +173,7 @@ export default function MonacoDiffField({
     return () => {
       unsubscribeOptions?.()
       resizeObserver.dispose()
+      overview.dispose()
       models.dispose()
       diffEditorRef.current = null
       modelsRef.current = null

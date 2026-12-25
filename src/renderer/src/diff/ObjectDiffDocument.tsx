@@ -10,7 +10,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import StatusPill from '../kit/StatusPill'
 import { settingsDocumentOptions } from '../services/documents'
-import { ownDiffEditor } from './own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from './own-diff-editor'
 import type { DiffSideState, ObjectDiffView } from './ObjectDiffService'
 
 interface DiffSummary {
@@ -197,6 +197,7 @@ function MonacoDiffViewport({ view, onDiffSummary, onSplit }: {
     const followSplit = () => { onSplitRef.current(original.getLayoutInfo().width) }
     const splitListener = original.onDidLayoutChange(followSplit)
     followSplit()
+    const overview = markWhenItFits(diffEditor, host)
 
     const unsubOptions = workbench.editorOptions.subscribe(() => {
       if (disposed) return
@@ -218,6 +219,7 @@ function MonacoDiffViewport({ view, onDiffSummary, onSplit }: {
       disposed = true
       diffListener?.dispose()
       splitListener.dispose()
+      overview.dispose()
       onSplitRef.current(undefined)
       unsubOptions()
       modelsRef.current = undefined
@@ -364,14 +366,14 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
           </button>
           <button
             type="button"
-            className="object-diff-btn"
+            className={view.sideBySide ? 'object-diff-btn' : 'object-diff-btn object-diff-btn-active'}
             aria-pressed={!view.sideBySide}
             onClick={() => objectDiff.toggleSideBySide(documentId)}
-            title={view.sideBySide ? 'Switch to inline diff view' : 'Switch to side-by-side diff view'}
-            aria-label={view.sideBySide ? 'Inline View' : 'Side-by-Side View'}
+            title="Show both sides in one column instead of side by side"
+            aria-label="Inline"
           >
-            <Icon name={view.sideBySide ? 'list-flat' : 'split-horizontal'} />
-            <span className="object-diff-wide">{view.sideBySide ? 'Inline' : 'Side-by-Side'}</span>
+            <Icon name="list-flat" />
+            <span className="object-diff-wide">Inline</span>
           </button>
           <span className="object-diff-sep" aria-hidden="true" />
           <button

@@ -19,6 +19,7 @@ it('attaches Monaco diff editors only through ownDiffEditor', () => {
     // without a size measures the height it last wrote, so a diff sizes itself or is given its host's size.
     if ((source.match(/\buseInlineViewWhenSpaceIsLimited: false\b/g)?.length ?? 0) < created) drawn.push(file + ' goes inline by itself')
     if (!/\bautomaticLayout: true\b/.test(source) && !/\.layout\?\.\(\{ width: host\.clientWidth, height: host\.clientHeight \}\)/.test(source)) drawn.push(file + ' keeps its first height')
+    if ((source.match(/\bmarkWhenItFits\(/g)?.length ?? 0) < created) drawn.push(file + ' fills its overview when there is nothing to scroll')
     const importsOwner = /\bimport\s*\{[^}]*\bownDiffEditor\b[^}]*\}\s*from\s*['"][^'"]*\/own-diff-editor['"]/.test(source)
     if (!importsOwner || (source.match(/\bownDiffEditor\s*\(/g)?.length ?? 0) < created) {
       offenders.push(file + ' creates a diff editor without ownDiffEditor')

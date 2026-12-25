@@ -97,7 +97,7 @@ export function TransactionsNote({ model, ownTransactions, closer }: { model: Da
 /**
  * Take Database Offline's and Bring Database Online's General page, as SSMS lays them out (recalled): the database grid
  * (Database Name, Drop All Active Connections for Take Offline, Status, Message), then, for Take Offline, the sessions in
- * the database, which of them have open transactions, and why OK waits for Drop All Active Connections.
+ * the database, which of them have open transactions, and why OK waits for Drop All Active Connections. A success leaves only its outcome.
  */
 export default function DatabaseStatePage({ open, editable }: PageProps) {
   const { dialogs } = useWorkbench()
@@ -125,6 +125,8 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     : open.phase === 'stopped' ? offline ? stoppedMessage : 'Stopped.'
     : model && offline ? sessionsMessage(model) : ''
   const sessions = model?.sessions ?? 0
+  // Once the database is offline its sessions are gone, and what dropping them rolls back is done.
+  const listsSessions = offline && model !== undefined && open.phase !== 'succeeded'
   const name = model ? displayText(model.name) : open.label
   return <div className="object-dialog-state">
     <div className="object-dialog-caption" id="database-state-grid">Databases</div>
@@ -145,8 +147,8 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     {model && model.warnings.length > 0 && <ul className="object-dialog-warnings" aria-label="Warnings">
       {model.warnings.map((warning, index) => <li key={index}><Icon name="warning" /><span>{warning.text}</span></li>)}
     </ul>}
-    {offline && model && <SessionsDisclosure model={model} name={name} defaultOpen />}
-    {offline && model && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop All Active Connections" />}
+    {listsSessions && <SessionsDisclosure model={model} name={name} defaultOpen />}
+    {listsSessions && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop All Active Connections" />}
     {offline && model && sessions > 0 && !draft?.dropConnections && (open.phase === 'ready' || open.phase === 'loading') && <p className="object-dialog-note" role="note">
       <Icon name="info" /><span>OK stays disabled while sessions are connected: SET OFFLINE would wait for them indefinitely. Check Drop All Active Connections to roll back
         their work and disconnect them (WITH ROLLBACK IMMEDIATE), or wait for them to leave and Check Again.</span>

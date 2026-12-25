@@ -5,7 +5,7 @@ import { groupHistoryEntries, type QueryHistoryDialect, type QueryHistoryEntry, 
 import { typeScale } from '../../../shared/theme/metrics'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, windowOf } from '../core/windows'
-import { ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
@@ -159,12 +159,14 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     )
     modelsRef.current = models
     diffRef.current = diff
+    const overview = markWhenItFits(diff, container)
     const unsubOptions = editorOptions.subscribe(() => {
       const next = editorOptions.getSnapshot()
       diff.updateOptions({ fontSize: next.fontSize ?? typeScale.md.size })
     })
     return () => {
       unsubOptions()
+      overview.dispose()
       models.dispose()
       diffRef.current = null
       modelsRef.current = null

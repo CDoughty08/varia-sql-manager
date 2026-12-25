@@ -27,6 +27,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import MonacoDiffField from '../src/renderer/src/ssis-studio/MonacoDiffField'
 import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
 import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { modifiedPane } from './fixtures/diff-pane'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1375,6 +1376,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
         setModelLanguage: vi.fn(),
         createDiffEditor: vi.fn(() => ({
           createViewModel: () => viewModel,
+          getModifiedEditor: () => modifiedPane().editor,
           setModel,
           updateOptions: updateOptionsSpy,
           layout,

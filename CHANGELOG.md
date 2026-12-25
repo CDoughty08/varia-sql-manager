@@ -198,6 +198,10 @@
 - **Comparisons keep the layout you choose:** **Side by side** in Query History's **Diff with Active Tab**, in **Compare With…** and in SSIS Studio's comparisons now shows two columns at any width. Before, a narrower pane silently turned to the inline view while the switch still said otherwise.
 - **Query History's comparison fits its pane:** It follows the window's height, so its last lines can be scrolled to in a smaller window and no empty strip is left in a larger one.
 - **Compare With… says which side is which:** Each side's heading sits exactly over its own script and follows the divider as you drag it. In the inline view the two headings are one, a line for each side. In a narrow pane the toolbar shows icons, with **Left** and **Right** on the two that open a query, instead of a scroll bar and a cut-off **Copy Diff**.
+- **Quieter comparisons:** A script that fits its pane no longer has a solid gray bar down the right edge, only the marks of its changes, in **Compare With…**, Query History and SSIS Studio. **Inline** in **Compare With…** is now a switch that keeps its name and size, so the buttons beside it stay where they are.
+- **Readable names in Table Designer's Properties:** In a narrow window the property names keep their room and the values give up the space. A long name such as **Regular Data Space Specification** wraps instead of being cut off.
+- **Take Offline ends with its outcome:** Once the database is offline, the dialog no longer lists the sessions that were in it or warns about a rollback that has already happened.
+- **Plainer list of sections:** The menu of all sections in Table Properties and the other object pages no longer marks some of them "off-edge".
 
 #### Monitoring
 

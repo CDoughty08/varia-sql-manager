@@ -15,6 +15,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import QueryHistoryPanel from '../src/renderer/src/history/QueryHistoryPanel'
 import { QueryHistoryOptionsSection } from '../src/renderer/src/settings/QueryHistoryOptionsSection'
+import { modifiedPane } from './fixtures/diff-pane'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -706,6 +707,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
         createViewModel: () => view,
         setModel,
         updateOptions: vi.fn(),
+        getModifiedEditor: () => modifiedPane().editor,
         dispose: () => { releases.push('editor') }
       }),
       createModel: (text: string) => ({

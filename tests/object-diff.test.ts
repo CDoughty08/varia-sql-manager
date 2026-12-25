@@ -22,6 +22,7 @@ import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputServ
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { searchHitTarget } from '../src/renderer/src/search/hit-actions'
+import { modifiedPane } from './fixtures/diff-pane'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { cpuNow } from './fixtures/cpu-clock'
 
@@ -1246,9 +1247,11 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     const disposeDiffEditor = vi.fn(() => { teardownOrder.push('diff.dispose') })
     let diffUpdateCb: (() => void) | undefined
     const getLineChanges = vi.fn(() => [{ originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 1, modifiedEndLineNumber: 2 }])
+    const modified = modifiedPane()
     let leftWidth = 560, laidOut: (() => void) | undefined
     const createDiffEditor = vi.fn(() => ({
       createViewModel,
+      getModifiedEditor: () => modified.editor,
       getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: leftWidth }), onDidLayoutChange: (listener: () => void) => { laidOut = listener; return { dispose: vi.fn() } } }),
       setModel: vi.fn((model: unknown) => {
         setModelCalls.push(model)
@@ -1321,9 +1324,20 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     leftWidth = 310
     laidOut!()
     expect(split()).toEqual(['split', '310px'])
-    await act(async () => { fixture.objectDiff.toggleSideBySide(docId) })
+    // Inline is one toggle whose name and icon stay, so pressing it moves none of the buttons beside it.
+    const inline = container.querySelector<HTMLButtonElement>('button[aria-label="Inline"]')!
+    const face = inline.innerHTML
+    expect([inline.textContent, inline.getAttribute('aria-pressed'), inline.className]).toEqual(['Inline', 'false', 'object-diff-btn'])
+    await act(async () => { inline.click() })
     expect(headers.dataset.layout).toBe('inline')
-    await act(async () => { fixture.objectDiff.toggleSideBySide(docId) })
+    expect([inline.getAttribute('aria-label'), inline.innerHTML, inline.getAttribute('aria-pressed'), inline.className]).toEqual(['Inline', face, 'true', 'object-diff-btn object-diff-btn-active'])
+    await act(async () => { inline.click() })
+    expect(headers.dataset.layout).toBe('split')
+    // The overview keeps its slider only while there is something to scroll.
+    const pane = container.querySelector('.object-diff-monaco-host')!
+    expect(pane.hasAttribute('data-fits')).toBe(true)
+    modified.resize(20)
+    expect(pane.hasAttribute('data-fits')).toBe(false)
     expect(createdModels).toHaveLength(2)
     expect(container.textContent).toContain('sql-prod')
     expect(container.textContent).toContain('sql-stage')
@@ -1378,6 +1392,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     })
     container.remove()
 
+    expect(modified.listeners.size).toBe(0)
     expect(setModelCalls).toHaveLength(4)
     expect(setModelCalls[3]).toBeNull()
     expect(swapped.dispose).toHaveBeenCalledTimes(1)
@@ -1429,6 +1444,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
         editor: {
           ...fixture.monaco.editor,
           createDiffEditor: vi.fn(() => ({
+            getModifiedEditor: () => modifiedPane().editor,
             getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: 0 }), onDidLayoutChange: () => ({ dispose: vi.fn() }) }),
             createViewModel: vi.fn(() => ({ dispose: vi.fn() })),
             setModel: vi.fn(),
