@@ -1476,8 +1476,9 @@ try {
     for (const width of [320, 240]) {
       await host.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
       await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
-      await expect(bar.getByRole('button', { name: 'More actions', exact: true })).toBeVisible()
     }
+    // Wider, the Timeline has room for all of its buttons.
+    await expect(bar.getByRole('button', { name: 'More actions', exact: true })).toBeVisible()
     await host.evaluate(node => { node.style.removeProperty('width') })
   }
   // Persisted Timeline dock height carries across package tab switches.
