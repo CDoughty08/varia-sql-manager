@@ -937,6 +937,7 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
     return list
   }
 
+  const estimated = estimates.flatMap(estimate => estimate && !estimate.faked ? [estimate] : [])
   const isCrossStillValid = () => validateBeforeDispatch(tabId, 'cross', plannedTargets, deps, { signal, capturedRevision, silent: true }).ok
   let flagged = buildFlagged()
   for (let turns = 0; flagged.length > 0 && turns < 16; turns++) {
@@ -949,7 +950,7 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       projects: snapshotFlagged.map(item => item.entry),
       prices: showPrices,
       totalBytes,
-      totalProjectCount: bqTargets.length,
+      run: { projects: bqTargets.length, estimated: estimated.length, bytes: estimated.reduce((sum, estimate) => sum + estimate.bytesProcessed, 0) },
       ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
       tabId
     }, signal, onScreen => {

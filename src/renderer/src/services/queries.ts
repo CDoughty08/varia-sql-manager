@@ -1814,7 +1814,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId))
           this.update(tabId, { ...state, session: { connectionId: connection.id, spid, login } })
-      }, { discard: options.discardResults === true, ...cellCaps ? { cellCaps } : {}, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
+      }, { discard: options.discardResults === true, ...preview ? { preview: true } : {}, ...cellCaps ? { cellCaps } : {}, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
         if (!attach) this.rememberStartedBigQueryJob(job.project, job.jobId)
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && !state.running.jobId) this.update(tabId, { ...state, running: { ...state.running, jobId: job.jobId, jobProject: job.project } })

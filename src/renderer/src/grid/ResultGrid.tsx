@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { QueryResult } from '../../../shared/contracts'
+import { bigQueryPreviewRows } from '../../../shared/bigquery/objects'
 import { focusOutput } from '../contributions/output-focus'
 import { argsFor, outputTarget } from '../menus/targets'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -105,8 +106,11 @@ export function loadingText(loading: string, snapshot: { rowsAvailable: number; 
   return total ? `Loading into memory: ${formatCount(snapshot.rowsAvailable)} of ${formatCount(total)} rows.` : `Loading into memory: ${formatCount(snapshot.rowsAvailable)} rows.`
 }
 
+/** Preview Rows read all it ever reads of a longer table: a fact about it, not a warning. */
+export const previewCapped = (o: { truncated?: string; rowsStored: number; preview?: boolean }) => !!o.preview && o.truncated === 'rowLimit' && o.rowsStored >= bigQueryPreviewRows
+
 /** Why the grid shows fewer rows than the query read, if it does (B8 strips). */
-export function truncationText(o: { truncated?: string; rowsStored: number; rowsRead: number; budget?: QueryResult['budget']; residence?: string; rowsAvailable?: number; bigQuery?: boolean }): string | undefined {
+export function truncationText(o: { truncated?: string; rowsStored: number; rowsRead: number; budget?: QueryResult['budget']; residence?: string; rowsAvailable?: number; bigQuery?: boolean; preview?: boolean }): string | undefined {
   // A windowed BigQuery result keeps no rows here: what it can show is what the grid can read, capped by the rows-kept limit
   // or, past that, by 32-bit row indexes.
   const remote = o.residence === 'remote'
@@ -119,6 +123,8 @@ export function truncationText(o: { truncated?: string; rowsStored: number; rows
     const bytes = o.budget?.stoppedBytes ?? (o.truncated === 'queryBudget' ? o.budget?.queryBytes : o.budget?.globalBytes)
     return `${shown}: the result memory budget${bytes ? ` (${formatBytes(bytes)})` : ''} is full. Execution continued; close other results to free memory.`
   }
+  // Preview Rows stops at its own count, which no option changes, and ran no query. A lower limit is the option's.
+  if (previewCapped(o)) return `First ${formatCount(o.rowsStored)} of ${formatCount(o.rowsRead)} rows (Preview Rows reads at most ${formatCount(bigQueryPreviewRows)}).`
   // The one rows-kept limit lives with SQL Server's grid options; a BigQuery result follows it too, so its strip says where.
   if (o.truncated === 'rowLimit') return remote || o.bigQuery
     ? `${shown}: the limit on rows kept per execution was reached (Rows kept per execution, in Tools › Options › Query Results › SQL Server › Results to Grid, applies to BigQuery results too). The query ran in full.`
@@ -149,6 +155,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   // drawn until its tab's state catches up, so the tab's run must be this result's run and still running.
   const runningId = useSyncExternalStore(queries.subscribe, () => queries.getSnapshot()[tabId]?.running?.queryId)
   const resultsRun = useSyncExternalStore(results.subscribe, () => { const run = results.getSnapshot()[tabId]; return run?.status === 'running' ? run.queryId : undefined })
+  const previewed = useSyncExternalStore(results.subscribe, () => !!results.getSnapshot()[tabId]?.preview)
   const running = runningId !== undefined && runningId === resultsRun
   const gridArgs = { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }
   const current = () => results.currentEntry(tabId, entry.key)?.handle === entry.handle
@@ -436,7 +443,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const onApi = useCallback((api: GridShellApi | undefined) => { apiRef.current = api }, [])
   const setRootEl = useCallback((element: HTMLDivElement | null) => { rootEl.current = element }, [])
   const lost = snapshot.state === 'lost'
-  const truncation = truncationText({ ...snapshot, budget, bigQuery: provider === 'bigquery' })
+  const truncated = { ...snapshot, budget, bigQuery: provider === 'bigquery', preview: previewed }
+  const truncation = truncationText(truncated)
   const sources = useMemo(() => { const snapshot = results.getSnapshot(), tab = snapshot[tabId]; return compared ? compareSources(tab, slotOf(tab, entry.key)?.sources ?? [], snapshot, (id, set) => compare.hasBaseline(id, set)) : undefined }, [compared, sourceKeys, baselineKeys, results, compare, tabId, entry])
   // A comparison's strip says what it found, with what its highlights say after it; its notices are under its toolbar.
   const compareNote = compared ? [compareText(compared, sources), highlightText(marked, { comparison: true })].filter(Boolean).join(' ') : undefined
@@ -547,6 +555,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote
+  const plain = note !== undefined && note === truncation && previewCapped(truncated)
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.
   return <GridShell whitespace={whitespace} mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}
@@ -563,7 +572,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     }}
     sort={sort?.keys} onSort={(column, add) => results.cycleSort(tabId, key, column, add)} funnels={funnels} busy={busy} onHeld={() => results.operations.refused(tabId, key)}
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
-    strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
+    strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {}, ...plain ? { plain } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
     summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
 }

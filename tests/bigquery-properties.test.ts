@@ -489,7 +489,7 @@ describe('BigQueryPropertiesService', () => {
       connectionId: 'bq-1',
       preview: { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
     }))
-    expect(results.begin).toHaveBeenCalledWith(expect.any(String), expect.any(String), undefined, { bare: true })
+    expect(results.begin).toHaveBeenCalledWith(expect.any(String), expect.any(String), undefined, { bare: true, preview: true })
     expect(service.view(id)?.preview).toEqual({ status: 'loading' })
 
     executeReplies[0].resolve({

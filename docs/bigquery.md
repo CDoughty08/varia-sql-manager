@@ -255,7 +255,8 @@ not re-attached yet only attaches, so that job's session and results come back f
   path, **Query in New Tab** opens a pre-filled `SELECT * FROM … LIMIT 1000;` tab, and **Insert** inserts the table
   reference into the active query editor. Inside the Results pane's compact bottom Messages strip, the card degrades to
   lean inline Job ID and table-link rows. For the current run, the full log and the strip remember which
-  job details and child tables you expanded. Switching tabs also keeps the height of the jobs pane in
+  job details and child tables you expanded. One job's card is whole even in a short pane, and open details take the
+  pane's height but for a few lines of the log, unless you set the height with the splitter. Switching tabs also keeps the height of the jobs pane in
   the full log. The Results status shows the bytes processed beside the row count
   ("1.24 GiB processed · < $0.01"). Each job's start and end also go to the renderer as a `query.job` event
   (docs/ipc.md, Query events).
@@ -550,7 +551,8 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   REST, which keeps their order), so the in-memory features work on it. Under Maximum rows on an unordered query, Storage
   Read may load a different N-row subset than the windowed grid's block cache showed (Messages notes when this happens);
   add an `ORDER BY` to keep a fixed order. While it runs the strip counts the rows read and
-  offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading. A refusal part
+  offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading (a placeholder
+  bar in each cell, after 300 ms). A refusal part
   way, a failure or Stop (a note in Messages, which stays closed) leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
   (Messages says whether it did not fit or the computer was low on memory); a load after BigQuery's temporary
   result table expired fails with `REMOTE_EXPIRED`. A second load of a result already loading is refused, and so is a load while
@@ -684,7 +686,9 @@ Messages).
   BigQuery has ended is dropped from the dry run, which runs once more without it. A query tab shows it in a chip
   beside Execute ("≈ 1.24 GiB · < $0.01"): neutral, amber above the cost-prompt threshold (its tooltip says whether
   Execute asks on this connection), and after a run what the job processed and cost, unless the text changed while it
-  ran. Its tooltip says the estimate is free and on demand, and why it may be low.
+  ran. Its tooltip says the estimate is free and on demand, and why it may be low. While a new estimate is on its way the
+  last figure stays, dimmed with a spinner. The chip and its Cost hygiene badge keep one width, so the buttons after them
+  stay in place whatever it says.
 - **Diagnostics.** After a 1 s pause in editing, a dry run (one in flight per tab; the latest text wins) marks the error
   BigQuery reports at its `[line:column]` (owner `varia.googlesql.dryRun`, so Alt+F8 reaches it) and updates the chip; the
   status bar reads "BigQuery: 1 error" or "BigQuery: no issues". A dry run carries no session id, so it never waits
@@ -920,7 +924,7 @@ Preview Rows (Object Explorer's context menu on a table, snapshot or clone) open
 `SELECT * … LIMIT 1000` it stands for, then fills its results from `tabledata.list`, which is free and runs no job, so no cost
 prompt appears. It rides on `query.execute` with a `preview` target: the tab's earlier results are released, and Stop, Close
 Results and tab close behave as for a query. It reads at most 1,000 rows through the query results' converter and budget; the
-rows past them are counted, not read; when the result budget or the computer's low memory stops it early, Messages says
+rows past them are counted, not read, which the line under the grid says; when the result budget or the computer's low memory stops it early, Messages says
 which. Views, materialized views and external tables have no stored rows to list, so the menu
 does not offer it (Script As › SELECT queries them, billed). A table with row access policies answers `ROW_ACCESS`, since
 `tabledata.list` cannot apply them. A refusal names the table and the permission refused: `bigquery.tables.get` when the
@@ -1107,7 +1111,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   the connection, and shown as hidden from then on.
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which
-  keeps the selection) acts on the row pressed: every action is offered, and one that does not apply to that job says why
+  keeps the selection), or on a row before its job was read, acts on the row pressed: every action is offered, and one that does not apply to that job says why
   when chosen.
   - **Open Results** on a finished query job of the principal's opens a query tab on the connection that re-attaches to the
     job ([Re-attaching to jobs](#re-attaching-to-jobs)) without taking over its session, which is free. The tab holds the
@@ -1152,7 +1156,7 @@ it or recover a plan that has left the cache, choose **Check BigQuery plan** aga
 Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
-- **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
+- **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time (the header's statistics carry each line's color) alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
 - **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery plan** in the editor.
 

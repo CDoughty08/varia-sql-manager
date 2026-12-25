@@ -24,7 +24,8 @@ const exactContentWidgetPreference = 0 // monaco.editor.ContentWidgetPositionPre
 const belowContentWidgetPreference = 2 // monaco.editor.ContentWidgetPositionPreference.BELOW
 const noInjectedCursorStops = 0 // monaco.editor.InjectedTextCursorStops.None
 const rightOverviewRulerLane = 4 // monaco.editor.OverviewRulerLane.Right
-const minEditorHeightPx = 96
+/** What the log keeps of a pane `height` high beside its jobs (`--dock-log` in styles.css). */
+export const logKeepsPx = (height: number) => Math.min(96, Math.max(56, height * 0.25))
 const minDockHeightPx = 110
 const compactChildDockThreshold = 5
 const fullPaddingBottomPx = 10
@@ -315,7 +316,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
   }, [view])
   const dockRange = useCallback((fallbackMax = 400) => {
     const containerHeight = logElementRef.current?.getBoundingClientRect().height ?? 0
-    const maxHeight = containerHeight > 0 ? Math.max(0, Math.floor(containerHeight - minEditorHeightPx)) : fallbackMax
+    const maxHeight = containerHeight > 0 ? Math.max(0, Math.floor(containerHeight - logKeepsPx(containerHeight))) : fallbackMax
     const minHeight = Math.min(minDockHeightPx, maxHeight)
     return { minHeight, maxHeight }
   }, [])
@@ -1014,7 +1015,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     return { title, facts }
   }, [hasJobs, hasSingleJob, multiJobs, tab.summary?.job, totalChildTables, validFilter, resolvedStatus])
   const dockStyle: CSSProperties | undefined = !dockCollapsed && !firstError && dockHeight !== undefined
-    ? { height: dockHeight, maxHeight: `calc(100% - ${minEditorHeightPx}px)` }
+    ? { height: dockHeight, maxHeight: 'calc(100% - var(--dock-log))' }
     : undefined
 
   const cardProps = (job: BigQueryJobSummary, targetKey?: string) => {

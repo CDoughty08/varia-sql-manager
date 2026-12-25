@@ -336,7 +336,7 @@ export function argsFor(target: MenuTarget): CommandArgs {
   // The toolbar’s menu captures its focused entry and check marks when opened.
   if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined
-  // A Job History row pressed outside the active row: its job is read when an action runs, so every row action is offered
+  // A Job History row not read yet (another than the active row, or one just made active): its job is read when an action runs, so every row action is offered
   // (as for a selected row whose cells are still being read) and each says why when it does not apply.
   if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: pressedJobKeys }
   const state = target.kind === 'searchHit' ? target.state
@@ -349,7 +349,7 @@ export function argsFor(target: MenuTarget): CommandArgs {
     : undefined
   return { target, ...(tabId ? { tabId } : {}), ...(state ? { state } : {}) }
 }
-const pressedJobKeys = { jobHistoryJobSelected: true, jobHistoryCanOpenResults: true, jobHistoryCanReattach: true, jobHistoryCanOpenSql: true, jobHistoryCanRerun: true, jobHistoryCanCancel: true }
+const pressedJobKeys = { jobHistoryJobSelected: true, jobHistoryCanOpenResults: true, jobHistoryCanReattach: true, jobHistoryCanViewPlan: true, jobHistoryCanOpenSql: true, jobHistoryCanRerun: true, jobHistoryCanCancel: true }
 /** The Job History row a menu was opened on, when it is not the active row. */
 /** The job step a Steps › Flow menu was opened for. */
 export const agentStepOf = (args: CommandArgs | undefined): { readonly tabId: string; readonly key: string } | undefined => args?.target?.kind === 'agentStep' ? args.target : undefined

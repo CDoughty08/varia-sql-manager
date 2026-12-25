@@ -130,6 +130,8 @@ const areaAlpha = 0.14
  *  sample (a live window whose newest sample is current) or as clock times. Independent of the canvas's size. */
 interface Span { readonly start: number; readonly span: number; readonly first: number; readonly count: number; readonly relative: boolean; readonly elapsed: boolean }
 /** A span and the plot area for the canvas's size. */
+/** Between a value axis's labels and the plot, and between the labels and the canvas's edge, which would cut their first digit. */
+const axisGap = 6, axisInset = 4
 interface Layout extends Span { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly min: number; readonly max: number }
 interface Crosshair { readonly time: number; readonly from: 'pointer' | 'key' | 'link' }
 export interface ChartTableRow { readonly time: string; readonly values: readonly string[]; readonly gapBefore: boolean }
@@ -597,7 +599,7 @@ export class ChartView implements Disposable {
     if (labels === 'axes') {
       top = typeScale.xs.size / 2 + 2
       bottom = height - typeScale.xs.line - 2
-      left = Math.ceil(Math.max(...[min, (min + max) / 2, max].map(value => context.measureText(formatChartValue(value, this.scale.unit)).width))) + 6
+      left = Math.ceil(Math.max(...[min, (min + max) / 2, max].map(value => context.measureText(formatChartValue(value, this.scale.unit)).width))) + axisGap + axisInset
       // The median's label has a margin of its own at its line's end, so it covers no bar; a chart too narrow for one leaves it out.
       const label = this.bars?.medianLabel
       const labelRight = label ? right - Math.ceil(context.measureText(label).width) - 6 : right
@@ -717,7 +719,7 @@ export class ChartView implements Disposable {
     }
     context.textAlign = 'right'
     context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - axisGap, y(amount))
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     context.textAlign = 'left'
@@ -926,7 +928,7 @@ export class ChartView implements Disposable {
     const value = (amount: number) => formatChartValue(amount, this.scale.unit)
     context.textAlign = 'right'
     context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - axisGap, y(amount))
     const xLabels = this.bars?.xLabels
     if (!xLabels?.length || layout.count <= 0) return
     const plotW = Math.max(1, layout.right - layout.left)

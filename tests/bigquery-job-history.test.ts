@@ -201,6 +201,8 @@ const options = (project = 'varia-alpha') => ({ provider: 'bigquery' as const, p
 /** A LiveGrid stand-in whose active row is one job: its cells in the probe's column order. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   /** `others`: further rows by index, which a menu may be opened on while row 0 stays active. */
+  /** The active row moved to one the grid has not read yet, as right after a press. */
+  unread() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
   select(cells: Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>> | undefined, others: Record<number, Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>>> = {}) {
     if (!cells) { this.publish({ newRows: 0, following: true, lost: false } as unknown as LiveGridSnapshot); return }
     const textOf = (row: Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>>) => jobHistoryColumns.map(column => row[column.id] ?? '')
@@ -1122,6 +1124,21 @@ describe('Job History documents', () => {
     // The active row's own row is the selected job.
     await commands.execute('bigquery.copyJobId', argsFor({ ...target, row: 0 }), 'menu')
     expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:US.job_1')
+  })
+  it('are offered on a row just made active, before the grid has read it', async () => {
+    const { service, grid, api, commands } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells())
+    grid.unread()
+    const target = service.gridMenuTarget(id, 0)!
+    expect(target).toEqual({ kind: 'jobHistory', tabId: id, row: 0 })
+    expect(argsFor(target).state).toMatchObject({ jobHistoryJobSelected: true, jobHistoryCanOpenResults: true, jobHistoryCanViewPlan: true, jobHistoryCanOpenSql: true })
+    await commands.execute('bigquery.copyJobId', argsFor(target), 'menu')
+    expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:US.job_1')
+    // The keyboard's menu key names no row: it is the active one.
+    grid.unread()
+    expect(service.gridMenuTarget(id)).toEqual(target)
   })
   it('act on the job the menu was opened on when a refresh moves the rows meanwhile', async () => {
     const { service, grid, api, commands } = history()

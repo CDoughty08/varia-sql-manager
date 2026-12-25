@@ -501,7 +501,7 @@ describe('matching BigQuery query hint evidence', () => {
     expect(chip()).toEqual({ phase: 'estimate', bytes: 10 })
     f.service.previewStatement(id, sql, undefined, 1, 1)
     owner.updateBinding(id, 'named:label', { value: 'next' })
-    expect(chip()).toBeUndefined()
+    expect(chip()).toEqual({ phase: 'checking', last: { phase: 'estimate', bytes: 10 } })
     expect(f.service.estimateFor(id, sql)).toBeUndefined()
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
 
@@ -1007,6 +1007,32 @@ describe('dry-run diagnostics', () => {
     f.pending[1].resolve(estimate(7))
     await f.settle()
     expect(f.service.getSnapshot().get(f.tab.id)).toEqual({ phase: 'estimate', bytes: 7 })
+  })
+  it('keeps the last figure while it estimates again, and drops it when no dry run will come', async () => {
+    const f = fixture(), chip = () => f.service.getSnapshot().get(f.tab.id), last = { phase: 'estimate', bytes: 5 }
+    f.model.edit('SELECT 1 AS a')
+    f.replies.push(estimate(5))
+    f.tick()
+    await f.settle()
+    f.model.edit('SELECT 2 AS b')
+    f.tick()
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'checking', last })
+    // The next edit's answer replaces one for older text; the figure stays through both.
+    f.model.edit('SELECT 3 AS c')
+    f.pending[0].resolve(estimate(6))
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'checking', last })
+    await f.service['deps'].settings.choose('textEditor.googleSql.dryRunDiagnostics', false)
+    await f.settle()
+    expect(chip()).toBeUndefined()
+  })
+  it('draws the last figure dimmed while it estimates again, and says so', () => {
+    const settings = { 'queryExecution.bigQuery.costPrompt': true, 'queryExecution.bigQuery.costThreshold': 10, 'queryExecution.bigQuery.showCost': 'bytes' } as const
+    const last = { phase: 'estimate', bytes: 5 * GiB } as const
+    expect(costChip({ phase: 'checking', last }, settings)).toMatchObject({ tone: 'neutral', label: 'Estimating…', figure: costChip(last, settings).label, icon: 'loading', title: expect.stringContaining('The figure is the last one.') })
+    expect(costChip({ phase: 'checking' }, settings)).toMatchObject({ tone: 'running', label: 'Estimating…' })
+    expect(costChip({ phase: 'checking' }, settings).figure).toBeUndefined()
   })
   it('sends nothing while the setting is off or the tab is not connected', async () => {
     const off = fixture({ 'textEditor.googleSql.dryRunDiagnostics': false })

@@ -187,6 +187,14 @@ describe('stacked result sets', () => {
     for (let index = 0; index < 1000; index++) mountedRange(layout, index * step, 600)
     expect((cpuNow() - started) / 1000).toBeLessThan(2)
   })
+  it('draw a cell still being read as a bar, held back so a quick read shows none, and a failed one as nothing', () => {
+    const rules = stylesheetRules().filter(rule => /\.is-load/.test(rule.selector)), base = rules.find(rule => rule.selector === '.rg-c.is-load:not(.is-err)::before')!
+    const value = (property: string) => base.declarations.find(item => item.property === property)?.value
+    expect([value('background-color'), value('position')]).toEqual(['var(--varia-skeleton-background)', 'absolute'])
+    expect(value('animation')).toBe('rg-load var(--varia-motion-fast) var(--varia-motion-delay) backwards')
+    expect(rules.every(rule => rule.selector.includes(':not(.is-err)'))).toBe(true)
+    expect(rules.some(rule => rule.at.includes('@media (forced-colors: active)') && rule.declarations.some(item => item.property === 'background-color' && item.value === 'CanvasText'))).toBe(true)
+  })
   it('size captions, strips and the type gap in styles.css as the layout counts them', () => {
     const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector && !rule.at.length && rule.declarations.some(item => item.property === property))
       ?.declarations.find(item => item.property === property)?.value

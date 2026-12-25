@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadingText, loadOffer, truncationText, windowedFullText, windowedText } from '../src/renderer/src/grid/ResultGrid'
+import { loadingText, loadOffer, previewCapped, truncationText, windowedFullText, windowedText } from '../src/renderer/src/grid/ResultGrid'
 
 const GiB = 1024 ** 3
 const now = { usedBytes: 0, globalBytes: 1 * GiB, queryBytes: GiB / 2, generation: 1, seq: 4 }
@@ -33,7 +33,18 @@ describe('the truncation strip\'s budget figure', () => {
     // The grid hands it the snapshot whole, so its residence and the rows it can read are never left out.
     const grid = readFileSync(join(__dirname, '..', 'src', 'renderer', 'src', 'grid', 'ResultGrid.tsx'), 'utf8')
     expect(grid.match(/truncationText\(/g)).toHaveLength(2)
-    expect(grid).toContain("truncationText({ ...snapshot, budget, bigQuery: provider === 'bigquery' })")
+    expect(grid).toContain("{ ...snapshot, budget, bigQuery: provider === 'bigquery', preview: previewed }")
+  })
+
+  it('says how much of a table Preview Rows reads, as a fact and with no limit to change', () => {
+    const preview = { truncated: 'rowLimit' as const, rowsStored: 1000, rowsRead: 60_000, bigQuery: true, preview: true }
+    expect(truncationText(preview)).toBe('First 1,000 of 60,000 rows (Preview Rows reads at most 1,000).')
+    expect(previewCapped(preview)).toBe(true)
+    // A lower limit of the user's, or a full budget, stopped it before that.
+    expect(truncationText({ ...preview, rowsStored: 500 })).toContain('the limit on rows kept per execution was reached')
+    expect(truncationText({ ...preview, truncated: 'globalBudget', budget: now })).toContain('(1,024 MB)')
+    expect(previewCapped({ ...preview, truncated: 'globalBudget' })).toBe(false)
+    expect(previewCapped({ ...preview, preview: false })).toBe(false)
   })
 
   it('falls back to the current half or whole budget without one', () => {

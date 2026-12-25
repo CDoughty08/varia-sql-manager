@@ -651,10 +651,14 @@ describe('ChartView', () => {
     const ring = ringOf(61, 1, index => index)
     const { canvas, env, root } = chart({ ringValue: ring, width: 400, labels: 'axes' })
     env.flush()
-    // "100 %" is the widest label: 30 px in the fake context, so the plot runs from 36 px to 395 px.
-    canvas.listeners.get('pointermove')!({ clientX: 36 + (395 - 36) / 2 })
+    // "100 %" is the widest label: 30 px in the fake context, so the plot runs from 40 px to 395 px.
+    canvas.listeners.get('pointermove')!({ clientX: 40 + (395 - 40) / 2 })
     env.flush()
     expect((root.children[0] as FakeElement).text).toBe(tipText('0:30 ago · 30 %'))
+    // The widest label starts inside the canvas, or its first digit is cut.
+    const drawn = canvas.context.texts.filter(text => text.align === 'right')
+    expect(drawn.length).toBeGreaterThanOrEqual(3)
+    expect(Math.min(...drawn.map(text => text.x - canvas.context.measureText(text.text).width))).toBeGreaterThanOrEqual(4)
   })
   it('places the tooltip inside the plot, beside the crosshair on the side with room', () => {
     const ring = ringOf(61, 1, index => index)

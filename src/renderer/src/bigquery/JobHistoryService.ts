@@ -569,12 +569,15 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   grid(id: string): LiveGrid | undefined { return this.grids.get(id)?.grid }
 
   /** The context menu key and a right-click on the active row normally use the selected job.
-   * During a run pin they must wait for the grid to prove it actually shows that job. */
+   * During a run pin they must wait for the grid to prove it actually shows that job. A quick right-click opens the menu
+   * before the row it just made active has been read: that row is then read as any other pressed row. */
   gridMenuTarget(id: string, row?: number): { kind: 'jobHistory'; tabId: string; row?: number } | null {
-    const entry = this.grids.get(id), active = entry?.grid.getSnapshot().selection?.active.row
+    const entry = this.grids.get(id), snapshot = entry?.grid.getSnapshot(), active = snapshot?.selection?.active.row
     if (row === undefined || row === active) {
-      if (this.get(id)?.runPin && (!entry || entry.verifiedRead !== entry.read)) return null
-      return { kind: 'jobHistory', tabId: id }
+      const pinned = !!this.get(id)?.runPin
+      if (pinned && (!entry || entry.verifiedRead !== entry.read)) return null
+      if (pinned || active === undefined || snapshot?.activeKey !== undefined) return { kind: 'jobHistory', tabId: id }
+      row = active
     }
     this.pressRow(id, row)
     return { kind: 'jobHistory', tabId: id, row }
@@ -620,7 +623,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private async jobFor(id: string, row?: number): Promise<SelectedJob | undefined> {
     const entry = this.grids.get(id), snapshot = entry?.grid.getSnapshot()
     const before = this.get(id)
-    if (row === undefined || !before?.runPin && (!entry || snapshot?.selection?.active.row === row)) return this.selectedJob(id)
+    if (row === undefined || !before?.runPin && (!entry || snapshot?.selection?.active.row === row && snapshot.activeKey !== undefined)) return this.selectedJob(id)
     // The job read as the menu opened: a refresh that lists a new job meanwhile moves every row down one.
     const pressed = this.pressed.get(id)
     const candidate = await (pressed?.row === row ? pressed.job : this.readRow(id, row))

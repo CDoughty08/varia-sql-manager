@@ -8,7 +8,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { focusFacts } from '../src/renderer/src/core/contextkeys'
 import { windows } from '../src/renderer/src/core/windows'
 import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
-import MessagesView from '../src/renderer/src/results/MessagesView'
+import MessagesView, { logKeepsPx } from '../src/renderer/src/results/MessagesView'
+import { stylesheetRules } from './fixtures/css-rules'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
 import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
@@ -1133,6 +1134,13 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(multiFacts.find(el => el.textContent === '1 failed')?.getAttribute('data-tone')).toBe('error')
     expect(multiFacts.find(el => el.textContent === '6/7 succeeded')?.hasAttribute('data-tone')).toBe(false)
     expect(multiFacts.find(el => el.textContent?.includes('processed'))?.hasAttribute('data-tone')).toBe(false)
+
+    // One room for the log, whoever asks: the editor's least height, the default, open details and the splitter.
+    const css = stylesheetRules(), declared = (selector: string, property: string) => css.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    expect(declared('.messages-editor-host, .messages-job-dock', '--dock-log')).toBe('clamp(56px, 25%, 96px)')
+    expect([declared('.messages-editor-host', 'min-height'), declared('.messages-job-dock', 'max-height'), declared('.messages-job-dock:has(.bq-job-details)', 'max-height')])
+      .toEqual(['var(--dock-log)', 'max(58%, min(152px, 100% - var(--dock-log)))', 'calc(100% - var(--dock-log))'])
+    expect([100, 221, 300, 900].map(logKeepsPx)).toEqual([56, 56, 75, 96])
 
     // Keyboard resize on the dock splitter exposes valid ARIA bounds (valuemin <= valuenow <= valuemax), adjusts dock height, and resets on Home.
     const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!

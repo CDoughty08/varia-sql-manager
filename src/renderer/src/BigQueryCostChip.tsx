@@ -15,12 +15,18 @@ const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button
 
 /** The chip's tone, words, tooltip and icon for a tab's estimate (docs/bigquery.md, Cost). `asks` is whether Execute asks
  *  above the threshold (`'tab'`: not, by Don't ask again in this tab); `thresholdGiB` is the connection's own threshold
- *  when it sets one, else Options'. Over the threshold without asking, the icon is a muted bell. */
-export function costChip(state: EstimateState, settings: Pick<SettingsValues, 'queryExecution.bigQuery.costPrompt' | 'queryExecution.bigQuery.costThreshold' | 'queryExecution.bigQuery.showCost'>, asks: boolean | 'tab' = settings['queryExecution.bigQuery.costPrompt'], thresholdGiB = settings['queryExecution.bigQuery.costThreshold']): { tone: StatusTone; label: string; title: string; icon?: IconId } {
+ *  when it sets one, else Options'. Over the threshold without asking, the icon is a muted bell. `figure` is the last
+ *  estimate, drawn dimmed while a new one is on its way. */
+export function costChip(state: EstimateState, settings: Pick<SettingsValues, 'queryExecution.bigQuery.costPrompt' | 'queryExecution.bigQuery.costThreshold' | 'queryExecution.bigQuery.showCost'>, asks: boolean | 'tab' = settings['queryExecution.bigQuery.costPrompt'], thresholdGiB = settings['queryExecution.bigQuery.costThreshold']): { tone: StatusTone; label: string; title: string; icon?: IconId; figure?: string } {
   const prices = settings['queryExecution.bigQuery.showCost'] !== 'bytes'
   const rate = prices ? ' Prices are on-demand estimates; projects that use reserved capacity are not billed per byte.' : ''
   switch (state.phase) {
-    case 'checking': return { tone: 'running', label: 'Estimating…', title: 'A free dry run is estimating what this query will process.' }
+    case 'checking': {
+      const title = 'A free dry run is estimating what this query will process.'
+      return state.last
+        ? { tone: 'neutral', label: 'Estimating…', figure: costChip(state.last, settings, asks, thresholdGiB).label, icon: 'loading', title: `${title} The figure is the last one.` }
+        : { tone: 'running', label: 'Estimating…', title }
+    }
     case 'ran': return { tone: 'success', label: `${pricedBytes(state.bytes, prices)} processed`, title: `What the last run processed.${rate}` }
     case 'refused': return { tone: 'critical', label: 'Query error', title: `${state.message} (from a free dry run)` }
     case 'parameters': return state.unset
@@ -53,7 +59,8 @@ const EMPTY_HYGIENE_STORE = {
 
 /** The estimate beside Execute on a BigQuery query tab: neutral, amber above the cost-prompt threshold, and after a run
  *  what the job processed and cost. When free cost-hygiene hints are active, adds a calm summary badge opening a
- *  zero-shift `.state-chip-popover` listing each hint with jump-to-line and one-click `Expand SELECT *`. */
+ *  zero-shift `.state-chip-popover` listing each hint with jump-to-line and one-click `Expand SELECT *`. The group is as
+ *  wide with neither, so the buttons after it stay where they are. */
 export default function BigQueryCostChip({ tabId }: { tabId: string | undefined }) {
   const { bigQueryCost, bigQueryCostHygiene, settings } = useWorkbench()
   const estimates = useServiceSnapshot(bigQueryCost)
@@ -72,19 +79,17 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
   const hints: readonly CostHygieneHint[] = tabHygiene?.hints ?? []
   const totalHints = tabHygiene?.totalHints ?? hints.length
 
-  if (!state && hints.length === 0) return null
-
   const chip = state
     ? costChip(state, values, bigQueryCost.asksAboveThreshold(tabId!), bigQueryCost.thresholdFor(tabId!))
     : undefined
 
   const estimateNode = chip ? (
-    <span className="bigquery-cost-chip" role="status" aria-label={`Estimate: ${chip.label}`} title={chip.title}>
-      <StatusPill tone={chip.tone} label={chip.label} size="small" title={chip.title} {...chip.icon ? { icon: chip.icon } : {}} />
+    <span className="bigquery-cost-chip" role="status" aria-label={`Estimate: ${chip.label}`} title={chip.title} data-stale={chip.figure ? '' : undefined}>
+      <StatusPill tone={chip.tone} label={chip.figure ?? chip.label} size="small" title={chip.title} {...chip.icon ? { icon: chip.icon } : {}} />
     </span>
   ) : null
 
-  if (hints.length === 0) return estimateNode
+  if (hints.length === 0) return <span className="bigquery-cost-group">{estimateNode}</span>
 
   const popoverTone: StateChipTone = hints.some(h => h.severity === 'info') ? 'warning' : 'info'
   const triggerAria = `Cost hygiene: ${totalHints} ${totalHints === 1 ? 'hint' : 'hints'}`

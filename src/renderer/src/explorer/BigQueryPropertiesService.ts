@@ -431,7 +431,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     this.previewRuns.set(id, run)
     this.set(id, { ...view, preview: { status: 'loading' } })
     try {
-      this.o.results.begin(run.key, run.queryId, undefined, { bare: true })
+      this.o.results.begin(run.key, run.queryId, undefined, { bare: true, preview: true })
     } catch (error) {
       onUnexpectedError(error)
       if (this.previewRuns.get(id) === run) this.previewRuns.delete(id)

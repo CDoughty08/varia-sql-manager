@@ -887,7 +887,7 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
     this.bqPreviewRun = run
     updatePreview({ status: 'loading' })
     try {
-      results.begin(run.key, run.queryId, undefined, { bare: true })
+      results.begin(run.key, run.queryId, undefined, { bare: true, preview: true })
     } catch (error) {
       onUnexpectedError(error)
       if (this.bqPreviewRun === run) this.bqPreviewRun = undefined

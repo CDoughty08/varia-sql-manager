@@ -13,6 +13,7 @@ import {
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, validateCloneDestination, validateTimeTravelTimestamp
 } from '../src/shared/bigquery/time-travel'
+import { cssVariable } from '../src/shared/theme/registry'
 import type { VariaApi } from '../src/shared/contracts'
 import { requestSchemas } from '../src/main/validation'
 import { baselineRequestFor, ownedBigQueryResultFor } from '../src/main/backend/results-port'
@@ -21,7 +22,7 @@ import { bigQueryPlanCanvasColors } from '../src/renderer/src/bigquery/BigQueryP
 import { buildTimelineRing, layoutBigQueryPlan } from '../src/renderer/src/bigquery/BigQueryPlanLayout'
 import BigQueryPlanViewer, {
   bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
-  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
+  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount, timelineSeries
 } from '../src/renderer/src/bigquery/BigQueryPlanViewer'
 import { bigQueryPlanCacheKey, writeBigQueryPlanCache } from '../src/renderer/src/bigquery/BigQueryPlanCache'
 import BigQueryPlanDocument from '../src/renderer/src/bigquery/BigQueryPlanDocument'
@@ -253,6 +254,19 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     }))
     expect(host.textContent).toContain('Last sample: 200 ms')
     expect(host.querySelector('button[aria-label="Reset zoom to 100%"]')?.classList.contains('graph-zoom')).toBe(true)
+  })
+
+  it('names each timeline line beside its statistic, in no color of the phases above', async () => {
+    const { host } = await mount(createElement(BigQueryPlanViewer, { jobId: samplePlan.jobId, initialPlan: samplePlan }))
+    // A short pane starts it collapsed, with no lines to name.
+    expect(host.querySelector('.bq-timeline-key')).toBeNull()
+    await act(async () => host.querySelector<HTMLButtonElement>('.bq-plan-timeline-toggle')!.click())
+    const keys = [...host.querySelectorAll<HTMLElement>('.bq-timeline-key')]
+    expect(keys.map(key => key.parentElement!.textContent!.split(':')[0])).toEqual(['Peak active', 'Peak pending', 'Completed'])
+    expect(keys.map(key => key.style.background)).toEqual(timelineSeries.map(series => `var(${cssVariable(series.color)})`))
+    const colors = resolveBuiltin('dark').colors, { phaseWait, phaseCompute, phaseWrite } = bigQueryPlanCanvasColors(colors)
+    // Blue is Read's too, but the area under Active is unlike a phase bar; the two lines share no color with a phase.
+    for (const series of timelineSeries.slice(1)) expect([phaseWait, phaseCompute, phaseWrite, bigQueryPlanCanvasColors(colors).phaseRead]).not.toContain(colors[series.color])
   })
 
   it('returns focus to the disclosure when resizing automatically hides a focused timeline', async () => {
