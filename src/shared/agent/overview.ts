@@ -335,7 +335,7 @@ export function mailCheck(facts: OverviewFacts): OverviewCheck {
   const used = usageUnknown || facts.jobs.some(job => job.enabled && job.notifyEmail > 0) || facts.alerts.some(alert => alert.notifies)
   return {
     id: 'mail', severity: used ? 'warning' : 'info', title: 'Agent mail is not set up',
-    detail: `${problem} Varia does not set up Database Mail yet; configure Database Mail and SQL Server Agent's mail profile in a query window with T-SQL (msdb.dbo.sysmail_add_profile_sp and msdb.dbo.sp_set_sqlagent_properties).`, objects: []
+    detail: `${problem} Configure Database Mail and SQL Server Agent's mail profile in a query window with T-SQL (msdb.dbo.sysmail_add_profile_sp and msdb.dbo.sp_set_sqlagent_properties).`, objects: []
   }
 }
 

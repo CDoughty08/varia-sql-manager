@@ -494,7 +494,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const tabs: InspectorTab[] = [
     {
       id: 'overview', title: 'Overview', layout: 'flow',
-      modified: modifiedTabs.has('overview'), problem: problemTabs.has('overview'),
+      modified: modifiedTabs.has('overview'), problem: problemTabs.has('overview') ? 'error' : undefined,
       content: tabProps ? <OverviewTab {...tabProps} /> : <ModelPlaceholder state={state} />
     },
     {
@@ -529,7 +529,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     {
       id: 'extendedProperties', title: 'Extended Properties', layout: 'flow',
       ...extBadge,
-      modified: modifiedTabs.has('extendedProperties'), problem: problemTabs.has('extendedProperties'),
+      modified: modifiedTabs.has('extendedProperties'), problem: problemTabs.has('extendedProperties') ? 'error' : undefined,
       content: tabProps ? <ExtendedPropertiesTab {...tabProps} /> : <ModelPlaceholder state={state} />
     },
     {

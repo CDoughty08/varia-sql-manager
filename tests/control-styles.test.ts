@@ -159,7 +159,7 @@ describe('shared control styles', () => {
     const offsets = allRules.filter(({ at, selector }) => !at.length && /:focus-(?:visible|within)/.test(selector)).flatMap(({ selector, declarations }) => declarations.filter(({ property }) => property === 'outline-offset').map(({ value }) => ({ selector, inside: /^(?:-|calc\(-)/.test(value) })))
     const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
     expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
-    expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.property-value',
+    expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.agent-step-edit', '.property-value',
       '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.qh-item-select', '.agent-job-history-canvas'])
     // An offset on the control itself would move the ring without naming it.
     const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
@@ -384,7 +384,7 @@ describe('forced colors', () => {
   /** The state a selector's last element is in and the class that names the element, its own or its nearest ancestor's. */
   const stateOf = (selector: string) => {
     const elements = selector.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').replaceAll("'", '"').split(/[\s>+~]+/).filter(Boolean)
-    const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-selected)\]/.exec(elements.at(-1) ?? '')?.[0]
+    const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-(?:holds-)?selected)\]/.exec(elements.at(-1) ?? '')?.[0]
     if (!state) return []
     const classes = (element: string) => element.replace(state, '').match(/\.[\w-]+/g) ?? []
     const own = classes(elements.at(-1)!), names = own.length ? own : elements.slice(0, -1).flatMap(classes).slice(-1)

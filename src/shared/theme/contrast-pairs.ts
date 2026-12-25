@@ -345,6 +345,10 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['errorForeground'], hovered(...editor)),
   ...graphic(['panelTitle.activeBorder', 'errorForeground', 'focusBorder'], [...editor, 'list.inactiveSelectionBackground']),
   ...graphic(['sash.hoverBorder'], panel),
+  // An inspector's section tabs: a problem's mark on a tab at rest or hovered, and on its row in the menu of the tabs that do not fit (at rest,
+  // hovered or current); that menu's button while the current tab is one of them.
+  ...graphic(['errorForeground', 'warningForeground'], panelTitle, [...panelTitle, 'list.hoverBackground'], ['menu.background'], ['menu.background', 'list.hoverBackground'], ['menu.background', 'list.inactiveSelectionBackground']),
+  ...text(['chip.activeForeground'], [...panelTitle, 'chip.activeBackground']),
   // Property sheets in a document (Database Properties): a switch's outline and track, on and off, and its thumb in each
   // state; a segmented control's outline. The chosen segment is a chip's active state, checked with the chips above.
   ...restingOutline(['input.border'], editor),

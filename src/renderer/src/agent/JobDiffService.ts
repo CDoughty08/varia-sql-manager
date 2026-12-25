@@ -334,10 +334,10 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
     this.setView(id, { ...view, differencesOnly: !view.differencesOnly })
   }
 
-  toggleSideBySide(id: string): void {
+  setSideBySide(id: string, sideBySide: boolean): void {
     const view = this.view(id)
     if (!view) return
-    this.setView(id, { ...view, sideBySide: !view.sideBySide })
+    this.setView(id, { ...view, sideBySide })
   }
 
   toggleIgnoreWhitespace(id: string): void {

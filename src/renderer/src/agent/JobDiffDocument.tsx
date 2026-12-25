@@ -1,5 +1,5 @@
 // Cross-Server SQL Server Agent Job Compare document (QOL-20, docs/sql-server-agent.md).
-// Zero-shift layout: fixed toolbar + 2-column side headers + section bar above the structured
+// Zero-shift layout: the shared document header + 2-column side headers + section bar above the structured
 // General / Steps (with inline Monaco Diff Editor for command text) / Schedules / Notifications & Alerts views.
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { editor } from 'monaco-editor'
@@ -14,9 +14,11 @@ import { ownDiffEditor } from '../diff/own-diff-editor'
 import EnvironmentTag from '../EnvironmentTag'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
+import { DocumentHeader, type HeaderVerb } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import TabLabel from '../kit/TabLabel'
 import { settingsDocumentOptions } from '../services/documents'
@@ -104,6 +106,8 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       renderSideBySide: snapshot.sideBySide,
+      // The switch says which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
       ignoreTrimWhitespace: snapshot.ignoreWhitespace,
       renderIndicators: true,
       enableSplitViewResizing: true,
@@ -126,6 +130,12 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     langRef.current = snapshot.language
     diffRef.current = diffEditor
 
+    // Commands that fit the pane have nothing to scroll: without its slider the overview is only the marks, not a gray block.
+    const modified = diffEditor.getModifiedEditor()
+    const overview = () => { host.toggleAttribute('data-fits', modified.getScrollHeight() <= modified.getLayoutInfo().height) }
+    const scrolled = modified.onDidScrollChange(overview), laidOut = modified.onDidLayoutChange(overview)
+    overview()
+
     const unsubOptions = workbench.editorOptions.subscribe(() => {
       if (disposed) return
       const next = workbench.editorOptions.monacoOptions()
@@ -143,6 +153,8 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     return () => {
       disposed = true
       unsubOptions()
+      scrolled.dispose()
+      laidOut.dispose()
       modelsRef.current = undefined
       langRef.current = undefined
       diffRef.current = undefined
@@ -223,7 +235,12 @@ function FieldDiffTable({ rows, leftTitle, rightTitle, differencesOnly, ariaLabe
   </table>
 }
 
-function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; readonly onSelectStep: (key: string) => void }) {
+function StepsDiffView({ documentId, view, onSelectStep, onSideBySide }: {
+  readonly documentId: string
+  readonly view: JobDiffView
+  readonly onSelectStep: (key: string) => void
+  readonly onSideBySide: (sideBySide: boolean) => void
+}) {
   const diff = view.diff!
   const steps = view.differencesOnly ? diff.steps.filter(step => step.status !== 'same' || step.commandTruncated) : diff.steps
   const selected = steps.find(step => step.key === view.selectedStepKey) ?? steps[0]
@@ -301,6 +318,9 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
         <div className="agent-job-diff-command-head">
           <strong>Step command diff</strong>
           <span className="field-note mono">{selected.monacoLanguage.toUpperCase()}</span>
+          <Segmented id={`job-diff-${documentId}-layout`} label="Command diff layout" value={view.sideBySide ? 'split' : 'inline'}
+            onChange={value => onSideBySide(value === 'split')}
+            segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
         </div>
         <StepCommandDiffViewport
           step={selected}
@@ -341,57 +361,48 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
     { id: 'notifications', label: 'Notifications & Alerts', diffs: (diff?.notificationDifferences ?? 0) + (diff?.alertDifferences ?? 0) }
   ]
 
-  return <div className="object-diff-document agent-job-diff-document" data-agent-job-diff={documentId}>
-    <div className="object-diff-toolbar" role="toolbar" aria-label="Job diff actions">
-      <div className="object-diff-toolbar-status">
-        {busy && <StatusPill size="small" tone="running" label={view.refreshing ? 'Refreshing…' : 'Loading…'} />}
-        {!busy && view.status === 'error' && <StatusPill size="small" tone="critical" label="Failed" />}
-        {!busy && diff && (
-          diff.identical
-            ? <StatusPill size="small" tone="success" label="Identical" />
-            : diff.truncated && diff.totalDifferences === 0
-              ? <StatusPill
-                  size="small"
-                  tone="warning"
-                  label={(diff.leftStepsTruncated || diff.rightStepsTruncated) && diff.stepCommandsTruncated
-                    ? 'Truncated (steps & commands cut)'
-                    : diff.stepCommandsTruncated
-                      ? 'Truncated (step command was cut)'
-                      : `Truncated (first ${agentLimits.stepsPerJob} steps match)`}
-                  title={(diff.leftStepsTruncated || diff.rightStepsTruncated) && diff.stepCommandsTruncated
-                    ? `One or both jobs exceed ${agentLimits.stepsPerJob} steps and one or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cuts.`
-                    : diff.stepCommandsTruncated
-                      ? `One or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cut.`
-                      : `One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`}
-                />
-              : <StatusPill size="small" tone="warning" label={`${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}${diff.truncated ? ' (truncated)' : ''}`} />
-        )}
-      </div>
-      <div className="object-diff-toolbar-actions">
-        <button type="button" className="object-diff-btn" disabled={busy} onClick={() => jobDiff.swapSides(documentId)} title="Swap left and right servers" aria-label="Swap Sides">
-          <Icon name="arrow-swap" /><span>Swap Sides</span>
-        </button>
-        <button type="button" className="object-diff-btn" disabled={busy} onClick={() => void jobDiff.refresh(documentId)} title="Re-describe both jobs from their servers" aria-label="Refresh">
-          <Icon name="refresh" /><span>Refresh</span>
-        </button>
-        <button type="button" className="object-diff-btn" disabled={!hasDiff} onClick={() => void jobDiff.copyDiffSummary(documentId)} title="Copy structured job diff summary to clipboard" aria-label="Copy Diff Summary">
-          <Icon name="copy" /><span>Copy Diff Summary</span>
-        </button>
-        <span className="object-diff-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="object-diff-btn agent-job-diff-promote-btn"
-          disabled={!canPromote}
-          onClick={() => jobDiff.promoteLeftToRight(documentId)}
-          title={isUpdateExisting
-            ? `Open "${view.right.target.jobName}" on ${view.right.target.serverLabel} with changes from ${view.left.target.serverLabel} applied as an editable draft (with destination preflight, STALE guard, and Production confirmation)`
-            : `Open a New Job draft on ${view.right.target.serverLabel} prefilled from ${view.left.target.jobName} with destination preflight checks`}
-          aria-label={isUpdateExisting ? 'Update Job on Right Server' : 'Copy Job to Right Server'}
-        >
-          <Icon name="export" /><span>{isUpdateExisting ? 'Update Right Job…' : 'Copy Job to Right Server…'}</span>
-        </button>
-      </div>
-    </div>
+  const [left, right] = [view.left.target, view.right.target]
+  const servers = [...new Set([left.serverLabel, right.serverLabel])]
+  const title = left.jobName.trim().toLowerCase() === right.jobName.trim().toLowerCase() ? left.jobName : `${left.jobName} and ${right.jobName}`
+  const verbs: readonly HeaderVerb[] = [
+    { key: 'swap', label: 'Swap Sides', title: 'Swap left and right servers', icon: 'arrow-swap', disabled: busy, run: () => jobDiff.swapSides(documentId) },
+    { key: 'refresh', label: 'Refresh', title: 'Re-describe both jobs from their servers', icon: 'refresh', disabled: busy, run: () => void jobDiff.refresh(documentId) },
+    { key: 'copy', label: 'Copy Diff Summary', title: 'Copy structured job diff summary to clipboard', icon: 'copy', disabled: !hasDiff, run: () => void jobDiff.copyDiffSummary(documentId) },
+    {
+      key: 'promote', label: isUpdateExisting ? 'Update Right Job…' : 'Copy Job to Right Server…', icon: 'export', emphasis: 'outline', reserve: 'Copy Job to Right Server…', disabled: !canPromote,
+      title: isUpdateExisting
+        ? `Open "${right.jobName}" on ${right.serverLabel} with changes from ${left.serverLabel} applied as an editable draft (with destination preflight, STALE guard, and Production confirmation)`
+        : `Open a New Job draft on ${right.serverLabel} prefilled from ${left.jobName} with destination preflight checks`,
+      run: () => jobDiff.promoteLeftToRight(documentId)
+    }
+  ]
+
+  return <div className="document-frame object-diff-document agent-job-diff-document" data-agent-job-diff={documentId}>
+    <DocumentHeader id={`agent-job-diff-${documentId}`} title={title} subtitle="Job Comparison"
+      crumbs={[{ label: servers.join(' and ') }, { label: 'SQL Server Agent' }, { label: 'Jobs' }]} verbs={verbs} state={<>
+      {busy && <StatusPill size="small" tone="running" label={view.refreshing ? 'Refreshing…' : 'Loading…'} />}
+      {!busy && view.status === 'error' && <StatusPill size="small" tone="critical" label="Failed" />}
+      {!busy && diff && (
+        diff.identical
+          ? <StatusPill size="small" tone="success" label="Identical" />
+          : diff.truncated && diff.totalDifferences === 0
+            ? <StatusPill
+                size="small"
+                tone="warning"
+                label={(diff.leftStepsTruncated || diff.rightStepsTruncated) && diff.stepCommandsTruncated
+                  ? 'Truncated (steps & commands cut)'
+                  : diff.stepCommandsTruncated
+                    ? 'Truncated (step command was cut)'
+                    : `Truncated (first ${agentLimits.stepsPerJob} steps match)`}
+                title={(diff.leftStepsTruncated || diff.rightStepsTruncated) && diff.stepCommandsTruncated
+                  ? `One or both jobs exceed ${agentLimits.stepsPerJob} steps and one or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cuts.`
+                  : diff.stepCommandsTruncated
+                    ? `One or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cut.`
+                    : `One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`}
+              />
+            : <StatusPill size="small" tone="warning" label={`${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}${diff.truncated ? ' (truncated)' : ''}`} />
+      )}
+      </>} />
 
     <div className="object-diff-headers">
       <SideHeader side={view.left} roleLabel="Left" />
@@ -457,17 +468,6 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           >
             <Icon name="whitespace" /><span>Ignore Whitespace</span>
           </button>
-          <button
-            type="button"
-            className="object-diff-btn"
-            aria-pressed={!view.sideBySide}
-            disabled={!hasDiff}
-            onClick={() => jobDiff.toggleSideBySide(documentId)}
-            title={view.sideBySide ? 'Switch command diff to inline view' : 'Switch command diff to side-by-side view'}
-          >
-            <Icon name={view.sideBySide ? 'list-flat' : 'split-horizontal'} />
-            <span>{view.sideBySide ? 'Inline' : 'Side-by-Side'}</span>
-          </button>
         </>}
       </div>
     </div>
@@ -485,7 +485,8 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
         <FieldDiffTable rows={diff.general} leftTitle={leftCol} rightTitle={rightCol} differencesOnly={view.differencesOnly} ariaLabel="General job property differences" />
       </div>}
 
-      {hasDiff && view.section === 'steps' && <StepsDiffView view={view} onSelectStep={key => jobDiff.selectStep(documentId, key)} />}
+      {hasDiff && view.section === 'steps' && <StepsDiffView documentId={documentId} view={view} onSelectStep={key => jobDiff.selectStep(documentId, key)}
+        onSideBySide={sideBySide => jobDiff.setSideBySide(documentId, sideBySide)} />}
 
       {hasDiff && view.section === 'schedules' && <div className="agent-job-diff-scroll">
         {(() => {

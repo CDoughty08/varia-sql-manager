@@ -519,7 +519,6 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   return <DocumentFrame
     id={`agent-fleet-${documentId}`}
     title={fleetJobActivityTitle}
-    subtitle="SQL Server Agent"
     crumbs={[{ label: 'Fleet' }, { label: 'SQL Server Agent' }]}
     state={pill}
     verbs={headerVerbs}

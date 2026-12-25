@@ -13,8 +13,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
-  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
-  liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
+  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, editorTextbox, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
+  liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toasts, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
@@ -60,6 +60,8 @@ try {
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
   await expect(job('Nightly').getByLabel('Description', { exact: true })).toHaveValue('Nightly maintenance.')
   await expect(documentState(job('Nightly'))).toContainText('Idle · Last run failed')
+  // History is read once for the header, though its tab is not open.
+  await expect(job('Nightly').getByText('00:00:02', { exact: true }).first()).toBeVisible()
   // The header can already show the state from Job Activity Monitor's snapshot before the watched subscribe lands in calls.jsonl.
   await expect.poll(async () => (await calls('live.subscribe')).some(call => call.source === 'agent.jobs' && call.args?.watch?.length === 1 && call.probes.some(probe => probe.probe === 'agent.jobs.watched'))).toBe(true)
   await inspectorTab(job('Nightly'), 'Notifications & Alerts').click()
@@ -167,8 +169,11 @@ try {
 
   step = 'save'
   // An edit counts on Save; Save sends only what changed with the version it read, then reads the job again.
+  const headerLefts = async () => Promise.all([verb('Nightly', 'Reload'), inspectorTab(job('Nightly'), 'History')].map(async item => Math.round((await item.boundingBox()).x)))
+  const cleanLefts = await headerLefts()
   await job('Nightly').getByLabel('Description', { exact: true }).fill('Nightly integrity and index care.')
   await expect(verb('Nightly', 'Save · 1 change')).toBeEnabled()
+  expect(await headerLefts(), 'the buttons and tabs stay in place when Save starts to count and a tab is marked modified').toEqual(cleanLefts)
   // The header keeps the whole name beside its buttons, and nothing of it runs into them, with the job idle and while it saves.
   const size = await page.evaluate(() => [innerWidth, innerHeight])
   const headingFits = async state => {
@@ -196,6 +201,8 @@ try {
   // The progress shows without room for its words too: its spinner at least, clear of the state before it.
   await expect(documentProgress(job('Nightly')).getByTitle('Saving the job…', { exact: true })).toBeVisible()
   await rm(resolve(control, 'hold', 'actions.execute'))
+  // Nothing is left to save, and Save still has the focus, so the document's keys go on working.
+  await expect(verb('Nightly', 'Save')).toBeFocused()
   await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: 'A1B2C3D4-0000-4000-8000-000000000001' },
     agentJob: { version: 3, modified: '2026-11-10T09:15:30.120', description: 'Nightly integrity and index care.', removeAlerts: [{ id: 7, name: 'Nightly failed' }] } })
@@ -228,17 +235,52 @@ try {
   const section = inspectorPanel(job('Nightly'))
   await expect(section.getByRole('button', { name: /Nightly 02:30/ })).toBeVisible()
   await section.getByRole('button', { name: 'New schedule', exact: true }).click()
-  // A schedule that blocks Save says so on its row and under the list, even while another is selected.
-  await section.getByRole('button', { name: /Nightly 02:30/ }).click()
-  await expect(section.getByRole('button', { name: /needs a fix before Save/ })).toBeVisible()
-  await expect(section.getByText('(no name): The schedule needs a name.', { exact: true })).toBeVisible()
-  await section.getByRole('button', { name: /needs a fix before Save/ }).click()
+  // Leaving Name empty, or a frequency with a longer sentence, keeps the search and its results in place: the press that leaves Name opens a result.
+  const sharedSearch = section.getByRole('searchbox', { name: 'Search shared schedules', exact: true })
+  await sharedSearch.fill('quarter')
+  const quarterEnd = section.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button', { name: /Quarter end/ })
+  await expect(quarterEnd).toBeVisible()
+  await section.getByLabel('Name', { exact: true }).click()
+  const blocked = section.getByRole('button', { name: /needs a fix before Save/ })
+  const searchPlaces = await placesDuring(sharedSearch, async () => {
+    await quarterEnd.click()
+    await expect(section.getByRole('region', { name: 'Shared schedule Quarter end', exact: true })).toBeVisible()
+    // A schedule that blocks Save says so on its row, even while another is selected.
+    await expect(blocked).toContainText('The schedule needs a name.')
+    await blocked.click()
+    await section.getByLabel('Occurs', { exact: true }).selectOption({ label: 'Monthly, relative' })
+    await section.getByLabel('Name', { exact: true }).fill('Reports for every department, on the first Sunday')
+  })
+  expect(searchPlaces, 'the shared schedules keep their place as the rows above them change').toHaveLength(1)
+  await section.getByLabel('Occurs', { exact: true }).selectOption({ label: 'Daily' })
   await section.getByLabel('Name', { exact: true }).fill('Weekly reports')
+  const runsUnderName = async () => Math.round((await section.getByRole('region', { name: 'Next 5 runs', exact: true }).boundingBox()).y - (await section.getByLabel('Name', { exact: true }).boundingBox()).y)
+  const dailyPlace = await runsUnderName()
+  await section.getByRole('button', { name: 'Weekdays at…', exact: true }).click()
+  await expect(section.getByRole('spinbutton', { name: 'Every how many weeks', exact: true })).toBeVisible()
+  expect(await runsUnderName(), 'a preset moves none of the fields under it').toBe(dailyPlace)
+  // Nor does any frequency, at widths where the longest take two, three and more lines.
+  const [scheduleW, scheduleH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
+  const occurs = section.getByLabel('Occurs', { exact: true })
+  for (const width of [scheduleW, 1364, 1180, 1040]) {
+    await resizeContent(app, page, width, scheduleH)
+    const places = new Set()
+    for (const frequency of ['Daily', 'Weekly', 'Monthly', 'Monthly, relative']) {
+      await occurs.selectOption({ label: frequency })
+      for (const every of ['Every', 'Once at']) {
+        await section.getByRole('radio', { name: every, exact: true }).click()
+        places.add(await runsUnderName())
+      }
+    }
+    expect([...places], `the fields under a frequency stay in place at ${width}`).toHaveLength(1)
+  }
+  await resizeContent(app, page, scheduleW, scheduleH)
+  await section.getByRole('button', { name: 'Every day at…', exact: true }).click()
   await section.getByRole('button', { name: 'Weekdays at…', exact: true }).click()
   await expect(section.getByText('Occurs every week on Monday, Tuesday, Wednesday, Thursday, Friday at 00:00.', { exact: false })).toBeVisible()
   await expect(section.getByRole('region', { name: 'Next 5 runs', exact: true }).getByRole('listitem')).toHaveCount(5)
-  await section.getByRole('searchbox', { name: 'Search shared schedules', exact: true }).fill('quarter')
-  await section.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button', { name: /Quarter end/ }).click()
+  await sharedSearch.fill('quarter')
+  await quarterEnd.click()
   await section.getByRole('region', { name: 'Shared schedule Quarter end', exact: true }).getByRole('button', { name: 'Attach to this job', exact: true }).click()
   await page.screenshot({ path: 'artifacts/agent-job-schedules.png' })
   await verb('Nightly', 'Save · 2 changes').click()
@@ -345,12 +387,21 @@ try {
   expect((await calls('language.parse')).at(-1)).toMatchObject({ text: '-- Update statistics\nSELECT 3;' })
   await top.getByRole('button', { name: 'Make Start step', exact: true }).click()
   await list.getByRole('option', { name: /Check integrity/ }).click()
-  await job('Nightly').getByRole('group', { name: 'Step 2: Check integrity', exact: true }).getByRole('button', { name: 'Delete', exact: true }).click()
+  const listTop = (await list.boundingBox()).y
+  await job('Nightly').getByRole('group', { name: 'Step 2: Check integrity', exact: true }).getByRole('button', { name: 'Delete', exact: true }).focus()
+  await page.keyboard.press('Enter')
   await expect(list.getByRole('option')).toHaveCount(2)
-  await expect(job('Nightly').getByRole('status').filter({ hasText: "Deleted step 2 'Check integrity'." })).toBeVisible()
+  // The list keeps its place and takes the focus, so Enter again deletes nothing.
+  await expect(list).toBeFocused()
+  await page.keyboard.press('Enter')
+  const deleted = toasts(page).filter({ hasText: "Deleted step 2 'Check integrity'." })
+  await expect(deleted).toBeVisible()
+  await expect(list.getByRole('option')).toHaveCount(2)
+  expect((await list.boundingBox()).y).toBe(listTop)
   await page.screenshot({ path: 'artifacts/agent-job-steps.png' })
-  await job('Nightly').getByRole('button', { name: 'Undo', exact: true }).click()
+  await deleted.getByRole('button', { name: 'Undo', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(3)
+  await expect(list).toBeFocused()
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes$/ }).click()
   await seeToast(page, 'The job was saved.')
   const stepsSave = (await saves()).at(-1).agentJob.steps
@@ -388,6 +439,19 @@ try {
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes?$/ }).click()
   await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1).agentJob.steps.writes.find(write => write.name === 'Rebuild indexes')).toMatchObject({ subsystem: 'PowerShell', command: 'Write-Output "Grüße"\r\nGet-ChildItem D:\\Backups\r\n' })
+  // Ctrl+S in the command: the save reads the job into a new text, and the caret stays in it for the next key.
+  const command = editorTextbox(rebuild)
+  await editorSurface(rebuild).click()
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.type('# one ')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(verb('Nightly', 'Save')).toBeDisabled()
+  await expect(command).toBeFocused()
+  await page.keyboard.type('two ')
+  await expect(editorSurface(rebuild)).toContainText(/#\s+one\s+two\s+Write-Output/)
+  await seeToast(page, 'The job was saved.')
+  await verb('Nightly', 'Save · 1 change').click()
+  await seeToast(page, 'The job was saved.')
   console.log('Load from file passed: the step type\'s filter, the text as one undoable edit, and Save writes it.')
 
   step = 'step card geometry'
@@ -485,7 +549,15 @@ try {
   await expect(packageField).toHaveValue('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
   await expect(ssisStep.getByText('Not in SSISDB', { exact: true })).toBeVisible()
   console.log('SSIS package picker passed: one catalog read, word search, Enter and click write the field, the tree, Esc and Recent.')
+  // Reload with changes asks first: Keep Editing leaves them, Discard and Reload drops them.
   await verb('Nightly', 'Reload').click()
+  const reloadQuestion = page.getByRole('alertdialog', { name: 'Unsaved Changes', exact: true })
+  await expect(reloadQuestion.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(reloadQuestion).toHaveCount(0)
+  await expect(packageField).toHaveValue('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
+  await verb('Nightly', 'Reload').click()
+  await reloadQuestion.getByRole('button', { name: 'Discard and Reload', exact: true }).click()
   await expect(verb('Nightly', 'Save')).toBeVisible()
 
   step = 'new job'
@@ -600,11 +672,18 @@ try {
   await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'Create Job Like This…')
   await documentFrame(page, 'Copy of Backup').getByRole('button', { name: 'Create several…', exact: true }).click()
   const several = documentFrame(page, 'Create several jobs')
+  const severalTable = several.getByRole('table', { name: 'Jobs to create', exact: true })
   await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
+  await expect(severalTable.getByLabel('Name, row 1', { exact: true })).toBeFocused()
   const severalBar = several.getByRole('toolbar', { name: 'Create several', exact: true })
-  await severalBar.getByRole('button', { name: 'Paste rows…', exact: true }).click()
-  await several.getByRole('group', { name: 'Paste rows', exact: true }).getByRole('textbox').fill('Backup HR\nBackup Payroll\nNightly\n')
-  await several.getByRole('button', { name: 'Add 3 rows', exact: true }).click()
+  const pastePlaces = await placesDuring(severalTable, async () => {
+    await severalBar.getByRole('button', { name: 'Paste rows…', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: 'Paste rows', exact: true }).getByRole('textbox')).toBeFocused()
+  })
+  expect(pastePlaces, 'the paste box opens over the table').toHaveLength(1)
+  expect((await page.getByRole('dialog', { name: 'Paste rows', exact: true }).getByRole('textbox').boundingBox()).height, 'the paste box shows several lines').toBeGreaterThan(90)
+  await page.getByRole('dialog', { name: 'Paste rows', exact: true }).getByRole('textbox').fill('Backup HR\nBackup Payroll\nNightly\n')
+  await page.getByRole('button', { name: 'Add 3 rows', exact: true }).click()
   const rows = several.getByRole('table', { name: 'Jobs to create', exact: true })
   await rows.getByLabel('Name, row 1', { exact: true }).fill('Backup Ops')
   await expect(rows.getByRole('row').nth(4)).toContainText('A job with this name exists.')
@@ -613,14 +692,58 @@ try {
   await several.getByRole('button', { name: 'Open full editor', exact: true }).click()
   await expect(documentTab(page, 'Row 2 · Backup HR')).toHaveAttribute('aria-selected', 'true')
   const rowEditor = documentFrame(page, 'Backup HR')
+  await expect(rowEditor.getByLabel('Name', { exact: true })).toBeFocused()
   await inspectorTab(rowEditor, 'General').click()
   await rowEditor.getByLabel('Description', { exact: true }).fill('HR backups.')
   await rowEditor.getByRole('button', { name: 'Back to the table', exact: true }).click()
   await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
   await expect(documentTab(page, 'Row 2 · Backup HR')).toHaveCount(0)
+  await expect(rows.getByLabel('Name, row 2', { exact: true })).toBeFocused()
   await expect(several.getByRole('table', { name: 'Differences', exact: true })).toContainText('HR backups.')
   await expect(rows.getByRole('row').nth(2)).toContainText('+1 field')
   await page.screenshot({ path: 'artifacts/agent-job-create-several-dark.png' })
+  // With few columns, a long message uses the width of the Check cell before it is cut. A small screen clamps the window: Check is pinned there at its own
+  // width, over a table that scrolls.
+  const message = await rows.getByRole('row').nth(1).getByRole('cell').last().evaluate(cell => ({ cell: cell.clientWidth, pill: cell.firstElementChild.offsetWidth, cut: cell.firstElementChild.lastElementChild.scrollWidth > cell.firstElementChild.lastElementChild.clientWidth, table: cell.closest('table').parentElement.clientWidth }))
+  if (await page.evaluate(() => innerWidth) >= 1360) expect(message.cell, 'Check takes the spare width').toBeGreaterThan(330)
+  else expect(message.cell, 'Check keeps its own width').toBeGreaterThanOrEqual(Math.floor(Math.min(316, message.table * 0.4)) - 1)
+  expect(!message.cut || message.pill >= message.cell - 20, `the message fills its cell: ${JSON.stringify(message)}`).toBe(true)
+  // However many columns there are, what is wrong with a row stays in view.
+  await severalBar.getByRole('button', { name: /^Columns/ }).click()
+  const columnsPanel = page.getByRole('dialog', { name: 'Columns', exact: true })
+  for (const column of ['Owner', 'Category', 'Description']) await columnsPanel.getByRole('checkbox', { name: column, exact: true }).check()
+  await page.keyboard.press('Escape')
+  await expect(severalBar.getByRole('button', { name: /^Columns/ })).toBeFocused()
+  const checkHeader = rows.getByRole('columnheader', { name: 'Check', exact: true })
+  await expect(checkHeader).toBeInViewport({ ratio: 1 })
+  // Nor does it hide the field that Tab goes to in the columns under it.
+  await rows.getByLabel('Name, row 2', { exact: true }).focus()
+  const reached = []
+  for (;;) {
+    const field = await page.evaluate(() => { const active = document.activeElement, box = active.getBoundingClientRect(); return { name: active.getAttribute('aria-label') ?? '', right: box.right } })
+    if (!field.name.endsWith(', row 2')) break
+    reached.push(field.name)
+    expect(field.right, `${field.name} is clear of Check`).toBeLessThanOrEqual((await checkHeader.boundingBox()).x)
+    await page.keyboard.press('Tab')
+  }
+  expect(reached, 'Tab goes through the added columns').toEqual(expect.arrayContaining(['Name, row 2', 'Owner, row 2', 'Description, row 2']))
+  // A press that closes a panel reaches the field under it, though the selected row's Name, which has the focus first, is scrolled out of view.
+  const scrolled = () => rows.evaluate(table => table.parentElement.scrollLeft)
+  await rows.getByLabel('Name, row 2', { exact: true }).focus()
+  await rows.evaluate(table => { table.parentElement.scrollLeft = table.scrollWidth })
+  const across = await scrolled()
+  expect(across, 'the added columns scroll').toBeGreaterThan(0)
+  await severalBar.getByRole('button', { name: 'Fill names…', exact: true }).click()
+  const fillPanel = page.getByRole('dialog', { name: 'Fill names', exact: true })
+  await expect(fillPanel.getByRole('textbox')).toBeFocused()
+  const pressed = rows.getByLabel(/, row 4$/).last()
+  await pressed.click()
+  await expect(fillPanel).toHaveCount(0)
+  await expect(pressed).toBeFocused()
+  expect(await scrolled(), 'the table stays under the pointer').toBe(across)
+  await severalBar.getByRole('button', { name: /^Columns/ }).click()
+  for (const column of ['Owner', 'Category', 'Description']) await columnsPanel.getByRole('checkbox', { name: column, exact: true }).uncheck()
+  await page.keyboard.press('Escape')
   await severalBar.getByRole('button', { name: 'Review and create 3 jobs', exact: true }).click()
   await several.getByRole('button', { name: 'Create 3 jobs', exact: true }).click()
   await expect(several.getByRole('status').filter({ hasText: 'Done: 3 jobs created (disabled), 1 skipped. Each row was its own transaction.' })).toBeVisible()
@@ -749,6 +872,7 @@ try {
   await expect(jobBanner).toHaveCount(0)
   await expect(jobSchedules.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')
   await verb('Nightly', 'Reload').click()
+  await reloadQuestion.getByRole('button', { name: 'Discard and Reload', exact: true }).click()
   await expect(verb('Nightly', 'Save')).toBeVisible()
   console.log('Shared schedule passed: the grid names its jobs, an edit warns and counts them, Save as new schedule keeps the shared one, and the job document offers its copy.')
 

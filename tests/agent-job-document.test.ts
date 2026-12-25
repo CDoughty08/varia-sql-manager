@@ -7,6 +7,7 @@ import { actionMenuState, dialogSpecs } from '../src/shared/actions/catalog'
 import type { ActionDescribeResult, ActionExecuteResult, ActionRequest } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { createFromDraft } from '../src/shared/agent/create-from'
+import { stepText } from '../src/shared/agent/steps'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import type { ApiResult } from '../src/shared/contracts'
@@ -107,6 +108,8 @@ describe("the job document's shared rules", () => {
     expect(jobLive(undefined)).toBeUndefined()
     expect(jobLive({ status: 1, step: 2, steps: 3, lastOutcome: 1 })).toEqual({ running: true, step: 2, steps: 3, retrying: false, lastOutcome: 1 })
     expect(jobLive({ status: 4, lastOutcome: 0 })).toEqual({ running: false, lastOutcome: 0 })
+    // The outcome and the start of the last run come from one read, so the header never mixes two runs.
+    expect(jobLive({ status: 4, lastOutcome: 0, lastRun: 20261122023000 })).toEqual({ running: false, lastOutcome: 0, lastRun: 20261122023000 })
     expect(jobLive({ status: -1 })).toEqual({ running: false, gone: true })
   })
 })
@@ -214,12 +217,79 @@ describe('the job document', () => {
     // Renamed again while open: Reload finds it too; a job that is gone stays a read failure.
     setModel(model({ job: record({ name: 'Nightly again', version: 9 }) }))
     jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
     await settled()
     expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', target: { name: 'Nightly again' }, model: { job: { version: 9 } } })
     setModel(model({ job: record({ jobId: '33333333-3333-3333-3333-333333333333', name: 'Other' }) }))
     jobDocuments.reload(id)
     await settled()
     expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', target: { name: 'Nightly again' }, error: { code: 'NOT_FOUND' } })
+  })
+  it('asks before Reload drops unsaved changes, and reloads at once without any', async () => {
+    const { jobDocuments, documents, api } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const reads = () => api.describeObject.mock.calls.length
+    let before = reads()
+    jobDocuments.reload(id)
+    expect(jobDocuments.get(id)?.reloadAsked).toBeUndefined()
+    expect(reads()).toBe(before + 1)
+    await settled()
+    jobDocuments.updateDraft(id, { description: 'Mine' })
+    before = reads()
+    // The toast's Reload can be pressed while another tab shows: the question comes up with its document.
+    documents.newQuery()
+    jobDocuments.reload(id)
+    expect(documents.active?.id).toBe(id)
+    expect(jobDocuments.get(id)).toMatchObject({ reloadAsked: true, phase: 'ready', draft: { description: 'Mine' } })
+    jobDocuments.cancelReload(id)
+    expect(jobDocuments.get(id)).toMatchObject({ draft: { description: 'Mine' }, changes: 1 })
+    expect(jobDocuments.get(id)?.reloadAsked).toBeUndefined()
+    expect(reads()).toBe(before)
+    jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
+    await settled()
+    expect(reads()).toBe(before + 1)
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, draft: { description: record().description } })
+    expect(jobDocuments.get(id)?.reloadAsked).toBeUndefined()
+    expect(documents.get(id)?.dirty).toBe(false)
+  })
+  it("offers a deleted step's Undo only while it can still put the step back", async () => {
+    const steps = [{ id: 1, name: 'Check', subsystem: 'TSQL', command: 'SELECT 1', onSuccessAction: 3, onFailAction: 2 }, { id: 2, name: 'Load', subsystem: 'TSQL', command: 'SELECT 2', onSuccessAction: 1, onFailAction: 2 }]
+    const { jobDocuments, documents, notifications, setModel, api } = opened(model({ steps } as Partial<AgentJobDocumentModel>))
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const offer = () => notifications.getSnapshot().visible.find(item => item.message.includes('Deleted step'))
+    const remove = () => { jobDocuments.deleteStepOf(id, 's1'); expect(offer()?.actions?.map(action => action.label)).toEqual([stepText.undo]) }
+    // Discard and Reload brings the step back itself.
+    remove()
+    jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
+    await settled()
+    expect(jobDocuments.get(id)?.draft?.steps.steps).toHaveLength(2)
+    expect(offer()).toBeUndefined()
+    // Pressed while the job saves, it says that it cannot undo now and stays; the save then takes it away.
+    remove()
+    setModel(model({ job: record({ version: 8 }), steps: [{ ...steps[1], id: 1 }] } as Partial<AgentJobDocumentModel>))
+    let answer!: () => void
+    api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) }))
+    const saving = jobDocuments.save(id)
+    await settled()
+    const pressed = offer()!
+    notifications.run(pressed.id, pressed.actions![0]!)
+    expect(documentToast(notifications, id)).toContain(stepText.undoLater)
+    expect(offer()?.actions?.map(action => action.label)).toEqual([stepText.undo])
+    expect(jobDocuments.get(id)?.draft?.steps.steps.map(step => step.name)).toEqual(['Load'])
+    answer()
+    expect(await saving).toBe(true)
+    await settled()
+    expect(offer()).toBeUndefined()
+    // Closing the job leaves nothing to put it back into.
+    remove()
+    documents.setDirty(id, false)
+    await documents.close(id)
+    expect(jobDocuments.get(id)).toBeUndefined()
+    expect(offer()).toBeUndefined()
   })
   it('does not compare a job deleted and created again under its name, and Reload opens the new one', async () => {
     const { jobDocuments, answers, setModel, live } = opened()
@@ -234,6 +304,7 @@ describe('the job document', () => {
     expect(jobDocuments.get(id)?.model?.job?.jobId).toBe('11111111-1111-1111-1111-111111111111')
     // Reload opens the job now under the name, and the header follows it.
     jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
     await settled()
     const watched = (live.handles as FakeLiveHandle[]).filter(item => item.owner.key === 'agent-job:' + id && !item.disposed)
     expect(watched.map(item => item.spec.args)).toEqual([{ watch: ['44444444-4444-4444-4444-444444444444'] }])
@@ -274,7 +345,7 @@ describe('the job document', () => {
     answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: "Saving the job's settings was refused: The specified '@category_name' is invalid.", retryable: true, field: 'category' } } })
     expect(await jobDocuments.save(id)).toBe(false)
     expect(jobDocuments.get(id)?.error?.field).toBe('category')
-    expect([...jobDocuments.problemSections(id)]).toEqual(['general'])
+    expect([...jobDocuments.problemSections(id)]).toEqual([['general', 'error']])
     jobDocuments.updateDraft(id, { category: 'Database Maintenance' })
     expect(jobDocuments.get(id)?.error).toBeUndefined()
     // A refused value that names its field is that field's problem, never the compare (which a job no longer under its name opens).
@@ -547,8 +618,15 @@ describe("the job document's Steps page", () => {
     expect(jobDocuments.get(id)?.parse).toMatchObject({ key: 's2', running: false, errors: [{ number: 102 }] })
     jobDocuments.updateStep(id, 's2', { command: 'SELECT 2' })
     expect(jobDocuments.get(id)?.parse).toBeUndefined()
+    // Another type reads the same command as something else, so the T-SQL result goes too.
+    jobDocuments.updateStep(id, 's2', { command: 'SELEC 2' })
+    await jobDocuments.parseStep(id, 's2')
+    expect(jobDocuments.get(id)?.parse?.errors).toHaveLength(1)
+    jobDocuments.updateStep(id, 's2', { subsystem: 'CmdExec' })
+    expect(jobDocuments.get(id)?.parse).toBeUndefined()
+    jobDocuments.updateStep(id, 's2', { subsystem: 'TSQL', command: 'SELECT 2' })
     await jobDocuments.parseStep(id, 's3')
-    expect(parse).toHaveBeenCalledTimes(1)
+    expect(parse).toHaveBeenCalledTimes(2)
     jobDocuments.updateStep(id, 's1', { subsystem: 'CmdExec' })
     expect(jobDocuments.get(id)?.draft?.steps.steps[0]).toMatchObject({ subsystem: 'CmdExec', databaseName: '' })
     jobDocuments.updateStep(id, 's2', { databaseName: 'Sales' })
@@ -640,6 +718,7 @@ describe("the job document's Steps page", () => {
     open.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
     const reread = jobDocuments.loadStepScript(id, 's1')
     jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
     await settled()
     answer({ ok: true, value: 'Get-Date' })
     expect(await reread).toBeUndefined()
@@ -673,6 +752,7 @@ describe("the job document's Steps page", () => {
     // Reload re-reads the job: the first load's entry goes, so Load from file can be clicked again (a popout's dialogs
     // queue in main behind the first).
     jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
     await settled()
     expect(jobDocuments.get(id)?.stepFile).toBeUndefined()
     jobDocuments.updateStep(id, 's1', { subsystem: 'CmdExec' })
@@ -954,6 +1034,14 @@ describe("the job document's Flow overlays", () => {
     // The section and Flow's run panels attach the view as they mount; whether it runs is the owner's visible().
     jobDocuments.history.attach(id, '11111111-1111-1111-1111-111111111111')
     const historyView = () => (live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job-history:' + id && !item.disposed)
+    // It reads the last run for the header once, and rests when that has not come after a few samples.
+    expect(historyView()?.owner.visible?.()).toBe(true)
+    let sample = 0
+    const samples = async () => {
+      for (let count = 0; count < 3; count++) historyView()!.deliver({ type: 'live.tick', seq: ++sample, sampledAt: sample, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await settled()
+    }
+    await samples()
     expect(historyView()?.owner.visible?.()).toBe(false)
     // Run, from the toolbar: Flow's overlay keeps History's view running while Steps is active; on List or another tab it does not.
     jobDocuments.setStepsView(id, 'flow')
@@ -980,6 +1068,9 @@ describe("the job document's Flow overlays", () => {
     expect(jobDocuments.flowOverlayOf(id)).toBe('live')
     tick(watched, 4, 4, 0)
     expect(jobDocuments.flowOverlayOf(id)).toBeUndefined()
+    // The run that ended is read for the header's duration, and then it rests.
+    expect(historyView()?.owner.visible?.()).toBe(true)
+    await samples()
     expect(historyView()?.owner.visible?.()).toBe(false)
   })
   it("leaves History's Failed filter and picked run alone when the job starts, unless Live run shows in Flow", async () => {
