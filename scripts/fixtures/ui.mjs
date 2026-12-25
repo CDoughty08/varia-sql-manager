@@ -621,6 +621,8 @@ export const querySession = page => queryStatus(page).locator(part.querySession)
 // Documents
 
 export const documentTabs = page => page.getByRole('tablist', { name: 'Query documents', exact: true })
+/** The document tabs' names, as drawn. */
+export const documentTabNames = page => documentTabs(page).locator(part.tabName)
 export const documentTab = (page, name) => documentTabs(page).getByRole('tab', named(name))
 /** The active document's tab: the tab its group shows, in the active group (each group has a tab strip and a selected tab). */
 export const activeDocument = page => page.locator(part.activeEditorGroup).getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab', { selected: true })

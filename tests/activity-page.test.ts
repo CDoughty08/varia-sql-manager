@@ -192,6 +192,19 @@ describe('Activity Monitor page', () => {
     for (const control of ['input[type="search"]', '[aria-label="Clear filters"]']) expect(host.querySelector(`.activity-pane-strip ${control}`)!.closest('.scroll-strip-end'), control).not.toBeNull()
   })
 
+  it('says the filter in the filter box\'s tooltip, the only words an icon-sized box has', async () => {
+    const { host } = await monitor(), box = host.querySelector<HTMLInputElement>('.activity-filter-box input')!
+    const title = () => box.closest<HTMLElement>('[title]')!.title
+    expect(title()).toMatch(/^Filter sessions\n/)
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, 'app_orders')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(title()).toMatch(/^Filter sessions: app_orders\n/)
+    // What the stylesheet lights the icon by.
+    expect(box.placeholder).not.toBe('')
+  })
+
   it('draws the plan commands with the icons their menu has, which tell them apart', async () => {
     const { host } = await monitor()
     const icons = (['viewLivePlan', 'viewCachedPlan'] as const).map(id => commandDescriptor(`activity.${id}`).icon)
@@ -350,6 +363,10 @@ describe('Activity Monitor page', () => {
       return [slots(), tab().querySelector('.activity-tab-count')!.textContent, tab().querySelector<HTMLElement>('.status-pill')?.title]
     }
     expect([await blocked(0), await blocked(2), await blocked(1_250), await blocked(0)]).toEqual([[2, '', undefined], [2, '2', '2 blocked sessions'], [2, '99+', '1,250 blocked sessions'], [2, '', undefined]])
+    // The last sample stays in the ring; only a monitor that samples, or is paused, counts it.
+    const counts = async (status: LiveSnapshot['status']) => { await fx.show({ ...handle.getSnapshot(), status }); return [slots(), tab().querySelector('.activity-tab-count')!.textContent] }
+    await blocked(2)
+    expect([await counts('live'), await counts('paused'), await counts('ended'), await counts('lost')]).toEqual([[2, '2'], [2, '2'], [2, ''], [2, '']])
   })
 
   it('puts the panes back to their first sizes with a double-click on the splitter', async () => {

@@ -11,6 +11,8 @@ import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioSe
 import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
+import { tabNameParts } from '../src/renderer/src/editor-groups/SqlDocumentTab'
+import { queryStoreTitle } from '../src/renderer/src/query-store/QueryStoreService'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { computed, selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -161,13 +163,28 @@ describe('tabs', () => {
     const placed = /^(\.inspector-tab|\.connection-tabs > [\w["=-]+\]?|\.activity-pane-tabs > [\w["=-]+\]?|\.deadlock-inspector-tabs > [\w["=-]+\]?)(:[\w-]+|\[[^\]]+\])*$/
     for (const { selector, declarations } of rules.filter(rule => !rule.at.length && rule.selector.split(/,\s*/).some(part => placed.test(part))))
       expect(declarations.map(declaration => declaration.property).filter(property => /^(height|font-|border-bottom|color)/.test(property)), selector).toEqual([])
-    const strips = ['activity-pane-tabs', 'connection-tabs', 'deadlock-inspector-tabs', 'inspector-tab-strip', 'ssis-ed-tabs', 'ssis-rhosts-tabs']
+    const strips = ['activity-pane-tabs', 'connection-tabs', 'deadlock-inspector-tabs', 'inspector-tab-strip', 'securables-tabs', 'ssis-ed-tabs', 'ssis-rhosts-tabs']
     for (const { file, text } of sources) for (const strip of strips) {
       const at = text.search(new RegExp(`className="${strip}[" ]`))
       if (at < 0) continue
       expect(tabButtons(text.slice(at)).length, file).toBeGreaterThan(0)
       expect(tabButtons(text.slice(at)).every(button => button.includes('page-tab')), file).toBe(true)
     }
+  })
+  it('of Login Properties\' permissions are a framed row of their own, which scrolls when narrow', () => {
+    // A plain list, so nothing styled for another page's strip draws it.
+    expect(sources.find(({ file }) => file === 'dialogs/pages/SecurablesPage.tsx')!.text).toContain('className="securables-tabs" role="tablist"')
+    expect(['display', 'overflow-x', 'border', 'border-bottom', 'background'].map(property => declared('.securables-tabs', property)))
+      .toEqual(['flex', 'auto', '1px solid var(--varia-panel-border)', undefined, 'var(--varia-panelTitle-background)'])
+  })
+  it('of a monitoring page shorten the page\'s words before the server', () => {
+    expect(tabNameParts({ kind: 'queryStore', name: queryStoreTitle('server-b', 'AppData') })).toEqual(['Query Store', ' - AppData · server-b'])
+    expect(tabNameParts({ kind: 'activityMonitor', name: 'Activity Monitor - a - b' })).toEqual(['Activity Monitor', ' - a - b'])
+    // Any other document, and a name with nothing after the page, is one text.
+    expect([tabNameParts({ name: 'orders - old.sql' }), tabNameParts({ kind: 'deadlocks', name: 'Mine' })]).toEqual([undefined, undefined])
+    expect(declared('.tab-name[data-page-first]', 'display')).toBe('flex')
+    expect(declared('.tab-name[data-page-first] > span', 'flex')).toBe('0 1 auto')
+    expect(Number(declared('.tab-name[data-page-first] > span:first-child', 'flex-shrink'))).toBeGreaterThan(1000)
   })
   it('show which one is chosen in forced colors, hovered or not', () => {
     const look = (...states: string[]) => { const style = computed(['button', ...states], true); return ['background-color', 'color', 'border-bottom-color', 'forced-color-adjust'].map(property => style.get(property)) }

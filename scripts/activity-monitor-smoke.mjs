@@ -123,6 +123,17 @@ async function captionsUnderButtons() {
   }
   return under
 }
+/** The tiles' values stand on one line, and their charts end on one. */
+async function tilesLevel(where) {
+  const ends = async parts => [...new Set((await parts.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().bottom))).map(Math.round))]
+  for (const [what, parts] of [['values', tileValues(monitor())], ['charts', tileCharts(monitor())]]) await expect.poll(() => ends(parts), `the tiles' ${what} ${where}`).toHaveLength(1)
+}
+/** The tiles' values, with their units, that reach into their tile's padding. */
+const valuesPastTiles = () => tileValues(monitor()).evaluateAll(elements => elements.filter(element => {
+  const text = document.createRange()
+  text.selectNodeContents(element)
+  return text.getBoundingClientRect().right > element.getBoundingClientRect().right + 0.5
+}).map(element => element.textContent))
 /** Draws the UI in `family`, or in the theme's own fonts again without one. */
 const uiFont = family => page.evaluate(family => family ? document.documentElement.style.setProperty('--varia-font-ui', family) : document.documentElement.style.removeProperty('--varia-font-ui'), family)
 /** Linux draws the UI in DejaVu Sans when none of the theme's fonts is installed (CI's runner); Verdana, which Windows
@@ -233,8 +244,7 @@ try {
   await expect(chartTitles()).toHaveText(['Waiting Tasks', 'Database I/O'])
   await expect(monitor().getByRole('button', { name: '% Processor Time chart', exact: true })).toHaveAttribute('aria-pressed', 'false')
   // Tiles in one row share their lines, with a figure under the value or without, and so do the header's words.
-  const ends = async parts => [...new Set((await parts.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().bottom))).map(Math.round))]
-  for (const parts of [tileValues(monitor()), tileCharts(monitor())]) await expect.poll(() => ends(parts)).toHaveLength(1)
+  await tilesLevel('at 1500 x 960')
   const wordsEnd = words => words.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element.lastElementChild ?? element); return range.getBoundingClientRect().bottom })
   expect(Math.abs(await wordsEnd(livePill(monitor())) - await wordsEnd(staleBadge(monitor())))).toBeLessThan(1)
   // Blocking: the tile and the Blocking tab's badge say so, and the tile is outlined once the wait is long. No tab moves for it.
@@ -904,7 +914,11 @@ try {
     await uiFont(wideFont)
     expect(await cutCaptions(), `captions in ${wideFont} at ${width} x ${height}`).toEqual([])
     expect(await captionsUnderButtons(), `captions under their buttons in ${wideFont} at ${width} x ${height}`).toEqual([])
+    // In one row of eight the values stay level however many lines a caption takes.
+    if (width >= 1280) await tilesLevel(`in ${wideFont} at ${width} x ${height}`)
     await uiFont()
+    if (width >= 1280) await tilesLevel(`at ${width} x ${height}`)
+    expect(await valuesPastTiles(), `values past their tiles at ${width} x ${height}`).toEqual([])
     // The expanded charts give way only down to a usable plot each, side by side or stacked.
     for (const canvas of await charts().locator('canvas').all()) expect((await box(canvas)).height, `chart at ${width} x ${height}`).toBeGreaterThanOrEqual(60)
     if (width === 1024) continue

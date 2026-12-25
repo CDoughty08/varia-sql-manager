@@ -245,7 +245,7 @@ export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: num
 
 /** Where a page reads from. It can change that server's plans, so it always says which server it is. */
 export const queryStoreSource = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
-/** The tab's name, the page first as in every monitoring tab. The database is before the server: a narrow tab cuts the end. */
+/** The tab's name, the page first as in every monitoring tab. A narrow tab cuts the page's words before the database and server (tabNameParts). */
 export const queryStoreTitle = (serverLabel: string, database: string): string => `Query Store - ${database} · ${serverLabel}`
 
 export function buildComparisonInput(

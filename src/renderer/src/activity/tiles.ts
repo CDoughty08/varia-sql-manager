@@ -28,6 +28,7 @@ export function latestValue(ring: RingReader | undefined, id: string): number {
 const unitText: Readonly<Record<SeriesSpec['unit'], string>> = {
   '': '', id: '', count: '', tasks: 'tasks', 'per scheduler': 'per scheduler', ms: 'ms', 'ms/s': 'ms/s', s: 's', KB: 'KB', MB: 'MB', 'MB/s': 'MB/s', '/s': '/s', '/min': '/min', '%': '%'
 }
+const drawnUnits: Partial<Record<SeriesSpec['unit'], string>> = { 'per scheduler': '/CPU' }
 /** A value as a tile shows it, NaN as undefined (the tile then shows a dash). */
 export function formatTileValue(value: number): string | undefined {
   return Number.isFinite(value) ? formatNumber(value) : undefined
@@ -64,6 +65,8 @@ export interface TileReading {
   readonly caption: string
   readonly value?: string
   readonly unit: string
+  /** The unit as the tile draws it, where the whole one is too long for a narrow tile ("/CPU"). */
+  readonly drawnUnit?: string
   /** The secondary figures: "Scheduler delay 12 ms/s", "Read latency 3 ms · Write latency 5 ms". */
   readonly context?: string
   /** The one figure drawn on the tile, its number first and short, so a narrow tile cuts at most its word ("41 s longest").
@@ -98,7 +101,7 @@ export function tileReading(tile: TileSpec, ring: RingReader | undefined, settin
     return text === undefined ? [] : [`${spec.label} ${withUnit(text, unitText[spec.unit])}`]
   })
   const brief = tileBrief(tile, value), reading = formatTileValue(value(tile.series)), tone = tileTone(tile, value, settings)
-  return { caption: tile.caption, unit: unitText[main.unit], ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...brief ? { brief } : {}, ...tone ? { tone } : {} }
+  return { caption: tile.caption, unit: unitText[main.unit], ...drawnUnits[main.unit] ? { drawnUnit: drawnUnits[main.unit] } : {}, ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...brief ? { brief } : {}, ...tone ? { tone } : {} }
 }
 export const tileReadings = (ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading[] => tileSpecs.map(tile => tileReading(tile, ring, settings))
 

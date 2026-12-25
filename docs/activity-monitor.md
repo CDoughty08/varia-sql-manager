@@ -26,7 +26,8 @@ only what the connection reported, nothing a probe has not produced.
 The header says what the monitor is doing ("Live · every 2 s", "Live · slowed to 4 s", "Paused", "Paused while hidden",
 "Stopped · backend unavailable") and how old the data is, then the refresh interval, the chart window (1, 5, 15 or 60
 minutes, 15 by default; charts reach back as far as Environment › Live Data keeps history), what a sample costs on the server (the sum
-of the running probes' last statement times, each listed in its tooltip), and **Pause**, **Refresh Now** and **Split View**,
+of the running probes' last statement times, each listed in its tooltip; a paused or stopped monitor keeps what the
+shown probes last cost, and a dash shows before the first sample), and **Pause**, **Refresh Now** and **Split View**,
 which show only their icons (named in their tooltips) in a document narrower than 1,040 px, so the title and its state
 keep their room in the one header row.
 Pause stops collecting: no SQL runs, the charts keep their history and show a gap, and Resume starts a

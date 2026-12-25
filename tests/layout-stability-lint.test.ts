@@ -336,10 +336,18 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // A narrow pane's pinned buttons are icons that keep their names, so the choices beside them keep the row.
     expect(css).toMatch(/^\.scroll-strip\.activity-pane-strip \{ container: activity-tools \/ inline-size; \}/m)
     expect(css).toMatch(/@container activity-tools \(max-width: 560px\) \{\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) > span:last-child \{[^}]*clip-path: inset\(50%\);/)
+    // Beside the filter box they are icons sooner: side by side in a 1920 px window the view chips need the room.
+    expect(css).toMatch(/@container activity-tools \(max-width: 1120px\) \{\s*\.scroll-strip-end > \.activity-filter-box ~ \.activity-tool:not\(\.icon-only\) \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-filter-box ~ \.activity-tool:not\(\.icon-only\) > span:last-child \{[^}]*clip-path: inset\(50%\);/)
     // Narrower still the filter box is an icon that opens over the choices: its margin takes back all but the icon's width.
     const narrowest = css.match(/@container activity-tools \(max-width: 420px\) \{\n([\s\S]*?)\n\}/)?.[1]
     expect(narrowest).toMatch(/> \.activity-filter-box \{[^}]*width: var\(--filter-box-open\);[^}]*margin-left: calc\(var\(--varia-control\) - var\(--filter-box-open\)\);/)
     expect(narrowest).toMatch(/> \.activity-filter-box:not\(:focus-within\) \{[^}]*width: var\(--varia-control\); margin-left: 0;/)
+    // Its text is hidden there, so the icon is lit while it holds a filter, in high contrast too.
+    const lit = '\\.scroll-strip-end > \\.activity-filter-box:not\\(:focus-within\\):has\\(> input:not\\(:placeholder-shown\\)\\) \\{'
+    expect(narrowest).toMatch(new RegExp(`${lit} background: var\\(--varia-chip-activeBackground\\); color: var\\(--varia-chip-activeForeground\\);`))
+    expect(css).toMatch(new RegExp(`@media \\(forced-colors: active\\) \\{(?:(?!\\n\\})[\\s\\S])*@container activity-tools \\(max-width: 420px\\) \\{ ${lit} forced-color-adjust: none; background: Highlight; color: HighlightText;`))
+    // The lines of a row of tiles are the grid's, so a longer caption or a missing figure moves no value out of line.
+    expect(css).toMatch(/^\.activity-tile, \.activity-tile > \.tile \{[^}]*grid-row: span 4;[^}]*grid-template-rows: subgrid;/m)
     // A chart's button is as wide as its longer name, so pressing it moves nothing beside it; an ordinary disconnect is not an error.
     expect(css).toMatch(/^\.live-chart-toggle\[data-label\]::after \{ content: attr\(data-label\) \/ ''; display: block; height: 0; overflow: hidden; visibility: hidden; \}/m)
     expect(css).toMatch(/^\.inline-error\[data-state\] > \.codicon \{ color: var\(--varia-descriptionForeground\); \}/m)

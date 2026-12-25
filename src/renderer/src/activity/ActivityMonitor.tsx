@@ -225,7 +225,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
       const hasDeadlocks = tile.secondary.includes('deadlocks') && !!connectionId
       // The caption and figures may be cut in a narrow tile, so the tooltip says the whole tile, as its name does.
       return <div key={tile.caption} className="activity-tile" title={tileName({ ...reading, context })} data-expanded={expanded ? '' : undefined} data-has-deadlocks={hasDeadlocks ? '' : undefined} onClick={event => { if (!(event.target as Element).closest('button')) activity.toggleTile(documentId, index) }}>
-        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} context={context} brief={missing ?? reading.brief} tone={reading.tone}>
+        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} drawnUnit={reading.drawnUnit} context={context} brief={missing ?? reading.brief} tone={reading.tone}>
           <Sparkline handle={handle} series={tile.series} title={tile.caption} windowMinutes={state.windowMinutes} />
         </Tile>
         {hasDeadlocks && (
@@ -331,7 +331,8 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
   const floor = paneFloor(useSyncExternalStore(onScrollbarSize, scrollbarSize))
   const { minimum, maximum } = splitRange(wide ? undefined : height, floor)
   const within = (ratio: number) => Math.min(maximum, Math.max(minimum, ratio)), ratio = within(state.splitRatio)
-  const blocked = latestValue(ring, 'blockedSessions')
+  // A stopped monitor counts nothing: the ring still holds its last sample.
+  const blocked = snapshot.status === 'ended' || snapshot.status === 'lost' ? 0 : latestValue(ring, 'blockedSessions')
   const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const element = box.current
     if (!element || event.button !== 0) return

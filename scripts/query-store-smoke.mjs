@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, gridCell, planCanvas, queryStorePlanArea, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentTabNames, documentTabs, gridCell, planCanvas, queryStorePlanArea, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -69,6 +69,13 @@ try {
   const qsTab = documentTabs(page).getByRole('tab', { name: `Query Store - AppData · ${server}`, exact: true })
   await expect(qsTab).toBeVisible()
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
+  // The tab is too narrow for the whole name: the page's words are cut first, so the server still shows.
+  await expect.poll(() => documentTabNames(page).filter({ hasText: server }).evaluate((name, server) => {
+    const text = name.lastElementChild.firstChild, from = text.data.indexOf(server), start = document.createRange()
+    start.setStart(text, from)
+    start.setEnd(text, from + 4)
+    return name.getBoundingClientRect().right - start.getBoundingClientRect().right
+  }, server), 'the room after the first letters of the server in the tab').toBeGreaterThanOrEqual(0)
 
   const controls = page.getByRole('toolbar', { name: 'Query Store controls', exact: true })
   await expect(controls).toBeVisible()

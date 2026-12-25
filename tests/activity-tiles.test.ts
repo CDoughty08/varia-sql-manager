@@ -38,7 +38,7 @@ describe('Activity Monitor tiles', () => {
     expect(readings[0]).toEqual({ caption: '% Processor Time', value: '34.4', unit: '%', context: 'Scheduler delay 12 ms/s', brief: '12 ms/s delay' })
     expect(readings[2]).toEqual({ caption: 'Database I/O', value: '18.4', unit: 'MB/s', context: 'Read latency 3 ms · Write latency 5.3 ms', brief: '5.3 ms write' })
     expect(readings[3]).toEqual({ caption: 'Batch Requests/sec', value: '1,284', unit: '/s' })
-    expect(readings[6]).toEqual({ caption: 'CPU Pressure', value: '0.42', unit: 'per scheduler' })
+    expect(readings[6]).toEqual({ caption: 'CPU Pressure', value: '0.42', unit: 'per scheduler', drawnUnit: '/CPU' })
     // Before the first sample: no value, so the tile shows a dash.
     expect(tileReading(tileSpecs[1], undefined, defaultSettings)).toEqual({ caption: 'Waiting Tasks', unit: 'tasks' })
   })
