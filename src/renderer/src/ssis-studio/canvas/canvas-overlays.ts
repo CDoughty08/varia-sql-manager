@@ -188,12 +188,15 @@ function hiddenShare(items: readonly Rect[], camera: Camera, viewport: Size, ove
   return items.reduce((sum, item) => sum + hiddenArea(placed(item, camera), viewport, overlays), 0) / size
 }
 
+/** Whether each of `items` is on the canvas and clear of what floats over it, but for a few pixels. Together they would hide how much of one is covered. */
+export const areClear = (items: readonly Rect[], camera: Camera, viewport: Size, overlays: CanvasOverlays): boolean => items.every(item => hiddenShare([item], camera, viewport, overlays) < 0.02)
+
 /** `computeRevealCamera` for several items. Where they do not all fit, it moves only to show more of them, or else the first one. */
 export function computeRevealItemsCamera(items: readonly Rect[], camera: CanvasCamera, viewport: Size, overlays: CanvasOverlays): Camera | null {
   const all = unionRect(items)
   if (!all || viewport.width <= 0 || viewport.height <= 0) return null
   let least = hiddenShare(items, camera, viewport, overlays), best: Camera | null = null
-  if (camera.fit?.width === viewport.width && camera.fit.height === viewport.height && least < 0.01) return null
+  if (camera.fit?.width === viewport.width && camera.fit.height === viewport.height && areClear(items, camera, viewport, overlays)) return null
   for (const rect of [all, items[0]!]) {
     const next = computeRevealCamera(rect, camera, viewport, overlays)
     if (!next) {
@@ -201,7 +204,7 @@ export function computeRevealItemsCamera(items: readonly Rect[], camera: CanvasC
       continue
     }
     const hidden = hiddenShare(items, next, viewport, overlays)
-    if (hidden < 0.01 || items.length === 1) return next
+    if (areClear(items, next, viewport, overlays) || items.length === 1) return next
     if (hidden < least - 0.001) { least = hidden; best = next }
   }
   return best
@@ -217,9 +220,9 @@ export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, 
   if (seen.length === 0 || now.width <= 0 || now.height <= 0) return null
   const panned = computeRevealItemsCamera(seen, { x: camera.x, y: camera.y, scale: camera.scale }, now, overlays), target = panned ?? camera
   const hidden = hiddenShare(seen, target, now, overlays)
-  // A pixel's rounding is not worth another zoom.
-  if (hidden < 0.01) return panned
-  const cutBefore = (item: Rect) => hiddenShare([item], camera, before, { top: 0 })
+  // A few pixels are not worth another zoom.
+  if (areClear(seen, target, now, overlays)) return panned
+  const cutBefore = (item: Rect) => cutShare(item, camera, before)
   const mostly = seen.filter(item => cutBefore(item) <= 0.5)
   if (!mostly.some(item => hiddenShare([item], target, now, overlays) > cutBefore(item) + 0.01)) return panned
   // Items that only just reached into the canvas may take the names of the others below what can be read.
@@ -231,6 +234,9 @@ export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, 
   }
   return panned
 }
+
+/** How much of `item`, from 0 to 1, a canvas of this size cuts off. */
+export const cutShare = (item: Rect, camera: Camera, size: Size): number => hiddenShare([item], camera, size, { top: 0 })
 
 /** Whether any of `item` is on a canvas of this size. */
 export const isOnCanvas = (item: Rect, camera: Camera, size: Size): boolean => overlap(placed(item, camera), { x: 0, y: 0, ...size }) > 0

@@ -1095,6 +1095,40 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(viewerSampleNote({ ...capped, totalRowsSeen: 10, state: 'streaming' })).toBe('Showing the first 10 rows.')
   })
 
+  it('counts a wide row once when its last part is malformed', async () => {
+    const events: SsisExecutionEvent[] = [], omitted = () => events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : []), seen: number[][] = []
+    const client = new SsisHostExecutionClient({
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '17.0', sqlVersion: '2025', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: async ({ runId }, options) => {
+          const batch = (seq: number, sampled: number, more: object) => {
+            options?.onEvent?.({ type: 'execution.viewerBatch', runId, viewerId: 'dv', seq, iterationIndex: 1, bufferIndex: 1, totalRowsSeen: sampled, rowsSampled: sampled, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false, rows: [], ...more }, 1)
+            seen.push(omitted())
+          }
+          options?.onEvent?.({ type: 'execution.viewerMeta', runId, viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1', iterationIndex: 1, columns: ['A', 'B'].map(name => ({ name, lineageId: name, dataType: 'DT_WSTR' })), optimizedOutCount: 0, columnsTruncated: false, paused: false }, 1)
+          batch(1, 1, { wideRow: { rowIndex: 0, colOffset: 0, totalCols: 2, cells: ['a'], done: false } })
+          batch(2, 1, { wideRow: { rowIndex: 0, colOffset: 1, totalCols: 2, cells: [5], done: true } })
+          batch(3, 2, { rows: [['c', 'd']] })
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: 'completed', iterationIndex: 1, totalRowsSeen: 2, rowsSampled: 2 }, 1)
+          return { ok: true, status: 'succeeded', elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' }
+        },
+        resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+        controlDataViewer: async () => ({ runId: 'r', viewerId: 'dv', action: 'detach', applied: true, found: true, state: 'detached' }),
+        cancel: () => {},
+        stop: async () => {}
+      },
+      onEvent: ev => events.push(ev)
+    })
+    await client.start({ trusted: true, packageId: 'pkg', packageName: 'Wide.dtsx', scope: 'package', targetBand: '17.0', packageXml: '<DTS:Executable />', dataViewers: [{ viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
+    expect(seen).toEqual([[], [1], [1]])
+    expect(omitted()).toEqual([1])
+    expect(events.flatMap(ev => ev.type === 'viewerBatch' ? ev.rows : [])).toEqual([['c', 'd']])
+  })
+
   it.each(['cancelled', 'failed', 'lost'] as const)('reports the rows the host dropped when a run is %s before its path ended', async outcome => {
     const events: SsisExecutionEvent[] = []
     const counters = { truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false }

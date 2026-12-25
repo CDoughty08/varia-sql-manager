@@ -30,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, isLowCanvas, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isLowCanvas, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -460,7 +460,7 @@ export class SsisCanvasEngine {
     this.runRevealPending = false
   }
 
-  /** Says whether the package of a Data Flow runs. To be set before a pane the run opens takes room from the canvas. */
+  /** Says whether the package runs. To be set before a pane the run opens takes room from the canvas. */
   setRunActive(active: boolean): void {
     this.runActive = active
   }
@@ -638,13 +638,24 @@ export class SsisCanvasEngine {
   }
 
   /**
-   * What to keep in view: what the user follows, or else all components and row counts of a Data Flow while its package runs,
-   * and after that until the view it took is given back.
+   * What to keep in view from a canvas that had this camera and size: what the user follows and, while the package runs and
+   * after that until the view it took is given back, what the run is about. In a Control Flow that is each task and container
+   * that was in view, as any of them may run next. In a Data Flow with nothing followed it is all components and row counts.
    */
-  private keptItems(): readonly Rect[] {
-    const followed = this.followedItems(), { dataFlow } = this.options
-    if (followed.length > 0 || !dataFlow || !(this.runActive || this.roomier)) return followed
-    return [...dataFlow.scene.components, ...pathPillRoom(dataFlow.scene)]
+  private keptItems(camera: CanvasCamera, size: { readonly width: number; readonly height: number }): readonly Rect[] {
+    const followed = this.followedItems(), { dataFlow, scene, nodeExecutionStatuses } = this.options
+    if (dataFlow) return followed.length === 0 && (this.runActive || this.roomier) ? [...dataFlow.scene.components, ...pathPillRoom(dataFlow.scene)] : followed
+    if (!this.runActive && !(this.roomier && nodeExecutionStatuses && Object.keys(nodeExecutionStatuses).length > 0)) return followed
+    // A container only when all of it was: a larger one never fits, and would keep its tasks from being shown.
+    return [...followed, ...scene.nodes.filter(node => !followed.includes(node) && cutShare(node, camera, size) <= (node.isContainer && !node.collapsed ? 0.01 : 0.5))]
+  }
+
+  /** The camera for the canvas as it is now that keeps in view what `camera` showed of the kept items, or null when it still does. */
+  private keptCamera(camera: CanvasCamera, before: { readonly width: number; readonly height: number }): CanvasCamera | null {
+    const now = { width: this.width, height: this.height }, overlays = this.overlays(), next = computeKeepInViewCamera(this.keptItems(camera, before), camera, before, now, overlays)
+    // Where the canvas cannot hold everything, what the user follows goes before the rest.
+    const followed = this.followedItems().filter(item => isOnCanvas(item, camera, before))
+    return areClear(followed, next ?? camera, now, overlays) ? next : computeKeepInViewCamera(followed, camera, before, now, overlays)
   }
 
   private hasViewer(edge: PlacedDataFlowPath): boolean {
@@ -655,7 +666,7 @@ export class SsisCanvasEngine {
   /** Pans, or zooms out where that is not enough, so that a pane opening over part of the canvas does not cover what the user is following. */
   private keepInView(before: { readonly width: number; readonly height: number }): boolean {
     if (this.dragging() || (this.width >= before.width && this.height >= before.height)) return false
-    const next = computeKeepInViewCamera(this.keptItems(), this.camera, before, { width: this.width, height: this.height }, this.overlays())
+    const next = this.keptCamera(this.camera, before)
     if (!next) return false
     this.roomier ??= { camera: this.camera, ...before }
     this.moveCamera(next, true, false)
@@ -674,16 +685,16 @@ export class SsisCanvasEngine {
       return true
     }
     // What came into view only since then is to stay there.
-    const items = this.keptItems(), added = unionRect(this.followedItems().filter(item => isOnCanvas(item, this.camera, before) && !isOnCanvas(item, roomier.camera, roomier)))
+    const added = unionRect(this.followedItems().filter(item => isOnCanvas(item, this.camera, before) && !isOnCanvas(item, roomier.camera, roomier)))
     const camera = (added && computeRevealCamera(added, roomier.camera, roomier, this.overlays())) ?? roomier.camera
     if (now.width >= roomier.width && now.height >= roomier.height) {
       this.roomier = undefined
       this.moveCamera(camera, true, false)
       return true
     }
-    if (!items.some(item => isOnCanvas(item, camera, roomier))) return false
+    if (!this.keptItems(camera, roomier).some(item => isOnCanvas(item, camera, roomier))) return false
     this.roomier = { ...roomier, camera }
-    this.moveCamera(computeKeepInViewCamera(items, camera, roomier, now, this.overlays()) ?? camera, true, false)
+    this.moveCamera(this.keptCamera(camera, roomier) ?? camera, true, false)
     return true
   }
 
@@ -700,7 +711,8 @@ export class SsisCanvasEngine {
     const running = this.runningTasks()
     if (running.length === 0) return
     if (running.some(node => !node.isContainer || node.collapsed)) this.runRevealPending = false
-    this.reveal(running)
+    // One that can be seen stays where it is, for the sake of the others in view.
+    if (!areClear(running, this.camera, { width: this.width, height: this.height }, this.overlays())) this.reveal(running)
   }
 
   private reveal(items: readonly Rect[]): void {

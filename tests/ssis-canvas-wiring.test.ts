@@ -262,23 +262,23 @@ describe('a run of the package designer', () => {
     await vi.waitFor(() => expect(host.querySelector('.ssis-exec-log-note')?.textContent).toBe(`${(1_234).toLocaleString()} older messages left out.`))
   })
 
-  it('tells the canvas of its Data Flow that it runs before the output opens, until the run is over', async () => {
+  it('tells the canvases of its Control Flow and Data Flow that it runs before the output opens, until the run is over', async () => {
     let flowEngine: FakeEngine | undefined
     const seen: (boolean | undefined)[] = []
-    const startLocalExecution = vi.fn(async () => { seen.push(flowEngine?.runActive); return { supported: true, runId: 'run-1' } })
-    const { host, press, changeStudio } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3, { studio: { startLocalExecution } })
+    const startLocalExecution = vi.fn(async () => { seen.push(engine.runActive, flowEngine?.runActive); return { supported: true, runId: 'run-1' } })
+    const { engine, host, press, changeStudio } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3, { studio: { startLocalExecution } })
     await act(async () => { [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => /^Data Flow/.test(tab.getAttribute('aria-label') ?? tab.textContent ?? ''))!.click() })
     flowEngine = await vi.waitFor(async () => { await act(async () => {}); return engines.find(item => item.options.dataFlow) ?? expect.fail('No Data Flow canvas.') })
-    expect(flowEngine.runActive).toBe(false)
+    expect([engine.runActive, flowEngine.runActive]).toEqual([false, false])
     await press('Run Package')
     await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
-    expect(seen).toEqual([true])
+    expect(seen).toEqual([true, true])
     changeStudio(execution('running'))
-    expect(flowEngine.runActive).toBe(true)
+    expect([engine.runActive, flowEngine.runActive]).toEqual([true, true])
     // The tooltip is in the user's words, whatever is sent to the host.
     expect([...host.querySelectorAll('.ssis-studio-run-bar button')].find(item => /^Stop/.test(item.getAttribute('title') ?? ''))?.getAttribute('title')).toBe('Stop active local SSIS execution')
     changeStudio(execution('succeeded'))
-    expect(flowEngine.runActive).toBe(false)
+    expect([engine.runActive, flowEngine.runActive]).toEqual([false, false])
   })
 
   it('names the process of its target in the Paused popup', async () => {

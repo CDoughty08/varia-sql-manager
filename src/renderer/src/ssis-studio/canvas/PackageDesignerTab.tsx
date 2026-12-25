@@ -2304,6 +2304,7 @@ export default function PackageDesignerTab({
 
   // A run can end before the canvas saw a task of it running; the next one must not move the diagram for it.
   const runOver = ssisRunIsOver(execState?.status ?? 'idle')
+  const runActive = startingExecution || (!!execState && execState.status !== 'idle' && !runOver)
   useEffect(() => {
     if (runOver) cfCanvasHandleRef.current?.cancelRunReveal()
   }, [runOver, execState?.runId])
@@ -3596,6 +3597,7 @@ export default function PackageDesignerTab({
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
             nodeExecutionStatuses={execState?.nodeStatuses}
+            runActive={runActive}
             heatMapMetrics={activeHeatMapMetrics}
             portabilityTiers={portabilityEntry?.report?.nodeTiers}
             interactionMode={interactionMode}
@@ -3699,7 +3701,7 @@ export default function PackageDesignerTab({
             onSidecarLayoutUpdated: handleDataFlowSidecarLayoutUpdated,
             heatMapMetrics: activeHeatMapMetrics,
             portabilityTiers: portabilityEntry?.report?.nodeTiers,
-            runActive: startingExecution || (execStatus !== 'idle' && !runOver),
+            runActive,
             focusComponentId: dfFocusTarget?.componentId ?? null,
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
             focusOpenEditor: dfFocusTarget?.openEditor ?? false,

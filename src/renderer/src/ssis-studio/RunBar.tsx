@@ -18,6 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import ReservedLabel from '../kit/ReservedLabel'
+import CornerCount from './CornerCount'
 import ResizableDock from '../kit/ResizableDock'
 import TabLabel from '../kit/TabLabel'
 import type { DockLayoutControl } from './layout/useFlexPanes'
@@ -267,7 +268,6 @@ export default function RunBar({
   const problemsOpen = outputOpen && activeDockTab === 'problems'
   const timelineOpen = outputOpen && activeDockTab === 'timeline'
   const execOutputOpen = outputOpen && activeDockTab === 'output'
-  const totalProblems = problemErrorCount + problemWarningCount + problemInfoCount
 
   const resolvedTarget: SsisExecutionTargetDescriptor | undefined = useMemo(() => {
     if (!executionTargets) return undefined
@@ -410,7 +410,7 @@ export default function RunBar({
       onClick={onTogglePauseAtStart}
     >
       <Icon name="debug-pause" />
-      <span {...overflowLabel(2)}>Pause at Start</span>
+      <span {...overflowLabel(2)}><ReservedLabel text="Pause at Start" options={['Pause at Start']} /></span>
     </button>
 
     {showPortabilitySplitPill && <div
@@ -670,9 +670,7 @@ export default function RunBar({
     >
       <Icon name="warning" />
       <span {...overflowLabel(1)}><ReservedLabel text="Problems" options={['Problems']} /></span>
-      {problemErrorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${problemErrorCount} ${problemErrorCount === 1 ? 'error' : 'errors'}`}>{problemErrorCount}</span>}
-      {problemWarningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${problemWarningCount} ${problemWarningCount === 1 ? 'warning' : 'warnings'}`}>{problemWarningCount}</span>}
-      {problemErrorCount === 0 && problemWarningCount === 0 && totalProblems > 0 && <span className="ssis-sub-tab-count" title={`${problemInfoCount} info`}>{totalProblems}</span>}
+      <CornerCount errors={problemErrorCount} warnings={problemWarningCount} info={problemInfoCount} />
     </button>}
 
     <button
@@ -687,8 +685,7 @@ export default function RunBar({
     >
       <Icon name="output" />
       <span {...overflowLabel(1)}><ReservedLabel text="Output" options={['Output']} /></span>
-      {errorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`}>{errorCount}</span>}
-      {warningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`}>{warningCount}</span>}
+      <CornerCount errors={errorCount} warnings={warningCount} />
     </button>
     <ToolbarOverflow />
   </div>
@@ -804,8 +801,7 @@ export function ExecutionOutputDock({
         >
           <Icon name="output" />
           <TabLabel text="Build & Execution Output" />
-          {errorCount > 0 && <span className="ssis-sub-tab-count is-err">{errorCount}</span>}
-          {warningCount > 0 && <span className="ssis-sub-tab-count is-warn">{warningCount}</span>}
+          <CornerCount errors={errorCount} warnings={warningCount} />
         </button>
         <button
           type="button"
@@ -816,9 +812,7 @@ export function ExecutionOutputDock({
         >
           <Icon name="warning" />
           <TabLabel text="Problems" />
-          {problemCounts.errors > 0 && <span className="ssis-sub-tab-count is-err">{problemCounts.errors}</span>}
-          {problemCounts.warnings > 0 && <span className="ssis-sub-tab-count is-warn">{problemCounts.warnings}</span>}
-          {problemCounts.errors === 0 && problemCounts.warnings === 0 && problemCounts.total > 0 && <span className="ssis-sub-tab-count">{problemCounts.total}</span>}
+          <CornerCount errors={problemCounts.errors} warnings={problemCounts.warnings} info={problemCounts.total - problemCounts.errors - problemCounts.warnings} />
         </button>
         <button
           type="button"

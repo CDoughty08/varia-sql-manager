@@ -418,6 +418,11 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
       onToggleProblems
     }))
 
+    // The worst count shows; the tooltip has them all.
+    const count = el.querySelector('[aria-label="Problems"] .ssis-sub-tab-count')!
+    expect([count.textContent, count.className, count.getAttribute('title')]).toEqual(['1', 'ssis-sub-tab-count is-err', '1 error, 1 warning, 1 info'])
+    expect(el.querySelector('[aria-label="Build & Execution Output"] .ssis-sub-tab-count')).toBeNull()
+
     // Validate Package must NEVER auto-run on mount!
     expect(onValidate).not.toHaveBeenCalled()
 

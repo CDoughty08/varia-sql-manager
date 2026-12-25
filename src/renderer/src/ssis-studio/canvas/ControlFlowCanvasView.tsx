@@ -63,6 +63,8 @@ export interface ControlFlowCanvasViewProps {
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+  /** The package runs, or is about to. */
+  readonly runActive?: boolean
   readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
@@ -186,7 +188,8 @@ export default function ControlFlowCanvasView({
   renamingNodeId = null,
   onCommitRename,
   onCancelRename,
-  topHud
+  topHud,
+  runActive = false
 }: ControlFlowCanvasViewProps) {
   const { platform, gestures } = useWorkbench()
   const palette = useSsisCanvasColors()
@@ -474,6 +477,9 @@ export default function ControlFlowCanvasView({
     const nextCam = computeSafeRenamePan(renameTarget.worldRect, eng.getCamera(), eng.getViewportSize())
     if (nextCam) eng.setCamera(nextCam, true)
   }, [active, failed, renamingNodeId, renameTarget, engineReadyTick])
+
+  // Before the browser lays out the output that a starting run opens over the canvas.
+  useLayoutEffect(() => { engineRef.current?.setRunActive(runActive) }, [runActive, engineReadyTick])
 
   // Shows nodes just added, once the scene has them; a scene without them (a collapsed container) drops the request.
   const applyPendingReveal = useCallback((current: ControlFlowScene) => {

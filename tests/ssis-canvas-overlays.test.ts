@@ -388,6 +388,9 @@ describe('designer layout rules', () => {
     for (const [file, count] of [['ExecutionOutputLog', 1], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
     expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
+    // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
+    expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
+    expect(rule('.ssis-dv-notice > span')).toContain('flex: 1 1 200px;')
     // The iteration of a loop gives way instead of folding a button when it appears.
     expect(rule('.ssis-dv-bar > .ssis-dv-iteration')).toContain('flex-shrink: 1;')
     // The end label is right-aligned at 100%, so the label at 75% must not reach it: two labels in a quarter of the axis.
@@ -424,7 +427,16 @@ describe('designer layout rules', () => {
     const at = (text: string) => { const index = source.indexOf(text); expect(index, text).toBeGreaterThan(0); return index }
     const selected = at('>Run Selected<'), stop = at('ssis-stop-btn')
     expect(source.slice(selected, stop).match(/<button/g)).toHaveLength(1)
-    expect(stop).toBeLessThan(at('>Pause at Start<'))
+    expect(stop).toBeLessThan(at('text="Pause at Start"'))
+    // A label that turns bold when its button is pressed has the room for that.
+    const toggles = source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('aria-pressed=') && part.includes('ssis-run-btn'))
+    expect(toggles).toHaveLength(5)
+    for (const toggle of toggles) expect(toggle).toContain('<ReservedLabel ')
+    // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems.
+    expect(source.match(/<CornerCount /g)).toHaveLength(4)
+    expect(source).not.toMatch(/ssis-sub-tab-count is-(?:err|warn)/)
+    expect(rule('.ssis-corner-count')).toContain('position: absolute;')
+    expect(rule('.ssis-run-btn, .ssis-dock-tab')).toContain('position: relative;')
     expect(source).toContain('<ReservedLabel text={chip.label} options={allRunStatusLabels} />')
     // The time is shorter once the run is over: 95ms after 00:00.0.
     expect(rule('.ssis-run-timer > :last-child')).toContain('min-width: 7ch;')

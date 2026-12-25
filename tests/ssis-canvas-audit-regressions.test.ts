@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
+import { areClear } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
@@ -777,6 +778,66 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     // Nor does a run that never started, or is over, move it for the next one.
     update([]); engine.revealNextRunningTask(); engine.cancelRunReveal(); update([], { t3: 'running' })
     expect(engine.getCamera()).toMatchObject({ y: -400 })
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it.each([1, 1.18])('keeps every task of a loop in view when a run opens the output, at a zoom of %f', async scale => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div'), width = 605
+    let height = 695
+    Object.defineProperty(root, 'clientWidth', { value: width })
+    Object.defineProperty(root, 'clientHeight', { get: () => height })
+    const at = (x: number, y: number, w = 228, h = 64) => ({ x, y, width: w, height: h })
+    const child = (id: string, name: string) => ({ ...makeTask(id, name), refId: `Package\\Loop\\${name}` })
+    const loop = { ...makeTask('loop', 'Loop'), kind: 'ForLoop' as const, isContainer: true, executables: [child('t1', 'Init'), child('t2', 'Score')] }
+    const scene = buildControlFlowScene([loop, makeTask('t3', 'Finalize'), makeTask('far', 'Far')], [], { nodes: {
+      'Package\\Loop': at(10, 60, 560, 160), 'Package\\Loop\\Init': at(30, 120), 'Package\\Loop\\Score': at(300, 120), 'Package\\Finalize': at(176, 280), 'Package\\Far': at(176, 1500)
+    }, annotations: [] })
+    const overlays = { top: 48, minimap: { width: 195, height: 150 }, nav: { width: 230, height: 44 } }
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', overlays: () => overlays, onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const resized = (next: number) => { height = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    const update = (statuses?: Record<string, 'running' | 'succeeded'>, selected: string[] = []) => engine.update(scene, new Set(selected), new Set(), 'select', statuses)
+    const clear = (id: string) => areClear([scene.nodeById.get(id)!], engine.getCamera(), { width, height }, overlays)
+    const own = { x: scale === 1 ? 8 : -30, y: 150, scale }
+    resized(695)
+    engine.setCamera(own, true)
+    resized(408)
+    expect(engine.getCamera(), 'without a run').toEqual(own)
+    for (const selected of [[], ['t1']]) {
+      resized(695)
+      engine.setCamera(own, true)
+      update(undefined, selected)
+      engine.setRunActive(true)
+      engine.revealNextRunningTask()
+      resized(408)
+      const opened = engine.getCamera()
+      expect(opened.scale).toBeGreaterThanOrEqual(0.35)
+      // The two take turns, and neither moves the diagram.
+      const steps: Record<string, 'running' | 'succeeded'>[] = [{ loop: 'running', t1: 'running' }, { loop: 'running', t1: 'succeeded', t2: 'running' }, { loop: 'running', t1: 'running', t2: 'succeeded' }, { loop: 'succeeded', t1: 'succeeded', t2: 'succeeded', t3: 'running' }]
+      for (const statuses of steps) {
+        update(statuses, selected)
+        for (const id of ['t1', 't2', 't3', 'loop']) expect(clear(id), `${id} at ${scale}`).toBe(true)
+        expect(engine.getCamera()).toEqual(opened)
+      }
+      // The output stays open after the run, and may be resized.
+      engine.setRunActive(false)
+      update({ loop: 'succeeded', t1: 'succeeded', t2: 'succeeded', t3: 'succeeded' }, selected)
+      resized(380)
+      for (const id of ['t1', 't2', 't3']) expect(clear(id), `${id} after the run`).toBe(true)
+      resized(695)
+      expect(engine.getCamera()).toEqual(own)
+      update()
+    }
+    // A canvas that cannot hold them all shows the one that runs.
+    engine.setRunActive(true)
+    update({ t3: 'running' })
+    resized(200)
+    expect(clear('t3')).toBe(true)
     engine.dispose()
     raf.mockRestore()
   })
