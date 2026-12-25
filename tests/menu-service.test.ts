@@ -575,7 +575,7 @@ describe('context menus', () => {
     const grid = new FakeElement(doc, 'div', { attributes: { 'data-output-view': 'grid', 'data-tab-id': first.id, 'data-result-entry': 'e1', 'data-result-kind': 'rows' } }).append(cell)
     expect(menus.openForElement(grid.dom, { keyboard: true })).toBe(true)
     expect(level(menus)).toMatchObject({ label: 'Query output', active: 0, anchor: { kind: 'below', rect: { left: 408, top: 300, right: 480, bottom: 324 } } })
-    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', '-', 'Fit Column', 'Columns', 'View', '-', 'Save Results As…', 'Export All Results to Excel…', '-', 'Close Just This Result', 'Close Results'])
+    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot', 'Transpose', '-', 'Fit Column', 'Columns', 'View', '-', 'Save Results As…', 'Export All Results to Excel…', '-', 'Close Just This Result', 'Close Results'])
     expect(doc.activeElement).toBe(grid)
     expect(grid.hasAttribute('data-menu-target')).toBe(false)
   })

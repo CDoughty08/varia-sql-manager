@@ -1496,7 +1496,7 @@ try {
   const localMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   const localItems = await menuItemNames(localMenu)
   for (const item of ['Copy', 'Copy with Headers', 'Select All', 'Sort Ascending', 'Sort Descending', 'Clear Sort', 'Fit Column']) expect(localItems).toContain(item)
-  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'Close Results']) expect(localItems).not.toContain(item)
+  for (const item of ['Filter', 'Pivot', 'Transpose', 'Close Results']) expect(localItems).not.toContain(item)
   expect(await menuItemNames(localMenu, { disabled: true })).toContain('Save Results As…')
   // Its View menu has the white space marks and none of a query result's panels.
   await localMenu.getByRole('menuitem', { name: 'View', exact: true }).click()
@@ -2191,7 +2191,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'View', 'Save Results As…', 'Export All Results to Excel…', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot', 'Transpose', 'Fit Column', 'Columns', 'View', 'Save Results As…', 'Export All Results to Excel…', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next
@@ -2415,7 +2415,8 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'results-pivot.png') })
   // The Pivot's own menu opens the builder on its group: the source is still Result 1, and it says what building does.
   await cell(0, 0, pivoted).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Pivot', exact: true }).click()
+  await page.getByRole('menu', { name: 'Pivot', exact: true }).getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
   await expect(pivotSource(page)).toHaveText('Result 1')
   await expect(pivoting).toContainText('Building again replaces Pivot of Result 1 once the new one is built.')
   // A second build, without Max of id, replaces the group's Pivot in place: still one Pivot, in the same slot (its entry
@@ -2480,7 +2481,8 @@ try {
   await filterActive(0, 'Filter for Selected Values')
   await expect(updatePivot).toBeEnabled()
   await (await activeCell(0)).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Update Pivot', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Pivot', exact: true }).click()
+  await page.getByRole('menu', { name: 'Pivot', exact: true }).getByRole('menuitem', { name: 'Update Pivot', exact: true }).click()
   await expect(updatePivot).toHaveCount(0)
   await pivotFilters.getByRole('button', { name: "Remove filter active = '1'", exact: true }).click()
   await expect(updatePivot).toBeVisible()

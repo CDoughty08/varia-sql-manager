@@ -90,11 +90,9 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
   Differences draft. The popover shows what it reuses ("Ignoring: server_time
   (remembered)").
 - **The Comparison submenu (N7).** `output.comparison`, declared in `src/shared/commands/menus.ts` like `output.filter`,
-  is placed only in the grid menu (`output.context`, `when: outputGridComparison`) as **Comparison**, access key S. No
-  letter of "Comparison" is free there: S is Then Sort Descending's, assigned because it has no explicit key. A menu assigns keys over
-  the items it shows, so in a comparison's grid menu Then Sort Descending takes N, which Transpose leaves free there
-  (comparisons cannot be transposed), and it keeps S in other grids. The catalogue test checks keys without a menu's
-  `when`, so `keylessItems['output.context']` gains it. It holds the comparison commands, with access keys of their own:
+  is placed only in the grid menu (`output.context`, `when: outputGridComparison`) as **Comparison**, access key N, which
+  Transpose leaves free there (comparisons cannot be transposed); no other letter of "Comparison" is free. The catalogue
+  test checks keys without a menu's `when`, so `keylessItems['output.context']` gains it. It holds the comparison commands, with access keys of their own:
   - Go to Next Difference (N), Go to Previous Difference (P), Go to Possible Match (M);
   - Show Change Details (D), Compare Values in Tab (V);
   - Match Rows By… (R), Ignore Columns… (I), Ignore This Column (T, a checkbox);
@@ -109,7 +107,7 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
     the Ignore button folds there. The other new commands go in a new group after it, `6_compareactions` (group names are lowercase, per
     `tests/command-catalog.test.ts`). It has only
     j, k and q free, and every letter of "Ignore Columns…" is taken, so the new items are keyless (arrows and type-ahead,
-    as Pivot Results… is in the grid menu) except Script Differences as T-SQL… (Q). `keylessItems['output.tools']` gains
+    as Pivot is in the grid menu) except Script Differences as T-SQL… (Q). `keylessItems['output.tools']` gains
     Ignore Columns…, Show Change Details, Compare Values in Tab, Copy as Diff, Save as Diff…, Compare Rows as Shown and
     Update Comparison. Go to Next and Previous Difference stay where the navigation work put them.
   - Toolbar buttons and the palette keep their own entries.

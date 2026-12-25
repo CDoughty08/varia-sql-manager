@@ -2316,19 +2316,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-ct { margin-left: 6px; unicode-bidi: isolate; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-resultsGrid-headerDescriptionForeground); }
 .rg-ch.sel .rg-ct { color: inherit; }
 .rg-ch.rg-ch-num { text-align: right; }
-.rg-ch.rg-ch-num:where(:has(> .rg-cf.on), :not(.fb):has(> .rg-cs.on)) { padding-right: 22px; }
-.rg-ch.rg-ch-num:where(.fb:has(> .rg-cs.on)) { padding-right: 38px; }
-/* A busy sort includes the percentage. Keep its actual width clear of the label and SQL type,
-   even on a right-aligned column. The controls stay reachable when the type is clipped. */
-.rg-ch:has(> .rg-cs.busy) { padding-right: 0; }
-/* Beside the pin or a busy sort the type gives way first, in an ellipsis, and the name only once the type is gone. The
-   gap between them is an indent, which gives way with the type as a margin would not. */
-.rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) { display: flex; align-items: baseline; }
-.rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) > :is(.rg-cn, .rg-ct) { overflow: hidden; text-overflow: ellipsis; }
-.rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) > .rg-ct { flex-shrink: 1e6; margin-left: 0; text-indent: 6px; }
-.rg-ch.is-pinned.rg-ch-num { justify-content: flex-end; }
-.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf { position: static; flex: none; align-self: flex-start; }
-.rg-ch:not(.rg-ch-num) > .rg-cs.busy, .rg-ch-num:has(> .rg-cs.busy) > .rg-cn { margin-left: auto; }
+/* A pinned, sorted, sorting or filtered header lays its parts out in flow, so its arrow (with a sort's order or
+   percentage) and funnel never lie over its text. The type gives way first, in an ellipsis, and the name only once the
+   type is gone. The gap between them is an indent, which gives way with the type as a margin would not. */
+.rg-ch.is-pinned, :is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on)) { display: flex; align-items: baseline; }
+:is(.rg-ch.is-pinned, :is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))) > :is(.rg-cn, .rg-ct) { overflow: hidden; text-overflow: ellipsis; }
+:is(.rg-ch.is-pinned, :is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))) > .rg-ct { flex-shrink: 1e6; margin-left: 0; text-indent: 6px; }
+:is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on)) { padding-right: 0; }
+/* Beside an arrow the pin shows whole or, where it would leave the name no letter and ellipsis, not at all: the line
+   after the pinned columns and the tooltip still say it. */
+.rg-ch:has(> :is(.rg-cs.on, .rg-cs.busy)) > .rg-cp { width: clamp(0px, (100% - 84px) * 999, 16px); margin-right: clamp(0px, (100% - 84px) * 999, 4px); overflow: hidden; }
+.rg-ch-num { justify-content: flex-end; }
+:is(.rg-ch:not(.rg-ch-num), .rg-rn) > .rg-ct { margin-right: auto; }
+:is(.rg-ch, .rg-rn) > :is(.rg-cs.on, .rg-cs.busy, :is(.rg-cs.on, .rg-cs.busy) + .rg-cf, .rg-cf.on) { position: static; flex: none; align-self: flex-start; }
 /* A header's sort button, over the header's right end on the header's own background; unsorted, only while hovered. */
 .rg-cs { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 1px; height: 21px; padding: 0 3px; background: inherit; color: var(--varia-resultsGrid-headerDescriptionForeground); visibility: hidden; cursor: pointer; }
 .rg-ch:hover .rg-cs, .rg-cs.on { visibility: inherit; }
@@ -2344,11 +2344,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-ch:not(.fb) .rg-cf { display: none; }
 .rg-ch:hover .rg-cf, .rg-cf.on { visibility: inherit; }
 .rg-cf.on { color: var(--varia-resultsGrid-headerForeground); }
-/* A sorted column's idle funnel still covers the header text beside the sort button, without its glyph. */
-.rg-cs.on + .rg-cf, .rg-ch.narrow:hover .rg-cs.on + .rg-cf { visibility: inherit; }
-.rg-ch:not(:hover) .rg-cs.on + .rg-cf:not(.on) > span, .rg-ch.narrow .rg-cs.on + .rg-cf:not(.on) > span { visibility: hidden; }
 .rg-ch.narrow .rg-cf { pointer-events: none; }
-.rg-ch.narrow:hover .rg-cf:not(.on) { visibility: hidden; }
+/* It never shows there, so a sorted column's name has its room. */
+.rg-ch.narrow .rg-cf:not(.on) { display: none; }
 .rg-cf:hover, .rg-cs:hover { color: var(--varia-resultsGrid-headerForeground); }
 /* The header funnel's popover (ColumnFilterPopover): a checklist of a column's distinct values, under the header. */
 .column-filter { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
@@ -2560,13 +2558,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A transposed grid (GridView's `transposed`): the frozen first column names the result's columns, each name cell with a
    header's type, sort button and funnel. A drawn column is a row of the result, so its header carries the row's
    highlight colour and row-size bar, and a highlighted row tints its column with one band over the cells in view. */
-.rg[data-orientation='transposed'] .rg-rn { padding-right: 6px; text-overflow: ellipsis; text-align: left; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/19px var(--varia-font-ui); color: var(--varia-resultsGrid-headerForeground); }
+.rg[data-orientation='transposed'] .rg-rn { text-overflow: ellipsis; text-align: left; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/19px var(--varia-font-ui); color: var(--varia-resultsGrid-headerForeground); }
 .rg[data-orientation='transposed'] .rg-rn.unnamed { color: var(--varia-resultsGrid-headerDescriptionForeground); }
 .rg[data-orientation='transposed'] .rg-rn .rg-cs, .rg[data-orientation='transposed'] .rg-rn .rg-cf { height: 19px; }
 .rg-rn.fb .rg-cs { right: 18px; }
 .rg-rn:not(.fb) .rg-cf { display: none; }
 .rg-rn:hover .rg-cs, .rg-rn:hover .rg-cf { visibility: inherit; }
-.rg-rn:not(:hover) .rg-cs.on + .rg-cf:not(.on) > span { visibility: hidden; }
 .rg-rn.sel .rg-ct, .rg-rn.sel .rg-cs, .rg-rn.sel .rg-cf { color: inherit; }
 .rg-rn.hit:not(.sel), .rg-rn.cur:not(.sel) { background: var(--varia-banner-warningBackground); }
 .rg-rn.cur { box-shadow: inset 0 -2px 0 var(--varia-warningForeground); }

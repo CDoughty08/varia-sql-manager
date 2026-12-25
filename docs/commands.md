@@ -249,8 +249,8 @@ keys it uses are listed below.
 | Show All White Space in Results | `output.showAllWhitespace` | — | — | — | Always; checked when `resultsWhitespaceAll` | Query Output context menu › View › Show All White Space; Results toolbar › More results tools › Show All White Space |
 | Sort Ascending (not in the palette) | `output.sortAscending` | — | — | — | Always | Query Output context menu › Sort Ascending |
 | Sort Descending (not in the palette) | `output.sortDescending` | — | — | — | Always | Query Output context menu › Sort Descending |
-| Then Sort Ascending (not in the palette) | `output.thenSortAscending` | — | — | — | Always | Query Output context menu › Then Sort Ascending |
-| Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort Descending |
+| Then Sort Ascending (not in the palette) | `output.thenSortAscending` | — | — | — | Always | Query Output context menu › Then Sort › Then Sort Ascending |
+| Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort › Then Sort Descending |
 | Clear Sort (not in the palette) | `output.clearSort` | — | — | — | Always | Query Output context menu › Clear Sort |
 | Fit Column (not in the palette) | `output.fitColumn` | — | — | — | Always | Query Output context menu › Fit Column |
 | Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Choose Columns… |
@@ -285,8 +285,8 @@ keys it uses are listed below.
 | Compare with Previous Result | `output.compareWithPrevious` | — | — | — | Always | Query Output context menu › Compare with Previous Result |
 | Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare Results…; Results toolbar › More results tools › Compare Results… |
 | Pin as Baseline… | `output.pinBaseline` | — | — | — | Always | Query Output context menu › Pin as Baseline…; Results toolbar › More results tools › Pin as Baseline… |
-| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot Results…; Results toolbar › More results tools › Pivot Results… |
-| Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Update Pivot |
+| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot › Pivot Results…; Results toolbar › More results tools › Pivot Results… |
+| Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Pivot › Update Pivot |
 | Transpose Results | `output.transpose` | — | — | — | Always; checked when `resultsGridTransposed` | Query Output context menu › Transpose › Transposed; Results toolbar › More results tools › Transposed |
 | Load into Memory | `output.loadIntoMemory` | — | — | — | Always | Results toolbar › More results tools › Load into Memory |
 | Load Sample… | `output.loadSample` | — | — | — | Always | Results toolbar › More results tools › Load Sample… |
@@ -1411,19 +1411,17 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_select` | Select **A**ll | `output.selectAll` | Always |
 | `2_sort` | S**o**rt Ascending | `output.sortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Sort **D**escending | `output.sortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
-| `2_sort` | **T**hen Sort Ascending | `output.thenSortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
-| `2_sort` | Then Sort Descending | `output.thenSortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
+| `2_sort` | **T**hen Sort › | Submenu: Query Output context menu › Then Sort | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Clea**r** Sort | `output.clearSort` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Filt**e**r › | Submenu: Query Output context menu › Filter | `outputView == 'grid' \|\| outputLiveFilterable` |
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Com**p**are Results… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Pin as **B**aseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Pivot › | Submenu: Query Output context menu › Pivot | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `2_width` | Columns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_width` | Col**u**mns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `2_width` | Vie**w** › | Submenu: Query Output context menu › View | `outputView == 'grid' \|\| outputView == 'live'` |
 | `3_compare` | Go to Ne**x**t Difference | `output.compareNextDifference` | `outputGridComparison` |
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
@@ -1480,6 +1478,20 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_rows` | **S**elected Rows | `output.transposeSelectedRows` | `outputGridTransposable` |
 | `2_headers` | Using Column as **H**eaders | `output.transposeWithHeaders` | `outputGridTransposable` |
 | `2_headers` | **C**hoose Headers… | `output.transposeChooseHeaders` | `outputGridTransposable` |
+
+#### Query Output context menu › Then Sort
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_sort` | Then Sort **A**scending | `output.thenSortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
+| `1_sort` | Then Sort **D**escending | `output.thenSortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
+
+#### Query Output context menu › Pivot
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_pivot` | **P**ivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
+| `1_pivot` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 
 #### Query Output context menu › Columns
 

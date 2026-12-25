@@ -67,8 +67,8 @@ pulses the **Output progress** button once and explains why the action must wait
 tooltip too. It never queues another request. Otherwise the controls dim only after 300 ms.
 
 You can still scroll, select, read, copy the previous view, find values or resize columns. Other results, the editor
-and the Profile panel remain available. Execute and Close Results release the results and cancel their operations.
-The Profile panel updates after a sort or filter completes.
+and the Column Profile panel remain available. Execute and Close Results release the results and cancel their operations.
+The Column Profile panel updates after a sort or filter completes.
 
 `ResultsService` shares the state of each operation with the column header, toolbar, command context keys and panels.
 Cancel and failure release the controls.

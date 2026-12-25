@@ -89,6 +89,18 @@ describe('query output', () => {
     results.begin(a, 'third')
     expect(views()).toEqual(['messages', 'messages'])
   })
+  it('opens Execution plan after a run that returned only a plan, though the held Results tab was clicked while it ran', () => {
+    const { results, output, a } = fixture()
+    const plan = descriptor(1, { kind: 'executionPlan' })
+    results.begin(a, 'first')
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    results.begin(a, 'again')
+    output.show(a, 'results')
+    expect(results.getSnapshot()[a]).toMatchObject({ view: 'results', manualView: true })
+    results.finish(a, 'again', { summary: { ...summaryOf([]), planSets: [plan] } })
+    expect(output.get(a).view).toBe('plan')
+    expect(results.getSnapshot()[a].manualView).toBe(false)
+  })
   it('holds no earlier Results view for Parse, which returns none, or a discarding run, which has a view of its own', () => {
     const { results, output, a } = fixture()
     const showResults = (queryId: string) => {

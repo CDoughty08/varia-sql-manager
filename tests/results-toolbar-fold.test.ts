@@ -4,6 +4,8 @@ import { motion, reducedMotion, reducedMotionRoot } from '../src/shared/theme/me
 import { buildMenuModel, contextMenuIds } from '../src/shared/commands/menus'
 import { fitFold, foldWords, moreIsTabStop, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
 import { jobText, progressPosition } from '../src/renderer/src/results/OutputPane'
+import { evaluateWhen } from '../src/shared/commands/when'
+import { menuMargin } from '../src/renderer/src/menus/geometry'
 import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
 
 describe('results toolbar in a narrow pane', () => {
@@ -32,6 +34,22 @@ describe('results toolbar in a narrow pane', () => {
         // A comparison's toolbar controls, shown while the focused grid is a comparison.
         'output.compareMatch', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.compareSwapSides', 'output.compareGoToOld', 'output.compareGoToNew', 'output.saveResultsAs', 'output.compareNextDifference', 'output.comparePreviousDifference', '-', 'output.exportAllExcel', 'bigquery.saveResultsToTable', '-', 'output.closeResults'
       ])
+    }
+  })
+  it('fits the grid menu below the title bar of the smallest window', () => {
+    const value = (selector: string, property: string) => stylesheetRules().filter(rule => rule.at.length === 0 && rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)!.value
+    const px = (text: string) => text.split(' ').map(part => parseFloat(part))
+    const row = px(value('.menu-item', 'height'))[0], [above, , below] = px(value('.menu-separator', 'margin')), rule = px(value('.menu-separator', 'height'))[0], [padding] = px(value('.menu', 'padding'))
+    // Every item a table's grid can show at once; those of live grids and Messages never join them.
+    const state = { outputView: 'grid', outputGridTransposable: true, outputGridBare: false, resultsGridTransposed: false }
+    for (const platform of ['win32', 'linux'] as const) for (const resultsGridTransposed of [false, true]) {
+      const items = buildMenuModel('output.context', platform).filter(item => item.kind === 'separator' || !('when' in item) || !item.when || evaluateWhen(item.when, { ...state, resultsGridTransposed }))
+      const model = items.filter((item, index) => item.kind !== 'separator' || index > 0 && items[index - 1].kind !== 'separator' && index < items.length - 1)
+      const separators = model.filter(item => item.kind === 'separator').length
+      const height = (model.length - separators) * row + separators * (above + rule + below) + 2 * padding
+      expect(model.length - separators).toBeGreaterThan(20)
+      // 700 px high, a 35 px title bar whose buttons the menu stays clear of, and its margin above and below.
+      expect(height).toBeLessThanOrEqual(700 - 35 - 3 * menuMargin)
     }
   })
   it('keeps the outcome and its rows while a group is left to fold, and drops whole facts from the end', () => {
@@ -64,15 +82,20 @@ describe('results toolbar in a narrow pane', () => {
     expect(value('.output-panel > .output-toolbar', 'grid-template-columns')).toBe('minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto')
     expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])
   })
-  it('gives a pinned or sorting header its name first, and the selected result its facts before the tabs', () => {
+  it('gives a pinned, sorted, sorting or filtered header its name first, clear of its buttons, and the selected result its facts before the tabs', () => {
     const rules = stylesheetRules().filter(rule => rule.at.length === 0)
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
-    const header = '.rg-ch:is(.is-pinned, :has(> .rg-cs.busy))'
-    expect(value(header, 'display')).toBe('flex')
-    // The type stays on the name's baseline, as in every other header, with the pin and a busy sort centered beside them.
-    expect(value(header, 'align-items')).toBe('baseline')
+    // Text and numeric headers and a transposed grid's names alike, pinned or not.
+    const shown = ':is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))', header = `:is(.rg-ch.is-pinned, ${shown})`
+    expect(value(`.rg-ch.is-pinned, ${shown}`, 'display')).toBe('flex')
+    // The type stays on the name's baseline, as in every other header, with the pin, arrow and funnel centered beside them.
+    expect(value(`.rg-ch.is-pinned, ${shown}`, 'align-items')).toBe('baseline')
     expect([value('.rg-cp', 'align-self'), value('.rg-cp', 'flex')]).toEqual(['center', 'none'])
-    expect(value('.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf', 'align-self')).toBe('flex-start')
+    // A pin that would leave a sorted column's name no letter gives it its room, all at once.
+    expect(value('.rg-ch:has(> :is(.rg-cs.on, .rg-cs.busy)) > .rg-cp', 'width')).toMatch(/^clamp\(0px, \(100% - \d+px\) \* 999, 16px\)$/)
+    // In flow, the arrow and funnel take room from the text instead of lying over it, where no ellipsis could show.
+    const buttons = ':is(.rg-ch, .rg-rn) > :is(.rg-cs.on, .rg-cs.busy, :is(.rg-cs.on, .rg-cs.busy) + .rg-cf, .rg-cf.on)'
+    expect([value(buttons, 'position'), value(buttons, 'flex'), value(buttons, 'align-self')]).toEqual(['static', 'none', 'flex-start'])
     expect(value(`${header} > :is(.rg-cn, .rg-ct)`, 'text-overflow')).toBe('ellipsis')
     // Any weight that is not far greater takes a fraction of a pixel from the other, which already ends it in an ellipsis.
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)

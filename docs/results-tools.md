@@ -99,7 +99,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
 ## Sorting, filtering and highlighting
 
 - A column header's sort button sorts ascending, then descending, then back to the original order. Shift+click adds
-  further columns. The grid menu has Sort Ascending, Sort Descending, Then Sort Ascending, Then Sort Descending and Clear Sort.
+  further columns. The grid menu has Sort Ascending, Sort Descending, **Then Sort** (Ascending or Descending, as a further column) and Clear Sort.
 - **Sort text by** orders text by value (the column's collation, NULL first ascending), character count or byte count.
   Byte count also applies to binary columns. Changing this choice re-sorts affected in-memory grids in the current
   query tab. It leaves windowed BigQuery results alone. Sorting those grids directly runs a billed query after an estimate.
@@ -112,7 +112,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   shows its exact digits (1.0000000000000002, or 0.30000000000000004 for 0.1E0 + 0.2E0).
 - With filters, the result's caption counts the rows kept ("34 of 100 rows") and lists each filter with a Remove button;
   a column's funnel stays filled while that column has a filter.
-- **Highlight** (grid menu) colours rows yellow, green, blue, purple or red, while the tab is open; the menu shows a chip of each color (macOS native menus show the names only); Ctrl+Shift+H applies the last colour picked. A highlight follows its row by a
+- **Highlight** (grid menu) colors rows yellow, green, blue, purple or red, while the tab is open; the menu shows a chip of each color (macOS native menus show the names only); Ctrl+Shift+H applies the last color picked. A highlight follows its row by a
   unique key column (else the whole row) through sorting and re-runs; when a re-run loses the key column, the grid says so and **Clear All
   Highlights** starts again.
 - **Filter** (grid menu) keeps the selected cells' values, other values, the range from the lowest to the highest
@@ -331,7 +331,7 @@ When its result's filters change (added, removed, replaced, Keep Selected Rows),
 shows "Out of date" with **Update** (in Tabs, on the row above its grid, plus a dot on its tab) and its strip says so.
 Sorting, or re-applying the same values, does not mark it.
 
-**Update** (also **Update Pivot** under Pivot Results… in the grid menu, and in the palette) rebuilds from the Pivot's own
+**Update** (also **Pivot › Update Pivot** in the grid menu, and in the palette) rebuilds from the Pivot's own
 build settings (not unbuilt builder edits) over the result as now filtered, replacing it as Build Pivot does; **Cancel**
 shows on the caption meanwhile, and a failure leaves the old Pivot with the reason in the toolbar. It waits for the query
 and the result's sort or filter, and is not offered once the backend has stopped.
@@ -348,8 +348,6 @@ and the result's sort or filter, and is not offered once the backend has stopped
 - It does not select the Pivot's tab or clear a failed Build Pivot message of yours. Like Update, it resets the Pivot's
   filters, selection and scroll, and the toolbar says so.
 - Never stops a rebuild you started; a running Copy of the Pivot holds it back.
-
-Update Pivot takes access key **U**; Pivot Results… has none (arrows and type-ahead reach it).
 
 ## Comparisons
 

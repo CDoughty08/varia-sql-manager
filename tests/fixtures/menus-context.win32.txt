@@ -571,8 +571,9 @@ output.context, for a results grid with selected cells
   ---
   S&ort Ascending  ++++
   Sort &Descending  ++++
-  &Then Sort Ascending  ++++
-  Then Sort Descending  ++++
+  &Then Sort >
+    Then Sort &Ascending  ++++
+    Then Sort &Descending  ++++
   Clea&r Sort  ----
   Filt&er >
     Filter Column &Values…  Alt+Down  ----
@@ -601,8 +602,9 @@ output.context, for a results grid with selected cells
   Co&mpare with Previous Result  ++++
   Com&pare Results…  ++++
   Pin as &Baseline…  ++++
-  Pivot Results…  ++++
-  &Update Pivot  ----
+  Pivot >
+    &Pivot Results…  ++++
+    &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
     &Selected Rows  ++++
@@ -611,7 +613,7 @@ output.context, for a results grid with selected cells
     &Choose Headers…  ++++
   ---
   F&it Column  ----
-  Columns >
+  Col&umns >
     &Pin / Unpin Column  ++++
     Pin Columns &Up to Here  ++++
     Unpin &All Columns  ----
@@ -656,8 +658,9 @@ output.context, for a results grid without
   ---
   S&ort Ascending  ----
   Sort &Descending  ----
-  &Then Sort Ascending  ----
-  Then Sort Descending  ----
+  &Then Sort >
+    Then Sort &Ascending  ----
+    Then Sort &Descending  ----
   Clea&r Sort  ----
   Filt&er >
     Filter Column &Values…  Alt+Down  ----
@@ -686,8 +689,9 @@ output.context, for a results grid without
   Co&mpare with Previous Result  ----
   Com&pare Results…  ++++
   Pin as &Baseline…  ++++
-  Pivot Results…  ++++
-  &Update Pivot  ----
+  Pivot >
+    &Pivot Results…  ++++
+    &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
     &Selected Rows  ----
@@ -696,7 +700,7 @@ output.context, for a results grid without
     &Choose Headers…  ++++
   ---
   F&it Column  ----
-  Columns >
+  Col&umns >
     &Pin / Unpin Column  ----
     Pin Columns &Up to Here  ----
     Unpin &All Columns  ----

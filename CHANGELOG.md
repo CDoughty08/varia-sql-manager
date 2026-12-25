@@ -200,12 +200,13 @@
   the duration, then the rows, and the tooltip keeps every fact, a BigQuery job's bytes and cost too. A running sort or a
   copy's notice does not fold or move a tool. To make that room **Export All Results to Excel** is the first tool to move
   into **More**. In a pane too narrow for one row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
-- **Headers and result tabs keep what matters:** A pinned or sorting column ends its type in an ellipsis instead of cutting
-  it mid-word, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.
+- **Headers and result tabs keep what matters:** A pinned, sorted or filtered column ends its name or type in an ellipsis
+  instead of cutting it mid-word under the pin, arrow or funnel, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.
 - **One name for the main results tools:** **Cell Preview Panel**, **Column Profile**, **Row Size**, **Pivot Results**,
   **Compare Results**, **Choose Columns** and **Results as Tabs** now read the same in the toolbar, the menus and the
-  command palette. The grid's menu fits a small window: **Copy Raw** moved into
-  **Copy Special**, and the display switches moved into **View**. BigQuery items no longer show for SQL Server results.
+  command palette. The grid's menu fits the smallest window: **Copy Raw** moved into
+  **Copy Special**, the display switches into **View**, the two commands that sort by a further column
+  into **Then Sort**, and **Pivot Results** and **Update Pivot** into **Pivot**. BigQuery items no longer show for SQL Server results.
 - **Clearer results icons:** **Close Results**, **Hide output** and **Choose Columns** each have an icon of their own, so
   the X only closes a result's tab. **Highlight** in the grid's menu shows each color beside its name on Windows and Linux.
 

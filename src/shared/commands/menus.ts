@@ -33,6 +33,8 @@ export const submenuIds = [
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
+  'output.thenSort',
+  'output.pivotMenu',
   'output.columnsMenu',
   'output.viewMenu',
   'search.copy',
@@ -80,6 +82,8 @@ export const menuIds: readonly MenuId[] = [
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
+  'output.thenSort',
+  'output.pivotMenu',
   'output.columnsMenu',
   'output.viewMenu',
   'dockTab.context',
@@ -183,8 +187,13 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   'output.filter': { providers: bothProviders, title: 'Filter', nativeId: 'output.filter', placements: [{ menu: 'output.context', group: '2_sort', order: 6, mnemonic: 'e', when: "outputView == 'grid' || outputLiveFilterable" }] },
   // The results grid's Transpose submenu: the grid drawn with its columns as rows (a toggle), of the selected rows only, and the column that heads the drawn columns.
   'output.transposeMenu': { providers: bothProviders, title: 'Transpose', nativeId: 'output.transposeMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 13, mnemonic: 'n', when: 'outputGridTransposable' }] },
+  // The results grid's Then Sort submenu: the column as a further sort key, either way. With Pivot below, it keeps the menu
+  // whole under the title bar of the smallest window.
+  'output.thenSort': { providers: bothProviders, title: 'Then Sort', nativeId: 'output.thenSort', placements: [{ menu: 'output.context', group: '2_sort', order: 3, mnemonic: 't', when: "outputView == 'grid' || outputLiveSortable" }] },
+  // The results grid's Pivot submenu: the builder, and an out-of-date Pivot's update.
+  'output.pivotMenu': { providers: bothProviders, title: 'Pivot', nativeId: 'output.pivotMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 11, when: "outputView == 'grid' && !outputGridBare" }] },
   // The results grid's Columns submenu: pin/unpin columns on the left, hide/show columns, or open the Column Visibility & Jump Picker.
-  'output.columnsMenu': { providers: bothProviders, title: 'Columns', nativeId: 'output.columnsMenu', placements: [{ menu: 'output.context', group: '2_width', order: 2, when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }] },
+  'output.columnsMenu': { providers: bothProviders, title: 'Columns', nativeId: 'output.columnsMenu', placements: [{ menu: 'output.context', group: '2_width', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }] },
   // The results grid's View submenu: the marks and panels it shows, which would otherwise make the menu taller than a small window.
   'output.viewMenu': { providers: bothProviders, title: 'View', nativeId: 'output.viewMenu', placements: [{ menu: 'output.context', group: '2_width', order: 3, mnemonic: 'w', when: "outputView == 'grid' || outputView == 'live'" }] },
   // A Search Objects hit's names, from src/shared/explorer/search.ts' `searchHitNames`.

@@ -1688,11 +1688,11 @@ export const commandCatalog = {
   },
   'output.thenSortAscending': {
     title: 'Then Sort Ascending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '2_sort', order: 3, when: "outputView == 'grid' || outputLiveSortable" }]
+    menus: [{ menu: 'output.thenSort', group: '1_sort', order: 1, mnemonic: 'a', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.thenSortDescending': {
     title: 'Then Sort Descending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '2_sort', order: 4, when: "outputView == 'grid' || outputLiveSortable" }]
+    menus: [{ menu: 'output.thenSort', group: '1_sort', order: 2, mnemonic: 'd', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.clearSort': {
     title: 'Clear Sort', category: 'Query', keywords: ['order', 'unsort', 'original', 'grid'], palette: false, providers: both, workspaces: bothWorkspaces,
@@ -1862,16 +1862,15 @@ export const commandCatalog = {
   // the group's Table, in place of the Pivot it had. Offered for a Table or its Pivot, never for a Peek grid.
   'output.pivot': {
     title: 'Pivot Results…', category: 'Query', icon: 'pivot', keywords: ['pivot', 'group', 'aggregate', 'summarize', 'crosstab', 'count', 'sum', 'average', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 11, when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 1, mnemonic: 'p' }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 1, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 1, mnemonic: 'p' }]
   },
   // A group's Pivot is out of date once its Table's filters differ from those its last build read; Update builds it again
   // from its own recipe over the Table as filtered now, replacing it atomically (the old one stays until the new one is
-  // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu under Pivot Results…. That menu
-  // shows more items than its titles have letters, so Update takes 'u' and Pivot Results… is left without an access key
-  // (arrow keys and type-ahead still reach it); every other item keeps the key it had.
+  // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu's Pivot submenu
+  // after Pivot Results….
   'output.updatePivot': {
     title: 'Update Pivot', category: 'Query', icon: 'refresh', keywords: ['pivot', 'update', 'rebuild', 'refresh', 'outdated', 'stale', 'filters', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 12, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
   },
   // Transposed is a way a grid is drawn, kept with the view and stored nowhere (ResultsService.setOrientation): the result's
   // columns as rows and its first limits.transpose.maxRows rows as columns, following its sort and filters. Transpose
