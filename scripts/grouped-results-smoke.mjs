@@ -606,7 +606,7 @@ try {
     await expect(button).toBeFocused()
   }
   await checkWidth(600)
-  await toggle('Pivot Results')
+  await pivotPanel(popout).getByRole('button', { name: 'Close Pivot', exact: true }).click()
   await expect(cellPreview(popout).getByText(/Pinned to/)).toBeVisible()
   await toggle('Column Profile')
   await checkWidth(240)
