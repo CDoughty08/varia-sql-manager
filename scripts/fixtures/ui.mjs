@@ -240,7 +240,7 @@ export const part = {
   optionsDescription: '.options-description',
   optionsForm: '.options-form',
   optionsPage: '.options-page',
-  optionsRow: '.options-row',
+  optionsRow: '.options-form-row',
   recoveryGrid: '.recovery-grid',
   modalBackdrop: '.modal-backdrop',
   // Table designer and the editor
