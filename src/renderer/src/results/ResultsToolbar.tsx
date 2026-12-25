@@ -15,7 +15,7 @@ import { visibleColumnCount } from '../grid/hidden-columns'
 import ColumnPickerPopover, { columnPickerRequests, type ColumnPickerRequest } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
-import { useFocusLost } from '../kit/focus-lost'
+import { useDisabledFocus, useFocusLost } from '../kit/focus-lost'
 import { heldReason } from './operations'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
@@ -780,7 +780,13 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
   const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}|${pinnedCount}`)
   const box = useFocusLost<HTMLDivElement>(onFocusLost)
   const mounted = useCallback((element: HTMLDivElement | null) => { box.current = element; fold(element) }, [box, fold])
-  return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
+  // More results tools is never disabled or folded away. The toolbar may be gone by the time the user is back in the window.
+  const keepFocus = useDisabledFocus(waiting, () => {
+    const more = box.current?.querySelector<HTMLButtonElement>('.results-more')
+    if (more) more.focus({ preventScroll: true })
+    else onFocusLost?.()
+  })
+  return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown} {...keepFocus}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled && !waiting} waiting={waiting} />
     <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />

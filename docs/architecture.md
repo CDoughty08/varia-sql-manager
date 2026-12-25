@@ -788,7 +788,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   total (the query's own rows); closing the last entry sets `TabResults.emptied`, which keeps the Results view
   (`hasResultsView`, `output-view.ts`). A re-run holds the views its tab showed (`TabResults.heldViews`) until it ends, so
   the toolbar never unmounts at Execute, and its grids start at the widths and row count `drop` kept (`keepWidths`).
-  When the run ends without a set, focus in the held tab or toolbar moves to the selected output tab (`useFocusLost`).
+  Focus on a tool that the wait disables moves to More results tools at once (`useDisabledFocus`); when the run ends
+  without a set, focus in the held tab or toolbar moves to the selected output tab (`useFocusLost`).
   `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
   captured plan (Close Results stays); `hasResultSets` (`ResultsService.resultSets`) only while a grid shows a set (rows, a Pivot, a
   plan set or a comparison), and gates Find, Find Next/Previous and Save Results As.

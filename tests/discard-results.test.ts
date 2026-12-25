@@ -402,6 +402,38 @@ describe('discard results after execution', () => {
     }
     // Someone who works elsewhere stays there.
     expect(await focusAfter(outside, 'elsewhere')).toBe(outside)
+    // A tool that the wait disables, or whose menu it closes, hands the focus on while the run still waits.
+    const more = () => host.querySelector<HTMLElement>('.results-more')
+    const waitAfter = async (id: string, take: () => void) => {
+      act(() => { f.results.begin(tab.id, id) })
+      await act(async () => { await f.results.finish(tab.id, id, { summary: summaryOf([descriptor(1)]) }) })
+      act(() => { f.output.show(tab.id, 'results') })
+      await act(async () => take())
+      const held = document.activeElement
+      expect(held?.closest('.results-toolbar, .results-choice-menu'), id).toBeTruthy()
+      await act(async () => { f.results.begin(tab.id, id + '-again') })
+      return held as HTMLElement
+    }
+    const end = (id: string) => act(async () => { await f.results.finish(tab.id, id + '-again', { summary: summaryOf([]) }) })
+    const tool = (name: string) => host.querySelector<HTMLElement>(`.results-toolbar button[aria-label^="${name}"]`)!
+    for (const name of ['White space', 'Cell Preview Panel', 'Row Size', 'Column Profile']) {
+      expect((await waitAfter(name, () => tool(name).focus())).matches(':disabled'), name).toBe(true)
+      expect(document.activeElement, name).toBe(more())
+      await end(name)
+      expect(document.activeElement?.getAttribute('data-output-tab'), name).toBe('messages')
+    }
+    expect((await waitAfter('menu', () => tool('White space').click())).getAttribute('role')).toBe('menuitemradio')
+    expect(document.activeElement).toBe(more())
+    await end('menu')
+    // With another application in front the focus waits, and goes where it belongs by the time the user is back.
+    const front = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const away = await waitAfter('away', () => tool('Row Size').focus())
+    expect(document.activeElement).not.toBe(more())
+    away.blur()
+    await end('away')
+    front.mockRestore()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('messages')
     // A command that goes from the tools to the messages keeps its own place for the focus.
     act(() => { f.results.begin(tab.id, 'kept') })
     await act(async () => { await f.results.finish(tab.id, 'kept', { summary: summaryOf([descriptor(1)]) }) })
