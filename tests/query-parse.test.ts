@@ -115,7 +115,7 @@ describe('query.parse command, service, and QueryBar', () => {
     connections.add({ ...connectionInfo('bq-1'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'p1', authentication: 'gcloud' })
     const sqlTab = documents.create('a.sql', 'SELECT 1', 'AppData', 'sql-1')
     const sqlHtml = render(createElement(QueryBar, { tabId: sqlTab.id }))
-    expect(sqlHtml).toMatch(/<button type="button" class="ui-button query-bar-action parse-button" aria-label="Parse" aria-keyshortcuts="Control\+F5" title="Parse T-SQL syntax without executing \(Ctrl\+F5\)">.*data-icon="check".*<span class="query-bar-label">Parse<\/span><\/button>/)
+    expect(sqlHtml).toMatch(/<button type="button" class="ui-button query-bar-action parse-button" aria-label="Parse" aria-keyshortcuts="Control\+F5" title="Parse T-SQL syntax without executing \(Ctrl\+F5\)">.*data-icon="parse".*<span class="query-bar-label">Parse<\/span><\/button>/)
     expect(sqlHtml).not.toMatch(/aria-label="Parse"[^>]*disabled=""/)
 
     const bqTab = documents.create('b.sql', 'SELECT 1', 'dataset1', 'bq-1')
