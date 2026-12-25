@@ -193,7 +193,8 @@ try {
   await page.keyboard.press('ArrowDown')
   await expect(message).toBeEmpty()
   const rows = quickInputRows(page), rowTop = async () => (await rows.first().boundingBox()).y, restingTop = await rowTop()
-  await rows.nth(2).click()
+  // The row is aria-disabled, which Playwright otherwise waits on; this is still a mouse click where the row is.
+  await rows.nth(2).click({ force: true })
   await expect(rows.nth(2)).toHaveAttribute('aria-selected', 'true')
   await expect(message).toHaveText(`${await rows.nth(2).getAttribute('aria-label')} \u00b7 Nothing is being scripted.`)
   expect(await rowTop()).toBe(restingTop)
