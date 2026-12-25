@@ -609,7 +609,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     const first = { ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: 107, comparePlanId: 112, detail: { queryId: 42, sqlText: 'SELECT 1', plans: plans(107, 112), intervals: [] } } as never as QueryStoreDocumentState
     const chart = () => host.querySelector<HTMLElement>('.qs-chart-panel')!, legend = () => chart().querySelectorAll('.qs-plan-legend-pill').length
     const summary = () => host.querySelector<HTMLElement>('.qs-plan-bar-left')!
-    const controls = () => [...host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('.qs-plan-bar-actions > button, .qs-plan-bar-actions select')]
+    const controls = () => [...host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('.qs-plan-bar .qs-plan-bar-actions > button, .qs-plan-bar .qs-plan-bar-actions select')]
     const names = () => controls().map(control => control.getAttribute('aria-label') ?? control.textContent)
     const all = ['Plan to compare against', 'Compare Plans…', 'Open SQL', 'Unforce Plan', 'Remove Plan', 'Script'], noStatistics = 'No interval statistics recorded'
     await act(async () => { service.seedDocument(first) })
@@ -645,6 +645,33 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       const text = host.querySelector('.qs-plan-viewer-wrap')?.textContent
       expect([loading, none].filter(words => text?.includes(words)), name).toEqual([title])
     }
+
+    // A refresh that failed before the query's plans were read leaves nothing on its way, and nothing of another query's.
+    const failed = { code: 'SQL_ERROR', message: 'Refresh failed', retryable: true } as const
+    const said = () => [chart().textContent, host.querySelector('.qs-plan-viewer-wrap')?.textContent, ...controls().map(control => control.title)].join('\n')
+    const unread = 'Execution plan not loaded', rows = [{ queryId: 108, planCount: 1, executions: 1 }] as never as QueryStoreDocumentState['rows']
+    const stranded = { ...next, rows, loadingDetail: false }
+    for (const error of [{ overviewError: failed }, { rankedError: failed }]) {
+      await act(async () => { service.seedDocument({ ...first, rows }) })
+      await act(async () => { service.seedDocument({ ...stranded, ...error }) })
+      expect(said(), Object.keys(error)[0]).not.toMatch(/Loading|No plan XML|No interval statistics/)
+      expect(said()).toContain('The plan timeline was not loaded.')
+      expect(said()).toContain('This query\'s plans were not loaded.')
+      expect(said()).toContain(unread)
+      expect([legend(), summary().textContent, controls().filter(control => !control.disabled)]).toEqual([0, 'Query #108', []])
+      // The next try says it is loading again.
+      for (const busy of [{ loadingOverview: true }, { loadingRanked: true }, { loadingDetail: true }]) {
+        await act(async () => { service.seedDocument({ ...stranded, ...error, ...busy }) })
+        expect(said(), Object.keys(busy)[0]).toContain('Loading the plan timeline…')
+        expect(said()).toContain(loading)
+        expect(said()).not.toContain('not loaded')
+      }
+    }
+    // So does one that failed before the chosen plan was read, while the query's timeline stays.
+    await act(async () => { service.seedDocument({ ...first, rows, planXml: undefined, overviewError: failed }) })
+    expect([legend(), chart().inert, said().includes(unread), said().includes(loading)]).toEqual([2, false, true, false])
+    await act(async () => { service.seedDocument({ ...first, rows, planXml: undefined, overviewError: failed, loadingPlanXml: true }) })
+    expect([said().includes(unread), said().includes(loading)]).toEqual([false, true])
 
     // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
     // the focus to its View.

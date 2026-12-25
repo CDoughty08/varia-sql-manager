@@ -144,9 +144,14 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     }
   }, [doc?.planXml, doc?.planXmlQueryId, doc?.planXmlPlanId, doc?.selectedQueryId, doc?.selectedPlanId, documentId])
 
+  // A refresh that failed, as after a reconnect, leaves the selected query without what was never read: nothing more is on its way.
+  const settled = !!primaryError && !doc?.loadingOverview && !doc?.loadingRanked && !doc?.loadingDetail
+  const detailUnread = settled && !doc?.detail
+  const planUnread = settled && !doc?.loadingPlanXml && (!doc?.detail || doc.selectedPlanId !== undefined && doc.planXml === undefined)
+
   // The last query's plans and timeline stay, dimmed and out of reach, until the selected one's arrive, as its plan does (PlanStage).
   const answered = useRef<Pick<QueryStoreDocumentState, 'detail' | 'selectedQueryId' | 'selectedPlanId' | 'comparePlanId'> | undefined>(undefined)
-  if (!doc || doc.disconnected || doc.view === 'overview' || doc.selectedQueryId === undefined || doc.detailError) answered.current = undefined
+  if (!doc || doc.disconnected || doc.view === 'overview' || doc.selectedQueryId === undefined || doc.detailError || detailUnread) answered.current = undefined
   else if (doc.detail) answered.current = doc
 
   if (!doc) {
@@ -162,8 +167,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const needsRefresh = doc.awaitingPlanRefresh ? 'Refresh plan details before scripting or modifying this plan.' : undefined
   const writeReason = doc.disconnected ? 'Connection lost.' : needsRefresh ?? doc.capabilities?.writeBlockedReason
   const shown = answered.current ?? doc
-  const loadingQuery = !doc.detail, previous = loadingQuery && !!answered.current
-  const loadingReason = loadingQuery ? 'Loading this query\'s plans…' : undefined
+  const noDetail = !doc.detail, previous = noDetail && !!answered.current
+  const noDetailReason = !noDetail ? undefined : detailUnread ? 'This query\'s plans were not loaded. Refresh to try again.' : 'Loading this query\'s plans…'
   const shownPlan = shown.detail?.plans.find(p => p.planId === shown.selectedPlanId)
   const allPlans = shown.detail?.plans ?? []
   const hasMultiplePlans = allPlans.length >= 2
@@ -483,7 +488,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     <QueryStoreChart
                       plans={shown.detail?.plans ?? []}
                       intervals={shown.detail?.intervals ?? []}
-                      loading={loadingQuery}
+                      loading={noDetail && !detailUnread}
+                      unread={detailUnread}
                       metric={doc.metric}
                       selectedPlanId={shown.selectedPlanId}
                       onSelectPlan={planId => queryStore.selectPlan(documentId, planId)}
@@ -538,7 +544,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           <select
                             aria-label="Selected plan"
                             value={shown.selectedPlanId ?? ''}
-                            disabled={loadingQuery}
+                            disabled={noDetail}
                             onChange={e => { if (e.target.value) queryStore.selectPlan(documentId, Number(e.target.value)) }}
                           >
                             {allPlans.map(p => (
@@ -556,7 +562,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           <select
                             aria-label="Plan to compare against"
                             value={shown.comparePlanId ?? ''}
-                            disabled={loadingQuery}
+                            disabled={noDetail}
                             onChange={e => queryStore.setComparePlan(documentId, e.target.value ? Number(e.target.value) : undefined)}
                           >
                             {otherPlans.map(p => (
@@ -571,8 +577,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                       <button
                         type="button"
                         className="qs-btn qs-btn-primary"
-                        disabled={loadingQuery || !hasMultiplePlans || doc.selectedPlanId === undefined || doc.comparePlanId === undefined}
-                        title={loadingReason ?? (hasMultiplePlans ? 'Open native side-by-side Pixi Plan Comparison' : 'Requires at least 2 plans for this query')}
+                        disabled={noDetail || !hasMultiplePlans || doc.selectedPlanId === undefined || doc.comparePlanId === undefined}
+                        title={noDetailReason ?? (hasMultiplePlans ? 'Open native side-by-side Pixi Plan Comparison' : 'Requires at least 2 plans for this query')}
                         onClick={() => void queryStore.comparePlans(documentId)}
                       >
                         <Icon name="git-compare" />
@@ -584,7 +590,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         className="qs-btn"
                         disabled={!doc.detail?.sqlText}
                         onClick={() => queryStore.openSqlInQueryTab(documentId)}
-                        title={loadingReason ?? 'Open this query\'s SQL text in a new query tab'}
+                        title={noDetailReason ?? 'Open this query\'s SQL text in a new query tab'}
                       >
                         <Icon name="file-code" />
                         <span>Open SQL</span>
@@ -595,8 +601,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           <button
                             type="button"
                             className="qs-btn"
-                            disabled={loadingQuery || !canWrite || doc.executingAction}
-                            title={loadingReason ?? writeReason ?? `Unforce plan #${shownPlan.planId} via ActionService`}
+                            disabled={noDetail || !canWrite || doc.executingAction}
+                            title={noDetailReason ?? writeReason ?? `Unforce plan #${shownPlan.planId} via ActionService`}
                             onClick={() => handlePlanWrite('queryStoreUnforcePlan')}
                           >
                             <Icon name="unlock" />
@@ -606,8 +612,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           <button
                             type="button"
                             className="qs-btn"
-                            disabled={loadingQuery || !canWrite || doc.executingAction}
-                            title={loadingReason ?? writeReason ?? `Force plan #${shownPlan.planId} via ActionService`}
+                            disabled={noDetail || !canWrite || doc.executingAction}
+                            title={noDetailReason ?? writeReason ?? `Force plan #${shownPlan.planId} via ActionService`}
                             onClick={() => handlePlanWrite('queryStoreForcePlan')}
                           >
                             <Icon name="pass" />
@@ -620,8 +626,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <button
                           type="button"
                           className="qs-btn"
-                          disabled={loadingQuery || !canWrite || doc.executingAction}
-                          title={loadingReason ?? writeReason ?? `Remove plan #${shownPlan.planId} from Query Store`}
+                          disabled={noDetail || !canWrite || doc.executingAction}
+                          title={noDetailReason ?? writeReason ?? `Remove plan #${shownPlan.planId} from Query Store`}
                           onClick={() => handlePlanWrite('queryStoreRemovePlan')}
                         >
                           <Icon name="trash" />
@@ -634,13 +640,13 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           type="button"
                           className="qs-btn"
                           aria-pressed={doc.script.open}
-                          disabled={!doc.script.open && (loadingQuery || doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh)}
+                          disabled={!doc.script.open && (noDetail || doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh)}
                           onClick={() => {
                             if (doc.script.open) { queryStore.toggleScriptDrawer(documentId); return }
                             const action: QueryStoreAction = shownPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
                             void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, shownPlan.planId)
                           }}
-                          title={doc.script.open ? 'Hide the Script drawer' : loadingReason ?? needsRefresh ?? 'Preview T-SQL in Script drawer'}
+                          title={doc.script.open ? 'Hide the Script drawer' : noDetailReason ?? needsRefresh ?? 'Preview T-SQL in Script drawer'}
                         >
                           <Icon name="code" />
                           <span>Script</span>
@@ -697,6 +703,10 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                       <div className="qs-empty-surface">
                         <InlineError message={doc.planXmlError.message} code={doc.planXmlError.code}
                           actions={doc.planXmlError.retryable ? [{ label: 'Retry', run: () => { if (doc.selectedQueryId !== undefined && doc.selectedPlanId !== undefined) void queryStore.loadPlanXml(documentId, doc.selectedQueryId, doc.selectedPlanId) } }] : []} />
+                      </div>
+                    ) : planUnread ? (
+                      <div className="qs-empty-surface">
+                        <EmptyState icon="execution-plan" title="Execution plan not loaded" detail="The last refresh failed. Refresh to try again." />
                       </div>
                     ) : (
                       <PlanStage
