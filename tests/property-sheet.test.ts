@@ -184,6 +184,7 @@ describe('Database Properties document rules', () => {
     const edited = setOption(setOption({ ...draft, owner: 'AppUser' }, 'autoClose', 'true'), 'maxDop', '4')
     expect([databaseChangeCount(model, draft), databaseChangeCount(model, edited)]).toEqual([0, 3])
     expect([0, 3].map(count => applyVerb('databaseProperties.apply', {}, count).label)).toEqual(['Apply', 'Apply · 3'])
+    expect(applyVerb('databaseProperties.apply', {}, 0).reserve, 'the first change moves no button beside it').toBe('Apply · 10')
   })
   it('marks Files for the owner and Options for every option', () => {
     expect([...problemSections(new Map([['owner', 'x'], ['autoClose', 'y'], ['maxDop', 'z']]))].sort()).toEqual(['files', 'options'])

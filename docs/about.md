@@ -11,7 +11,7 @@ does not start a check. Development builds say they do not check for updates. A 
 the last check, not as proof that no newer release exists.
 
 **Check for Updates**, **Download Update** and **Restart to Update** appear when appropriate. Download and preparation
-states keep their progress visible. Current unsigned macOS builds and other copies that cannot self-update offer
+states keep their progress visible, and the links below stay in place meanwhile. Current unsigned macOS builds and other copies that cannot self-update offer
 manual release downloads instead. The updater owns all downloads, verification and installation; see [updates](updates.md).
 
 Restart to Update closes About first so Varia's normal unsaved-work flow can run. Cancelling that flow installs

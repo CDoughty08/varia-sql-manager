@@ -24,6 +24,7 @@ import UnlockLoginPage from './pages/UnlockLoginPage'
 import { AgentServicePage, StartJobPage } from './pages/AgentPages'
 import { AgentGeneralPage, AgentHistoryPage } from './pages/AgentPropertiesPages'
 import { findInWindows, focusToReturn, returnFocusTo } from '../core/focus'
+import { afterModalUninerts } from '../core/modal-guard'
 
 /** A page of an object dialog: the open dialog's snapshot, and whether its controls may change now. */
 export interface PageProps { readonly open: OpenObjectDialog; readonly editable: boolean }
@@ -123,7 +124,11 @@ export default function ObjectDialog() {
     const target = origin?.element
     if (target?.isConnected && !target.ownerDocument.defaultView?.closed) {
       returnFocusTo(target)
-      if (target.ownerDocument.activeElement === target) return
+      // Behind the closing dialog it is still inert, and takes the focus just after: only one that could not take it leaves it to the tree.
+      const settle = () => { if (target.ownerDocument.activeElement !== target) returnFocusTo(findInWindows('[data-explorer-tree]')) }
+      if (target.closest('[inert]')) afterModalUninerts(target.ownerDocument, target, settle)
+      else settle()
+      return
     }
     returnFocusTo(findInWindows('[data-explorer-tree]'))
   }

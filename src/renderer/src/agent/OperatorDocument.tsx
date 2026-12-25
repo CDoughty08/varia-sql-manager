@@ -7,7 +7,7 @@ import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { secondsOf, timeOf } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
@@ -18,6 +18,7 @@ import TimeField from '../kit/TimeField'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { operatorSections, type AgentObjectState, type OperatorDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
@@ -64,7 +65,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
   return <div className="agent-object-flow agent-operator-flow">
     <h2 className="agent-eyebrow">Identity &amp; Addresses</h2>
     <div className="properties-fields agent-operator-general">
-      <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name}>
+      <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...!model.operator || state.created ? { reserve: agentOperatorText.nameRequired } : {}}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-object-focus={!model.operator || undefined}
           data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
       </PropertyField>
@@ -159,11 +160,11 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const state = documents[documentId]
   if (!state) return <div className="agent-operator-document" />
   const { model, draft } = state
-  const editable = operatorDocuments.canEdit(state.id), problems = operatorDocuments.problems(state.id) as readonly AgentOperatorProblem[]
+  const editable = operatorDocuments.canEdit(state.id), problems = operatorDocuments.shownProblems(state.id) as readonly AgentOperatorProblem[]
+  const marked = operatorDocuments.markedProblems(state.id) as readonly AgentOperatorProblem[]
   const changed = model?.operator && state.base && draft ? new Set<AgentOperatorField>(changedAgentOperatorFields(state.base, draft)) : new Set<AgentOperatorField>()
   const args = { tabId: state.id }
-  const saveLabel = model?.operator ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, ...saveVerbLabel(!!model?.operator, state.changes), reason: operatorDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const sectionFields: Readonly<Record<string, readonly AgentOperatorField[]>> = { general: ['name', 'enabled', 'email', 'pager', 'netSend'], duty: ['duty'], notifications: ['notify'] }
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the operator" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the operator could not be read.' : ''}</p>
@@ -176,10 +177,10 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     layout: 'flow',
     ...section.id === 'notifications' && model?.alerts && draft ? { count: draft.notify.length } : {},
     modified: sectionFields[section.id]!.some(field => changed.has(field)),
-    problem: problems.some(problem => problem.severity === 'error' && sectionFields[section.id]!.includes(problem.field)),
+    problem: worstProblem(...marked.filter(problem => sectionFields[section.id]!.includes(problem.field)).map(problem => problem.severity)),
     content: content(section.id)
   }))
-  const name = model?.operator?.name ?? (draft?.name || 'New Operator')
+  const saved = state.target.kind === 'agentOperator', name = model?.operator?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Operator')
   const phaseLabel = state.phase === 'loading' ? 'Reading the operator…' : state.phase === 'saving' ? 'Saving the operator…' : state.busy
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => operatorDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
@@ -188,7 +189,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const pill = !model ? null : !model.operator ? <StatusPill tone="neutral" label="Not saved yet" /> : <StatusPill tone={model.operator.enabled ? 'success' : 'neutral'} label={model.operator.enabled ? 'Enabled' : 'Disabled'} />
-  return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator ? 'Operator Properties' : 'New Operator'}
+  return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator || saved ? 'Operator Properties' : 'New Operator'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
     state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'operator', operatorDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
     onSelectTab={id => operatorDocuments.setFrame(state.id, selectSection(state.frame, operatorSections, id))}
@@ -197,5 +198,5 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => operatorDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => operatorDocuments.setFrame(state.id, resizeScript(state.frame, size))}
-    hint={<FieldHintStrip />} /></FieldHints>
+    hint={<FieldHintStrip />} /><ReloadQuestion state={state} service={operatorDocuments} noun="operator" /></FieldHints>
 }

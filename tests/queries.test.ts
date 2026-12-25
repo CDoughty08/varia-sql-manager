@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
 import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
 import type { ClassifiedStatement } from '../src/shared/safety/guardrails'
-import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
+import { bigQueryDisconnectedSessionMessage, bigQueryLostSessionMessage, cancelSettleMs, disconnectedSessionMessage, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
@@ -1148,6 +1148,63 @@ describe('BigQuery execution', () => {
     Object.assign(f.connection, { providerId: undefined })
     await f.queries.execute(f.tab.id, preview)
     expect(f.queryApi.execute).toHaveBeenCalledTimes(2)
+  })
+  it('says a session ended because the user disconnected, but not on the run that belonged to it', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    // Disconnect with Leave it running: the run answers after its tab was detached.
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    pending.resolve({ ok: true, value: output() })
+    await run
+    expect(f.results.finish.mock.calls[0][2]).toMatchObject({ notice: undefined })
+    expect(f.documents.get(f.tab.id)?.sessionNotice).toBe('disconnected')
+    await f.queries.execute(f.tab.id)
+    expect(f.results.finish.mock.calls[1][2]).toMatchObject({ notice: bigQueryDisconnectedSessionMessage })
+    Object.assign(f.connection, { providerId: undefined })
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    await f.queries.execute(f.tab.id)
+    expect(f.results.finish.mock.calls[2][2]).toMatchObject({ notice: disconnectedSessionMessage })
+    expect(disconnectedSessionMessage).not.toContain('restarted')
+  })
+  it('gives each run the reason its own session is new, whatever ends that session while it runs', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    const said = () => f.results.finish.mock.lastCall?.[2]?.notice, waiting = () => f.documents.get(f.tab.id)?.sessionNotice
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    // The first run after a restart, left running at Disconnect.
+    f.documents.update(f.tab.id, { sessionNotice: 'restarted' })
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    expect(waiting()).toBeUndefined()
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    pending.resolve({ ok: true, value: output() })
+    await run
+    expect([said(), waiting()]).toEqual([newSessionMessage, 'disconnected'])
+    // The backend stops under the first run after that Disconnect: that ended the session, so the reconnect says why.
+    f.queryApi.execute.mockResolvedValueOnce({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
+    await f.queries.execute(f.tab.id)
+    expect([said(), waiting()]).toEqual([undefined, undefined])
+    // A run that never got a session leaves the reason to the next one, unless the query has moved on meanwhile.
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR' })
+    await f.queries.execute(f.tab.id)
+    expect([said(), waiting()]).toEqual([undefined, 'disconnected'])
+    f.queryApi.execute.mockImplementationOnce(async () => { f.documents.update(f.tab.id, { connectionId: 'server-b' }); return { ok: false, error: 'Login failed.', code: 'SQL_ERROR' } })
+    await f.queries.execute(f.tab.id)
+    expect(waiting()).toBeUndefined()
+  })
+  it('says nothing about a session to a query that runs fresh each time', async () => {
+    const f = fixture()
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    for (const sessionNotice of ['restarted', 'disconnected'] as const) {
+      f.documents.update(f.tab.id, { bigQueryMode: 'fresh', sessionNotice })
+      await f.queries.execute(f.tab.id)
+      expect(f.results.finish.mock.lastCall?.[2]).toMatchObject({ notice: undefined })
+      expect(f.documents.get(f.tab.id)?.sessionNotice).toBeUndefined()
+    }
   })
   it("says BigQuery ended a lost session, not SQL Server", async () => {
     const f = fixture()

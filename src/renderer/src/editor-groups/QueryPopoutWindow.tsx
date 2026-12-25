@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { targetServerName } from '../../../shared/connection-targets'
 import { isLiveConnection } from '../services/connection-availability'
+import { backendSeverity } from '../services/backend'
 import { isQueryDocument, type QueryTab } from '../documents'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { statusBarAppearance } from '../status-bar-appearance'
@@ -32,8 +33,8 @@ export default function QueryPopoutWindow({ record, controller }: {
   })
   const activeTab = useServiceSelector(documents, snapshot => activeTabId ? snapshot.documents.find(tab => tab.id === activeTabId) : undefined)
   const activeRunning = useServiceSelector(queries, snapshot => !!activeTabId && !!snapshot[activeTabId]?.running)
+  const severity = useServiceSelector(backend, snapshot => backendSeverity(snapshot.state))
   const activeWaiting = !!useUnsentRunWaiting(activeTabId)
-  const backendDown = useServiceSelector(backend, snapshot => snapshot.state.status !== 'ready' && snapshot.state.status !== 'starting')
   const runtime = useServiceSelector(backend, snapshot => snapshot.state.status === 'ready' ? snapshot.state.runtime : undefined)
   const isQuery = !!activeTab && isQueryDocument(activeTab)
   // Single-connection tabs subscribe directly to the active connection object (Object.is skips unrelated connections while
@@ -87,14 +88,14 @@ export default function QueryPopoutWindow({ record, controller }: {
       <EditorAreaPane controller={controller} windowId={record.id} localStatus={record.status} />
     </main>
     <footer className="status-bar query-popout-footer" aria-label="Status bar"
-      data-state={backendDown ? 'error' : activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready'}
+      data-state={severity ?? (activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready')}
       style={{ borderTop: accent ? `2px solid ${accent}` : undefined }}
       onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}
       {compact && <BackendReadyDot tooltip={`SQL backend: ${runtime}`} />}
       {activeTab ? <QueryStatusBar tab={activeTab} connection={connection} compact={compact} /> : <span className="query-status" />}
       <EditorStatus tab={activeTab} status={record.status} />
-      <NotificationBell />
+      <NotificationBell onFocusLost={() => documents.focusActive()} />
     </footer>
   </div>
 }

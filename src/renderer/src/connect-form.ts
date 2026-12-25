@@ -29,6 +29,7 @@ export interface ConnectIncomingRequest {
   readonly pendingExecuteKind?: 'batch' | 'statement'
   readonly pendingMonitor?: boolean
   readonly pendingBridgeSql?: PendingBridgeSql
+  readonly keepFocus?: boolean
 }
 export interface ConnectRequestTrigger {
   readonly kind: 'open' | 'reconnect' | 'execute' | 'monitor' | 'bridge'
@@ -39,12 +40,14 @@ export interface ConnectRequestTrigger {
   readonly pendingExecute?: string
   readonly pendingExecuteKind?: 'batch' | 'statement'
   readonly pendingBridgeSql?: PendingBridgeSql
+  /** Once connected, the active document takes the focus rather than Object Explorer. */
+  readonly keepFocus?: boolean
   /** The engine a request without server details is for (F5 on a query tab, Activity Monitor): a closed dialog opens a
    *  new connection of that type, not the type History used last. An open dialog keeps its form. */
   readonly engine?: ProviderId
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
 
@@ -84,7 +87,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       pendingExecute: trigger.pendingExecute,
       ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
-      ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {})
+      ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
+      ...(trigger.keepFocus ? { keepFocus: true } : {})
     }
   }
   if (trigger.kind === 'open') return { action: 'raise' }
@@ -101,7 +105,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       pendingExecute: trigger.pendingExecute,
       ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
-      ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {})
+      ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
+      ...(trigger.keepFocus ? { keepFocus: true } : {})
     }
   }
 }

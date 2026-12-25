@@ -14,7 +14,7 @@ import {
 } from '../src/renderer/src/kit/time-field'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { formatDate, freq, noEndDate, parseDate, secondsOf, subday, timeOf, type AgentScheduleFields } from '../src/shared/agent/schedule'
+import { formatDate, freq, noEndDate, parseDate, schedulePresets, secondsOf, subday, timeOf, type AgentScheduleFields } from '../src/shared/agent/schedule'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -187,6 +187,55 @@ function Editor({ seen }: { readonly seen: number[] }) {
   })
 }
 
+describe('The schedule editor\'s fields', () => {
+  it('keeps each phrase in one piece and room for the longest preset\'s sentence, so a preset moves nothing', async () => {
+    const host = await mount(createElement(Editor, { seen: [] }))
+    const sentence = () => host.querySelector<HTMLElement>('.agent-schedule-sentence')!
+    // Each preset's own, since at a given width a shorter sentence can wrap onto more lines than the one with the most characters.
+    const kept = () => [...sentence().querySelectorAll<HTMLElement>('[data-reserve][aria-hidden]')].map(item => item.dataset.reserve)
+    expect(kept()).toHaveLength(schedulePresets.length + 4)
+    // With each frequency's longest, for what is chosen without a preset.
+    for (const words of ['every day every 15 minutes', 'on Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday every 15', 'of that month every 15', 'on the second weekend day of that month every 15']) expect(kept().filter(item => item!.includes(words)), words).not.toEqual([])
+    const weekdays = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === 'Weekdays at…')!
+    for (const preset of schedulePresets.filter(item => !item.more)) {
+      await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === preset.label)!.click() })
+      expect(kept(), preset.id).toContain(sentence().textContent)
+    }
+    await act(async () => { weekdays.click() })
+    expect(sentence().textContent).toContain('Monday, Tuesday, Wednesday, Thursday, Friday')
+    const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+    expect([value('.agent-schedule-editor > .agent-schedule-sentence', 'display'), value('.agent-schedule-editor > .agent-schedule-sentence > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([value('.agent-schedule-sentence > [data-reserve]', 'visibility'), value('.agent-schedule-sentence > [data-reserve]::before', 'content')]).toEqual(['hidden', "attr(data-reserve) / ''"])
+    // As bold as the sentence's own strong text: lighter words would wrap onto fewer lines.
+    expect(value('.agent-schedule-sentence > [data-reserve]', 'font-weight')).toBe('bolder')
+    expect([...host.querySelectorAll('.agent-schedule-phrase')].map(phrase => phrase.textContent)).toContain('everyweek(s) on')
+    // Each row lies over its tallest variants, drawn as the row itself draws them, without a name or an id that could be taken for the row's own.
+    // A chip's check is left out: it lies in room the chip keeps (`data-plain`, checked below).
+    const shape = (row: Element): string => [...row.children].filter(item => !item.matches('button.chip > .codicon')).map(item => `${item.tagName}.${item.className}(${item.matches('.agent-schedule-type') ? '' : shape(item) || item.textContent})`).join()
+    const rows = (field: string) => [...host.querySelectorAll(`[data-field="t-${field}"] .agent-schedule-rows > .agent-schedule-row`)]
+    const type = host.querySelector<HTMLSelectElement>('#t-type')!
+    const choose = async (value: number) => { await act(async () => { type.value = String(value); type.dispatchEvent(new Event('change', { bubbles: true })) }) }
+    for (const value of [freq.weekly, freq.relative]) {
+      await choose(value)
+      const [live, ...room] = rows('type')
+      expect(room.map(shape), String(value)).toContain(shape(live!))
+    }
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('#t-daily [role="radio"]')].find(item => item.textContent === 'Every')!.click() })
+    const [daily, ...dailyRoom] = rows('daily')
+    expect(dailyRoom.map(shape)).toEqual([shape(daily!)])
+    for (const room of host.querySelectorAll('.agent-schedule-row[data-kept]')) {
+      expect(room.getAttribute('aria-hidden')).toBe('true')
+      expect(room.querySelectorAll(':is(input, select, [role="group"], [role="radiogroup"]):is([aria-label]:not([aria-label=""]), [aria-labelledby]):not(.time-field-part)')).toHaveLength(0)
+    }
+    expect(new Set([...host.querySelectorAll('[id]')].map(item => item.id)).size).toBe(host.querySelectorAll('[id]').length)
+    await act(async () => { weekdays.click() })
+    // On, a preset or a day has its check in room every one of them keeps, so none widens.
+    expect(weekdays.getAttribute('aria-pressed')).toBe('true')
+    expect(weekdays.querySelector('.codicon-check')).not.toBeNull()
+    expect([...host.querySelectorAll('button.chip')].filter(chip => !chip.matches('[data-plain]'))).toEqual([])
+  })
+})
+
 describe('The schedule editor\'s time field', () => {
   it('takes 0 2 3 0 typed into the hours as 02:30, then P for PM, and saves msdb\'s hhmmss', async () => {
     const seen: number[] = []
@@ -272,6 +321,13 @@ describe('The schedule editor\'s time field', () => {
     // The picker's lists are their options' offset parent, so centring the selected option measures from the list itself.
     expect(rules.some(rule => !rule.at.length && rule.selector === '.time-picker-list' && rule.declarations.some(declaration => declaration.property === 'position' && declaration.value === 'relative'))).toBe(true)
     for (const rule of [focus, forced]) expect(compare(rule.specificity, base.specificity) > 0 || (compare(rule.specificity, base.specificity) === 0 && rule.index > base.index)).toBe(true)
+  })
+
+  it('gives AM and PM room to be read whole, never an ellipsis', () => {
+    const rule = stylesheetRules().find(item => !item.at.length && item.selector.includes('[data-part="meridiem"]'))!
+    const value = (property: string) => rule.declarations.find(declaration => declaration.property === property)?.value
+    expect(parseFloat(value('width')!)).toBeGreaterThanOrEqual(3.4)
+    expect(value('text-overflow')).toBe('clip')
   })
 
   it('fades a disabled field once: its parts and button keep full opacity inside it', () => {

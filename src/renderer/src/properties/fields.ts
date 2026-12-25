@@ -56,7 +56,7 @@ export function switchStates(def: DatabaseOptionDef): { readonly on: string; rea
 
 /** A property document's Apply, which says how many values it would change. */
 export const applyVerb = (command: 'databaseProperties.apply' | 'tableProperties.apply', args: CommandArgs, changes: number): Verb =>
-  ({ command, args, label: changes > 0 ? `Apply · ${changes}` : 'Apply', emphasis: 'primary', counts: true })
+  ({ command, args, label: changes > 0 ? `Apply · ${changes}` : 'Apply', emphasis: 'primary', reserve: 'Apply · 10' })
 
 /** "16.00 MB": two decimals in the person's locale, as SSMS shows sizes; unknown as blank. */
 export const megabytes = (value: number | undefined) => value === undefined ? '' : `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB`

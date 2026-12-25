@@ -314,8 +314,9 @@ describe('AP-6 merged CSS isolation, anchors, and protected contracts', () => {
     expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis', 'flex')).toBe('none')
     expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis', 'overflow')).toBe('visible')
     expect(valueOf('.agent-ssis-pop', 'position')).toBe('absolute')
-    expect(valueOf('.document-frame[data-agent-several] .agent-several-columns', 'max-height')).toBe('none')
-    expect(valueOf('.document-frame[data-agent-several] .agent-several-columns', 'overflow')).toBe('visible')
+    // The columns panel is a popover that scrolls whole: its list never scrolls inside it.
+    expect(valueOf('.agent-several-columns', 'max-height')).toBeUndefined()
+    expect(valueOf('.agent-several-columns', 'overflow')).toBeUndefined()
     expect(valueOf('.document-body.lfv', 'overflow')).toBe('hidden')
     expect(valueOf('.document-body.agent-schedules-doc', 'overflow')).toBe('hidden')
     expect(valueOf('.agent-operators-grid-wrap', 'max-height')).toBe('none')

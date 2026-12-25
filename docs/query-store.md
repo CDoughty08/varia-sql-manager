@@ -14,6 +14,9 @@ Expanding a user database on SQL Server 2016+ / Azure SQL / Managed Instance sho
 
 Pressing `Enter`, double-clicking any sub-item, right-clicking the folder (**Open Query Store**), or running **Tools: Query Store** (`queryStore.open`) from the Command Palette opens the dashboard for the focused database (resolving Explorer nodes inside a database such as tables or schemas, or prompting with a database quick pick excluding `master` and `tempdb` when no user database is focused; exact case-sensitive database matching) and reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, or `Error`) from `sys.database_query_store_options`. The tab's name and the start of the page's toolbar both say which server and database it is for.
 
+When the connection is lost, the dashboard says so and keeps its view, window and metric. Reconnect and Reconnect All move
+it, and the plan comparisons opened from it, to the new connection to the same server, and it reads again.
+
 ## Read Path (`queryStore.query`)
 
 All Query Store reads run as constant, parameterized DMV queries against `sys.database_query_store_options`, `sys.query_store_query`, `sys.query_store_query_text`, `sys.query_store_plan`, `sys.query_store_runtime_stats`, and `sys.query_store_runtime_stats_interval` on Query Store's own dedicated **` - Query Store`** database-scoped connection pool (never sharing Object Explorer's pool and never using cross-database `USE`, ensuring full compatibility with Azure SQL Database and contained users):

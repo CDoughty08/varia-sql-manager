@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { guardModals } from '../src/renderer/src/core/modal-guard'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -89,6 +90,22 @@ describe('ObjectDialog focus restoration and Explorer selection preservation', (
     await act(async () => { dialogs.finishOk() })
     expect(explorer.select).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(outsideButton)
+  })
+
+  it('waits for an opener that is still behind the closing dialog instead of falling back to the tree', async () => {
+    const { host, outsideButton, dialogs, explorer } = await mountDialog()
+    const guard = guardModals(document)
+    cleanups.push(() => guard.dispose())
+    const settled = () => act(async () => { await new Promise(resolve => setTimeout(resolve)) })
+    outsideButton.focus()
+    await act(async () => { dialogs.openDialog(sampleDialog) })
+    await settled()
+    expect(outsideButton.closest('[inert]')).not.toBeNull()
+    await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!.click() })
+    await settled()
+    expect(outsideButton.closest('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(outsideButton)
+    expect(explorer.select).not.toHaveBeenCalled()
   })
 
   it('selects open.nodeId and focuses the Explorer tree when opened from inside [data-explorer-tree]', async () => {

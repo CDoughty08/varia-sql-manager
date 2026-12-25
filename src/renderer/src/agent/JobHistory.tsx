@@ -12,7 +12,7 @@ import { agentHistoryProbe, historyRunKeyText, type HistoryRunKey } from '../../
 import {
   computeJobHistoryAnalytics, computeStepBreakdown, durationText, durationWords, elapsedSeconds, formatHistoryDelta, formatHistoryPercent, invokedBy,
   jobHistoryLimits, jobHistoryTrendMinimum, jobHistoryTrendRuns, jobHistoryTrendWarning, jobHistoryWindows, lastStepOf, runIsInProgress, runningSteps, runProgress,
-  runSummary, sameRun, sliceHistoryWindow,
+  runSummary, sameRun, sliceHistoryWindow, usualTimeHint,
   type JobHistoryAnalytics, type JobHistoryBar, type JobHistoryOutcomeKind, type JobHistoryRun, type JobHistoryStep, type JobHistoryWindow, type JobUsual
 } from '../../../shared/agent/job-history.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
@@ -51,9 +51,9 @@ export const jobHistoryCopy = {
   stepsCut: (rows: number) => `Showing this run's first ${rows} rows.`
 } as const
 
-const noLiveStore: ExternalStore<LiveSnapshot | undefined> = { subscribe: () => () => {}, getSnapshot: () => undefined }
+export const noLiveStore: ExternalStore<LiveSnapshot | undefined> = { subscribe: () => () => {}, getSnapshot: () => undefined }
 /** Primitive key of the live handle fields `JobHistory` renders (stream failure/end only), so routine ticks do not re-render it. */
-function liveEndKey(snapshot: LiveSnapshot | undefined): string {
+export function liveEndKey(snapshot: LiveSnapshot | undefined): string {
   if (!snapshot) return ''
   const probe = snapshot.probes[agentHistoryProbe]?.error
   const code = snapshot.status === 'ended' ? snapshot.ended?.code ?? snapshot.error?.code : probe?.code
@@ -193,7 +193,7 @@ export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistor
     <Tile
       caption="Median"
       value={median === undefined ? undefined : durationText(median)}
-      context="usual duration of succeeded runs"
+      context="of the succeeded runs shown"
     />
     <Tile
       caption="P90"
@@ -433,20 +433,22 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
   </div>
 })
 
-export const HistoryRunRow = memo(function HistoryRunRow({ run, selected, onSelect, onRender }: {
+export const HistoryRunRow = memo(function HistoryRunRow({ run, failedAt, selected, onSelect, onRender }: {
   readonly run: JobHistoryRun
+  /** The step that failed, once the run's rows were read. */
+  readonly failedAt?: number
   readonly selected: boolean
   readonly onSelect: (key: HistoryRunKey) => void
   readonly onRender?: () => void
 }) {
   onRender?.()
-  const by = invokedBy(run.message), last = lastStepOf(run.message)
+  const by = invokedBy(run.message), last = lastStepOf(run.message), summary = runSummary(run, failedAt)
   return <li>
     <button type="button" aria-pressed={selected} onClick={() => onSelect(run.key)}
-      aria-label={`${run.started}, ${runSummary(run)}${run.duration ? `, ${run.duration}` : ''}`}>
+      aria-label={`${run.started}, ${summary}${run.duration ? `, ${run.duration}` : ''}`}>
       <Icon name={runGlyph(run)} /><span className="agent-job-history-run-when">{runIsInProgress(run) ? `${run.started} · in progress` : run.started}</span>
       <span className="agent-job-history-run-tag mono">{run.duration}</span>
-      <span className="agent-job-history-run-note">{runSummary(run)}{by ? ` · ${by}` : last && run.tone !== 'error' ? ` · last step ${last.id}` : ''}</span>
+      <span className="agent-job-history-run-note">{summary}{by ? ` · ${by}` : last && run.tone !== 'error' ? ` · last step ${last.id}` : ''}</span>
     </button>
   </li>
 })
@@ -530,7 +532,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
         <div className="agent-job-history-detail-meta">
           <StatusPill tone={runTone(run.tone)} label={run.outcome} size="small" />
           <span className="agent-mono">{run.started || '—'}</span>
-          <span className="agent-mono field-note">{run.duration || (runIsInProgress(run) ? 'In progress' : '—')}{usual !== undefined ? ` · usual ${durationText(usual)}` : ''}</span>
+          <span className="agent-mono field-note">{run.duration || (runIsInProgress(run) ? 'In progress' : '—')}{usual !== undefined && <span title={usualTimeHint}>{` · usual ${durationText(usual)}`}</span>}</span>
           {by && <span className="field-note">· {by}</span>}
         </div>
         <div className="agent-job-history-actions">
@@ -577,8 +579,9 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
                 </div>
               </td>
               <td className="mono num">{step.duration}</td>
-              <td className="mono num agent-step-delta" data-tone={item.slower ? 'warning' : undefined}>
-                {item.deltaSeconds !== undefined ? stepDeltaText(item.deltaSeconds) : '—'}
+              <td className="mono num agent-step-delta" data-tone={item.slower ? 'warning' : undefined}
+                title={item.passes && item.deltaSeconds !== undefined ? `All ${item.passes} passes of this step together against its usual ${durationText(item.usualSeconds!)}` : undefined}>
+                {item.earlier ? '' : item.deltaSeconds === undefined ? '—' : `${stepDeltaText(item.deltaSeconds)}${item.passes ? ' total' : ''}`}
               </td>
               <td className="mono num">{step.retries}</td>
               {hasSsisLink && <td>{item.ssisExecutionId !== undefined && <button type="button" className="link-button" disabled={!rowsAvailable}
@@ -588,7 +591,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
             </tr>
           })}</tbody>
         </table>
-      </div> : <Skeleton rows={2} label="Reading the run's steps" />}
+      </div> : history.connected(state.id) ? <Skeleton rows={2} label="Reading the run's steps" /> : <p className="field-note">{jobHistoryCopy.disconnected}</p>}
       {rows.length > 0 && view.stepsCut && <p className="field-note">{jobHistoryCopy.stepsCut(rows.length)}</p>}
     </div>
     {chosen && <section className="agent-job-history-message" aria-label={`Step ${chosen.stepId} message`}>
@@ -636,7 +639,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
 
   const windowValue: JobHistoryWindow = view?.window ?? 50
   const analyticsSource = view?.spark.length ? view.spark : (view?.runs ?? [])
-  const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue), [analyticsSource, windowValue])
+  const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue, view?.failedSteps), [analyticsSource, windowValue, view?.failedSteps])
   const visibleRuns = useMemo(() => view ? sliceHistoryWindow(view.runs, windowValue) : [], [view, windowValue])
   const railKey = `${state.id}:${jobId ?? ''}:${windowValue}:${view?.failedOnly ? 1 : 0}`
   const [railState, setRailState] = useState<{ readonly key: string; readonly limit: number }>(() => ({ key: railKey, limit: railPageSize }))
@@ -671,7 +674,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
       ? `${analyticsCapped ? 'Newest' : 'All'} ${analytics.totalRuns.toLocaleString('en-US')} ${analytics.totalRuns === 1 ? 'run' : 'runs'}`
       : `Last ${analytics.totalRuns.toLocaleString('en-US')} ${analytics.totalRuns === 1 ? 'run' : 'runs'}`
   const failedSampleNote = view?.failedOnly && view.sparkSampledAt !== undefined
-    ? ` · from All at ${formatClock(view.sparkSampledAt)}${view.sparkHasNewerFailure ? ' (newer failure in list)' : ''}`
+    ? `from All at ${formatClock(view.sparkSampledAt)}${view.sparkHasNewerFailure ? ' (newer failure in list)' : ''}`
     : ''
 
   return <div className="agent-job-history agent-job-history-fill" data-agent-job-history={state.id}>
@@ -682,8 +685,10 @@ export default function JobHistory({ state, model, service, onRowRender }: {
         <div className="agent-job-history-head">
           <div className="agent-job-history-title-group">
             <h3 className="agent-job-history-title">Run history</h3>
-            <span className="agent-job-history-sub">{runCountLabel}{failedSampleNote}</span>
+            <span className="agent-job-history-sub">{runCountLabel}</span>
             <AgentHistoryLegend analytics={analytics} />
+            {/* After the key, which it would otherwise push aside when Failed is chosen. */}
+            {failedSampleNote && <span className="agent-job-history-sub">{failedSampleNote}</span>}
           </div>
           <div className="agent-job-history-controls">
             <span id={windowLabelId} className="visually-hidden">Run history window</span>
@@ -734,6 +739,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
               <HistoryRunRow
                 key={historyRunKeyText(run.key)}
                 run={run}
+                failedAt={view.failedSteps?.[historyRunKeyText(run.key)]}
                 selected={sameRun(run.key, view.selected)}
                 onSelect={handleSelectRun}
                 onRender={onRowRender}

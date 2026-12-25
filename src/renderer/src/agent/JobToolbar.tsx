@@ -192,7 +192,7 @@ export function JobToolbarMenu({ label, icon, verb, disabled, title, items }: {
         {items.map(item => <div key={item.id}>
           {item.separatorBefore && <div className="agent-jobs-menu-sep" role="separator" />}
           <button type="button" role="menuitem" className="agent-jobs-menu-item" disabled={item.disabled} title={item.title}
-            onClick={event => { close(event.detail === 0); item.onSelect() }}>
+            onClick={() => { close(true); item.onSelect() }}>
             {item.icon && <Icon name={item.icon} />}<span>{item.label}</span>
           </button>
         </div>)}

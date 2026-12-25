@@ -3,14 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import DisconnectDialog from '../src/renderer/src/disconnect/DisconnectDialog'
-import { DisconnectPromptService, type DisconnectPromptRequest } from '../src/renderer/src/disconnect/DisconnectPromptService'
+import { DisconnectPromptService, type DisconnectPromptRequest, type DisconnectPromptServer } from '../src/renderer/src/disconnect/DisconnectPromptService'
 import { windows } from '../src/renderer/src/core/windows'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const request: DisconnectPromptRequest = { targetId: 'target-a', name: 'Production', tabs: [
+const production: DisconnectPromptServer = { targetId: 'target-a', name: 'Production', tabs: [
   { id: 'query-a', name: 'Deployment.sql', dirty: true, running: false },
   { id: 'query-b', name: 'Report.sql', dirty: false, running: true }
 ] }
+const development: DisconnectPromptServer = { targetId: 'target-b', name: 'Development', tabs: [{ id: 'query-c', name: 'Draft.sql', dirty: false, running: false }] }
+const request: DisconnectPromptRequest = { servers: [production] }
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks() })
 
@@ -35,13 +37,13 @@ describe('disconnect prompt service', () => {
   it('serializes immutable requests and rejects a stale dialog answer', async () => {
     const service = new DisconnectPromptService()
     const first = service.request(request), initial = service.getSnapshot()!
-    const second = service.request({ ...request, targetId: 'target-b', name: 'Development' })
+    const second = service.request({ servers: [development] })
     expect(service.getSnapshot()).toBe(initial)
-    expect(Object.isFrozen(initial.tabs[0])).toBe(true)
+    expect(Object.isFrozen(initial.servers[0]!.tabs[0])).toBe(true)
     expect(service.answer(initial.promptId, 'keep-tabs')).toBe(true)
     expect(await first).toBe('keep-tabs')
     const next = service.getSnapshot()!
-    expect(next.name).toBe('Development')
+    expect(next.servers[0]!.name).toBe('Development')
     expect(service.answer(initial.promptId, 'close-query-tabs')).toBe(false)
     expect(service.getSnapshot()).toBe(next)
     service.answer(next.promptId, 'cancel')
@@ -58,19 +60,31 @@ describe('disconnect prompt service', () => {
 })
 
 describe('disconnect dialog', () => {
-  it('names affected tabs and explains unsaved work, sessions, retained results and cancellation uncertainty', async () => {
-    const view = await mount(), text = view.dialog().textContent!
-    expect(text).toContain('Deployment.sql — unsaved changes')
-    expect(text).toContain('Report.sql — running')
-    expect(text).toContain('each tab’s database, connection target and completed results')
-    expect(text).toContain('previous SQL session')
-    expect(text).toContain('Custom-document drafts stay open')
-    expect(text).toContain('Transactions are never committed automatically')
-    expect(text).toContain('outcome unknown')
-    expect(text).toContain('completed statements may already have taken effect')
+  it('names the affected tabs and says in one line each what the choices and the running queries do', async () => {
+    const view = await mount(), text = () => [...view.dialog().querySelectorAll('p')].map(line => line.textContent)
+    expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect Production?')
+    expect([...view.dialog().querySelectorAll('[aria-label="Affected query tabs"] > li')].map(item => item.textContent)).toEqual(['Deployment.sql — unsaved changes', 'Report.sql — running'])
+    const lines = ['Keep Tabs leaves query tabs open with their text and results.', 'Close Query Tabs asks about unsaved changes first.']
+    expect(text()).toEqual(['These query tabs use the connection:', ...lines, 'Running queries are canceled once you confirm. Statements that already completed may have taken effect.', 'You will be asked about open transactions.'])
+    // Keeping the tabs loses nothing, so it leads; the focus stays on Cancel.
+    expect([...view.dialog().querySelectorAll('button.primary')]).toEqual([view.button('Disconnect and Keep Tabs')])
+    expect(document.activeElement).toBe(view.button('Cancel'))
+    await act(async () => { void view.service.request({ servers: [development] }); view.button('Cancel').click() })
+    expect(text()).toEqual(['This query tab uses the connection:', ...lines, 'You will be asked about open transactions.'])
+  })
+  it('asks once for a whole folder, or several selected servers, listing each server with its tabs', async () => {
+    const idle: DisconnectPromptServer = { targetId: 'target-c', name: 'Reports', tabs: [] }
+    const view = await mount({ servers: [production, development, idle], folder: 'Finance' })
+    expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect 3 connections in Finance?')
+    const servers = [...view.dialog().querySelectorAll('[aria-label="Affected connections"] > li')]
+    expect(servers.map(item => item.firstChild?.textContent)).toEqual(['Production', 'Development', 'Reports'])
+    expect(servers.map(item => [...item.querySelectorAll('li')].map(tab => tab.textContent))).toEqual([['Deployment.sql — unsaved changes', 'Report.sql — running'], ['Draft.sql'], []])
+    expect(servers[2]!.textContent).toBe('Reports — no query tabs')
+    await act(async () => { void view.service.request({ servers: [production, development] }); view.button('Cancel').click() })
+    expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect 2 connections?')
   })
   it('says that a query which waits at a prompt is not sent yet, not that it runs', async () => {
-    const view = await mount({ ...request, tabs: [{ id: 'query-a', name: 'Deployment.sql', dirty: false, running: false, unsent: true }] }), text = view.dialog().textContent!
+    const view = await mount({ servers: [{ ...production, tabs: [{ id: 'query-a', name: 'Deployment.sql', dirty: false, running: false, unsent: true }] }] }), text = view.dialog().textContent!
     expect(text).toContain('Deployment.sql — not sent yet')
     expect(text).toContain('nothing of them runs')
     expect(text).not.toContain('running')
@@ -102,7 +116,7 @@ describe('disconnect dialog', () => {
   it('keeps Cancel focused for the next queued prompt and returns to the original focus after both', async () => {
     const view = await mount()
     let next!: ReturnType<DisconnectPromptService['request']>
-    await act(async () => { next = view.service.request({ ...request, name: 'Development' }); view.button('Cancel').click() })
+    await act(async () => { next = view.service.request({ servers: [development] }); view.button('Cancel').click() })
     expect(view.dialog().textContent).toContain('Disconnect Development?')
     expect(document.activeElement).toBe(view.button('Cancel'))
     await act(async () => { view.button('Cancel').click() })

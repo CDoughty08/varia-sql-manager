@@ -4,7 +4,10 @@
 import type { editor } from 'monaco-editor'
 
 export interface StepModel { readonly model: editor.ITextModel; readonly documentId: string }
-export interface FlowCameraState { readonly x: number; readonly y: number; readonly scale: number }
+/** Who placed the Flow view's camera: Varia as it opened (`home`), Fit (`fit`), or the user by panning or zooming (`free`). A pane that changes
+ *  size places the first two again and leaves the user's. */
+export type FlowPlacement = 'home' | 'fit' | 'free'
+export interface FlowCameraState { readonly x: number; readonly y: number; readonly scale: number; readonly placement?: FlowPlacement }
 const byDocument = new Map<string, Map<string, StepModel>>()
 const flowCameras = new Map<string, FlowCameraState>()
 
