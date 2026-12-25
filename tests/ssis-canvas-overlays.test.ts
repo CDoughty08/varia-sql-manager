@@ -499,8 +499,8 @@ describe('designer layout rules', () => {
     // So does Pause in the Data Viewers bar, which becomes the primary button as Resume.
     expect(weight(':is(.ssis-run-btn, .ssis-dv-pause) > span > .reserved-label > [data-reserve]')).toBe(weight('.ssis-run-btn.is-pressed'))
     expect(weight('button.primary')).toBe(weight('.ssis-run-btn.is-pressed'))
-    // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems, and the one on the Timeline tab.
-    expect(source.match(/<CornerCount /g)).toHaveLength(5)
+    // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems. Nor does the Timeline tab's dot.
+    expect(source.match(/<CornerCount /g)).toHaveLength(4)
     const tabs = source.slice(at('aria-label="Bottom dock views"'))
     expect(tabs.slice(0, tabs.indexOf('</div>'))).not.toContain('ssis-sub-tab-count')
     expect(source).not.toMatch(/ssis-sub-tab-count is-(?:err|warn|live)/)

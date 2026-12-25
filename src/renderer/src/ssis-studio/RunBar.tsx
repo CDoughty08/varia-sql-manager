@@ -7,7 +7,7 @@ import type {
   SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
-import { formatPerfDuration, type SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
+import { formatPerfDuration, ssisPerfLimits, type SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
 import {
   SSIS_TARGET_AUTO_ID,
   buildPortabilityBadge,
@@ -39,6 +39,15 @@ export { formatLogTime }
 export type { OutputFilter, OutputViewMode }
 
 export type ExecutionDockTab = 'output' | 'problems' | 'timeline'
+
+/** The run's own total: the snapshot keeps only the first spans of a long run, and the first tasks of an imported one, whose total is not known. */
+const timelineTitle = (snapshot: SsisPerfSnapshot | null) => {
+  if (!snapshot?.spans.length) return 'Timeline'
+  const { spans, spansTruncated, totalSpanCount } = snapshot
+  const count = spansTruncated ? totalSpanCount : spans.length
+  const more = spansTruncated && count <= ssisPerfLimits.maxSpans ? 'more than ' : ''
+  return `Timeline (${more}${count.toLocaleString()} span${count === 1 ? '' : 's'}${snapshot.isLive ? ' so far' : ''})`
+}
 
 export interface RunBarProps {
   readonly status: SsisExecutionStatus
@@ -824,13 +833,14 @@ export function ExecutionOutputDock({
           type="button"
           role="tab"
           aria-selected={currentTab === 'timeline'}
-          title="Timeline"
+          title={timelineTitle(perfSnapshot)}
           className={`ssis-dock-tab${currentTab === 'timeline' ? ' is-active' : ''}`}
           onClick={() => selectTab('timeline')}
         >
           <Icon name="graph" />
           <TabLabel text="Timeline" />
-          <CornerCount spans={perfSnapshot?.spans.length} live={perfSnapshot?.isLive} />
+          {/* Any loop has more spans than fit over the icon, so a dot says that the run adds to them and the tooltip counts them. */}
+          {perfSnapshot?.isLive && <span className="ssis-corner-count is-dot"><span className="live-dot" /></span>}
         </button>
       </div>
 

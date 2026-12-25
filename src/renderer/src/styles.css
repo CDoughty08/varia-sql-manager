@@ -8795,6 +8795,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-run-btn, .ssis-dock-tab { position: relative; }
 .ssis-corner-count { position: absolute; top: -3px; right: calc(100% - 26px); display: flex; border-radius: var(--varia-radius-pill); background: var(--varia-editor-background); box-shadow: 0 0 0 1px var(--varia-editor-background); }
 .ssis-dock-tab > .ssis-corner-count { right: calc(100% - 28px); }
+.ssis-corner-count.is-dot { top: 1px; }
 .ssis-corner-count > .ssis-sub-tab-count { min-width: 14px; padding: 0 3px; line-height: 13px; text-align: center; }
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
@@ -11250,11 +11251,6 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 
 /* PR 7F — Execution Performance Heat Map & Parallel Container Gantt Timeline (Calm Pro Dark & Light tokens) */
-.ssis-sub-tab-count.is-live {
-  background: var(--varia-statusPill-runningBackground);
-  color: var(--varia-statusPill-runningForeground);
-  font-weight: 700;
-}
 .ssis-gantt-dock {
   container: ssis-gantt / inline-size;
   flex: 1;

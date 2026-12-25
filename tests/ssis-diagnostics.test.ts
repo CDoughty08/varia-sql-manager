@@ -457,20 +457,25 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(count?.getAttribute('title')).toBe('3 info')
   })
 
-  it('counts the spans of a run on the corner of the Timeline tab, the same while it is live', () => {
+  it('counts all the spans of a run in the tooltip of the Timeline tab, with only a dot over its icon while the run is live', () => {
     const noop = () => {}
-    const timeline = (spans: number, isLive: boolean) => {
+    const timeline = (snapshot: Partial<SsisPerfSnapshot> | null, kept = 0) => {
       const el = mountUi(createElement(ExecutionOutputDock, {
         open: true, activeTab: 'output', status: 'running', packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: noop, onClose: noop,
-        perfSnapshot: { isLive, nodeMetrics: [], dataFlowPaths: [], spans: Array.from({ length: spans }, () => ({})) } as unknown as SsisPerfSnapshot
+        perfSnapshot: snapshot && { nodeMetrics: [], dataFlowPaths: [], spansTruncated: false, totalSpanCount: kept, spans: Array.from({ length: kept }, () => ({})), ...snapshot } as unknown as SsisPerfSnapshot
       }))
       const tab = [...el.querySelectorAll('[role="tab"]')].find(item => item.textContent?.includes('Timeline'))!
-      const count = tab.querySelector('.ssis-corner-count > .ssis-sub-tab-count')
-      return [tab.textContent, count?.className, count?.getAttribute('title')]
+      return [tab.textContent, tab.getAttribute('title'), tab.querySelector('.ssis-corner-count > .live-dot') !== null]
     }
-    expect(timeline(0, true)).toEqual(['Timeline', undefined, undefined])
-    expect(timeline(2_000, true)).toEqual(['Timeline99+', 'ssis-sub-tab-count is-live', '2,000 spans so far'])
-    expect(timeline(2_000, false)).toEqual(['Timeline99+', 'ssis-sub-tab-count', '2,000 spans'])
+    expect(timeline(null)).toEqual(['Timeline', 'Timeline', false])
+    expect(timeline({ isLive: true })).toEqual(['Timeline', 'Timeline', true])
+    expect(timeline({ isLive: true }, 1)).toEqual(['Timeline', 'Timeline (1 span so far)', true])
+    expect(timeline({ isLive: false }, 2_000)).toEqual(['Timeline', 'Timeline (2,000 spans)', false])
+    // The snapshot keeps only the first spans of a long run.
+    expect(timeline({ isLive: true, spansTruncated: true, totalSpanCount: 41_494 }, 2_000)).toEqual(['Timeline', 'Timeline (41,494 spans so far)', true])
+    expect(timeline({ isLive: false, spansTruncated: true, totalSpanCount: 943_902 }, 2_000)).toEqual(['Timeline', 'Timeline (943,902 spans)', false])
+    // An imported run is cut off before its spans are counted.
+    expect(timeline({ isLive: false, spansTruncated: true }, 1_000)).toEqual(['Timeline', 'Timeline (more than 1,000 spans)', false])
   })
 
   it('renders unified ProblemsPanel inside ExecutionOutputDock with severity/source filters and click-to-jump', () => {
