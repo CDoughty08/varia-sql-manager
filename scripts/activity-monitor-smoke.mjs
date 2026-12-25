@@ -764,10 +764,10 @@ try {
   const beforeRefresh = (await calls('live.update')).length
   await rankBy.getByRole('button', { name: 'CPU', exact: true }).focus()
   await page.keyboard.press('F5')
-  // In a wide window the first sample already shows a 310.0, so the refresh itself is awaited: it must not count as the chip's below.
+  // The refresh is sent before the chip is pressed below, so it does not count as the chip's.
   await expect.poll(async () => (await calls('live.update')).slice(beforeRefresh).some(call => call.params.refresh === true)).toBe(true)
-  // A rate and a total can both read 310.0 in one sample (the interval decides), so any such cell shows the rates arrived.
-  await expect(recent.getByRole('gridcell', { name: '310.0', exact: true }).first()).toBeVisible()
+  // The top row's CPU rate (the third column) is blank in the first sample: it reads 96.5 only once a sample with rates is drawn.
+  await expect(recent.locator(gridCellSelector(0, 2))).toHaveText('96.5')
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
   const rankUpdates = (await calls('live.update')).length
   // A rank chip is the table's sort, sent to the probe, which re-sorts its last sample at once: most executions first, well

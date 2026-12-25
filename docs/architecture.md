@@ -1424,7 +1424,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   hidden elsewhere, where it still serves role keys. macOS context menus (`src/main/context-menu.ts`) open only in the
   focused window or within 1 s of input there, and send back a token and an id. Menu targets
   (`src/renderer/src/menus/targets.ts`, `useMenuTarget`) never cross IPC. `MenuService` is the only `contextmenu`
-  listener, and only `.menu-layer` reaches z-index 30000. A closed shortcut popover leaves its visible invoker as menu
+  listener, and only `.menu-layer` reaches z-index 30000. The wheel outside an open menu closes it, and so does a scroll that
+  moves what a context menu was opened on; a list that scrolls itself elsewhere leaves it open. A closed shortcut popover leaves its visible invoker as menu
   anchor and focus destination; deferred Connect focus yields to newer input recorded by `WindowRegistry` (popouts too). Pinned server shortcuts use the
   same canonical connection target as ordinary rows.
 - **Settings** live only in `src/shared/settings/` (pages in `pages.ts`, definitions per area aggregated by `catalog.ts`;

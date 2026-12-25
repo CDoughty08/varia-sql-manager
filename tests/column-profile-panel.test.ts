@@ -842,7 +842,7 @@ describe('column profile selection peek', () => {
     place(206, 120)
     expect(reveal()).toEqual([200])
     expect(reveal()).toEqual([])
-    // The first card of a short pane: a scroll here closed the menu opened after the panel.
+    // The first card of a short pane.
     at = 0
     place(6, 94)
     expect(reveal()).toEqual([])

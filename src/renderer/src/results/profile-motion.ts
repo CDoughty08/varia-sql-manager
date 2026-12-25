@@ -74,7 +74,7 @@ export function playCardMoves(o: { readonly before: ReadonlyMap<number, CardPlac
 
 /** Scrolls the scroller as little as it takes to show `card` (by its layout place, which a running move's transform does not
  *  change), smoothly while the theme has motion. One too tall for the scroller shows from its top, and stays there when it
- *  is revealed again: a needless scroll would close an open menu. */
+ *  is revealed again. */
 export function revealCard(card: HTMLElement, scroller: HTMLElement, gap = 6): void {
   const top = card.offsetTop - gap, bottom = card.offsetTop + card.offsetHeight + gap
   const to = top < scroller.scrollTop ? top : bottom > scroller.scrollTop + scroller.clientHeight ? Math.min(top, bottom - scroller.clientHeight) : undefined

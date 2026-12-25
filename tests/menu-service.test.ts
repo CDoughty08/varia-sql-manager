@@ -220,7 +220,7 @@ describe('menu window listeners', () => {
   /** An element inside the given containers (selectors as MenuService asks for them). */
   const element = (...containers: string[]) => ({ closest: (selectors: string) => selectors.split(', ').some(selector => containers.some(container => selector.endsWith(container))) ? {} : null })
 
-  it('closes on a press outside the menus, scrolling outside a menu, resizing, blur, and hiding', () => {
+  it('closes on a press outside the menus, the wheel outside a menu, resizing, blur, and hiding', () => {
     const { menus } = setup()
     const fake = fakeWindow()
     const attached = menus.attach(fake.window)
@@ -230,12 +230,15 @@ describe('menu window listeners', () => {
     fake.fire('pointerdown', { target: element('.menu-layer') })
     fake.fire('wheel', { target: element('.menu') })
     expect(menus.ownsKeyboard()).toBe(true)
-    for (const [type, event] of [['pointerdown', { target: element() }], ['wheel', { target: element() }], ['scroll', { target: null }], ['resize', {}], ['blur', {}]] as const) {
+    for (const [type, event] of [['pointerdown', { target: element() }], ['wheel', { target: element() }], ['resize', {}], ['blur', {}]] as const) {
       open()
       fake.fire(type, event)
       expect(menus.ownsKeyboard(), type).toBe(false)
     }
     open()
+    // Nothing scrolls the title bar: a list that scrolls itself (a column profile whose figures arrive) leaves its menu open.
+    fake.fire('scroll', { target: element() })
+    expect(menus.ownsKeyboard()).toBe(true)
     fake.document.visibilityState = 'hidden'
     fake.fire('document visibilitychange')
     expect(menus.ownsKeyboard()).toBe(false)
@@ -533,12 +536,17 @@ describe('context menus', () => {
     strip.scrollLeft = 56
     fake.fire('scroll', { target: strip.dom })
     expect(menus.ownsKeyboard()).toBe(false)
-    // The wheel is the user scrolling now, and an element the menu did not record closes it as before.
+    // The wheel is the user scrolling now, wherever it is; a list elsewhere that scrolls itself moves nothing the menu is for.
     menus.openFromEvent(event(one.button))
     fake.fire('wheel', { target: strip.dom })
     expect(menus.ownsKeyboard()).toBe(false)
     menus.openFromEvent(event(one.button))
+    Object.assign(elsewhere, { scrollTop: 0 })
     fake.fire('scroll', { target: elsewhere.dom })
+    Object.assign(elsewhere, { scrollTop: 90 })
+    fake.fire('scroll', { target: elsewhere.dom })
+    expect(menus.ownsKeyboard()).toBe(true)
+    fake.fire('wheel', { target: elsewhere.dom })
     expect(menus.ownsKeyboard()).toBe(false)
     // A menu opened again records the strip where it is now.
     menus.openFromEvent(event(one.button))
@@ -553,6 +561,24 @@ describe('context menus', () => {
     root.scrollLeft = 280
     fake.fire('scroll', { target: doc as unknown as EventTarget })
     expect(menus.ownsKeyboard()).toBe(false)
+  })
+  it('closes as a list inside what the menu is for scrolls what was pressed, not as it scrolls beside a pressed button', () => {
+    const { menus, doc, event, targets } = setup()
+    const fake = fakeWindow()
+    menus.attach(fake.window)
+    const card = new FakeElement(doc, 'div'), button = new FakeElement(doc, 'button')
+    const list = Object.assign(new FakeElement(doc, 'div'), { scrollTop: 0, scrollLeft: 0 }).append(card)
+    const panel = new FakeElement(doc, 'div').append(button, list)
+    targets.register(panel.dom, () => ({ kind: 'dockTab', pane: 'explorer', popout: false }))
+    for (const [pressed, open] of [[button, true], [card, false]] as const) {
+      list.scrollTop = 0
+      menus.openFromEvent(event(pressed))
+      expect(menus.ownsKeyboard()).toBe(true)
+      list.scrollTop = 80
+      fake.fire('scroll', { target: list.dom })
+      expect(menus.ownsKeyboard()).toBe(open)
+      menus.close('escape')
+    }
   })
   it('stays open as a text field scrolls back to its start, which Chromium does when the menu takes its focus', () => {
     const { menus, doc, event } = setup()
