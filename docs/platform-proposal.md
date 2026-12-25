@@ -749,7 +749,8 @@ never the reverse.
 ## Build order
 
 Each stage ends with something you can use, and a **gate**: tests that could prove the design wrong. The next stage does
-not start until the gate passes. A failed gate means changing the design, not moving the gate.
+not start until the gate passes. A failed gate means changing the design, not moving the gate. The tasks
+of stages 0 and 1a are in the [build plan](platform-build-plan.md).
 
 | Stage | You can | The gate |
 | --- | --- | --- |

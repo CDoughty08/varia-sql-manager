@@ -54,7 +54,9 @@ Stop and ask before you change any of these, or merge a PR that does:
 
 ## Find a task
 
-Tasks are GitHub issues. The board is the GitHub project **Varia system**, and its columns are the field **Status**:
+Tasks are GitHub issues. The board is the GitHub project **Varia system**, and its columns are the field **Status**. A
+draft card on it is planned for later, so do not build it yet. The [build plan](platform-build-plan.md) has the order, the
+files that several tasks share, and the points that wait for the owner.
 
 | Status | Meaning |
 | --- | --- |
