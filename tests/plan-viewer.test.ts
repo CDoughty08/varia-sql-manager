@@ -1250,7 +1250,7 @@ it('says it is ready when its graph is not in view, as with its SQL shown or its
     const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost), ready = vi.fn()
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer, { identity: 'q', scope: 'q', sources: [], prepared, onReady: ready }) })))
     await act(async () => mocks.observe?.(true, canvas))
-    return { ready, sql: () => Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === 'Statement SQL')!, close: async () => { await act(async () => localRoot.unmount()); localHost.remove() } }
+    return { ready, sql: () => localHost.querySelector<HTMLButtonElement>('.plan-tools button[aria-label="Statement SQL"]')!, close: async () => { await act(async () => localRoot.unmount()); localHost.remove() } }
   }
   try {
     const graph = await open(true)
