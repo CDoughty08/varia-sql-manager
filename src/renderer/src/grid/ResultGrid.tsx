@@ -191,13 +191,20 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const whitespace = useServiceSelector(workbench.output, () => workbench.output.get(tabId).grid?.whitespace)
   const viewRef = useRef<GridView | undefined>(undefined), apiRef = useRef<GridShellApi | undefined>(undefined)
   // A side panel that opens takes its room from the grid: the active cell stays in sight. Its closing gives room back.
-  const beside = Number(useGridSetting(tabId, 'columnProfile')) + Number(useGridSetting(tabId, 'cellPreview')) + Number(useServiceSelector(pivot, snapshot => !!snapshot.tabs[tabId]?.open))
-  const lastBeside = useRef(beside)
+  // The panels are only listened to, as the grid draws nothing of them and must not render again for them.
+  const { output } = workbench
   useLayoutEffect(() => {
-    const opened = beside > lastBeside.current
-    lastBeside.current = beside
-    if (opened) viewRef.current?.keepActiveInView()
-  }, [beside])
+    const on = (panel: 'columnProfile' | 'cellPreview') => Number(output.get(tabId).grid?.[panel] ?? settings.getSnapshot().values[`queryResults.grid.${panel}`])
+    const count = () => on('columnProfile') + on('cellPreview') + Number(!!pivot.getSnapshot().tabs[tabId]?.open)
+    let last = count()
+    const check = () => {
+      const now = count(), opened = now > last
+      last = now
+      if (opened) viewRef.current?.keepActiveInView()
+    }
+    const stops = [output, settings, pivot].map(store => store.subscribe(check))
+    return () => { for (const stop of stops) stop() }
+  }, [output, settings, pivot, tabId])
   // The operation over this grid's result, from the one busy state every result control reads.
   const operation = useSyncExternalStore(results.operations.subscribe, () => gridOperation(results.operations.getSnapshot()[tabId]?.items, entry.key))
   const busy = useMemo((): GridShellBusy | undefined => operation && {

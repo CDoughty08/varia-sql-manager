@@ -21,6 +21,7 @@ import { ResultsService, setKey } from '../src/renderer/src/results/ResultsServi
 import { ResultsSearchService } from '../src/renderer/src/results/search'
 import GridShell, { type GridShellBusy } from '../src/renderer/src/grid/GridShell'
 import ResultGrid from '../src/renderer/src/grid/ResultGrid'
+import { GridView } from '../src/renderer/src/grid/GridView'
 import ResultsTabs, { selectedEntry } from '../src/renderer/src/grid/ResultsTabs'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
 import { manualTimers, workbenchFixture } from './fixtures/workbench'
@@ -355,6 +356,8 @@ describe('M30: ResultGrid, GridShell & ResultsTabs narrow resultsSearch and sett
       }))
     })
     const baseline = renders
+    const kept = vi.spyOn(GridView.prototype, 'keepActiveInView')
+    cleanups.push(() => kept.mockRestore())
 
     // 20 unrelated setting changes -> 0 re-renders.
     for (let i = 0; i < 20; i++) {
@@ -369,6 +372,8 @@ describe('M30: ResultGrid, GridShell & ResultsTabs narrow resultsSearch and sett
       })
     }
     expect(renders).toBe(baseline)
+    // The grid still hears of the panel: each of its 10 openings keeps the active cell in view, and no closing does.
+    expect(kept).toHaveBeenCalledTimes(10)
 
     // 20 search edits in another tab (t2) -> 0 re-renders.
     for (let i = 0; i < 20; i++) {
