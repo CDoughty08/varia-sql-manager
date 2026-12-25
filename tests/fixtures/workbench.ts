@@ -598,7 +598,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     },
     notify: (kind, message) => {
       notifications.notify({ severity: kind, message })
-    } })
+    },
+    toast: toast => { notifications.notify(toast) } })
   const workspace = new WorkspaceService({ settings })
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }

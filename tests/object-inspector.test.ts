@@ -102,6 +102,8 @@ describe('object inspector pure tab and overflow logic', () => {
     // Off left edge: reveals with 16 px fade clearance, clamped to 0.
     expect(revealSelectedTabOffset({ scrollLeft: 150, clientWidth: 250, scrollWidth: 400 }, tabs[1])).toBe(84)
     expect(revealSelectedTabOffset({ scrollLeft: 150, clientWidth: 250, scrollWidth: 400 }, tabs[0])).toBe(0)
+    // Little wider than the tab: whole, whichever side it comes from, rather than clear of the fade on one.
+    expect([0, 200].map(scrollLeft => revealSelectedTabOffset({ scrollLeft, clientWidth: 51, scrollWidth: 706 }, { left: 8, width: 48 }))).toEqual([6.5, 6.5])
     expect(stepScrollDelta(250, 1)).toBe(150)
     expect(stepScrollDelta(100, -1)).toBe(-120)
   })

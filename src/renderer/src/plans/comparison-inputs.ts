@@ -1,4 +1,5 @@
 import { planLimits } from '../../../shared/plans'
+import { formatClock, formatDateClock } from '../kit/format'
 import { runStatusWords } from '../results/status'
 import type { RetainedPlan } from './RetainedPlansService'
 import type { PlanSource } from './sources'
@@ -16,7 +17,7 @@ export function snapshotInput(entry: RetainedPlan): ComparisonInput {
       entry.context.estimateMode === 'session' ? 'Query session' : entry.context.estimateMode === 'isolated' ? 'Isolated' : '',
       runStatusWords[entry.outcome.status], entry.partialExecution ? 'Partial execution' : '', entry.incomplete ? 'Incomplete document' : '', entry.xmlTruncated ? 'Truncated XML' : '',
       `Batch ${entry.batchNumber || 'unavailable'}, repetition ${entry.iteration}`, entry.context.file ?? entry.context.name,
-      `${entry.context.server ?? 'Server unavailable'} / ${entry.context.database}`, new Date(entry.context.startedAt).toLocaleString(), `Source ${entry.sourceKey}`].filter(Boolean).join(' · ') })
+      `${entry.context.server ?? 'Server unavailable'} / ${entry.context.database}`, formatDateClock(entry.context.startedAt), `Source ${entry.sourceKey}`].filter(Boolean).join(' · ') })
 }
 export function documentInput(document: { id: string; name: string; dirty: boolean; file?: { path: string } }, model: { getValueLength(): number; getValue(): string; getVersionId(): number }): ComparisonInput {
   if (model.getValueLength() > planLimits.characters) throw new Error('The plan document exceeds the comparison XML limit.')
@@ -32,9 +33,9 @@ export interface ComparisonChoice { readonly id: string; readonly label: string;
 const clampEnd = (value: string, cap: number) => value.length > cap ? value.slice(0, cap - 1) + '…' : value
 const clampStart = (value: string, cap: number) => value.length > cap ? '…' + value.slice(value.length - cap + 1) : value
 const parentPath = (path: string) => path.replace(/[\\/]+[^\\/]*$/, '')
-const preciseTime = (time: number) => {
+const precise = (time: number, format: (time: number) => string) => {
   const date = new Date(time)
-  return Number.isNaN(date.getTime()) ? 'time unavailable' : `${date.toLocaleTimeString()} +${String(date.getMilliseconds()).padStart(3, '0')} ms`
+  return Number.isNaN(date.getTime()) ? 'time unavailable' : `${format(time)} +${String(date.getMilliseconds()).padStart(3, '0')} ms`
 }
 /** Selector choices. Labels that would read identically gain the context that tells them apart (a document's folder,
  * a snapshot's millisecond), then a short identifier, so no two choices share a label. Labels stay bounded; `detail`
@@ -43,9 +44,9 @@ export function comparisonChoices(entries: readonly RetainedPlan[],
   documents: readonly { id: string; name: string; dirty: boolean; kind?: string; file?: { path: string } }[]): ComparisonChoice[] {
   const choices = [
     ...entries.map(entry => ({ id: 'snapshot:' + entry.id, tag: entry.id,
-      label: `${entry.captureType} · ${clampEnd(entry.context.name, 80)} · batch ${entry.batchNumber}, repetition ${entry.iteration} · ${new Date(entry.context.startedAt).toLocaleString()}`,
-      context: [preciseTime(entry.context.startedAt), entry.context.file && parentPath(entry.context.file) ? clampStart(parentPath(entry.context.file), 48) : ''].filter(Boolean).join(' · '),
-      detail: [entry.context.file ?? entry.context.name, `${entry.context.server ?? 'Server unavailable'} / ${entry.context.database}`, `started ${new Date(entry.context.startedAt).toLocaleDateString()} ${preciseTime(entry.context.startedAt)}`].join(' · ') })),
+      label: `${entry.captureType} · ${clampEnd(entry.context.name, 80)} · batch ${entry.batchNumber}, repetition ${entry.iteration} · ${formatDateClock(entry.context.startedAt)}`,
+      context: [precise(entry.context.startedAt, formatClock), entry.context.file && parentPath(entry.context.file) ? clampStart(parentPath(entry.context.file), 48) : ''].filter(Boolean).join(' · '),
+      detail: [entry.context.file ?? entry.context.name, `${entry.context.server ?? 'Server unavailable'} / ${entry.context.database}`, `started ${precise(entry.context.startedAt, formatDateClock)}`].join(' · ') })),
     ...documents.filter(document => document.kind === 'sqlplan').map(document => ({ id: 'document:' + document.id, tag: document.id,
       label: `Document · ${clampEnd(document.name, 80)}${document.dirty ? ' · edited' : ''}`,
       context: document.file ? clampStart(parentPath(document.file.path) || document.file.path, 48) : 'not saved',

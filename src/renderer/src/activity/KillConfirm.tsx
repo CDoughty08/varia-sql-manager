@@ -1,11 +1,11 @@
 // Kill Process (docs/activity-monitor.md, Session actions): the confirm that names the session (its login, host and open
-// transactions) and warns about rollback, and the report of what the backend answered. Cancel has focus, so a stray Enter
-// never ends a session; Kill is disabled, with the reason, when the login may not end sessions or the session is Varia's own.
+// transactions) and warns about rollback; what the backend answered is a toast. Cancel has focus, so a stray Enter never
+// ends a session; Kill is disabled, with the reason, when the login may not end sessions or the session is Varia's own.
 import { useSyncExternalStore } from 'react'
 import { useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
-import type { KillPanel, MonitorState } from './ActivityMonitorService'
+import type { KillPanel } from './ActivityMonitorService'
 import { killQuestion } from './session-actions'
 
 export function KillConfirm({ monitorId, kill }: { readonly monitorId: string; readonly kill: KillPanel }) {
@@ -27,19 +27,4 @@ export function KillConfirm({ monitorId, kill }: { readonly monitorId: string; r
     <p className="activity-kill-warning"><Icon name="warning" />{question.warning}</p>
     {!offer.allowed && <p className="activity-kill-refusal" role="alert"><Icon name="circle-slash" />{offer.reason}</p>}
   </SubDialog>
-}
-
-const toneIcons = { success: 'pass', info: 'info', warning: 'warning', error: 'error' } as const
-
-/** What the last Kill Process answered, above the tiles until dismissed: each outcome in its own words. */
-export function KillReportBanner({ state }: { readonly state: MonitorState }) {
-  const { activity } = useWorkbench()
-  const report = state.killReport
-  if (!report) return null
-  return <div className="activity-report" data-tone={report.tone} data-kill-report={report.tone}>
-    <Icon name={toneIcons[report.tone]} />
-    {/* Keyed by the report, so a second report with the same words is announced again. */}
-    <p key={report.id} role={report.tone === 'error' ? 'alert' : 'status'}><strong>{report.title}</strong> {report.detail}</p>
-    <button type="button" className="activity-tool icon-only" aria-label="Dismiss" title="Dismiss" onClick={() => activity.dismissKillReport(state.id)}><Icon name="close" /></button>
-  </div>
 }

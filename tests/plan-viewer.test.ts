@@ -84,6 +84,12 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(controller.current?.getCamera()).toEqual(camera)
   controller.current!.getCamera()!.x = 100
   expect(controller.current?.getCamera()?.x).toBe(25)
+  // A host that keeps another plan in this one's place hears once the graph is on screen, not when it is only laid out.
+  const ready = vi.fn()
+  await render([input], true, undefined, { onReady: ready })
+  expect(ready).not.toHaveBeenCalled()
+  await act(async () => (mocks.canvas.mock.calls[0][0] as { drawn(): void }).drawn())
+  expect(ready).toHaveBeenCalledTimes(1)
   // A GPU retry must recreate Pixi even when the layout cache returns the identical object.
   await act(async () => (mocks.canvas.mock.calls[0][0] as { failed(): void }).failed())
   await act(async () => Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Retry plan viewer')!.click())
@@ -963,4 +969,32 @@ it.each([4, 16])('bounds layout workers across %i simultaneous viewers and ignor
     localHost.remove()
   }
   expect({ peakWorkers, peakPosted, alive }).toEqual({ peakWorkers: 2, peakPosted: 2, alive: 0 })
+})
+
+it('says it is ready when its graph is not in view, as with its SQL shown or its canvas scrolled away', async () => {
+  const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
+  const prepared = { notices: [], statements: [{ ...model.statements[0], text: 'SELECT 1', sourceKey: 'document' }] }
+  // A graph that is never laid out, so nothing but the rule itself can say it is ready.
+  vi.stubGlobal('Worker', class { postMessage() {} terminate() {} })
+  const open = async (canvas: boolean) => {
+    const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost), ready = vi.fn()
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer, { identity: 'q', scope: 'q', sources: [], prepared, onReady: ready }) })))
+    await act(async () => mocks.observe?.(true, canvas))
+    return { ready, sql: () => Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === 'Statement SQL')!, close: async () => { await act(async () => localRoot.unmount()); localHost.remove() } }
+  }
+  try {
+    const graph = await open(true)
+    expect(graph.ready).not.toHaveBeenCalled()
+    await act(async () => graph.sql().click())
+    await graph.close()
+    const restored = await open(true)
+    expect(restored.sql().getAttribute('aria-pressed')).toBe('true')
+    expect(restored.ready).toHaveBeenCalledOnce()
+    await act(async () => restored.sql().click())
+    await restored.close()
+    const away = await open(false)
+    expect(away.sql().getAttribute('aria-pressed')).toBe('false')
+    expect(away.ready).toHaveBeenCalledOnce()
+    await away.close()
+  } finally { preparation.dispose() }
 })

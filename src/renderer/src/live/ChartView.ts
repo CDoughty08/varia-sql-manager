@@ -14,7 +14,7 @@ import type { ColorKey } from '../../../shared/theme/registry'
 import type { Disposable } from '../core/types'
 import { observeIntersection, observeResize } from '../core/windows'
 import { uiFontFamily } from '../fonts'
-import { chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, niceCeiling, type SeriesSummary } from './chart-format'
+import { axisLabels, chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, scaleCeiling, type SeriesSummary } from './chart-format'
 import type { LiveHandle, LiveSnapshot, PageVisibility } from './LiveService'
 import { ringGap, type RingReader } from './ring'
 
@@ -58,6 +58,8 @@ export interface ChartEnvironment {
   observeDevicePixelRatio(listener: () => void): () => void
   devicePixelRatio(): number
   now(): number
+  /** How far something over and under the element can be seen, in CSS px, before a box that clips it or the window's edge. */
+  room(element: Element): { readonly over: number; readonly under: number }
   setTimeout(callback: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
 }
@@ -177,6 +179,18 @@ export function browserChartEnvironment(): ChartEnvironment {
     },
     devicePixelRatio: () => (typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1),
     now: () => Date.now(),
+    room: element => {
+      const page = element.ownerDocument.defaultView, box = element.getBoundingClientRect()
+      if (!page) return { over: 0, under: 0 }
+      let top = 0, bottom = page.innerHeight
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = page.getComputedStyle(parent)
+        if (style.overflowY === 'visible' && !/paint|strict|content/.test(style.contain)) continue
+        const clip = parent.getBoundingClientRect()
+        top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom)
+      }
+      return { over: box.top - top, under: bottom - box.bottom }
+    },
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>)
   }
@@ -597,7 +611,7 @@ export class ChartView implements Disposable {
     if (labels === 'axes') {
       top = typeScale.xs.size / 2 + 2
       bottom = height - typeScale.xs.line - 2
-      left = Math.ceil(Math.max(...[min, (min + max) / 2, max].map(value => context.measureText(formatChartValue(value, this.scale.unit)).width))) + 6
+      left = Math.ceil(Math.max(...axisLabels(min, max, this.scale.unit).map(label => context.measureText(label).width))) + 6
       // The median's label has a margin of its own at its line's end, so it covers no bar; a chart too narrow for one leaves it out.
       const label = this.bars?.medianLabel
       const labelRight = label ? right - Math.ceil(context.measureText(label).width) - 6 : right
@@ -626,7 +640,7 @@ export class ChartView implements Disposable {
         }
       }
     }
-    return { min, max: min + niceCeiling(Number.isFinite(top) ? top - min : 0) }
+    return { min, max: min + scaleCeiling(Number.isFinite(top) ? top - min : 0, this.scale.unit) }
   }
 
   private color(key: ColorKey, system: keyof SystemColors, forced: boolean): string {
@@ -704,20 +718,24 @@ export class ChartView implements Disposable {
     context.setLineDash([])
   }
 
+  private drawValueLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number): void {
+    context.textAlign = 'right'
+    context.textBaseline = 'middle'
+    const at = [layout.max, (layout.min + layout.max) / 2, layout.min]
+    axisLabels(layout.min, layout.max, this.scale.unit).forEach((label, index) => context.fillText(label, layout.left - 6, y(at[index])))
+  }
+
   private drawLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
     const labels = this.labels
     if (labels === 'none') return
     context.fillStyle = this.color('charts.foreground', 'text', forced)
-    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
     if (labels === 'max') {
       context.textAlign = 'right'
       context.textBaseline = 'alphabetic'
-      context.fillText(value(layout.max), layout.right, y(layout.max) - 3)
+      context.fillText(axisLabels(layout.min, layout.max, this.scale.unit)[0], layout.right, y(layout.max) - 3)
       return
     }
-    context.textAlign = 'right'
-    context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    this.drawValueLabels(context, layout, y)
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     context.textAlign = 'left'
@@ -923,10 +941,7 @@ export class ChartView implements Disposable {
 
   private drawBarLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
     context.fillStyle = this.color('charts.foreground', 'text', forced)
-    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
-    context.textAlign = 'right'
-    context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    this.drawValueLabels(context, layout, y)
     const xLabels = this.bars?.xLabels
     if (!xLabels?.length || layout.count <= 0) return
     const plotW = Math.max(1, layout.right - layout.left)
@@ -1136,15 +1151,22 @@ export class ChartView implements Disposable {
     // A tooltip wider than the plot wraps between its parts (each part's own spaces do not break), one series a line.
     this.tipText.nodeValue = this.describe(ring, layout, index).split(' · ').map(part => part.replaceAll(' ', '\u00a0')).join(' · ')
     this.tip.hidden = false
-    // Inside the plot, at its top, beside the crosshair on whichever side has room, else against the plot's right edge, so
-    // it never leaves the chart's box. It is measured at the plot's left, where the whole plot's width is open to it.
+    // Over the plot, or under it, so it covers no point being read; where something would cut it off on both sides, inside the
+    // plot at its top. Beside the crosshair on whichever side has room, else against the plot's right edge. It is measured
+    // at the plot's left, where the whole plot's width is open to it.
     const plot = layout.right - layout.left, gap = 8
     this.tip.style.maxWidth = `${plot}px`
     this.tip.style.left = `${this.canvas.offsetLeft + layout.left}px`
     const width = Math.min(this.tip.offsetWidth, plot)
     const beside = left + gap + width <= layout.right ? left + gap : left - gap - width >= layout.left ? left - gap - width : Math.max(layout.left, layout.right - width)
     this.tip.style.left = `${this.canvas.offsetLeft + beside}px`
-    this.tip.style.top = `${this.canvas.offsetTop + layout.top + 2}px`
+    this.tip.style.top = `${this.canvas.offsetTop + this.tipTop(layout, this.tip.offsetHeight)}px`
+  }
+  /** Where a tooltip this tall goes, from the canvas's top: clear of the plot by a dot's radius where it can be. */
+  private tipTop(layout: Layout, height: number): number {
+    const clear = 5, over = layout.top - clear - height, under = layout.bottom + clear
+    const room = this.env.room(this.canvas)
+    return over >= -room.over ? over : under + height <= this.canvas.clientHeight + room.under ? under : layout.top + 2
   }
 
   private hideTip(): void { if (!this.tip.hidden) this.tip.hidden = true }
@@ -1239,7 +1261,7 @@ export type ChartSource = Pick<LiveHandle, 'onTick' | 'onRings' | 'getSnapshot' 
 export function probeCurrent(snapshot: LiveSnapshot, probe: LiveProbeId, now: number): boolean {
   const state = snapshot.probes[probe]
   if (!state || (state.state !== 'fresh' && state.state !== 'limited') || state.lastSampleAt === undefined) return false
-  return now - state.lastSampleAt <= 2 * state.effectiveIntervalMs
+  return now - state.lastSampleAt <= (state.lateAfterMs ?? 2 * state.effectiveIntervalMs)
 }
 
 /** Keeps a chart in step with its view: ticks and ring resizes redraw it, and the probe's state says whether its newest
