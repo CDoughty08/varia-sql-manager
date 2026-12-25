@@ -450,6 +450,10 @@ try {
     }
   }
   // Without the workspace switcher the same toolbar has more room, but not for all of it.
+  for (const level of [4.5, 4]) {
+    await rezoom('View', 'Zoom Out')
+    await expect.poll(zoomLevel).toBe(level)
+  }
   const switcher = on => page.evaluate(on => window.varia.updateSettings({ 'ssisStudio.enabled': on }), on)
   await switcher(false)
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' })).toHaveCount(0)
