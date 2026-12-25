@@ -257,7 +257,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     ...exactLayout && layoutState.error ? { error: layoutState.error } : {},
     empty,
     statements: statements as SourceStatement[],
-    incomplete: parsed.incomplete || !!parsed.error || !!live?.issue && !released,
+    incomplete: parsed.incomplete || !!parsed.error || display.omitted > 0 || !!live?.issue && !released,
     notices: [...parsed.error && statements.length ? [parsed.error] : [], ...parsed.notices,
       ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note && !waiting ? [live.note] : []]
   }

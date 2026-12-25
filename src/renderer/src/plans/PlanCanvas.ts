@@ -26,7 +26,7 @@ export type MinimapState = 'shown' | 'small' | 'whole'
 export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
   select(id: string): void
-  /** `resized`: only the pane's size moved the camera, not the person. */
+  /** `resized`: the pane's size or a new layout moved the camera, not the person. */
   cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
   hover(operator: HoveredOperator | undefined): void
   /** Whether there is a minimap to use, told after drawing whenever it changes and whatever the setting says. */
@@ -275,9 +275,12 @@ export class PlanCanvas {
     this.invalidate()
   }
   fit(statement?: number, resized?: true): void {
+    this.fitTo(statement, resized)
+    this.host.requestRehydrate()
+  }
+  private fitTo(statement?: number, resized?: true): void {
     const bounds = statement === undefined ? this.options.layout.bounds : this.options.layout.statements[statement] ?? this.options.layout.bounds
     this.moveCamera({ ...fit(bounds, this.width, this.height), fitted: statement ?? 'batch' }, true, resized)
-    this.host.requestRehydrate()
   }
   zoom(factor: number): void {
     this.moveCamera(zoomAt(this.camera, this.width / 2, this.height / 2, factor))
@@ -347,8 +350,9 @@ export class PlanCanvas {
     }
     this.invalidate()
   }
-  /** Swaps layout and statements in place, preserving the WebGL context, camera and selection. */
+  /** Swaps layout and statements in place, preserving the WebGL context and selection. A fitted plan is fitted again; a camera moved by hand stays. */
   setLayout(layout: PlanLayout, statements: readonly PlanStatement[]): void {
+    const { fitted } = this.camera, fittedId = typeof fitted === 'number' ? this.options.statements[fitted]?.id : undefined
     this.options.layout = layout
     this.options.statements = statements
     this.index = new SpatialIndex(layout.nodes)
@@ -365,6 +369,11 @@ export class PlanCanvas {
       const next = this.placed.get(this.hovered.id)
       if (next && next.x === this.hovered.x && next.y === this.hovered.y && next.width === this.hovered.width && next.height === this.hovered.height) this.hovered = next
       else this.dismissHover()
+    }
+    if (fitted !== undefined && this.width > 1 && this.height > 1) {
+      // A live plan can put statements before the fitted one. When that one is gone, the whole batch is what is left to fit.
+      const statement = statements.findIndex(entry => entry.id === fittedId)
+      this.fitTo(statement < 0 ? undefined : statement, true)
     }
     this.invalidate()
   }

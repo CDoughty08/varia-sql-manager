@@ -649,6 +649,43 @@ it('fits the plan again as its pane is resized, until it is panned or zoomed', a
     const scale = canvas.getCamera().scale
     resize(600, 100)
     expect(canvas.getCamera().scale).toBe(scale)
+    // The minimap and two fingers move it by hand too.
+    canvas.fit()
+    canvas.navigateMinimap(0, 0)
+    expect(canvas.getCamera().fitted).toBeUndefined()
+    canvas.fit()
+    root.setPointerCapture = () => {}
+    const touch = (type: string, pointerId: number, clientX: number) => root.dispatchEvent(Object.assign(new Event(type), { pointerId, clientX, clientY: 50, button: 0, buttons: 1, pointerType: 'touch' }))
+    touch('pointerdown', 1, 100); touch('pointerdown', 2, 200)
+    expect(canvas.getCamera().fitted).toBe('batch')
+    touch('pointermove', 2, 240)
+    expect(canvas.getCamera().scale).toBeGreaterThan(fit(layout.bounds, 600, 100).scale)
+    expect(canvas.getCamera().fitted).toBeUndefined()
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('fits a fitted plan again when its graph changes, and leaves one moved by hand', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), changed = vi.fn(), a = seeks(largePlan(20)), b = { ...seeks(largePlan(6)), id: 'b' }, few = { ...b, id: a.id }
+  Object.defineProperty(root, 'clientWidth', { value: 600 }); Object.defineProperty(root, 'clientHeight', { value: 300 })
+  const collapsed = layoutPlans([few]), expanded = layoutPlans([a]), both = layoutPlans([b, a])
+  const canvas = new PlanCanvas({ root, statements: [few], layout: collapsed, colors, select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  try {
+    await Promise.resolve(); await Promise.resolve()
+    changed.mockClear()
+    canvas.setLayout(expanded, [a])
+    expect(canvas.getCamera()).toEqual({ ...fit(expanded.bounds, 600, 300), fitted: 'batch' })
+    expect(changed).toHaveBeenCalledExactlyOnceWith(canvas.getCamera(), true)
+    // A fitted statement is followed to its new place. Without it, the whole batch is shown.
+    canvas.fit(0)
+    canvas.setLayout(both, [b, a])
+    expect(canvas.getCamera()).toEqual({ ...fit(both.statements[1], 600, 300), fitted: 1 })
+    canvas.setLayout(layoutPlans([b]), [b])
+    expect(canvas.getCamera()).toEqual({ ...fit(layoutPlans([b]).bounds, 600, 300), fitted: 'batch' })
+    canvas.pan(10, 0)
+    const panned = canvas.getCamera()
+    canvas.setLayout(both, [b, a])
+    expect(canvas.getCamera()).toEqual(panned)
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 

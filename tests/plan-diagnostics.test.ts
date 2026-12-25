@@ -69,7 +69,7 @@ describe('plan diagnostics', () => {
     const section = selected.indexOf('Statement properties')
     expect(section).toBeGreaterThan(selected.indexOf('Estimated rows'))
     expect(selected.indexOf('Degree of parallelism')).toBeGreaterThan(section)
-    expect(selected).toMatch(/<details class="plan-statement-section"><summary[^>]*>(?:(?!<\/summary>).)*Statement properties · 1 warning/)
+    expect(selected).toMatch(/<details class="plan-statement-section"><summary[^>]*>(?:(?!<\/summary>).)*Statement properties · 1 warning(?!s)/)
     // With no operator selected the statement's facts are the pane's own.
     const alone = renderToStaticMarkup(properties({ statement: { ...statement, sourceKey: 'a' } }))
     expect(alone).toContain('Degree of parallelism')

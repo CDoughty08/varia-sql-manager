@@ -13,7 +13,7 @@ import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
 import type { PlanSource } from '../src/renderer/src/plans/sources'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/catalog'
-import type { PlanDocument } from '../src/shared/plans'
+import { planLimits, type PlanDocument } from '../src/shared/plans'
 import { stylesheetRules } from './fixtures/css-rules'
 
 const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(), preferences: vi.fn(),
@@ -702,6 +702,8 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     const pill = localHost.querySelector('.plan-filter-pill')!
     expect(pill).not.toBeNull()
     expect(pill.textContent).toContain('Filter: 1 match')
+    // A narrow toolbar hides the word, not the name.
+    expect(pill.querySelector('.plan-filter-pill-open')!.getAttribute('aria-label')).toBe('Filter: 1 match')
     expect([...(mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string>)]).toEqual(['s1:1'])
 
     // Clicking the filter pill label reopens Outline and moves focus to the Outline filter input instead of document.body.
@@ -1011,9 +1013,10 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
   const [scan] = model.statements[0].nodes
   const statement = { ...model.statements[0], sourceKey: input.key, text: 'select 1', nodes: [scan, { ...scan, id: 'n1', parentId: scan.id, nodeId: '1' }] }
   const button = (name: string) => localHost.querySelector<HTMLButtonElement>(`.plan-tools button[aria-label="${name}"]`)
+  const viewer = createRef<PlanViewerHandle>()
   try {
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
-      children: createElement(PlanViewer, { sources: [input], identity: 'tools', prepared: { statements: [statement], notices: [] } }) })))
+      children: createElement(PlanViewer, { sources: [input], identity: 'tools', controllerRef: viewer, prepared: { statements: [statement], notices: [] } }) })))
     await act(async () => mocks.observe?.(true))
     expect(localHost.querySelector('.plan-tools')?.getAttribute('aria-label')).toBe('Plan navigation')
     const graphTools = ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
@@ -1023,15 +1026,26 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     }
     // Not "1 statements".
     expect(localHost.querySelector('.plan-tools-count')?.textContent).toMatch(/^1 statement\b(?!s)/)
-    const usable = () => graphTools.filter(name => !button(name)!.disabled)
+    const usable = () => graphTools.filter(name => button(name)?.disabled === false)
     const withLayout = ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
     await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
     await vi.waitFor(() => expect(usable()).toEqual(withLayout))
+    // A comparison asks whether there is a graph to fit.
+    await vi.waitFor(() => expect(viewer.current!.drawsGraph()).toBe(true))
+    await act(async () => button('Collapse inputs')!.click())
+    const collapsed = ['Minimap', 'Row flow', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom in', 'Zoom out']
+    expect(usable()).toEqual(collapsed)
     await act(async () => button('Statement SQL')!.click())
     expect(usable()).toEqual([])
     expect(button('Outline')!.disabled).toBe(false)
+    expect(viewer.current!.drawsGraph()).toBe(false)
     await act(async () => button('Statement SQL')!.click())
-    expect(usable()).toEqual(withLayout)
+    await vi.waitFor(() => expect(viewer.current!.drawsGraph()).toBe(true))
+    expect(usable()).toEqual(collapsed)
+    await act(async () => (mocks.canvas.mock.lastCall![0] as { failed(): void }).failed())
+    expect(viewer.current!.drawsGraph()).toBe(false)
+    await act(async () => Array.from(localHost.querySelectorAll('button')).find(entry => entry.textContent === 'Retry plan viewer')!.click())
+    await vi.waitFor(() => expect(viewer.current!.drawsGraph()).toBe(true))
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
 
@@ -1081,6 +1095,7 @@ it('says why a live plan has nothing to draw yet in the graph\'s place, not in a
   try {
     await show([])
     expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain(note)
+    expect(localHost.querySelector('.plan-viewer > .visually-hidden')?.textContent).toBe(note)
     expect(localHost.querySelector('.notices-chip')).toBeNull()
     // High contrast hides the graph for the outline, but not this message, which is nowhere else on the screen.
     const hidden = stylesheetRules().filter(rule => rule.at.join() === '@media (forced-colors: active)' && rule.selector.startsWith('.plan-canvas-shell')
@@ -1098,6 +1113,36 @@ it('says why a live plan has nothing to draw yet in the graph\'s place, not in a
     await act(async () => mocks.observe?.(true))
     await vi.waitFor(() => expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('no statements to display'))
     expect(localHost.querySelector('.notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
+  } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
+})
+
+it('warns beside live operators when sampling or the captured plan failed or snapshots were left out, and only then', async () => {
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost), partial = { ...model.statements[0], sourceKey: 'live', partial: true }
+  const show = (live: Partial<QueryPlanState>, sources: PlanSource[] = [], statements = [partial]) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
+    children: createElement(PlanViewer, { sources, identity: 'query:tone', live: { queryId: 'q', running: true, note: 'Live statistics are partial.', model: { ...emptyLivePlan, statements }, ...live } }) })))
+  const tone = () => localHost.querySelector<HTMLElement>('.notices-chip')?.dataset.tone
+  try {
+    await show({})
+    await act(async () => mocks.observe?.(true))
+    expect(tone()).toBe('info')
+    await show({ issue: 'Sampling failed.', note: 'Sampling failed.' })
+    expect(tone()).toBe('warning')
+    await show({ issue: 'Sampling failed.', note: 'The live plan was released.', released: true })
+    expect(tone()).toBe('info')
+    // The completed view leaves out partial snapshots over its limit; Live shows them all.
+    const many = Array.from({ length: planLimits.statements + 1 }, (_, i) => ({ ...partial, id: 's' + i, nodes: [] }))
+    await show({ running: true }, [], many)
+    expect(tone()).toBe('info')
+    await show({ running: false }, [], many)
+    expect(tone()).toBe('warning')
+    await show({ running: false })
+    expect(tone()).toBe('info')
+    parse.mockResolvedValueOnce({ ok: false, error: 'Truncated plan.' } as never)
+    await show({ running: false }, [{ ...input, key: 'broken', read: async () => '<Broken />' }])
+    await vi.waitFor(() => expect(tone()).toBe('warning'))
+    expect(localHost.querySelector('.plan-viewer > .visually-hidden')?.textContent).toContain('Truncated plan.')
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
 

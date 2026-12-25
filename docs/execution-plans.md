@@ -42,7 +42,8 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   group: out, the percentage (back to 100%), in and **Fit batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
   parent or first child. **Fit statement** and **Fit batch** fit the view to the active
   statement or the whole batch.
-- A plan opens fitted to its pane and is fitted again whenever the pane changes size, until you pan or zoom. From then on
+- A plan opens fitted to its pane and is fitted again whenever the pane changes size or the graph does, as when you collapse
+  inputs, until you pan or zoom. From then on
   a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
   assistive technology even when edge labels are hidden at low zoom. Its rows expose selection, position and expansion
@@ -57,8 +58,9 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
   results grid's copy is.
 - What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip at the end of the toolbar.
-  The chip is a warning when something is missing, such as a captured plan that could not be displayed. It, the filter and
-  **Missing Index** stay in view while a narrow toolbar scrolls.
+  The chip is a warning when a captured plan could not be displayed, partial snapshots were left out to stay within the
+  viewer's limits, or live sampling failed. Other notices, such as shortened text, are only information. The chip, the filter
+  and **Missing Index** stay in view while a narrow toolbar scrolls.
 - **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to graph** keeps selection and
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is

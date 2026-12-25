@@ -244,6 +244,13 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(chip().textContent).toBe('Estimated · Isolated')
     // A narrow pane cuts the chip's text off: its tooltip names the mode and the state whole.
     expect(chip().title).toBe('How this plan was estimated: Isolated')
+    const draw = (value: EstimatedPlanState) => act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+      children: createElement('section', { 'data-output-owner': tabA.id }, createElement(EstimatedPlanChip, { state: value, tabId: tabA.id })) })))
+    for (const [value, status] of [[{ loading: true }, 'Compiling…'], [{ released: true }, 'Released'], [{ error: 'Failed' }, 'Unavailable']] as const) {
+      await draw({ requestId: 'req-1', mode: 'isolated', ...value })
+      expect([chip().textContent, chip().title]).toEqual([`Estimated · Isolated · ${status}`, `How this plan was estimated: Isolated · ${status}`])
+    }
+    await draw(state)
     expect(btn()).toBeUndefined()
     await act(async () => { chip().click() })
     expect(document.body.textContent).toContain('Submitted SQL is compiled without execution')

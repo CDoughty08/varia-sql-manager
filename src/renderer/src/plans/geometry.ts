@@ -1,6 +1,6 @@
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Camera { x: number; y: number; scale: number }
-/** `fitted` marks a camera that shows the whole batch, or one statement by its index: it is worked out again when the pane is resized. */
+/** `fitted` marks a camera that shows the whole batch, or one statement by its index: it is worked out again when the pane is resized or the graph changes. */
 export interface PlanCamera extends Camera { fitted?: 'batch' | number }
 export interface PlacedNode extends Rect { id: string; statement: number; index: number }
 export interface PlacedStatement extends Rect { index: number }
