@@ -12,6 +12,7 @@ import Icon from '../Icon'
 import { useFocusLost } from '../kit/focus-lost'
 import InlineError from '../kit/InlineError'
 import Skeleton from '../kit/Skeleton'
+import { formatClock } from '../kit/format'
 import { formatCount } from '../results/status'
 import type { DetailsPanel } from './ActivityMonitorService'
 import { detailsJob, detailsState, detailsText, detailsTextOf, locksTable, sectionTitle, sessionRows, textNote, transactionsTable, waitsTable } from './session-actions'
@@ -71,7 +72,7 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
       {result && shown?.kind === 'present' && <Sections monitorId={monitorId} details={details} result={result} />}
     </div>
     {result && <p className="activity-details-foot activity-note">
-      {status === 'loading' ? 'Reading again…' : `Read ${result.readAt ? `at ${new Date(result.readAt).toLocaleTimeString()} ` : ''}in ${formatCount(Math.round(result.elapsedMs))} ms`}
+      {status === 'loading' ? 'Reading again…' : `Read ${result.readAt ? `at ${formatClock(new Date(result.readAt))} ` : ''}in ${formatCount(Math.round(result.elapsedMs))} ms`}
     </p>}
   </aside>
 }

@@ -10,34 +10,50 @@ export function formatNumber(value: number): string {
 }
 
 const byteUnits = ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s']
-/** Bytes a second in powers of 1,024 (the status bar's megabytes): "13.1 MB/s". */
-function formatRate(bytes: number): string {
-  let value = bytes, unit = 0
-  while (Math.abs(value) >= 1024 && unit < byteUnits.length - 1) { value /= 1024; unit++ }
-  return `${formatNumber(value)} ${byteUnits[unit]}`
+/** Where a rate's number leaves the unit below: 1,024 of it. */
+function byteUnit(bytes: number): number {
+  let unit = 0
+  while (Math.abs(bytes) >= 1024 ** (unit + 1) && unit < byteUnits.length - 1) unit++
+  return unit
 }
+/** What follows a number in each unit; bytes a second say theirs by size (byteUnits). */
+const unitSuffixes: Readonly<Record<Exclude<LiveUnit, 'bytesPerSecond'>, string>> = { percent: ' %', perSecond: '/s', ms: ' ms', msPerSecond: ' ms/s', seconds: ' s', count: '' }
 
 /** A value as a chart labels it: "93 %", "1,234/s", "12 ms", "2,840 ms/s", "13.1 MB/s", "300 s", "84". Missing values say so. */
 export function formatChartValue(value: number, unit: LiveUnit): string {
   if (!Number.isFinite(value)) return 'no value'
-  switch (unit) {
-    case 'percent': return `${formatNumber(value)} %`
-    case 'perSecond': return `${formatNumber(value)}/s`
-    case 'ms': return `${formatNumber(value)} ms`
-    case 'msPerSecond': return `${formatNumber(value)} ms/s`
-    case 'bytesPerSecond': return formatRate(value)
-    case 'seconds': return `${formatNumber(value)} s`
-    case 'count': return formatNumber(value)
-  }
+  // Bytes a second in powers of 1,024 (the status bar's megabytes).
+  if (unit === 'bytesPerSecond') { const at = byteUnit(value); return `${formatNumber(value / 1024 ** at)} ${byteUnits[at]}` }
+  return formatNumber(value) + unitSuffixes[unit]
 }
 
-/** The smallest of 1, 2, 2.5, 5 times a power of ten at or above `value`, so a scale's top line reads as a round number;
- *  1 for nothing to show. */
+/** The smallest of 1, 2, 4, 6, 8 times a power of ten at or above `value`, so a scale's top line and the one halfway both
+ *  read as round numbers; 1 for nothing to show. */
 export function niceCeiling(value: number): number {
   if (!(value > 0) || !Number.isFinite(value)) return 1
-  const power = 10 ** Math.floor(Math.log10(value))
-  for (const step of [1, 2, 2.5, 5, 10]) if (step * power >= value * (1 - 1e-12)) return step * power
-  return 10 * power
+  const exponent = Math.floor(Math.log10(value))
+  // Dividing by a whole power keeps 0.6 from becoming 0.6000000000000001.
+  const scaled = (step: number) => exponent < 0 ? step / 10 ** -exponent : step * 10 ** exponent
+  return scaled([1, 2, 4, 6, 8].find(step => scaled(step) >= value * (1 - 1e-12)) ?? 10)
+}
+/** A scale's top in its unit: bytes a second are round in the unit the axis says ("4 MB/s"), not in bytes. */
+export function scaleCeiling(value: number, unit: LiveUnit): number {
+  if (unit !== 'bytesPerSecond' || !(value > 0) || !Number.isFinite(value)) return niceCeiling(value)
+  const at = byteUnit(value), size = 1024 ** at, top = niceCeiling(value / size)
+  // 1,010 KB/s goes up to 1 MB/s rather than 2,000 KB/s.
+  return top > 1000 && at < byteUnits.length - 1 ? size * 1024 : top * size
+}
+/** An axis's labels for its top, halfway and bottom values: one unit, and as many decimals as say all three exactly (at most
+ *  three significant digits of the step between them), so no two read alike. */
+export function axisLabels(min: number, max: number, unit: LiveUnit): readonly [top: string, middle: string, bottom: string] {
+  const at = unit === 'bytesPerSecond' ? byteUnit(Math.max(Math.abs(min), Math.abs(max))) : 0, size = 1024 ** at
+  const suffix = unit === 'bytesPerSecond' ? ` ${byteUnits[at]}` : unitSuffixes[unit]
+  const values = [max / size, (min + max) / 2 / size, min / size] as const, step = values[0] - values[1]
+  const most = step > 0 ? Math.min(20, Math.max(0, 2 - Math.floor(Math.log10(step)))) : 0
+  let digits = 0
+  while (digits < most && values.some(value => Math.abs(Number(value.toFixed(digits)) - value) > step * 1e-9)) digits++
+  const [top, middle, bottom] = values.map(value => grouped(value, digits) + suffix)
+  return [top, middle, bottom]
 }
 
 /** How long ago a sample was, as the crosshair says it: "now", "0:45 ago", "4:10 ago", "1:02:05 ago". */

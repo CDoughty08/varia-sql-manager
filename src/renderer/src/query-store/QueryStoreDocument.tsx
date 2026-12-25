@@ -621,12 +621,14 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <button
                           type="button"
                           className="qs-btn"
-                          disabled={doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh}
+                          aria-pressed={doc.script.open}
+                          disabled={!doc.script.open && (doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh)}
                           onClick={() => {
+                            if (doc.script.open) { queryStore.toggleScriptDrawer(documentId); return }
                             const action: QueryStoreAction = selectedPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
                             void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, selectedPlan.planId)
                           }}
-                          title={needsRefresh ?? 'Preview T-SQL in Script drawer'}
+                          title={doc.script.open ? 'Hide the Script drawer' : needsRefresh ?? 'Preview T-SQL in Script drawer'}
                         >
                           <Icon name="code" />
                           <span>Script</span>

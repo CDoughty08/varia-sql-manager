@@ -44,7 +44,7 @@ Drag the dividers under the ranked list and the plan timeline to resize them (ar
 the plan takes the rest, and the page scrolls when that is too little for it. Sizes are remembered on this computer.
 When you choose another query or plan, the plan before it stays, dimmed, until the new one is drawn.
 
-The docked **Script** drawer opens over the plan's room, leaving the list and the timeline where they are. It previews the exact T-SQL (`actions.script`). When the selection changes, the open
+**Script** opens the docked **Script** drawer, and closes it again. The drawer takes the plan's room, leaving the list and the timeline where they are. It previews the exact T-SQL (`actions.script`). When the selection changes, the open
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.
 You can copy, save or open the script in a query window once the new preview is ready. After a plan
 change, scripts and further plan changes wait for updated details. If the refresh fails, choose **Refresh**.

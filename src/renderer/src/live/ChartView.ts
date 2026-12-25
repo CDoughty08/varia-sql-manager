@@ -14,7 +14,7 @@ import type { ColorKey } from '../../../shared/theme/registry'
 import type { Disposable } from '../core/types'
 import { observeIntersection, observeResize } from '../core/windows'
 import { uiFontFamily } from '../fonts'
-import { chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, niceCeiling, type SeriesSummary } from './chart-format'
+import { axisLabels, chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, scaleCeiling, type SeriesSummary } from './chart-format'
 import type { LiveHandle, LiveSnapshot, PageVisibility } from './LiveService'
 import { ringGap, type RingReader } from './ring'
 
@@ -611,7 +611,7 @@ export class ChartView implements Disposable {
     if (labels === 'axes') {
       top = typeScale.xs.size / 2 + 2
       bottom = height - typeScale.xs.line - 2
-      left = Math.ceil(Math.max(...[min, (min + max) / 2, max].map(value => context.measureText(formatChartValue(value, this.scale.unit)).width))) + 6
+      left = Math.ceil(Math.max(...axisLabels(min, max, this.scale.unit).map(label => context.measureText(label).width))) + 6
       // The median's label has a margin of its own at its line's end, so it covers no bar; a chart too narrow for one leaves it out.
       const label = this.bars?.medianLabel
       const labelRight = label ? right - Math.ceil(context.measureText(label).width) - 6 : right
@@ -640,7 +640,7 @@ export class ChartView implements Disposable {
         }
       }
     }
-    return { min, max: min + niceCeiling(Number.isFinite(top) ? top - min : 0) }
+    return { min, max: min + scaleCeiling(Number.isFinite(top) ? top - min : 0, this.scale.unit) }
   }
 
   private color(key: ColorKey, system: keyof SystemColors, forced: boolean): string {
@@ -718,20 +718,24 @@ export class ChartView implements Disposable {
     context.setLineDash([])
   }
 
+  private drawValueLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number): void {
+    context.textAlign = 'right'
+    context.textBaseline = 'middle'
+    const at = [layout.max, (layout.min + layout.max) / 2, layout.min]
+    axisLabels(layout.min, layout.max, this.scale.unit).forEach((label, index) => context.fillText(label, layout.left - 6, y(at[index])))
+  }
+
   private drawLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
     const labels = this.labels
     if (labels === 'none') return
     context.fillStyle = this.color('charts.foreground', 'text', forced)
-    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
     if (labels === 'max') {
       context.textAlign = 'right'
       context.textBaseline = 'alphabetic'
-      context.fillText(value(layout.max), layout.right, y(layout.max) - 3)
+      context.fillText(axisLabels(layout.min, layout.max, this.scale.unit)[0], layout.right, y(layout.max) - 3)
       return
     }
-    context.textAlign = 'right'
-    context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    this.drawValueLabels(context, layout, y)
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     context.textAlign = 'left'
@@ -937,10 +941,7 @@ export class ChartView implements Disposable {
 
   private drawBarLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
     context.fillStyle = this.color('charts.foreground', 'text', forced)
-    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
-    context.textAlign = 'right'
-    context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    this.drawValueLabels(context, layout, y)
     const xLabels = this.bars?.xLabels
     if (!xLabels?.length || layout.count <= 0) return
     const plotW = Math.max(1, layout.right - layout.left)

@@ -10,7 +10,7 @@
 // probe fills the tiles, and Pause stops it.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
-  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, toolbarButton, seeToast
+  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, tileCharts, tileValues, toolbarButton, seeToast
 } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -112,14 +112,14 @@ async function fit(width, height) {
 }
 /** The tiles' captions that are cut (three lines at most, each in its tile). */
 const cutCaptions = () => tileCaptions(monitor()).evaluateAll(elements => elements.filter(element => element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1).map(element => element.textContent))
-/** The tiles' captions whose text reaches under their tile's chart button. */
+/** The tiles' captions whose text reaches under their tile's chart button, or touches it. */
 async function captionsUnderButtons() {
   const under = []
   for (const caption of await tileCaptions(monitor()).all()) {
     const name = await caption.textContent()
     const button = await box(monitor().getByRole('button', { name: `${name} chart`, exact: true }))
     const lines = await caption.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return [...range.getClientRects()].map(({ left, top, right, bottom }) => ({ left, top, right, bottom })) })
-    if (lines.some(line => line.right > button.x && line.left < button.x + button.width && line.bottom > button.y + 1 && line.top < button.y + button.height - 1)) under.push(name)
+    if (lines.some(line => line.right > button.x - 3 && line.left < button.x + button.width && line.bottom > button.y + 1 && line.top < button.y + button.height - 1)) under.push(name)
   }
   return under
 }
@@ -139,7 +139,7 @@ try {
   const before = await queryTabs().allTextContents()
   await menu('activity.open')
   await connect('activity-server')
-  await expect(queryTabs().filter({ hasText: 'activity-server - Activity Monitor' })).toHaveCount(1)
+  await expect(queryTabs().filter({ hasText: 'Activity Monitor - activity-server' })).toHaveCount(1)
   expect((await queryTabs().allTextContents()).filter(name => !name.includes('Activity Monitor'))).toEqual(before)
   await expect.poll(async () => (await handles()).length).toBe(1)
   await page.keyboard.press(mod + '+W')
@@ -151,7 +151,7 @@ try {
   const serverRow = explorerTree(page).getByRole('treeitem').filter({ hasText: 'activity-server' }).first()
   await serverRow.click({ button: 'right' })
   await page.getByRole('menu', { name: 'Object Explorer', exact: true }).getByRole('menuitem', { name: 'Activity Monitor', exact: true }).click()
-  await expect(queryTabs().filter({ hasText: 'activity-server - Activity Monitor' })).toHaveCount(1)
+  await expect(queryTabs().filter({ hasText: 'Activity Monitor - activity-server' })).toHaveCount(1)
   await expect(page.getByRole('region', { name: 'Activity Monitor', exact: true })).toBeVisible()
   // Focus goes to the monitor, so its keys (F5, F6, Shift+Esc) work at once.
   await expect(monitor().getByRole('button', { name: '% Processor Time chart', exact: true })).toBeFocused()
@@ -171,7 +171,7 @@ try {
   await menu('activity.open')
   // Main sends the menu's command to the page, which can take F1 first (input outranks other tasks on a busy page); the
   // command would then close the palette, as any command run from elsewhere does. The monitor coming forward shows it ran.
-  await expect(queryTabs().filter({ hasText: 'activity-server - Activity Monitor' })).toHaveAttribute('aria-selected', 'true')
+  await expect(queryTabs().filter({ hasText: 'Activity Monitor - activity-server' })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('F1')
   // Typing before the palette has focus loses the keys (a Windows CI run found no option).
   await expect(page.getByRole('combobox', { name: 'Command Palette', exact: true })).toBeFocused()
@@ -190,7 +190,7 @@ try {
 
   step = 'document area'
   // Activity Monitor fills the document. Only a query can request and reclaim output space.
-  const queryTab = queryTabs().filter({ hasText: 'SQLQuery1' }), monitorTab = queryTabs().filter({ hasText: 'activity-server - Activity Monitor' })
+  const queryTab = queryTabs().filter({ hasText: 'SQLQuery1' }), monitorTab = queryTabs().filter({ hasText: 'Activity Monitor - activity-server' })
   await expect(monitorTab).toHaveAttribute('aria-selected', 'true')
   await expect(outputPane(page)).toHaveCount(0)
   await expect.poll(async () => Math.round((await box(pane(page, 'editor'))).height)).toBeGreaterThan(0)
@@ -232,10 +232,18 @@ try {
   for (const caption of [captions[0], ...captions.slice(3)]) await monitor().getByRole('button', { name: `${caption} chart`, exact: true }).click()
   await expect(chartTitles()).toHaveText(['Waiting Tasks', 'Database I/O'])
   await expect(monitor().getByRole('button', { name: '% Processor Time chart', exact: true })).toHaveAttribute('aria-pressed', 'false')
-  // Blocking: the tile and the Blocking tab's badge say so, and the tile is outlined once the wait is long.
+  // Tiles in one row share their lines, with a figure under the value or without, and so do the header's words.
+  const ends = async parts => [...new Set((await parts.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().bottom))).map(Math.round))]
+  for (const parts of [tileValues(monitor()), tileCharts(monitor())]) await expect.poll(() => ends(parts)).toHaveLength(1)
+  const wordsEnd = words => words.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element.lastElementChild ?? element); return range.getBoundingClientRect().bottom })
+  expect(Math.abs(await wordsEnd(livePill(monitor())) - await wordsEnd(staleBadge(monitor())))).toBeLessThan(1)
+  // Blocking: the tile and the Blocking tab's badge say so, and the tile is outlined once the wait is long. No tab moves for it.
+  const tabStarts = () => monitor().getByRole('tablist', { name: 'First pane', exact: true }).getByRole('tab').evaluateAll(tabs => tabs.map(tab => tab.getBoundingClientRect().left))
+  const tabsBefore = await tabStarts()
   await writeFile(join(control, 'activity-blocked'), '')
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 2, Longest block 41,200 ms, above its critical threshold$/)
   await expect(monitor().getByRole('tab', { name: /^Blocking 2/ }).first()).toBeVisible()
+  expect(await tabStarts()).toEqual(tabsBefore)
   // The tile draws the figure whole, in seconds; its name and tooltip keep the exact one.
   await expect(tile('Blocked Sessions').getByText('41.2 s longest', { exact: true })).toBeVisible()
   await rm(join(control, 'activity-blocked'))
@@ -690,12 +698,12 @@ try {
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
   await expect(inspectorTab(documentFrame(page, 'Nightly'), 'History')).toHaveAttribute('aria-selected', 'true')
   // Back on the monitor, the link again focuses the one tab rather than opening another.
-  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
   await jobLink.click()
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveCount(1)
   await page.getByRole('button', { name: 'Close Job Properties - Nightly', exact: true }).click()
-  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
   await rm(join(control, 'activity-agent-job'))
   await expect(jobLink).toHaveCount(0, { timeout: 15_000 })
   console.log('Agent job links passed: a job step\'s session links to its job at History, focused if open, and Stop Job sends the guarded verb with its id.')
@@ -744,7 +752,7 @@ try {
   await expect.poll(async () => (await calls('activity.sessionPlan')).at(-1)?.params).toMatchObject({ mode: 'cached', sessionId: 61 })
   await page.keyboard.press(mod + '+W')
   await expect(cachedPlanTab).toHaveCount(0)
-  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
   await expect(sessionsGrid).toBeVisible()
 
   // Large cached plan (> 8 MiB graph limit): opens cleanly in XML source fallback without freezing.
@@ -757,7 +765,7 @@ try {
   await page.keyboard.press(mod + '+W')
   await expect(cachedPlanTab).toHaveCount(0)
   await rm(join(control, 'activity-large-plan'))
-  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
   await expect(sessionsGrid).toBeVisible()
 
   // TempDB & Memory pane: resumes activity.memory only while shown, renders TempDB Files, TempDB Sessions, and Memory Clerks.
@@ -903,7 +911,7 @@ try {
   // The fake server reports this login, which needs quoting in the GRANT statement.
   await connect('no-permission', 'activity-smoke-password', 'odd]reader')
   await menu('activity.open')
-  await expect(queryTabs().filter({ hasText: 'no-permission - Activity Monitor' })).toHaveCount(1)
+  await expect(queryTabs().filter({ hasText: 'Activity Monitor - no-permission' })).toHaveCount(1)
   await expect(monitor().getByText('Activity Monitor needs VIEW SERVER PERFORMANCE STATE to show server activity and other sessions.')).toBeVisible()
   await expect(tile('% Processor Time')).toHaveAccessibleName(/^% Processor Time: no data yet, No permission$/)
   await expect(monitor().getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
@@ -918,7 +926,7 @@ try {
   console.log('Permission passed: the monitor opens, says which permission it needs, offers Retry, and Shift+Esc closes it.')
 
   step = 'backend lost'
-  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
   const lostGeneration = (await backendState()).generation
   await app.evaluate(() => globalThis.__variaTest.kill())
   await expect.poll(async () => (await viewOf(id)).status, { timeout: 30000 }).toBe('lost')
@@ -943,8 +951,8 @@ try {
   // A server-name match cannot move a monitor onto another account.
   await expect.poll(async () => (await viewOf(id)).status).toBe('lost')
   // Connecting the distinct account opens its query; the original monitor remains on its own stopped tab.
-  await expect(queryTabs().filter({ hasText: 'activity-server - Activity Monitor' })).toHaveCount(1)
-  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await expect(queryTabs().filter({ hasText: 'Activity Monitor - activity-server' })).toHaveCount(1)
+  await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
   await expect(livePill(monitor())).toHaveText('Stopped · backend unavailable')
   await stays(id)
   await page.keyboard.press(mod + '+W')
@@ -952,7 +960,7 @@ try {
   await expect.poll(async () => (await handles()).length).toBe(0)
   // Only the newly connected account is live after backend loss; explicitly open its own monitor.
   await menu('activity.open')
-  await expect(queryTabs().filter({ hasText: 'activity-server - Activity Monitor' })).toHaveCount(1)
+  await expect(queryTabs().filter({ hasText: 'Activity Monitor - activity-server' })).toHaveCount(1)
   await expect.poll(async () => (await handles()).length).toBe(1)
   const [freshMonitor] = await handles()
   expect(freshMonitor.id).not.toBe(id)

@@ -8,6 +8,8 @@ import { PaneStatus, type PaneProblem } from '../src/renderer/src/activity/panes
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
+import { MetricRing } from '../src/renderer/src/live/ring'
+import { seriesIndex } from '../src/renderer/src/activity/tiles'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -141,6 +143,19 @@ describe('Activity Monitor page', () => {
     await act(async () => { fx.activity.askBufferPoolSnapshot(fx.documentId) })
     await act(async () => { fx.connections.remove('c1') })
     expect(dialog()).toBeNull()
+  })
+
+  it('keeps room for the count on the Blocking tab, so blocking that starts or ends moves no tab', async () => {
+    const fx = await monitor(), { handle } = fx.liveViews.last, at = seriesIndex('blockedSessions')
+    const tab = () => fx.host.querySelector<HTMLElement>('[data-activity-pane="blocking"]')!, slots = () => fx.host.querySelectorAll('.activity-tab-count').length
+    const blocked = async (count: number) => {
+      const ring = new MetricRing(4, at + 1)
+      ring.push(1_000, Array.from({ length: at + 1 }, (_, index) => index === at ? count : 0), 0)
+      vi.spyOn(handle, 'ring').mockImplementation(() => ring)
+      await fx.show({ ...handle.getSnapshot() })
+      return [slots(), tab().querySelector('.activity-tab-count')!.textContent, tab().querySelector<HTMLElement>('.status-pill')?.title]
+    }
+    expect([await blocked(0), await blocked(2), await blocked(1_250), await blocked(0)]).toEqual([[2, '', undefined], [2, '2', '2 blocked sessions'], [2, '99+', '1,250 blocked sessions'], [2, '', undefined]])
   })
 
   it('leaves the splitter room at every height the stacked panes can have, and reports the limits it is drawn at', () => {

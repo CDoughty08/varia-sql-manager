@@ -264,6 +264,8 @@ export const part = {
   // The Activity Monitor (src/renderer/src/activity): a tile's caption, which
   // assistive technology hears in the tile's name instead.
   tileCaption: '.tile-caption-text',
+  tileValue: '.tile-value',
+  tileChart: '.tile-chart',
   designerText: '.designer-text',
   bookmarkGlyph: '.varia-bookmark',
   dropCaret: '.dnd-target',
@@ -1704,6 +1706,8 @@ export const documentContent = frame => frame.locator(part.documentContent)
 /** Scrolling SSIS operations/execution page inside a document frame. */
 export const ssisPage = frame => frame.locator(part.ssisPage)
 export const tileCaptions = frame => frame.locator(part.tileCaption)
+export const tileValues = frame => frame.locator(part.tileValue)
+export const tileCharts = frame => frame.locator(part.tileChart)
 /** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
 export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })
 export const tempdbFilesGrid = frame => frame.getByRole('grid', { name: /^TempDB Files/ })

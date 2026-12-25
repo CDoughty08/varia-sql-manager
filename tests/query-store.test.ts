@@ -583,11 +583,22 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')
 
+    // Script opens the drawer and closes it again, and looks pressed in between.
+    const overview = service.getSnapshot().documents[docId]
+    const plan = (planId: number) => ({ planId, queryId: 42, isForcedPlan: false, forceFailureCount: 0, executions: 1, metricValue: 1, avgDurationMs: 1 })
+    await act(async () => { service.seedDocument({ ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: 107, detail: { queryId: 42, sqlText: 'SELECT 1', plans: [plan(107)], intervals: [] } as never }) })
+    const script = () => [...host.querySelectorAll<HTMLButtonElement>('.qs-plan-bar .qs-btn')].find(button => button.textContent === 'Script')!
+    const drawer = () => service.getSnapshot().documents[docId].script.open
+    for (const open of [true, false, true, false]) {
+      await act(async () => { script().click() })
+      expect([drawer(), script().getAttribute('aria-pressed')]).toEqual([open, String(open)])
+    }
+
     // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
     // the focus to its View.
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(900)
     await act(async () => { root.render(null) })
-    service.seedDocument({ ...service.getSnapshot().documents[docId], view: 'regressed', disconnected: true })
+    service.seedDocument({ ...overview, view: 'regressed', disconnected: true })
     await act(async () => {
       root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
     })
@@ -1016,9 +1027,9 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     })
     service.open('a', 'AppData')
     service.open('b', 'AppData')
-    // The database leads: a tab cuts the end of a long name, and two databases of one server must still differ.
+    // The database is before the server: a tab cuts the end of a long name, and two databases of one server must still differ.
     service.open('a', 'SalesArchive')
-    expect(names).toEqual(['AppData · sql-a - Query Store', 'AppData · Reporting - Query Store', 'SalesArchive · sql-a - Query Store'])
+    expect(names).toEqual(['Query Store - AppData · sql-a', 'Query Store - AppData · Reporting', 'Query Store - SalesArchive · sql-a'])
     service.dispose()
   })
 

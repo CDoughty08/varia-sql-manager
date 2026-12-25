@@ -2594,7 +2594,8 @@ behaviour.
   `Canvas`, `GrayText`); at most 12 series (`chartLimits.series`). The canvas is `role="img"` with a name updated at most
   every 5 s, keyboard crosshair keys and a polite status region; text is Text nodes, never markup. Times read "now" only
   while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval. `scaledRing(ring,
-  factor)` shows a series in another unit.
+  factor)` shows a series in another unit. A value axis shows its top, middle and bottom exactly, in the top's unit (`axisLabels`),
+  and `scaleCeiling` picks a top whose half is a short number too.
 - **State.** Status `connecting`, `live`, `paused` (`hidden` or `user`), `dormant`, `lost`, `ended`; probe state `fresh`,
   `stale` (nothing for twice the effective interval; the one timer a view keeps), `failing`, `limited`, `unavailable`,
   `paused`. `liveIndicator`, `pillStatus` and `freshness` (`live/status.ts`) derive the pill and badge text;

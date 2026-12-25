@@ -15,6 +15,7 @@ import InlineError from '../../kit/InlineError'
 import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
+import { formatClock } from '../../kit/format'
 import { formatCount, plural } from '../../results/status'
 import type { BufferPoolPanel, MonitorState, TempDbMemoryView } from '../ActivityMonitorService'
 import { bufferPoolTable } from '../session-actions'
@@ -66,7 +67,7 @@ export function bufferPoolStatus(panel: BufferPoolPanel): string {
     `${result.totalFreeSpaceMb.toFixed(2)} MB free`,
     `captured in ${formatCount(Math.round(result.elapsedMs))} ms`
   ]
-  if (result.capturedAt) parts.push(`at ${new Date(result.capturedAt).toLocaleTimeString()}`)
+  if (result.capturedAt) parts.push(`at ${formatClock(new Date(result.capturedAt))}`)
   if (result.truncated) parts.push(`top ${formatCount(result.databases.length)} databases shown · totals cover the entire buffer pool`)
   return parts.join(' · ')
 }

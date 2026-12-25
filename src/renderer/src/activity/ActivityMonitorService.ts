@@ -171,7 +171,7 @@ export interface ActivityMonitorSnapshot { readonly monitors: Readonly<Record<st
 
 export const splitLimits = { minimum: 0.25, maximum: 0.75, default: 0.55, step: 0.05 } as const
 /** Stacked in split view: neither pane goes below `pane` px, both together keep `both`, and the charts give way until they have `comfortable`. */
-export const stackedPanes = { pane: 120, both: 366, comfortable: 406, splitter: 6 } as const
+export const stackedPanes = { pane: 120, both: 366, comfortable: 406, splitter: 5 } as const
 /** The shares the splitter can reach: the limits above and, stacked in `height` px, what the pane floor leaves, so its value is always where it is drawn. */
 export function splitRange(height?: number): { readonly minimum: number; readonly maximum: number } {
   const room = (height ?? 0) - stackedPanes.splitter
@@ -180,7 +180,7 @@ export function splitRange(height?: number): { readonly minimum: number; readonl
   return { minimum: Math.max(splitLimits.minimum, least), maximum: Math.min(splitLimits.maximum, Math.round((1 - least) * 100) / 100) }
 }
 const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.min(splitLimits.maximum, Math.max(splitLimits.minimum, ratio)) * 100) / 100 : splitLimits.default
-export const monitorTitle = (server: string) => `${server} - Activity Monitor`
+export const monitorTitle = (server: string) => `Activity Monitor - ${server}`
 
 export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptions {
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot'>

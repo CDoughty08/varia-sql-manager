@@ -336,8 +336,8 @@ describe('TempDbMemoryPane layout and status formatting', () => {
     expect(bufferPoolStatus({ status: 'failed', error: 'Busy', generation: 1 })).toBe('Busy')
     expect(bufferPoolStatus({
       status: 'ready', generation: 1,
-      result: { databases: [{ databaseId: 5, database: 'Sales', pageCount: 128, cachedMb: 1, dirtyMb: 0, cleanMb: 1, freeSpaceMb: 0, sharePercent: 0.5 }], totalPages: 25600, totalCachedMb: 200, totalDirtyMb: 0, totalFreeSpaceMb: 0, truncated: true, elapsedMs: 12 }
-    })).toContain('totals cover the entire buffer pool')
+      result: { databases: [{ databaseId: 5, database: 'Sales', pageCount: 128, cachedMb: 1, dirtyMb: 0, cleanMb: 1, freeSpaceMb: 0, sharePercent: 0.5 }], totalPages: 25600, totalCachedMb: 200, totalDirtyMb: 0, totalFreeSpaceMb: 0, truncated: true, elapsedMs: 12, capturedAt: new Date(2026, 10, 9, 14, 5, 9).toISOString() }
+    })).toMatch(/ · at 14:05:09 · .*totals cover the entire buffer pool/)
     expect(bufferPoolConfirmDetail()).toContain('60 s timeout')
     expect(bufferPoolConfirmDetail(400)).toContain('400 MB')
     expect(bufferPoolConfirmDetail(400)).toContain('< 1 s')

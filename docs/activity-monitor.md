@@ -6,7 +6,7 @@ The Activity Monitor's probes, panes, columns, tiles, filters, wait categories a
 `src/shared/activity/catalog.ts`; the backend embeds the same data as `backend/Varia.Backend/Activity/activity-catalog.json`
 and runs constant SQL from `backend/Varia.Backend/Activity/ActivitySql.cs`. A failing query never pauses
 the monitor: each probe fails alone, its panes keep their last data and say why, and the others go on. The Activity
-Monitor document shows the overview's tiles and charts; the grids of its panes arrive in stages (Panes, below), and this
+Monitor document shows the overview's tiles and charts; its panes' grids are under Panes, below. This
 page also covers what its catalogue declares for them and the SQL and rules the backend already has.
 
 ## The document
@@ -15,7 +15,7 @@ Open it with **Tools: Activity Monitor** in the command palette, **View › Acti
 Monitor button, or **Activity Monitor** on a connected server's Object Explorer menu. It monitors the server the menu was opened on, else the active document's server,
 else the server selected in Object Explorer, else the one connected server; with several it asks which, and with none it
 opens the Connect dialog and then the monitor of the new connection. Each connection has one monitor, a tab named
-"{server} - Activity Monitor": opening it again shows that tab. A lost connection is refused until it is reconnected, and
+"Activity Monitor - {server}": opening it again shows that tab. A lost connection is refused until it is reconnected, and
 Reconnect or Reconnect All moves the monitor to a new connection to the same server; the page's own **Reconnect…** button
 leaves the keyboard on the page. Nothing in it is saved: File › Save is not offered,
 and it is neither kept by AutoRecover nor restored with the workspace.
@@ -259,7 +259,7 @@ expanded, and the first two are expanded on first open. The **Memory Grants Pend
 | `wait.signal` | Signal wait | ms/s | `msPerSecond` | msPerSecond | Signal wait of every type, per second (CPU pressure). |
 | `wait.<category>` | Wait category | ms/s | `msPerSecond` | msPerSecond | One per wait category (24): wait time less signal wait, per second. |
 
-Resource Waits charts the 5 largest categories, each in its own colour, and the rest as Other; benign waits (Idle) are never charted.
+Resource Waits shows the wait categories in a grid, not a chart, and hides benign waits (Idle) until **Hide benign waits** is off.
 A rate has no value on the first sample, after Resume, after a reconnect, or when SQL Server restarted or its statistics
 were cleared; charts draw a gap there.
 

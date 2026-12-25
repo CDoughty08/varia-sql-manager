@@ -347,6 +347,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     try {
       accept(first, 1)
       const tab = fixture.deadlocks.open(first)
+      expect(fixture.documents.get(tab)?.name).toMatch(/^Recent Deadlocks - /)
       await vi.waitFor(() => expect(fixture.deadlocks.get(tab)?.loading).toBe(false))
       expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(true)
       expect(fixture.documents.canFollowTarget(tab, '00000000-0000-4000-8000-000000000002')).toBe(false)

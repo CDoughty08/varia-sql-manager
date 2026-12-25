@@ -66,7 +66,7 @@ try {
   const regressedNode = await revealExplorerRow(page, server, 'Databases', 'AppData', 'Query Store', 'Regressed Queries')
   await regressedNode.dblclick()
 
-  const qsTab = documentTabs(page).getByRole('tab', { name: `AppData · ${server} - Query Store`, exact: true })
+  const qsTab = documentTabs(page).getByRole('tab', { name: `Query Store - AppData · ${server}`, exact: true })
   await expect(qsTab).toBeVisible()
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
@@ -111,6 +111,13 @@ try {
   await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
   expect(await calls('actions.execute')).toHaveLength(0)
   expect(await heights()).toEqual(before)
+  // The button closes the drawer it opened, and shows as pressed while it is open.
+  const scriptButton = planActions.getByRole('button', { name: 'Script', exact: true })
+  for (const open of [false, true]) {
+    await scriptButton.click()
+    await expect(scriptButton).toHaveAttribute('aria-pressed', String(open))
+    await expect(scriptText).toHaveCount(open ? 1 : 0)
+  }
   // Another query's plan replaces the one shown only once it is drawn: no frame between them is empty.
   const planArea = queryStorePlanArea(page)
   await planArea.evaluate(area => {
@@ -133,7 +140,7 @@ try {
 
   // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
   await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()
-  const cmpTab = documentTabs(page).getByRole('tab', { name: 'Compare Plans · #107 vs #112', exact: true })
+  const cmpTab = documentTabs(page).getByRole('tab', { name: 'Compare Plans - #107 vs #112', exact: true })
   await expect(cmpTab).toBeVisible()
   await expect(cmpTab).toHaveAttribute('aria-selected', 'true')
   const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
@@ -149,7 +156,7 @@ try {
   await expect(planCanvas(leftView).locator('canvas')).toHaveCount(1)
   await expect(planCanvas(rightView).locator('canvas')).toHaveCount(1)
   await expect(comparison.getByRole('alert')).toHaveCount(0)
-  await closeDocumentButton(page, 'Compare Plans · #107 vs #112').click()
+  await closeDocumentButton(page, 'Compare Plans - #107 vs #112').click()
   await expect(cmpTab).toHaveCount(0)
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
@@ -188,14 +195,14 @@ try {
   await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 
   // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
-  await closeDocumentButton(page, `AppData · ${server} - Query Store`).click()
+  await closeDocumentButton(page, `Query Store - AppData · ${server}`).click()
   await expect(qsTab).toHaveCount(0)
 
   await page.keyboard.press('F1')
   await expect(quickInputBox(page)).toHaveValue('>')
   await page.keyboard.type('Query Store')
   await quickInputRows(page).filter({ hasText: /Query Store/ }).first().click()
-  await expect(documentTabs(page).getByRole('tab', { name: / - Query Store$/ })).toBeVisible()
+  await expect(documentTabs(page).getByRole('tab', { name: /^Query Store - / })).toBeVisible()
 
   expect(failures).toEqual([])
   console.log('Query Store smoke checks passed.')

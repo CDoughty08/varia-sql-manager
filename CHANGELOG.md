@@ -204,6 +204,12 @@
 - **A stopped monitor says so everywhere:** Pause, Refresh Now and the plan buttons are off with the reason in their tooltips, and old row counts go. An ordinary disconnect no longer looks like an error.
 - **Buffer pool snapshots ask in a dialog:** the question and its buttons are always in view, and the action is called **Capture Buffer Pool Snapshot** everywhere.
 - **Resizable Query Store page:** drag the dividers under the query list and the plan timeline. Opening Script takes room only from the plan. The plan you were looking at stays, dimmed, until the next one is ready.
+- **Chart scales you can trust:** a chart's top, middle and zero now carry exact, different values in one unit, such as 4 MB/s, 2 MB/s and 0 MB/s.
+- **One way to write the time:** Activity Monitor, Compare Plans and Plan History show 24-hour times, whatever your system's own format is.
+- **Tabs that stay put when blocking starts:** Activity Monitor's Blocking tab keeps room for its count, so the tabs after it no longer jump.
+- **Tidier Activity Monitor:** the tiles' small charts and the header's words line up, and the divider between the panes looks and highlights like the others.
+- **Script closes what it opened:** choose **Script** again on the Query Store page to hide the drawer. The button stays highlighted while the drawer is open.
+- **Monitoring tabs named alike:** the page comes first and then the server, as in "Activity Monitor - server" and "Recent Deadlocks - server". The Activity Monitor guide now names the tabs as the page does.
 
 #### SQL Server Agent
 

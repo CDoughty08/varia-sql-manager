@@ -331,7 +331,7 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
   return <div ref={box} className="activity-panes" data-orientation={orientation} data-split={state.split ? '' : undefined} style={style}>
     <Pane state={state} slot="primary" blocked={blocked} handle={handle} snapshot={snapshot} />
     {state.split && <>
-      <div className="activity-splitter" role="separator" tabIndex={0} aria-orientation={wide ? 'vertical' : 'horizontal'} aria-label="Resize the panes"
+      <div className="varia-sash activity-splitter" role="separator" tabIndex={0} aria-orientation={wide ? 'vertical' : 'horizontal'} aria-label="Resize the panes"
         aria-valuemin={Math.round(minimum * 100)} aria-valuemax={Math.round(maximum * 100)} aria-valuenow={Math.round(ratio * 100)} onPointerDown={drag} onKeyDown={splitterKey} />
       <Pane state={state} slot="secondary" blocked={blocked} handle={handle} snapshot={snapshot} />
     </>}
@@ -361,7 +361,8 @@ function Pane({ state, slot, blocked, handle, snapshot }: { readonly state: Moni
         {activityPanes.map(pane => <button key={pane} type="button" role="tab" className="page-tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
           tabIndex={pane === current ? 0 : -1} onClick={() => choose(pane, false)}>
           <TabLabel text={paneSpecs[pane].title} />
-          {paneSpecs[pane].badge === 'blocked' && blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={String(Math.round(blocked))} title={`${Math.round(blocked)} blocked sessions`} />}
+          {/* Its room is always there, so blocking that starts or ends moves no tab. */}
+          {paneSpecs[pane].badge === 'blocked' && <span className="activity-tab-count">{blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={blocked > 99 ? '99+' : String(Math.round(blocked))} title={`${Math.round(blocked).toLocaleString('en-US')} blocked sessions`} />}</span>}
         </button>)}
       </div>
     </ScrollStrip>
