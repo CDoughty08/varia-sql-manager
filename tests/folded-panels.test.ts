@@ -84,6 +84,26 @@ describe('folded Results panels', () => {
     }
   })
 
+  it('stays open while the popover of a chip in its panel is used, and not for another popover', () => {
+    render()
+    act(() => host.querySelector('button')!.click())
+    const chip = document.createElement('button'), popover = document.createElement('div'), action = document.createElement('button')
+    chip.setAttribute('aria-controls', 'its-popover')
+    popover.id = 'its-popover'
+    popover.className = 'state-chip-popover'
+    popover.append(action)
+    host.querySelector('aside')!.append(chip)
+    document.body.append(popover)
+    const press = () => act(() => { action.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true })) })
+    try {
+      press()
+      expect(host.querySelector('aside')).not.toBeNull()
+      popover.id = 'another-popover'
+      press()
+      expect(host.querySelector('aside')).toBeNull()
+    } finally { popover.remove() }
+  })
+
   it('opens only for a local preview request and lets the panel consume its buffered cell', () => {
     render(false)
     const cell = { tabId: 'q', entry: 'e1', row: 1, column: 2 }

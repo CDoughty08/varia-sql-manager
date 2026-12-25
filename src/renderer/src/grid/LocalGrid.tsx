@@ -393,7 +393,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const cut = bound.cutCells > 0 ? `${formatCount(bound.cutCells)} ${bound.cutCells === 1 ? 'value was' : 'values were'} cut to ${formatCount(localTableLimits.cellChars)} characters.` : undefined
   const dropped = bound.droppedColumns > 0 ? `Showing the first ${formatCount(columns)} ${plural(columns, 'column')}.` : undefined
   const truncated = [bound.truncatedRows > 0 ? `Showing the first ${formatCount(bound.rows.length)} ${plural(bound.rows.length, 'row')}.` : undefined, dropped, cut].filter(Boolean).join(' ') || undefined
-  const strip = notice ? { text: notice.text, ...notice.error ? { error: true } : {} } : truncated ? { text: truncated } : undefined
+  const strip = notice ? { text: notice.text, ...notice.error ? { error: true } : { plain: true } } : truncated ? { text: truncated } : undefined
   // A card (unless `fill` gives it a full-height panel) or fitted page is as tall as its header and rows, up to `maxRows`,
   // with room for the platform's scroll bar under columns wider than it and for its strip.
   const height = (preset === 'card' && !fill) || fit ? g.headerHeight + (rows === 0 ? cardEmpty : Math.min(rows, maxRows) * g.rowHeight + (wide ? scrollbarSize() : 0)) + (strip ? g.stripHeight : 0) + 2 : undefined

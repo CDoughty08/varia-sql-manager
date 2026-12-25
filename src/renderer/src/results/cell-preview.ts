@@ -2,7 +2,7 @@ import type { ResultColumn } from '../../../shared/contracts'
 import { clampSplitWidth } from '../kit/resizable-split'
 import { gridLimits as g } from '../grid/constants'
 import { formatJson, formatXml } from './doc-format'
-import { formatCount } from './status'
+import { formatCount, plural } from './status'
 import type { ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
 
@@ -93,6 +93,14 @@ export function formatPreviewBytes(bytes: number): string {
   if (bytes < 1024) return `${formatCount(bytes)} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** The value's size as the bar shows it: a binary value's stored bytes, which the text spells as `0x` and two digits each,
+ *  and any other's lines and UTF-8 bytes. A cut value says that it is only the first of them. */
+export function previewSizeText(column: Pick<ResultColumn, 'wire'>, raw: { readonly text: string; readonly truncated: boolean }, lines: number, bytes: number): string {
+  const first = raw.truncated ? 'first ' : ''
+  if (column.wire === 'binary') return first + formatPreviewBytes(Math.max(0, raw.text.length - 2) / 2)
+  return `${formatCount(lines)} ${plural(lines, 'line')} · ${first}${formatPreviewBytes(bytes)}`
 }
 
 /** Pretty-prints JSON or XML when requested and within bounds; returns `{ text, formatted: false }` otherwise. */

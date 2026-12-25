@@ -37,7 +37,7 @@ import { usePulse } from './usePulse'
 import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, endedAt } from './status'
+import { formatCount, formatDuration, formatElapsed, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -61,7 +61,7 @@ function summaryStart(run: EndedRun): SummaryRoom {
 }
 function multiCounts(run: EndedRun): string[] {
   const targets = run.multi!.targets, okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
-  return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(run.rowsRead)} ${plural(run.rowsRead, 'row')}`]
+  return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, multiRowsText(run)]
 }
 /** The room a run's summary asks for beside the results tools: that of the longest usual outcome and its rows, so no tool
  *  moves as a run counts its rows or ends with errors. A longer one asks for its own, and keeps it while the query runs

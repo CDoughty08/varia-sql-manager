@@ -17,6 +17,13 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the panels beside the grids still: their bars take the same room whatever they say, and a title gives way before its facts', () => {
+    expect([value('.cell-preview-facts', 'height'), value('.cell-preview-facts', 'flex'), value('.cell-preview-facts', 'container')]).toEqual(['20px', '1 1 260px', 'cell-preview-facts / inline-size'])
+    expect(value('.cell-preview-lang', 'width')).toBe('112px')
+    expect([value('.profile-line', 'height'), value('.profile-line', 'flex-shrink'), value('.profile-line', 'white-space')]).toEqual(['24px', '0', 'nowrap'])
+    expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
+    expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
+  })
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
     expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
     // Prose for reading is a step larger than the controls.

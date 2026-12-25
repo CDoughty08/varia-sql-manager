@@ -7,7 +7,7 @@ import { gridLimits as grid } from '../src/renderer/src/grid/constants'
 import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
@@ -80,6 +80,16 @@ describe('cell preview helpers', () => {
     expect(formatPreviewBytes(1536)).toBe('1.5 KB')
     expect(formatPreviewBytes(65_536)).toBe('64 KB')
     expect(formatPreviewBytes(2 * 1024 * 1024)).toBe('2.0 MB')
+  })
+
+  it('sizes a binary value by its stored bytes, not its hex text, and says when only the first bytes are here', () => {
+    const size = (wire: 'binary' | 'text', text: string, truncated = false) => { const { lines, bytes } = inspectPreviewText(text); return previewSizeText({ wire }, { text, truncated }, lines, bytes) }
+    expect(size('binary', '0x02FF00')).toBe('3 B')
+    expect(size('binary', '0x')).toBe('0 B')
+    expect(size('binary', '0x' + '00'.repeat(16), true)).toBe('first 16 B')
+    expect(size('text', '0x02FF00')).toBe('1 line · 8 B')
+    expect(size('text', 'a\nb')).toBe('2 lines · 3 B')
+    expect(size('text', 'cut', true)).toBe('1 line · first 3 B')
   })
 
   it('pretty-prints valid JSON and XML unless truncated, and preserves raw clipboard text safely', () => {
@@ -226,8 +236,8 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
       act(() => { button('Word Wrap').click() })
       act(() => { button('Show White Space').click() })
     },
-    answer: (index: number, text: string) => act(async () => {
-      asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated: false, error: false })
+    answer: (index: number, text: string, truncated = false) => act(async () => {
+      asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated, error: false })
     }),
     load: () => act(() => {
       const load = button('Load Cell Preview')
@@ -240,6 +250,10 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     eol: () => container.querySelector('.cell-preview-eol')?.textContent,
     pin: () => act(() => { button('Pin Cell Preview').click() }),
     unpin: () => act(() => { button('Unpin Cell Preview').click() }),
+    chips: () => [...container.querySelectorAll('.cell-preview-facts .cell-preview-chip')].map(chip => chip.textContent),
+    chip: (label: string) => button(label),
+    outline: () => [...container.querySelector('aside')!.children].filter(child => !child.classList.contains('visually-hidden')).map(child => child.className),
+    announced: () => container.querySelector('.cell-preview-panel > .visually-hidden[role="status"]')?.textContent,
     pinned: () => !!container.querySelector('[aria-label="Unpin Cell Preview"]'),
     copyButton: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')!,
     canCopy: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')?.disabled === false,
@@ -295,6 +309,32 @@ describe('CellPreviewPanel remounts', () => {
     expect(panel.canCopy()).toBe(false)
     await panel.answer(2, '{"current":3}')
     expect(panel.canCopy()).toBe(true)
+  })
+
+  it('says that a value is cut and that it is pinned with chips in its bar, so the editor below keeps its place', async () => {
+    const preview = previewFixture()
+    preview.render(true)
+    await preview.answer(0, '{"value":1}')
+    const outline = preview.outline()
+    expect([preview.chips(), preview.announced()]).toEqual([[], ''])
+    preview.render(true, 1)
+    await preview.answer(1, '{"value":', true)
+    expect(preview.chips()).toEqual(['Truncated'])
+    expect(preview.announced()).toMatch(/^Stored value truncated at .+; shown unformatted\.$/)
+    expect(preview.chip('Truncated').title).toBe(preview.announced())
+    preview.pin()
+    expect(preview.chips()).toEqual(['Truncated', 'Pinned'])
+    expect(preview.outline()).toEqual(outline)
+    act(() => preview.chip('Pinned').click())
+    const popover = document.querySelector('.cell-preview-popover')!
+    expect(popover.textContent).toContain('Pinned to payload · Row 2')
+    preview.render(true, 0)
+    act(() => [...popover.querySelectorAll('button')].find(button => button.textContent === 'Follow selection')!.click())
+    expect(preview.pinned()).toBe(false)
+    expect(document.querySelector('.cell-preview-popover')).toBeNull()
+    // The chip is gone, so the keyboard is at the button that pins again.
+    expect(document.activeElement).toBe(preview.chip('Pin Cell Preview'))
+    expect(preview.facts()).toContain('Row 1')
   })
 
   it('unpins to the newly selected grid without revisiting its previous explicit target', async () => {

@@ -2245,9 +2245,19 @@ try {
   await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
   // The toolbar fits the output pane at the window's size (the runners' 1024 px included): nothing in it is clipped.
   expect(await resultsToolbar(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  // The panel takes its width from the grid, which keeps the cell it had in view.
+  await gridCell(anyResultGrid(page), 0, 0).click()
+  for (let column = 1; column < liveColumns.length; column++) await page.keyboard.press('ArrowRight')
+  const lastCell = gridCell(anyResultGrid(page), 0, liveColumns.length - 1)
+  await expect(lastCell).toHaveAttribute('aria-selected', 'true')
   await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
   await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(async () => {
+    const [panel, box] = [await columnProfile(page).boundingBox(), await lastCell.boundingBox()]
+    return !!box && box.x + box.width <= panel.x + 1
+  }).toBe(true)
+  await anyResultGrid(page).press('Control+Home')
   await expect(columnProfile(page)).toContainText('100 rows')
   await expect.poll(() => profileFigures(profileCard(page, 'id'))).toMatchObject({ NULLs: '0', Distinct: '100 · unique', Min: '0', Max: '99' })
   await expect.poll(() => profileFigures(profileCard(page, 'score'))).toMatchObject({ NULLs: '20 (20%)' })

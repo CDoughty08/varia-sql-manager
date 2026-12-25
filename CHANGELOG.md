@@ -218,6 +218,12 @@
 - **The keyboard stays in the results:** closing Column Profile, Cell Preview or Pivot returns you to the grid, so the arrow keys keep working.
 - **Column Profile opens at your column:** the card of the selected cell's column is in view when the panel opens, and the list stays put once you scroll it.
 - **Find in Cell Preview shows what it finds:** the search box moves the value down instead of covering it, and the number of matches shows at the panel's default width.
+- **Cell Preview keeps still:** a cut or pinned value shows a **Truncated** or **Pinned** chip in the panel's bar instead of a line that pushed the value down. Click the chip for the limit, or for **Follow selection**. Column Profile's cards also stay in place when you list only the selected columns or its figures arrive.
+- **True sizes for binary values:** Cell Preview gives the stored bytes of a binary value instead of the length of its hex text, and says "first" when Varia keeps only the start of a value.
+- **Your cell stays in view:** opening Column Profile, Cell Preview or Pivot beside the grid no longer hides the selected cell.
+- **Narrow panels name their cell:** the head of a narrow side panel shows which result or cell it is about before its own title.
+- **Amber only for warnings:** the line under a Pivot's or highlighted grid, and notices such as "Copied", are plain text unless something is cut, partial or out of date.
+- **Steadier multi-server summaries:** every server's card shows its state in the same place, whatever the length of its name, and the summary, the output toolbar and the status bar agree on the rows a run changed.
 - **Comparisons name both sides:** the comparison toolbar keeps the two result names and the match rule readable, and shortens or folds away its other controls first.
 
 - **Smoother work with large values:** Cell Preview, and tabs opened from a cell, fill a value of many thousands of lines without pausing, moving sideways or wrapping again each time its line numbers gain a digit. Closing or switching to a tab with results takes less time before the editor responds.

@@ -65,6 +65,9 @@ export default function FoldedPanels({ tabId, request, onFold, ...content }: { t
       if (current.id === 'profile' && host?.contains((event.target as Element | null)?.closest?.('[data-result-grid]') ?? null)) return
       // Our context menu is portaled to the document. Keep its target mounted for Escape.
       if (owner.querySelector('[data-menu-target]') && (event.target as Element | null)?.closest?.('.menu-layer')) return
+      // So is the popover of a chip in the panel.
+      const popover = (event.target as Element | null)?.closest?.('.state-chip-popover')
+      if (popover?.id && [...owner.querySelectorAll('[aria-controls]')].some(control => control.getAttribute('aria-controls') === popover.id)) return
       close()
     }
     const host = box.closest('[data-output-panel]')

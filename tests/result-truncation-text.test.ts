@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadingText, loadOffer, plainNote, previewCapped, truncationText, windowedFullText, windowedNoRoomText, windowedText } from '../src/renderer/src/grid/ResultGrid'
+import { loadingText, loadOffer, plainHighlightNote, plainNote, previewCapped, truncationText, windowedFullText, windowedNoRoomText, windowedText } from '../src/renderer/src/grid/ResultGrid'
 
 const GiB = 1024 ** 3
 const now = { usedBytes: 0, globalBytes: 1 * GiB, queryBytes: GiB / 2, generation: 1, seq: 4 }
@@ -15,6 +15,16 @@ describe('the truncation strip\'s budget figure', () => {
     expect(text).toContain('(8,192 MB)')
     expect(text).not.toContain('(1,024 MB)')
     expect(truncationText({ truncated: 'queryBudget', rowsStored: 10, rowsRead: 20, budget: { ...now, stoppedBytes: 4 * GiB } })).toContain('(4,096 MB)')
+  })
+
+  it('is a plain description for a Pivot or highlights, a warning only for cut, partial or outdated ones', () => {
+    const pivoted = { approximate: false }
+    expect(plainHighlightNote({ pivoted, outOfDate: false })).toBe(true)
+    expect(plainHighlightNote({ outOfDate: false, marked: { truncated: false } })).toBe(true)
+    expect(plainHighlightNote({ outOfDate: false, marked: { truncated: true } })).toBe(false)
+    expect(plainHighlightNote({ pivoted, outOfDate: true })).toBe(false)
+    expect(plainHighlightNote({ pivoted: { approximate: true }, outOfDate: false })).toBe(false)
+    expect(plainHighlightNote({ pivoted: { approximate: false, partial: true }, outOfDate: false })).toBe(false)
   })
 
   it('is a plain description for a windowed result and what is on its way, a warning only for missing rows', () => {

@@ -854,6 +854,25 @@ describe('column profile selection peek', () => {
     view.unmount()
   })
 
+  it('keeps one line over the cards, whatever the list shows, so the cards stay in place', async () => {
+    const view = fixture(6)
+    const outline = () => [...view.container.querySelector('.column-profile')!.children].map(child => child.className)
+    const line = () => view.container.querySelector('.profile-line')
+    const kept = line(), before = outline()
+    expect(kept).not.toBeNull()
+    expect(kept!.nextElementSibling).toBe(view.container.querySelector('.profile-cards'))
+    view.panel.select(columns('e1', 1, 2))
+    view.panel.setOnly(true)
+    expect([line() === kept, outline()]).toEqual([true, before])
+    expect(kept!.querySelector('.profile-strip')).not.toBeNull()
+    view.panel.setOnly(false)
+    view.panel.peek(true)
+    expect([line() === kept, outline()]).toEqual([true, before])
+    view.panel.peek(false)
+    expect([line() === kept, outline()]).toEqual([true, before])
+    view.unmount()
+  })
+
   it('shows the other list while Ctrl is held over the panel, and says so once', () => {
     const view = fixture(6)
     const said = () => view.container.querySelector('.visually-hidden[role="status"]')?.textContent

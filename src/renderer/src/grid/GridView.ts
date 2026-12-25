@@ -5,7 +5,7 @@ import { liveTones, type LiveTone } from '../../../shared/live/catalog'
 import { codiconClass } from '../../../shared/icons'
 import { nextFrame } from '../core/frame'
 import { gesturesFor } from '../core/gestures'
-import { observeResize, windowOf, windows } from '../core/windows'
+import { observeResize, requestFrame, windowOf, windows } from '../core/windows'
 import { typeScale } from '../../../shared/theme/metrics'
 import { monoFontFamily, uiFontFamily } from '../fonts'
 import type { ResultHandle, ResultSnapshot, RowWindow } from '../results/ResultClient'
@@ -429,6 +429,7 @@ export class GridView {
   private lastTop = 0
   private lastLeft = 0
   private viewportWidth = 0
+  private keptColumn: { readonly column: number; readonly startShown: boolean } | undefined
   /** The scroller's width with its vertical scroll bar, if any. */
   private outerWidth = 0
   private wide: boolean | undefined
@@ -697,6 +698,34 @@ export class GridView {
     const row = rows > 0 ? Math.min(Math.max(0, rows - 1), this.selection()?.active.row ?? this.viewport?.firstRow ?? 0) : 0
     if (rows > 0) this.selectCell(row, displayCol)
     this.reveal(row, displayCol)
+  }
+  /** Something beside the grid is taking part of its width (a side panel that opens): if the active cell is in view now, it
+   *  is scrolled sideways, as little as it takes, once the grid is narrower. Only for the next frames, in which the panes
+   *  settle: a later drag of a sash or resize of the window leaves the scroll alone. */
+  keepActiveInView(): void {
+    const active = this.selection()?.active
+    if (this.disposed || !this.visible || !active || !this.viewportWidth || active.column >= this.layout.count) return
+    const body = this.viewportHeight - g.headerHeight, top = active.row * g.rowHeight - (this.pendingTop ?? this.offsets.virtualTop)
+    const pinned = active.column < this.pinnedCount
+    const left = this.layout.xOf(active.column) - (pinned ? 0 : this.pendingLeft ?? this.offsets.scrollLeft), right = left + this.layout.width(active.column)
+    if (pinned || top <= -g.rowHeight || top >= body || right <= this.pinnedWidth || left >= this.viewportWidth - this.rowHeader) return
+    const kept = this.keptColumn = { column: active.column, startShown: left >= this.pinnedWidth }
+    let frames = 3
+    const settle = () => {
+      if (this.keptColumn !== kept) return
+      if (this.disposed || --frames <= 0) this.keptColumn = undefined
+      else requestFrame(settle)
+    }
+    // Real frames, as the new width is laid out in one: a timer could run out first in a window that draws seldom.
+    requestFrame(settle)
+  }
+  /** The grid became narrower beside a panel that opened: its active cell's column comes back in view. */
+  private revealKeptColumn(): void {
+    const kept = this.keptColumn
+    if (!kept || kept.column >= this.layout.count) return
+    // A column wider than the grid that was already scrolled into shows its middle either way.
+    if (!kept.startShown && this.layout.width(kept.column) > this.viewportWidth - this.rowHeader - this.pinnedWidth) return
+    this.pendingLeft = this.offsetsFor(-1, kept.column, this.rowHeader).scrollLeft
   }
   /** Current scroller client width and row-header width, for enforcing the 60% pinned-width cap. */
   pinMetrics(): { readonly viewportWidth: number; readonly rowHeader: number } {
@@ -1472,9 +1501,11 @@ export class GridView {
     const resize = observeResize(this.scroller, () => {
       if (this.disposed || !this.visible) return
       try {
+        const before = this.viewportWidth
         this.viewportWidth = this.scroller.clientWidth
         this.outerWidth = this.scroller.offsetWidth
         this.viewportHeight = this.scroller.clientHeight
+        if (this.viewportWidth < before) this.revealKeptColumn()
         this.updateCap()
         this.schedule()
       } catch (error) { this.o.onError(error) }

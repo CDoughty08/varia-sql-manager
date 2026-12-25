@@ -1208,6 +1208,8 @@ export const columnProfile = page => outputPane(page).getByRole('complementary',
 export const profileCard = (page, column) => columnProfile(page).getByRole('region', { name: column, exact: true })
 /** The cell preview panel beside a run's grids. */
 export const cellPreview = page => outputPane(page).getByRole('complementary', { name: 'Cell preview', exact: true })
+/** The chip in its bar while a value is pinned; it opens what is pinned and Follow selection. */
+export const cellPreviewPinned = page => cellPreview(page).getByRole('button', { name: 'Pinned', exact: true })
 /** Find's match count in the cell preview, and whether the first line of the value is clear of Find's box. */
 export const cellPreviewFindCount = page => cellPreview(page).locator('.find-widget .matchesCount')
 export const cellPreviewFindClear = page => cellPreview(page).evaluate(panel => panel.querySelector('.find-widget').getBoundingClientRect().bottom <= panel.querySelector('.view-line').getBoundingClientRect().top + 1)

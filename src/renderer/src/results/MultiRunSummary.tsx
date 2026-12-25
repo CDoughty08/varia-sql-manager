@@ -7,7 +7,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import type { MultiTargetLiveState, TabResults } from './ResultsService'
-import { formatCount, formatDuration, formatElapsed, plural } from './status'
+import { formatCount, formatDuration, formatElapsed, multiRowsText, plural } from './status'
 
 export type MultiTone = 'running' | 'ok' | 'warn' | 'err' | 'muted'
 
@@ -89,12 +89,6 @@ export function aggregateBytesProcessed(targets: readonly MultiTargetLiveState[]
   return any ? total : undefined
 }
 
-/** Aggregate rows affected across targets (falling back to tab.rowsRead for pure SELECT runs). */
-function aggregateRows(targets: readonly MultiTargetLiveState[], rowsRead: number): number {
-  const affected = targets.reduce((sum, target) => sum + Math.max(0, target.rowsAffected), 0)
-  return rowsRead > 0 ? rowsRead : affected
-}
-
 /**
  * Calm Pro summary surface for multi-server and cross-engine executions: displays the run-level mode & outcome banner,
  * rolled-back preview and combine-warning notices, and per-server live/terminal status cards with jump-to-results and
@@ -131,7 +125,6 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
     : tab.multiSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const elapsedText = tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs)
   const bytesProcessed = aggregateBytesProcessed(multi.targets)
-  const totalRows = aggregateRows(multi.targets, tab.rowsRead)
   const succeededCount = multi.targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
   const rolledBackPreview = hasRolledBackPreviewRows(tab)
   const hasCommittedOrInDoubt = multi.status === 'partialFailure'
@@ -176,7 +169,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
       <span className="multi-banner-facts">
         <span>{formatCount(succeededCount)} of {formatCount(multi.targets.length)} {plural(multi.targets.length, 'server')}</span>
         <span> · {elapsedText}</span>
-        <span> · {formatCount(totalRows)} {plural(totalRows, 'row')}</span>
+        <span> · {multiRowsText(tab)}</span>
         {bytesProcessed !== undefined && <span> · {processedFact(bytesProcessed, prices)}</span>}
       </span>
     </div>
@@ -227,14 +220,16 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
           <div className="multi-target-head">
             <span className="multi-target-dot" data-target-color={index % 6} aria-hidden="true" />
             <strong className="multi-target-label" title={target.label}>{target.label}</strong>
-            <span className="multi-provider-badge" data-provider={target.provider}>
-              <Icon name={target.provider === 'bigquery' ? 'bigquery' : 'server'} />
-              <span>{target.provider === 'bigquery' ? 'BigQuery' : 'SQL Server'}</span>
-            </span>
-            <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />
             <span className="multi-phase-pill" data-phase={target.phase} data-tone={phase.tone}>
               <Icon name={phase.icon} spin={phase.spin} />
               <span>{phase.label}</span>
+            </span>
+            <span className="multi-target-tags">
+              <span className="multi-provider-badge" data-provider={target.provider}>
+                <Icon name={target.provider === 'bigquery' ? 'bigquery' : 'server'} />
+                <span>{target.provider === 'bigquery' ? 'BigQuery' : 'SQL Server'}</span>
+              </span>
+              <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />
             </span>
           </div>
 
