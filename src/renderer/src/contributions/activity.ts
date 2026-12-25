@@ -53,7 +53,11 @@ export function activityContribution({ commands, activity, documents, connection
     const id = monitorOf(args)
     return id ? activity.activeSessionRows(id) : undefined
   }
-  const rowAction = (action: LiveRowAction) => ({ when: (args?: CommandArgs) => !!sessionRows(args)?.can(action), run: (args?: CommandArgs) => sessionRows(args)?.run(action) })
+  const rowAction = (action: LiveRowAction) => ({
+    when: (args?: CommandArgs) => !!sessionRows(args)?.can(action), run: (args?: CommandArgs) => sessionRows(args)?.run(action),
+    // A stopped monitor has no session to select, as the catalogue's hint would have it.
+    unavailable: (args?: CommandArgs) => { const id = monitorOf(args); return id ? activity.stoppedReason(id) : undefined }
+  })
   const root = (id: string) => typeof document === 'undefined' ? undefined : document.querySelector(`[data-activity-monitor="${CSS.escape(id)}"]`) ?? undefined
   const registrations = [
     commands.register('activity.open', {

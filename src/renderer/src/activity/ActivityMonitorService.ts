@@ -170,13 +170,15 @@ export function mergeFacets(known: Readonly<Record<string, LiveFacet>> | undefin
 export interface ActivityMonitorSnapshot { readonly monitors: Readonly<Record<string, MonitorState>> }
 
 export const splitLimits = { minimum: 0.25, maximum: 0.75, default: 0.55, step: 0.05 } as const
-/** Stacked in split view: neither pane goes below `pane` px (its tabs, toolbar and status line, the grid's header, one row and a scroll bar), both together keep `both`, and the charts give way until they have `comfortable`. */
-export const stackedPanes = { pane: 142, both: 392, comfortable: 432, splitter: 5 } as const
+/** Stacked in split view: neither pane goes below `pane` px (its tabs, toolbar and status line, the grid's header, one row and a `scrollbar` px scroll bar), both together keep `both`, and the charts give way until they have `comfortable`. */
+export const stackedPanes = { pane: 142, scrollbar: 8, both: 392, comfortable: 432, splitter: 5 } as const
+/** `pane` where the system draws a thicker scroll bar (high contrast), so the row above it stays whole. */
+export const paneFloor = (scrollbar: number) => stackedPanes.pane + Math.max(0, scrollbar - stackedPanes.scrollbar)
 /** The shares the splitter can reach: the limits above and, stacked in `height` px, what the pane floor leaves, so its value is always where it is drawn. */
-export function splitRange(height?: number): { readonly minimum: number; readonly maximum: number } {
+export function splitRange(height?: number, floor: number = stackedPanes.pane): { readonly minimum: number; readonly maximum: number } {
   const room = (height ?? 0) - stackedPanes.splitter
   if (room <= 0) return splitLimits
-  const least = Math.min(0.5, Math.ceil(stackedPanes.pane / room * 100) / 100)
+  const least = Math.min(0.5, Math.ceil(floor / room * 100) / 100)
   return { minimum: Math.max(splitLimits.minimum, least), maximum: Math.min(splitLimits.maximum, Math.round((1 - least) * 100) / 100) }
 }
 const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.min(splitLimits.maximum, Math.max(splitLimits.minimum, ratio)) * 100) / 100 : splitLimits.default

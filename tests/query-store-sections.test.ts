@@ -1,5 +1,10 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
-import { sectionBounds, sectionLimits } from '../src/renderer/src/query-store/section-sizes'
+import { sectionBounds, sectionLimits, useSectionSizes } from '../src/renderer/src/query-store/section-sizes'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 describe('Query Store page sections', () => {
   it('gives the list a third of the page, less where the plan would fall under its minimum, and never less than its own', () => {
@@ -9,5 +14,24 @@ describe('Query Store page sections', () => {
     expect(sectionBounds(400).list.defaultSize).toBe(sectionLimits.listMinimum)
     // Not measured yet: the minimum, never a negative size.
     expect(sectionBounds(0).list.defaultSize).toBe(sectionLimits.listMinimum)
+  })
+
+  it('remembers a chosen size when the page opens again, and a reset one as the default', () => {
+    localStorage.clear()
+    /** The page opened anew, `run` on it, closed. */
+    const page = (run?: (sizes: ReturnType<typeof useSectionSizes>) => void) => {
+      let sizes!: ReturnType<typeof useSectionSizes>
+      const root = createRoot(document.createElement('div')), Page = () => { sizes = useSectionSizes(); return null }
+      act(() => root.render(createElement(Page)))
+      const opened = [sizes.list.size, sizes.chart.size]
+      if (run) act(() => run(sizes))
+      act(() => root.unmount())
+      return opened
+    }
+    const defaults = page(sizes => { sizes.list.sash.onCommit(260); sizes.chart.sash.onCommit(220) })
+    expect(defaults).toEqual([sectionLimits.listMinimum, sectionLimits.chart])
+    expect(page(sizes => sizes.list.sash.onReset())).toEqual([260, 220])
+    expect(page()).toEqual([defaults[0], 220])
+    localStorage.clear()
   })
 })

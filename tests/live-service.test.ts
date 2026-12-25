@@ -10,7 +10,7 @@ import { ringGap } from '../src/renderer/src/live/ring'
 import { formatClock } from '../src/renderer/src/live/chart-format'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { FakeCanvas, FakeChartEnvironment, fakeOwner } from './fixtures/fake-canvas'
-import { liveIndicator, pillStatus } from '../src/renderer/src/live/status'
+import { freshness, liveIndicator, pillStatus } from '../src/renderer/src/live/status'
 import { liveLabel } from '../src/renderer/src/kit/format'
 import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
 import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
@@ -875,6 +875,30 @@ describe('LiveService', () => {
     await settle()
     expect(handle.getSnapshot().probes['debug.synthetic.status']).toMatchObject({ intervalMs: 2000, effectiveIntervalMs: 4000 })
     expect(liveIndicator(handle.getSnapshot(), Date.now()).label).toBe('Slowed to 4 s')
+  })
+
+  it('never calls a sample late for an interval chosen after it, paused or running', async () => {
+    const status = 'debug.synthetic.status', table = 'debug.synthetic.table'
+    for (const paused of [true, false]) {
+      makeService()
+      const handle = service.open({ connectionId, source: 'debug.synthetic', probes: [{ probe: status, intervalMs: 30_000 }, { probe: table, intervalMs: 30_000 }] }, owner().value)
+      const fake = client.last, only = (probe: string) => { const whole = tick(fake); return { ...whole, samples: whole.samples.filter(sample => sample.probe === probe) } }
+      deliver(fake, opened(fake))
+      deliver(fake, only(table))
+      vi.advanceTimersByTime(20_000)
+      deliver(fake, only(status))
+      if (paused) { handle.setUserPaused(true); await settle() }
+      fake.answer = () => ({ ok: true, value: { applied: true, probes: [status, table].map(probe => ({ probe, intervalMs: 2000, effectiveIntervalMs: 2000, paused })) } }) as ApiResult<LiveUpdateResult>
+      handle.setProbe(status, { intervalMs: 2000 })
+      handle.setProbe(table, { intervalMs: 2000 })
+      vi.advanceTimersByTime(150)
+      await settle()
+      expect(handle.getSnapshot().probes[table].effectiveIntervalMs).toBe(2000)
+      expect(freshness(handle.getSnapshot(), Date.now()).stale, `paused: ${paused}`).toBeUndefined()
+      // Running, the new interval counts from when it was chosen.
+      vi.advanceTimersByTime(4000)
+      expect(!!freshness(handle.getSnapshot(), Date.now()).stale, `paused: ${paused}`).toBe(!paused)
+    }
   })
 
   it('changes a running view\'s arguments in place, keeps its history, and subscribes again with them', async () => {

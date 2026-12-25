@@ -1261,7 +1261,7 @@ export type ChartSource = Pick<LiveHandle, 'onTick' | 'onRings' | 'getSnapshot' 
 export function probeCurrent(snapshot: LiveSnapshot, probe: LiveProbeId, now: number): boolean {
   const state = snapshot.probes[probe]
   if (!state || (state.state !== 'fresh' && state.state !== 'limited') || state.lastSampleAt === undefined) return false
-  return now - state.lastSampleAt <= 2 * state.effectiveIntervalMs
+  return now - state.lastSampleAt <= (state.lateAfterMs ?? 2 * state.effectiveIntervalMs)
 }
 
 /** Keeps a chart in step with its view: ticks and ring resizes redraw it, and the probe's state says whether its newest

@@ -103,7 +103,7 @@ export function lateProbeEntries(snapshot: LiveSnapshot, shown?: readonly LivePr
   const running = entries.filter(([, probe]) => probe.state !== 'paused' && probe.state !== 'unavailable')
   if (running.length) return running.filter(([, probe]) => probe.state === 'stale' || probe.state === 'failing')
   const newest = Math.max(...entries.map(([, probe]) => probe.lastSampleAt ?? 0))
-  return entries.filter(([, probe]) => probe.state === 'paused' && probe.lastSampleAt !== undefined && (!!probe.error || newest - probe.lastSampleAt > 2 * probe.effectiveIntervalMs))
+  return entries.filter(([, probe]) => probe.state === 'paused' && probe.lastSampleAt !== undefined && (!!probe.error || newest - probe.lastSampleAt > (probe.lateAfterMs ?? 2 * probe.effectiveIntervalMs)))
 }
 
 /** The newest sample of the shown probes that run (the "Updated 3 s ago" time; of all of them when none that runs has one, so

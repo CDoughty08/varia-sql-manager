@@ -3,10 +3,11 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ActivityMonitor from '../src/renderer/src/activity/ActivityMonitor'
-import { splitRange, stackedPanes } from '../src/renderer/src/activity/ActivityMonitorService'
+import { paneFloor, splitRange, stackedPanes } from '../src/renderer/src/activity/ActivityMonitorService'
 import { PaneStatus, type PaneProblem } from '../src/renderer/src/activity/panes/PaneState'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { ActivityDetailsResult } from '../src/shared/activity/schema'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing } from '../src/renderer/src/live/ring'
@@ -97,7 +98,15 @@ describe('Activity Monitor page', () => {
     await press('Tab', { shiftKey: true })
     act(() => toggles[6]!.focus())
     expect(document.activeElement).toBe(toggles[5])
+    // A press on what is left of a covered control takes the focus there, even right after a Tab.
+    await press('Tab')
+    act(() => { toggles[6]!.dispatchEvent(new Event('pointerdown', { bubbles: true })); toggles[6]!.focus() })
+    expect(document.activeElement).toBe(toggles[6])
+    act(() => toggles[5]!.focus())
     await press('Escape', { shiftKey: true })
+    expect(panel()).not.toBeNull()
+    // The Escape that ends an input method's composition is not the page's.
+    await press('Escape', { isComposing: true })
     expect(panel()).not.toBeNull()
     await press('Escape')
     expect(panel()).toBeNull()
@@ -122,6 +131,18 @@ describe('Activity Monitor page', () => {
   const verb = (host: HTMLElement, command: string) => host.querySelector<HTMLButtonElement>(`[data-command="${command}"]`)!
   const tool = (host: HTMLElement, name: string) => [...host.querySelectorAll<HTMLButtonElement>('.activity-tool')].find(button => button.textContent === name)!
 
+  it('keeps the filter box and Clear filters out of the part of the Sessions toolbar that scrolls', async () => {
+    const { host } = await monitor()
+    for (const control of ['input[type="search"]', '[aria-label="Clear filters"]']) expect(host.querySelector(`.activity-pane-strip ${control}`)!.closest('.scroll-strip-end'), control).not.toBeNull()
+  })
+
+  it('draws the plan commands with the icons their menu has, which tell them apart', async () => {
+    const { host } = await monitor()
+    const icons = (['viewLivePlan', 'viewCachedPlan'] as const).map(id => commandDescriptor(`activity.${id}`).icon)
+    expect(new Set(icons).size).toBe(2)
+    expect(['Live Plan', 'Cached Plan'].map(name => tool(host, name).querySelector('[data-icon]')!.getAttribute('data-icon'))).toEqual(icons)
+  })
+
   it('disables what a stopped monitor cannot do, says why, and counts no rows it lost', async () => {
     const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
     const fx = await monitor(live), { handle } = fx.liveViews.last
@@ -139,6 +160,10 @@ describe('Activity Monitor page', () => {
       expect(button.title).not.toContain('Select a session')
     }
     expect(count()).toBe('No rows: the monitor stopped sampling.')
+    // The palette's greyed rows say the same.
+    for (const id of ['viewLivePlan', 'viewCachedPlan', 'sessionDetails', 'killProcess'] as const) {
+      expect([fx.commands.isEnabled(`activity.${id}`), fx.commands.unavailableReason(`activity.${id}`)], id).toEqual([false, 'The monitor has stopped sampling.'])
+    }
     fx.activity.togglePause(fx.documentId)
     expect(fx.activity.get(fx.documentId)?.paused).toBe(false)
   })
@@ -190,7 +215,7 @@ describe('Activity Monitor page', () => {
     // A tab switch mounts the page anew.
     const again = await monitor(snapshot => ({ ...snapshot, status: 'paused', probes: probe('paused', 12) }))
     expect(again.host.querySelector('.activity-cost-value')!.textContent).toBe('12 ms')
-    expect(again.host.querySelector<HTMLElement>('.activity-cost')!.title).toContain('When it last sampled:\nOverview: every 2 s, last 12 ms')
+    expect(again.host.querySelector<HTMLElement>('.activity-cost')!.title).toContain('When it last sampled:\nOverview: 12 ms')
   })
 
   it('swaps a chart for its table from the card\'s title row, and says what a press shows', async () => {
@@ -238,6 +263,11 @@ describe('Activity Monitor page', () => {
       expect(minimum * room).toBeGreaterThanOrEqual(stackedPanes.pane - 0.01)
       expect((1 - maximum) * room).toBeGreaterThanOrEqual(stackedPanes.pane - 0.01)
     }
+    // High contrast's scroll bar is thicker than the themed one: the floor grows with it, and the splitter still moves.
+    expect([paneFloor(0), paneFloor(8), paneFloor(17)]).toEqual([142, 142, 151])
+    const forced = splitRange(stackedPanes.both, paneFloor(17))
+    expect(forced.minimum * (stackedPanes.both - stackedPanes.splitter)).toBeGreaterThanOrEqual(150.99)
+    expect(forced.maximum - forced.minimum).toBeGreaterThan(0.15)
     expect(splitRange(1_200)).toEqual({ minimum: 0.25, maximum: 0.75 })
     expect(splitRange()).toMatchObject({ minimum: 0.25, maximum: 0.75 })
   })

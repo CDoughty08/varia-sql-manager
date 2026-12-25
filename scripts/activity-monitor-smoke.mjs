@@ -848,6 +848,10 @@ try {
   // Side by side, too narrow for every tab: arrows instead of a scroll bar, the chosen tab whole, and both panes' rows level.
   await fit(1920, 1080)
   await first.getByRole('tab', { name: 'Sessions', exact: true }).click()
+  // The filter box and Clear filters never scroll away: a filter that is on always shows.
+  const filterRow = monitor().getByRole('toolbar', { name: 'Sessions filters', exact: true })
+  for (const control of [filterRow.getByRole('searchbox', { name: 'Filter sessions', exact: true }), filterRow.getByRole('button', { name: 'Clear filters', exact: true })]) await expect(control).toBeInViewport({ ratio: 0.995 })
+  expect((await box(filterRow.getByRole('button', { name: 'Clear filters', exact: true }).locator('[data-icon]'))).width, 'the Clear filters icon').toBeGreaterThan(10)
   const secondPicked = await secondTabs.getByRole('tab', { selected: true }).textContent()
   await secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
   // The strip scrolls by whole pixels and tabs are as wide as their text, so a fraction of one may stay outside.
@@ -907,6 +911,18 @@ try {
         await expect(grid.locator(gridPart.columnHeader).first(), `header after ${key} at ${width} x ${height}`).toBeVisible()
         await expect(gridCell(grid, 0, 0), `row after ${key} at ${width} x ${height}`).toBeVisible()
       }
+    }
+    // High contrast has the system's thicker scroll bar: the row above it is still whole.
+    if (width === 1440) {
+      await splitter.press('Home')
+      await page.emulateMedia({ forcedColors: 'active' })
+      await expect.poll(async () => gridCell(sessionsGrid, 0, 0).evaluate(cell => {
+        const row = cell.getBoundingClientRect()
+        for (let at = cell.parentElement; at; at = at.parentElement) if (at.scrollWidth > at.clientWidth && getComputedStyle(at).overflowX !== 'visible') return at.getBoundingClientRect().top + at.clientTop + at.clientHeight - row.bottom
+        return -1
+      }), 'the row clear of the scroll bar in high contrast').toBeGreaterThanOrEqual(-1)
+      await page.emulateMedia({ forcedColors: null })
+      await splitter.press('End')
     }
     expect(reached[1] - reached[0], `splitter travel at ${width} x ${height}`).toBeGreaterThan(20)
   }

@@ -1465,7 +1465,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '0_session', order: 5, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   'activity.viewCachedPlan': {
-    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'file-code', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 6, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },

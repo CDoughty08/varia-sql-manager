@@ -71,7 +71,16 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
     maxValues: activityLimits.columnFilterValues
   }
   return <div ref={pane} className="activity-pane-content" data-activity-grid="processes" onFocus={sessionRows.onFocus}>
-    <PaneTools label="Sessions filters" chosen={'[aria-label="View"] [aria-pressed="true"]'} end={<PlanTools state={state} rows={sessionRows} />}>
+    <PaneTools label="Sessions filters" chosen={'[aria-label="View"] [aria-pressed="true"]'} end={<>
+      <FilterBox id={state.id} value={filter.text} clearSeq={clearSeq} onCommit={text => set({ text })} onDraft={setDrafting} />
+      <button type="button" className="activity-tool icon-only" disabled={activeFilters(filter) === 0 && !drafting}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => { setClearSeq(seq => seq + 1); activity.clearProcessesFilter(state.id) }}
+        aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
+        <Icon name="clear-all" />
+      </button>
+      <PlanTools state={state} rows={sessionRows} />
+    </>}>
       <ChipGroup label="View" dense>
         {viewChips.map(view => <Chip key={view} label={viewChipTitles[view]} title={viewChipNotes[view]} pressed={filter.view === view} onToggle={() => set({ view: filter.view === view ? 'all' : view })} />)}
       </ChipGroup>
@@ -80,13 +89,6 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
         <Chip label={sessionToggles.showSystem.label} title={sessionToggles.showSystem.note} pressed={filter.showSystem} onToggle={() => set({ showSystem: !filter.showSystem })} />
         <Chip label={sessionToggles.showVaria.label} title={sessionToggles.showVaria.note} pressed={filter.showVaria} onToggle={() => set({ showVaria: !filter.showVaria })} />
       </ChipGroup>
-      <FilterBox id={state.id} value={filter.text} clearSeq={clearSeq} onCommit={text => set({ text })} onDraft={setDrafting} />
-      <button type="button" className="activity-tool icon-only" disabled={activeFilters(filter) === 0 && !drafting}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => { setClearSeq(seq => seq + 1); activity.clearProcessesFilter(state.id) }}
-        aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
-        <Icon name="clear-all" />
-      </button>
     </PaneTools>
     <PaneState problem={problem} hasRows={!!table} waiting={waiting}>
       <LiveGridPane live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}

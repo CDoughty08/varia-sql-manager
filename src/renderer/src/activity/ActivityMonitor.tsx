@@ -11,6 +11,7 @@ import type { LiveProbeId } from '../../../shared/live/catalog'
 import { chartSeriesColors } from '../../../shared/theme/charts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
+import { onScrollbarSize, scrollbarSize } from '../grid/scrollbar'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -27,7 +28,7 @@ import { ChartTableToggle, LiveChart } from '../live/LiveChart'
 import type { LiveHandle, LiveSnapshot } from '../live/LiveService'
 import { scaledRing, type RingReader } from '../live/ring'
 import { freshness, pillStatus } from '../live/status'
-import { probeSettings, splitLimits, splitRange, stackedPanes, type MonitorState, type PaneSlot } from './ActivityMonitorService'
+import { paneFloor, probeSettings, splitLimits, splitRange, stackedPanes, type MonitorState, type PaneSlot } from './ActivityMonitorService'
 import TabLabel from '../kit/TabLabel'
 import { tileName } from '../kit/Tile'
 import ProcessesPane from './panes/ProcessesPane'
@@ -109,7 +110,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
     { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
   ] as const, [documentId, stopped, paused])
-  // The way the last Tab went, for a focus that lands under the Details flyout.
+  // The way the last Tab went, for the focus it puts under the Details flyout: that one focus, and never a click's.
   const tabbed = useRef<-1 | 0 | 1>(0)
   if (!state || !handle || !snapshot) return null
   const shown = probeSettings(state).flatMap(({ probe, paused }) => paused ? [] : [probe])
@@ -117,7 +118,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
     // A dialog or popover opened from here is outside the page, though its keys bubble here.
     const own = event.currentTarget.contains(event.target as Node)
     tabbed.current = own && event.key === 'Tab' ? event.shiftKey ? -1 : 1 : 0
-    if (!own || event.key !== 'Escape' || event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !state.details) return
+    if (!own || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !state.details) return
     event.preventDefault()
     event.stopPropagation()
     activity.closeDetails(documentId)
@@ -129,7 +130,11 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
     state={<ActivityStateBadge documentId={documentId} snapshot={snapshot} shown={shown} />} onKeyDown={keyDown}
     tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
     // The Details flyout lies over the monitor's right side, so nothing under it changes size; the rest stays usable (nonmodal).
-    body={<div className="document-body activity-layout" onFocus={event => { if (state.details && tabbed.current) skipCovered(event.target, event.currentTarget, tabbed.current) }}>
+    body={<div className="document-body activity-layout" onPointerDownCapture={() => { tabbed.current = 0 }} onFocus={event => {
+      const way = tabbed.current
+      tabbed.current = 0
+      if (state.details && way) skipCovered(event.target, event.currentTarget, way)
+    }}>
       <div className="document-content">
         <div className="activity-body">
           <Banner snapshot={snapshot} documentId={documentId} login={connection?.login} version={connection?.productVersion ?? connection?.serverVersion} edition={connection?.engineEdition} />
@@ -155,7 +160,10 @@ function HeaderTools({ state, snapshot, shown }: { readonly state: MonitorState;
   // the first sample it is a dash.
   const costs = sampled.length ? sampled : Object.entries(snapshot.probes).filter(([id, probe]) => (shown as readonly string[]).includes(id) && probe.costMs !== undefined)
   const cost = costs.reduce((sum, [, probe]) => sum + probe.costMs!, 0)
-  const detail = (sampled.length ? running : costs).map(([id, probe]) => `${probeSpecs[id as keyof typeof probeSpecs]?.title ?? id}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
+  const titled = (id: string) => probeSpecs[id as keyof typeof probeSpecs]?.title ?? id
+  // The interval may have been changed since it last sampled, so a paused probe says its cost alone.
+  const detail = sampled.length ? running.map(([id, probe]) => `${titled(id)}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
+    : costs.map(([id, probe]) => `${titled(id)}: ${Math.round(probe.costMs!)} ms`).join('\n')
   // Two compact pickers (Calm Pro's "Last 15 min"), so the title and its state keep their room in the one header row.
   return <>
     <select className="activity-select" aria-label="Refresh interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
@@ -320,7 +328,8 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
     return () => watch.dispose()
   }, [])
   const orientation = wide ? 'row' : 'column'
-  const { minimum, maximum } = splitRange(wide ? undefined : height)
+  const floor = paneFloor(useSyncExternalStore(onScrollbarSize, scrollbarSize))
+  const { minimum, maximum } = splitRange(wide ? undefined : height, floor)
   const within = (ratio: number) => Math.min(maximum, Math.max(minimum, ratio)), ratio = within(state.splitRatio)
   const blocked = latestValue(ring, 'blockedSessions')
   const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -341,7 +350,7 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
   // Stacked, each pane keeps its own floor and both together a larger one, which leaves the splitter room to move; side by
   // side they share the height.
   const style = !state.split ? undefined : wide ? { gridTemplateColumns: `minmax(0, ${first}fr) auto minmax(0, ${100 - first}fr)` }
-    : { gridTemplateRows: `minmax(${stackedPanes.pane}px, ${first}fr) auto minmax(${stackedPanes.pane}px, ${100 - first}fr)`, flexBasis: stackedPanes.comfortable, minHeight: stackedPanes.both }
+    : { gridTemplateRows: `minmax(${floor}px, ${first}fr) auto minmax(${floor}px, ${100 - first}fr)`, flexBasis: stackedPanes.comfortable, minHeight: stackedPanes.both }
   return <div ref={box} className="activity-panes" data-orientation={orientation} data-split={state.split ? '' : undefined} style={style}>
     <Pane state={state} slot="primary" blocked={blocked} handle={handle} snapshot={snapshot} />
     {state.split && <>

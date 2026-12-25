@@ -15,6 +15,7 @@ import Skeleton from '../kit/Skeleton'
 import { formatClock } from '../kit/format'
 import { formatCount } from '../results/status'
 import type { DetailsPanel } from './ActivityMonitorService'
+import { planIcon } from './panes/PlanTools'
 import { detailsJob, detailsState, detailsText, detailsTextOf, locksTable, sectionTitle, sessionRows, textNote, transactionsTable, waitsTable } from './session-actions'
 
 export default function SessionDetails({ monitorId, details, planBusy = false }: { readonly monitorId: string; readonly details: DetailsPanel; readonly planBusy?: boolean }) {
@@ -51,8 +52,8 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
   return <aside ref={panel} className="activity-details" role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} data-activity-details={session.sessionId}>
     <div className="activity-details-head">
       <h2 id={titleId} className="activity-details-title">Session {session.sessionId}{session.login && <span className="activity-details-login"> · {session.login}</span>}</h2>
-      <button type="button" className="activity-tool icon-only" aria-label="View live plan" title={`View Live Plan (sys.dm_exec_query_statistics_xml)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name="execution-plan" /></button>
-      <button type="button" className="activity-tool icon-only" aria-label="View cached plan" title={`View Cached Plan (sys.dm_exec_query_plan)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'cached')}><Icon name="file-code" /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="View live plan" title={`View Live Plan (sys.dm_exec_query_statistics_xml)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name={planIcon('viewLivePlan')} /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="View cached plan" title={`View Cached Plan (sys.dm_exec_query_plan)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'cached')}><Icon name={planIcon('viewCachedPlan')} /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Refresh details" title={`Read the session again${whyLine}`} disabled={status === 'loading' || !!why} onClick={() => activity.refreshDetails(monitorId)}><Icon name="refresh" /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Copy details" title="Copy every section as text" disabled={shown?.kind !== 'present'} onClick={copy}><Icon name="copy" /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Close details" title="Close (Escape)" onClick={close}><Icon name="close" /></button>

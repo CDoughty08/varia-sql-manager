@@ -4865,12 +4865,20 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 @container (max-width: 560px) { .activity-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* In a narrow document the state has a line of its own, always, so its words never decide how many lines the header has. */
 @container (max-width: 640px) { .activity-state { flex: 1 0 100%; } }
-/* A narrow pane shows the buttons that stay beside its choices as icons, their names kept as the verbs' are, so the choices keep the room. */
+/* A narrow pane shows the buttons that stay beside its choices as icons, their names kept as the verbs' are, so the choices keep the room;
+   beside the filter box they do so sooner. */
 .scroll-strip.activity-pane-strip { container: activity-tools / inline-size; }
-@container activity-tools (max-width: 560px) {
-  .scroll-strip-end > .activity-tool { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
-  .scroll-strip-end > .activity-tool > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.scroll-strip-end > .activity-filter-box { flex: none; }
+@container activity-tools (min-width: 1200px) { .scroll-strip-end > .activity-filter-box { width: 240px; } }
+@container activity-tools (max-width: 1120px) {
+  .scroll-strip-end > .activity-filter-box ~ .activity-tool:not(.icon-only) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-filter-box ~ .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+@container activity-tools (max-width: 560px) {
+  .scroll-strip-end > .activity-tool:not(.icon-only) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container activity-tools (max-width: 480px) { .scroll-strip-end > .activity-filter-box { width: 110px; min-width: 110px; } }
 /* A narrow monitor shows its verbs as their icons, their names kept in the tooltip and for assistive technology, so the
    title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
    does too, for its filters. */
