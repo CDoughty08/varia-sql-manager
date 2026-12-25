@@ -284,6 +284,27 @@ describe('dock pane sizes', () => {
     }
   })
 
+  it('gives the room of a wider dock to the same pane after a restart in a narrow one, also without the editor', () => {
+    const line: Layout = [['explorer', 278], ['search', 500], ['properties', 662]]
+    const column: Layout = [['explorer', 278], ['search', 500], [[['properties', 396], ['variables', 240]], 662]]
+    for (const layout of [line, column]) for (const width of [833, 900, 1100]) {
+      const api = dock(layout), widths = (of: DockviewApi) => ['explorer', 'search', 'properties'].map(id => boxes(of)[id]!.width)
+      const resize = (of: DockviewApi, to: number) => { of.layout(to, 636); fitDock(of) }
+      fitDock(api)
+      resize(api, width)
+      const saved = dockLayout(api), restored = dock(layout, width)
+      restored.fromJSON(saved)
+      restored.layout(width, 636)
+      holdSavedWidths(restored, saved)
+      fitDock(restored)
+      for (const to of [width, 1200, 1440, 2600]) {
+        for (const of of [api, restored]) resize(of, to)
+        expect(widths(restored), `${width} to ${to}`).toEqual(widths(api))
+      }
+      expect(widths(restored)).toEqual([278, 500, 1822])
+    }
+  })
+
   it('keeps every size when a drop or a refused move leaves the panes where they are', () => {
     for (const [name, layout] of Object.entries(layouts)) {
       const api = dock(layout), before = boxes(api)

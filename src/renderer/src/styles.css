@@ -3082,6 +3082,24 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar:not(.query-popout-footer) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
 }
+/* An open transaction's chip never gives way, so in both kinds of window it keeps its icon and count alone, and the rest folds
+   earlier to leave the names room. The main one, narrower still, ends without the line and column, then without the server,
+   whole: beside the chip there is no room for a separator that shows nothing. */
+@media (max-width: 620px) {
+  .status-bar:has(.query-txn-status-chip) :is(.query-txn-chip-word, .editor-status-character, .editor-status-mode[aria-pressed="false"], .editor-status-sql > [data-icon] + span) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+@media (max-width: 520px) {
+  .status-bar.query-popout-footer:has(.query-txn-status-chip) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .editor-status-position { display: none; }
+}
+@media (max-width: 460px) {
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .query-status-server:has(~ .query-status-database) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) :is(.query-status-server ~ .query-status-database, .query-status-server + .query-status-login + .status-spid-room + .query-status-segment)::before { content: none; }
+}
 @media (max-width: 460px) { .status-bar:not(.query-popout-footer) .editor-status-sql > [data-icon] + span { display: none; } }
 .editor-status-size-warning { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); font-weight: 500; }
 .editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }

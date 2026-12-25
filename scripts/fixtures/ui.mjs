@@ -473,6 +473,16 @@ export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
 export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
 /** The same chip in a window's status bar. */
 export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Which of the connection's facts and the open transaction's chip a window's status bar has room to show: a name cut short counts, one with no letters left does not. */
+export const statusFactsRead = page => statusBar(page).evaluate((bar, facts) => {
+  const status = bar.querySelector('[role="status"][aria-label="Query status"]'), { left, right } = status.getBoundingClientRect()
+  const read = item => {
+    if (!item?.checkVisibility() || item.hasAttribute('data-squeezed')) return false
+    const box = item.getBoundingClientRect()
+    return box.width > 0 && box.left >= left - 1 && box.right <= right + 1
+  }
+  return { server: read(status.querySelector(facts.server)), database: read(status.querySelector(facts.database)), chip: read(status.querySelector('button[aria-label^="Open transaction"]')) }
+}, queryFacts)
 /** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
 export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
   [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))

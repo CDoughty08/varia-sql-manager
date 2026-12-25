@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, pageSelected, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryScopeFit, queryServer, queryTransactionChip, queryTransactionChipGap, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, dockPanelSash, paneMenuButton, tabCountPlace, shelfLinePoints, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, statusFactsRead, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, pageSelected, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryScopeFit, queryServer, queryTransactionChip, queryTransactionChipGap, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, dockPanelSash, paneMenuButton, tabCountPlace, shelfLinePoints, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1379,6 +1379,16 @@ try {
     await page.keyboard.press('F5')
     await expect(queryTransactionChip(page)).toBeVisible()
     await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction' }).toBeLessThanOrEqual(0)
+    // Zoomed in, the status bar keeps the database beside the transaction's chip, and the server until the very narrowest.
+    const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+    const pageWidth = () => page.evaluate(() => innerWidth), fullWidth = await pageWidth()
+    for (const level of [3, 3.5, 4, 5]) {
+      await zoom(level)
+      await expect.poll(async () => Math.abs(await pageWidth() - fullWidth / 1.2 ** level), { message: `zoom level ${level}` }).toBeLessThan(3)
+      await expect.poll(() => statusFactsRead(page), { message: `status bar at zoom level ${level}` }).toEqual({ server: level < 5, database: true, chip: true })
+    }
+    await zoom(0)
+    await expect.poll(pageWidth).toBe(fullWidth)
     await clickQueryPlanOption(page, 'Include Actual Plan')
     await expect(queryPlanButton(page)).toHaveAccessibleName('Actual Plan')
     await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction and the actual plan' }).toBeLessThanOrEqual(0)

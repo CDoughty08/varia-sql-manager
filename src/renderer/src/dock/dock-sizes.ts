@@ -70,7 +70,9 @@ export function arrangeDock(tree: DockTree, panes: ReadonlyMap<string, DockPane>
   function lengths(line: readonly DockTree[], axis: Axis, total: number): number[] {
     const sizes = line.map(node => usual(node, axis)), order = line.map((_, index) => index).sort((a, b) => sizes[b]! - sizes[a]!)
     const holder = line.findIndex(node => !moved(node) && roomy(node))
-    const fill = holder >= 0 ? holder : order.find(index => some(line[index]!, id => !!pane(id).size)) ?? 0
+    // The longest by its own width: panes squeezed in a narrow dock can stand in another order.
+    const own = line.map(node => whole(node, axis)), longest = [...order].sort((a, b) => own[b]! - own[a]!)
+    const fill = holder >= 0 ? holder : longest.find(index => some(line[index]!, id => !!pane(id).size)) ?? 0
     const rest = () => total - sizes.reduce((sum, size, index) => index === fill ? sum : sum + size, 0)
     for (const [index, node] of line.entries()) {
       if (index === fill || !moved(node) || pane(node).wanted?.(axis) !== undefined) continue
