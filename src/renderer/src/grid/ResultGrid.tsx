@@ -194,8 +194,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   // The panels are only listened to, as the grid draws nothing of them and must not render again for them.
   const { output } = workbench
   useLayoutEffect(() => {
-    const on = (panel: 'columnProfile' | 'cellPreview') => Number(output.get(tabId).grid?.[panel] ?? settings.getSnapshot().values[`queryResults.grid.${panel}`])
-    const count = () => on('columnProfile') + on('cellPreview') + Number(!!pivot.getSnapshot().tabs[tabId]?.open)
+    const on = (panel: 'columnProfile' | 'cellPreview') => output.get(tabId).grid?.[panel] ?? settings.getSnapshot().values[`queryResults.grid.${panel}`]
+    const count = () => [on('columnProfile'), on('cellPreview'), pivot.getSnapshot().tabs[tabId]?.open].filter(Boolean).length
     let last = count()
     const check = () => {
       const now = count(), opened = now > last
