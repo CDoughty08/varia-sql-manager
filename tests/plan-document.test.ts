@@ -222,10 +222,10 @@ it('comes back to where the XML was scrolled, and to its selection when that cha
   const scroll = (scrollLeft: number) => { left = Math.min(scrollLeft, known); for (const listener of [...listeners]) listener() }
   const editor = { layout() {}, getModel: () => shown, getSelection: () => place, onDidScrollChange: listen, onDidChangeCursorSelection: listen,
     updateOptions: (options: { stopRenderingLineAfter: number }) => { limit = options.stopRenderingLineAfter; known = 0; scroll(left) },
-    getVisibleRanges: () => [{ startLineNumber: 1, endLineNumber: 1 }], getWidthOfLine: () => known = limit * 8,
-    getOffsetForColumn: (_line: number, column: number) => column * 8, getTopForLineNumber: () => 0, getLayoutInfo: () => ({ contentWidth: width, height: 400 }),
+    getVisibleRanges: () => [{ startLineNumber: 1, endLineNumber: 1 }], getWidthOfLine: () => known = limit,
+    getOffsetForColumn: (_line: number, column: number) => column, getTopForLineNumber: () => 0, getLayoutInfo: () => ({ contentWidth: width, height: 400 }),
     getScrollLeft: () => left, getScrollTop: () => top, setScrollPosition: (value: { scrollLeft?: number; scrollTop?: number }) => { top = value.scrollTop ?? top; if (value.scrollLeft !== undefined) scroll(value.scrollLeft) },
-    revealRangeInCenter: (value: typeof place) => { calls.push(`reveal ${value.startColumn}`); editor.getWidthOfLine(); scroll(value.startColumn * 8) } }
+    revealRangeInCenter: (value: typeof place) => { calls.push(`reveal ${value.startColumn}`); editor.getWidthOfLine(); scroll(value.startColumn) } }
   const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => editor }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
   const show = (visible: boolean, source = true) => act(async () => root.render(createElement(WorkbenchProvider, { workbench,
     children: visible ? createElement(PlanDocument, { documentId: 'read', source, onSource() {} }) : null })))
@@ -234,30 +234,30 @@ it('comes back to where the XML was scrolled, and to its selection when that cha
     expect(calls).toEqual(['reveal 20000'])
     calls.length = 0
     // Read on, away from the selected operator, then to another tab, whose document scrolls the same editor.
-    scroll(120_000)
+    scroll(18_000)
     shown = other; scroll(0)
     await show(false)
     expect(listeners.size).toBe(0)
     shown = model
     await show(true)
-    expect([left, calls]).toEqual([120_000, []])
+    expect([left, calls]).toEqual([18_000, []])
     // The same from the graph.
-    scroll(90_000)
+    scroll(17_000)
     await show(true, false)
     expect(left).toBe(0)
     await show(true)
-    expect([left, calls]).toEqual([90_000, []])
+    expect([left, calls]).toEqual([17_000, []])
     // A caret put near the start does not cut the line shorter where the person reads.
-    place = range(5); scroll(130_000)
+    place = range(5); scroll(19_500)
     await show(false)
     await show(true)
-    expect([left, calls]).toEqual([130_000, []])
+    expect([left, calls]).toEqual([19_500, []])
     // In a narrower editor, a selection that was in view is kept in view.
-    place = range(16_250); scroll(129_500)
+    place = range(16_250); scroll(16_100)
     await show(false)
-    width = 300
+    width = 100
     await show(true)
-    expect([left, calls]).toEqual([130_000, ['reveal 16250']])
+    expect([left, calls]).toEqual([16_250, ['reveal 16250']])
     calls.length = 0
     // A place chosen while another tab showed is where to go.
     await show(false)
