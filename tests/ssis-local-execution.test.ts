@@ -692,6 +692,10 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     for (const event of collector.events) studio.applyExecutionEvent(event)
     expect(studio.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' })
     studio.dispose()
+    const none = async () => ({ ok: false })
+    const reloaded = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {}, getWorkspace: none, listRecent: none, listVault: none, getExecutionState: async () => ({ ok: true, value: client.getActiveRuns() }) } as never } as never)
+    await vi.waitFor(() => expect(reloaded.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' }))
+    reloaded.dispose()
     end()
     await collector.waitFor(event => event.type === 'completed')
   })
@@ -1288,6 +1292,78 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(followBtn().getAttribute('aria-pressed')).toBe('true')
     expect(followBtn().textContent).toContain('Follow')
     expect(body.scrollTop).toBe(900)
+  })
+
+  it('keeps the groups of looped tasks open from their first run until the package ends, unless the user closes one', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+    const line = (seq: number, source: string): ExecutionOutputLogEntry => ({ seq, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source, nodeId: source, message: 'Started.' })
+    const entries = [line(1, 'Init'), line(2, 'Compute'), line(3, 'Later')]
+    const toggle = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button.ssis-exec-group-toggle')].find(button => button.textContent?.includes(label))!
+    const show = (nodeStatuses: Record<string, SsisNodeExecutionStatus>, status: 'running' | 'succeeded' = 'running') => {
+      act(() => { root.render(createElement(ExecutionOutputLog, { status, packageName: 'Loop', entries, errorCount: 0, warningCount: 0, droppedCount: 0, nodeStatuses, onClear: vi.fn() })) })
+      return ['Init', 'Compute', 'Later'].filter(label => toggle(label).getAttribute('aria-expanded') === 'true')
+    }
+    expect(show({ Init: 'running', Compute: 'pending', Later: 'pending' })).toEqual(['Init'])
+    for (let run = 0; run < 3; run++) {
+      expect(show({ Init: 'succeeded', Compute: 'running', Later: 'pending' })).toEqual(['Init', 'Compute'])
+      expect(show({ Init: 'running', Compute: 'succeeded', Later: 'pending' })).toEqual(['Init', 'Compute'])
+    }
+    act(() => { toggle('Init').click() })
+    expect(show({ Init: 'succeeded', Compute: 'succeeded', Later: 'pending' })).toEqual(['Compute'])
+    expect(show({ Init: 'running', Compute: 'succeeded', Later: 'pending' })).toEqual(['Compute'])
+    expect(show({ Init: 'succeeded', Compute: 'succeeded', Later: 'succeeded' }, 'succeeded')).toEqual([])
+    // The next run starts with what it runs itself.
+    expect(show({ Init: 'pending', Compute: 'pending', Later: 'running' })).toEqual(['Later'])
+  })
+
+  it('stays paused when a group that opens or closes moves the view to the end, and resumes when the user scrolls there', () => {
+    const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: sampleEntries(), errorCount: 1, warningCount: 1, droppedCount: 0, perfSnapshot: samplePerfSnapshot(), onClear: vi.fn() }))
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const following = () => host.querySelector('button.ssis-exec-follow-btn')!.getAttribute('aria-pressed') === 'true'
+    let height = 2000
+    Object.defineProperty(body, 'scrollHeight', { get: () => height, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+    const moved = (top: number, nextHeight = height) => {
+      height = nextHeight
+      body.scrollTop = top
+      act(() => { body.dispatchEvent(new Event('scroll')) })
+      return following()
+    }
+    const wheel = (deltaY: number) => act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true })) })
+    const key = (name: string) => act(() => { body.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })) })
+    moved(1800)
+    wheel(-60)
+    expect(moved(1740)).toBe(false)
+    // One group closes, which leaves the view at the end, and another opens above it.
+    expect(moved(100, 300)).toBe(false)
+    expect(moved(1800, 2000)).toBe(false)
+    // So do lines of a full log that come above as many as go below.
+    moved(1740)
+    expect(moved(1800)).toBe(false)
+    moved(1740)
+    // New lines arrive while the user scrolls down to the end.
+    wheel(60)
+    expect(moved(1850, 2050)).toBe(true)
+    wheel(-60)
+    moved(1790)
+    key('End')
+    expect(moved(1900, 2100)).toBe(true)
+    // A drag of the scroll bar resumes there too, but not once the button is released, which only the next move tells.
+    const pointer = (type: string, buttons: number) => act(() => { body.dispatchEvent(new PointerEvent(type, { buttons, bubbles: true })) })
+    wheel(-60)
+    moved(1700)
+    pointer('pointerdown', 1)
+    pointer('pointermove', 0)
+    expect(moved(1900)).toBe(false)
+    moved(1700)
+    pointer('pointerdown', 1)
+    expect(moved(1950, 2150)).toBe(true)
   })
 
   it('goes on following while groups open and close, until the user scrolls up or takes the scroll bar', () => {

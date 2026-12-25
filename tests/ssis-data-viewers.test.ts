@@ -1073,10 +1073,17 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
 
     const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
     for (const ev of events) studio.applyExecutionEvent(ev)
-    const live = studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
-    studio.dispose()
+    const viewer = () => studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
+    const live = viewer()
     expect(live).toMatchObject({ omittedRows: limit + 8, state: 'completed' })
     expect(live.rows).toHaveLength(limit)
+    // Batches that fit, and further rounds of a loop, keep the count of the rows left out before them.
+    const meta = events.find(ev => ev.type === 'viewerMeta')!, batch = events.find(ev => ev.type === 'viewerBatch')!
+    for (const ev of [batch, { ...meta, iterationIndex: 2 }, { ...batch, iterationIndex: 2 }] as SsisExecutionEvent[]) {
+      studio.applyExecutionEvent(ev)
+      expect(viewer().omittedRows, ev.type).toBe(limit + 8)
+    }
+    studio.dispose()
 
     expect(viewerSampleNote(live)).toBe('4,104 rows could not be shown and are missing here and from exports.')
     // The rows left out are among the first ones, so the note counts them as read.

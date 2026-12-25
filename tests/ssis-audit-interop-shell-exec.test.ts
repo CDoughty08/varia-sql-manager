@@ -1452,7 +1452,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     await act(async () => { vi.advanceTimersByTime(450) })
     expect(tlMounted.host.textContent).toContain('1.4')
     // Swap to a new snapshot (totalDurationMs: 2000) -> first frame must show 2.00s, NOT 2.45s
-    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, totalDurationMs: 2000 }
+    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, capturedAt: new Date().toISOString(), totalDurationMs: 2000 }
     act(() => { tlMounted.root.render(createElement(ExecutionTimelineDock, { snapshot: snap2 })) })
     expect(tlMounted.host.textContent).toContain('2.00s')
     expect(tlMounted.host.textContent).not.toContain('2.4')

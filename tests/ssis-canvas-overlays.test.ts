@@ -426,6 +426,8 @@ describe('designer layout rules', () => {
     expect(source.slice(selected, stop).match(/<button/g)).toHaveLength(1)
     expect(stop).toBeLessThan(at('>Pause at Start<'))
     expect(source).toContain('<ReservedLabel text={chip.label} options={allRunStatusLabels} />')
+    // The time is shorter once the run is over: 95ms after 00:00.0.
+    expect(rule('.ssis-run-timer > :last-child')).toContain('min-width: 7ch;')
     // Paused is a button with a border, and as wide as the chip it replaces.
     expect(rule('.ssis-run-status-chip')).toContain('padding: 0 8px;')
     expect(rule('.ssis-attach-chip')).toContain('padding: 0 calc(var(--varia-space-2) - 1px);')
@@ -603,7 +605,7 @@ describe('designer layout rules', () => {
 
   it('keeps red in the Timeline for failures, not for the critical path of a run that succeeded', () => {
     const red = /error|critical(Back|Fore)/
-    const blocks = [...css.matchAll(/^([^{}\n]*\.ssis-gantt-(?:bar|kpi|crit-tag)\b[^{}\n]*) \{([^}]*)\}/gm)]
+    const blocks = [...css.matchAll(/^([^{}\n]*\.ssis-gantt-(?:bar|kpi|crit-tag|delta)\b[^{}\n]*) \{([^}]*)\}/gm)]
     expect(blocks.length).toBeGreaterThan(8)
     expect(blocks.filter(([, , body]) => red.test(body!)).map(([, selector]) => selector)).toEqual(['.ssis-gantt-bar.is-failed'])
     // A failed bar on the critical path stays red: its rule comes later.

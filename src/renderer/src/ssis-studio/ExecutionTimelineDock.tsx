@@ -277,13 +277,13 @@ export default function ExecutionTimelineDock({
   const [criticalOnly, setCriticalOnly] = useState(false)
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const isLive = snapshot?.isLive === true
-  const shouldTick = isLive && snapshot?.status !== 'paused'
+  // From when the snapshot was taken, not from when it was shown: a paused run or a long task sends no other for long.
+  const sinceTaken = (snap: SsisPerfSnapshot | null) => snap?.isLive ? Math.max(0, Date.now() - (Date.parse(snap.capturedAt) || Date.now())) : 0
   // Tie elapsed tick delta to the snapshot reference so new live snapshots render at +0ms on their very first frame.
-  const [liveClock, setLiveClock] = useState<{ readonly snap: SsisPerfSnapshot | null; readonly extraMs: number }>({
+  const [liveClock, setLiveClock] = useState<{ readonly snap: SsisPerfSnapshot | null; readonly extraMs: number }>(() => ({
     snap: snapshot,
-    extraMs: 0
-  })
-  const anchorMsRef = useRef(Date.now())
+    extraMs: sinceTaken(snapshot)
+  }))
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
 
@@ -293,20 +293,19 @@ export default function ExecutionTimelineDock({
   }, [runKey])
 
   useEffect(() => {
-    anchorMsRef.current = Date.now()
-    setLiveClock({ snap: snapshot, extraMs: 0 })
+    setLiveClock({ snap: snapshot, extraMs: sinceTaken(snapshot) })
   }, [snapshot])
 
   useEffect(() => {
-    if (!shouldTick) {
+    if (!isLive) {
       setLiveClock({ snap: snapshotRef.current, extraMs: 0 })
       return
     }
     const handle = setInterval(() => {
-      setLiveClock({ snap: snapshotRef.current, extraMs: Math.max(0, Date.now() - anchorMsRef.current) })
+      setLiveClock({ snap: snapshotRef.current, extraMs: sinceTaken(snapshotRef.current) })
     }, 100)
     return () => clearInterval(handle)
-  }, [shouldTick])
+  }, [isLive])
 
   const rows = useMemo(
     () => (snapshot ? buildTimelineRows(snapshot, criticalOnly, collapsedKeys) : []),
@@ -324,7 +323,7 @@ export default function ExecutionTimelineDock({
     </div>
   }
 
-  const tickDeltaMs = shouldTick && liveClock.snap === snapshot ? liveClock.extraMs : 0
+  const tickDeltaMs = isLive && liveClock.snap === snapshot ? liveClock.extraMs : 0
   const effectiveTotalDurationMs = snapshot.totalDurationMs + tickDeltaMs
   const hasRunningCriticalSpan = isLive && snapshot.spans.some(s => s.status === 'running' && s.isCriticalPath)
   const effectiveCriticalPathMs = hasRunningCriticalSpan

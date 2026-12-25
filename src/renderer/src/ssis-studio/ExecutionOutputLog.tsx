@@ -672,6 +672,7 @@ export default function ExecutionOutputLog({
   const [follow, setFollow] = useState(true)
   const [manualOverrides, setManualOverrides] = useState<Readonly<Record<string, boolean>>>({})
   const [searchOverrides, setSearchOverrides] = useState<Readonly<Record<string, boolean>>>({})
+  const [openedKeys, setOpenedKeys] = useState<ReadonlySet<string>>(new Set())
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null)
   const [scrollState, setScrollState] = useState<{ readonly top: number; readonly height: number }>({ top: 0, height: 0 })
@@ -686,6 +687,8 @@ export default function ExecutionOutputLog({
   const lastScrollTopRef = useRef(0)
   const lastScrollHeightRef = useRef(0)
   const programmaticScrollRef = useRef(false)
+  const scrollingDownRef = useRef(false)
+  const draggingRef = useRef(false)
   const scrollRafRef = useRef<number | null>(null)
   const scrollRafViewRef = useRef<(Window & typeof globalThis) | null>(null)
   const prevLastEntryKeyRef = useRef(lastEntryKey)
@@ -786,6 +789,15 @@ export default function ExecutionOutputLog({
     [entries, perfSnapshot]
   )
 
+  // A group opened because its task runs stays open until the run ends: the tasks of a loop start and end many times a
+  // second, and closing their groups each time would throw the view about.
+  if (ssisRunIsOver(status)) {
+    if (openedKeys.size > 0) setOpenedKeys(new Set())
+  } else {
+    const started = groups.filter(group => group.status === 'running' && !openedKeys.has(group.key))
+    if (started.length > 0) setOpenedKeys(new Set([...openedKeys, ...started.map(group => group.key)]))
+  }
+
   const searchActive = search.trim().length > 0
   const filterActive = filter !== 'all'
 
@@ -797,10 +809,11 @@ export default function ExecutionOutputLog({
       return manualOverrides[group.key]!
     }
     return group.status === 'running'
+      || openedKeys.has(group.key)
       || group.totalErrorCount > 0
       || group.totalWarningCount > 0
       || filterActive
-  }, [searchActive, searchOverrides, manualOverrides, filterActive])
+  }, [searchActive, searchOverrides, manualOverrides, openedKeys, filterActive])
 
   const toggleGroup = useCallback((group: ExecutionOutputGroup) => {
     const next = !isGroupExpanded(group)
@@ -890,13 +903,14 @@ export default function ExecutionOutputLog({
     const scrolledDown = el.scrollTop > lastScrollTopRef.current
     const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1
     lastScrollTopRef.current = el.scrollTop
-    // A group that opens or closes as its task starts and ends moves the view too; that is not the user scrolling away,
-    // who is noticed by the wheel, a key or the press on the scroll bar.
+    // A group that opens or closes moves the view too; that is not the user scrolling away, who is noticed by the wheel,
+    // a key or the press on the scroll bar. In a full log the lines above come and go at the same height, which can take
+    // the view to its end, so only the user's own move there resumes.
     const resized = lastScrollHeightRef.current > 0 && el.scrollHeight !== lastScrollHeightRef.current
     lastScrollHeightRef.current = el.scrollHeight
     if (follow && !resized && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
       setFollow(false)
-    } else if (!follow && scrolledDown && distanceFromBottom <= SCROLL_RESUME_THRESHOLD_PX && el.scrollHeight > el.clientHeight) {
+    } else if (!follow && scrolledDown && (scrollingDownRef.current || draggingRef.current) && distanceFromBottom <= SCROLL_RESUME_THRESHOLD_PX && el.scrollHeight > el.clientHeight) {
       setFollow(true)
     }
   }, [follow])
@@ -1033,10 +1047,24 @@ export default function ExecutionOutputLog({
       role="log"
       aria-live="polite"
       onScroll={handleBodyScroll}
-      onWheel={ev => { if (ev.deltaY < 0 && ev.currentTarget.scrollTop > 0) setFollow(false) }}
+      onWheel={ev => {
+        if (ev.deltaY !== 0) scrollingDownRef.current = ev.deltaY > 0
+        if (ev.deltaY < 0 && ev.currentTarget.scrollTop > 0) setFollow(false)
+      }}
       // The scroll event of the key tells whether it moved the view: a height that changed before the key is not its doing.
-      onKeyDown={ev => { if (['ArrowUp', 'PageUp', 'Home'].includes(ev.key) || ev.shiftKey && (ev.key === 'Tab' || ev.key === ' ')) lastScrollHeightRef.current = ev.currentTarget.scrollHeight }}
-      onPointerDown={ev => { if (ev.target === ev.currentTarget && ev.nativeEvent.offsetX >= ev.currentTarget.clientWidth) setFollow(false) }}
+      onKeyDown={ev => {
+        if (['ArrowUp', 'PageUp', 'Home'].includes(ev.key) || ev.shiftKey && (ev.key === 'Tab' || ev.key === ' ')) {
+          scrollingDownRef.current = false
+          lastScrollHeightRef.current = ev.currentTarget.scrollHeight
+        } else if (['ArrowDown', 'PageDown', 'End', 'Tab', ' '].includes(ev.key)) scrollingDownRef.current = true
+      }}
+      // The scroll bar takes the release of the button, so the next move without a button tells of it.
+      onPointerMove={ev => { if (ev.buttons === 0) draggingRef.current = false }}
+      onPointerDown={ev => {
+        draggingRef.current = true
+        scrollingDownRef.current = false
+        if (ev.target === ev.currentTarget && ev.nativeEvent.offsetX >= ev.currentTarget.clientWidth) setFollow(false)
+      }}
     >
       {droppedCount > 0 && <div className="ssis-exec-log-note is-warning">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</div>}
       {trimmedCount > 0 && <div className="ssis-exec-log-note" aria-live="off">{trimmedCount.toLocaleString()} older {trimmedCount === 1 ? 'message' : 'messages'} left out.</div>}

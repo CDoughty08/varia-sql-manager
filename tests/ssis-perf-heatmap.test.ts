@@ -1540,6 +1540,15 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     expect(status().getAttribute('title')).toContain('Total: 1.50s\nCritical Path: 1.50s (100%)\nPeak Parallelism: 1x')
     expect(host.querySelector('.ssis-gantt-kpi')!.getAttribute('title')).toContain('Critical Path: 1.50s (100%)')
 
+    // A run that is paused at its start counts the wait too, as the Run Bar does, also from before the Timeline opened.
+    const paused = buildLiveLocalPerfSnapshot({ packageId: 'pkg-live', packageName: 'OrdersLive.dtsx', runId: 'run-paused', status: 'paused', startedAtMs: Date.now() - 30, spans: [] })
+    act(() => { vi.advanceTimersByTime(1000) })
+    act(() => { root.render(createElement(ExecutionTimelineDock, { key: 'opened later', snapshot: paused })) })
+    expect(status().textContent).toBe('Paused')
+    expect(host.textContent).toContain('Total: 1.03s')
+    act(() => { vi.advanceTimersByTime(2500) })
+    expect(host.textContent).toContain('Total: 3.53s')
+
     // Transition snapshot.isLive -> false -> Live badge gone, running class gone, interval cleaned up
     const finalSnap = buildLocalPerfSnapshot({
       packageId: 'pkg-live',

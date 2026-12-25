@@ -1073,7 +1073,7 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
   })
 
   /** Two components with a path between them, `gap` apart, and what the engine drew of it. */
-  const dataFlowCanvas = async (gap: number, size: { width: number; height: number }, camera?: { x: number; y: number; scale: number }) => {
+  const dataFlowCanvas = async (gap: number, size: { width: number; height: number }, camera?: { x: number; y: number; scale: number }, onSelectPath: (id: string | null) => void = () => {}) => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')
     Object.defineProperty(root, 'clientWidth', { get: () => size.width })
@@ -1085,12 +1085,12 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     const engine = new SsisCanvasEngine({
       root, scene: buildControlFlowScene([], [], { nodes: {}, annotations: [] }), colors, selectedNodes: new Set(), selectedConstraints: new Set(), ...(camera ? { camera } : {}), interactionMode: 'select',
       overlays: () => ({ top: 48, bar: 40 }),
-      dataFlow: { scene: sceneAt(100), selectedComponents: new Set(), selectedPaths: new Set(), onSelectComponents() {}, onSelectPath() {} } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>,
+      dataFlow: { scene: sceneAt(100), selectedComponents: new Set(), selectedPaths: new Set(), onSelectComponents() {}, onSelectPath } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>,
       onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
     })
     await Promise.resolve()
     return {
-      engine, sceneAt,
+      engine, sceneAt, root,
       resized: (height: number) => { size.height = height; (engine as unknown as { host: { resize(): void } }).host.resize() },
       draw: () => { for (const list of [perfHooks.boxes, perfHooks.circles, perfHooks.lines]) list.length = 0; (engine as unknown as { draw(): void }).draw(); return { boxes: [...perfHooks.boxes], circles: [...perfHooks.circles], lines: [...perfHooks.lines], texts: perfHooks.texts.filter(text => text.visible) } },
       dispose: () => { engine.dispose(); raf.mockRestore() }
@@ -1099,7 +1099,8 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
 
   it.each([['60,000 rows', { p1: { rows: 60_000, active: false } }], ['Data Viewer', {}]])('draws the "%s" label of a short path clear of both components, where a click selects the path', async (label, rowCounts) => {
     perfHooks.texts.length = 0
-    const { engine, sceneAt, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 })
+    const onSelectPath = vi.fn()
+    const { engine, sceneAt, root, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 }, onSelectPath)
     const scene = sceneAt(200)
     engine.updateDataFlow(scene, new Set(), new Set(), null, null, 'select', rowCounts as never, undefined, new Set(['p1']))
     const { boxes, circles, lines, texts } = draw()
@@ -1116,7 +1117,17 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(middle).not.toBe(mid.y)
     expect(lines).toContainEqual({ x1: mid.x, y1: mid.y, x2: mid.x, y2: middle < mid.y ? pill.y + pill.height : pill.y })
     // Over the end of a component, which is under or above the label and not behind it.
-    expect(engine.hitTestDataFlowClient(10 + pill.x + 4, 20 + pill.y + 9)).toEqual({ kind: 'path', pathId: 'p1' })
+    const at = { clientX: 10 + pill.x + 4, clientY: 20 + pill.y + 9, bubbles: true }
+    expect(engine.hitTestDataFlowClient(at.clientX, at.clientY)).toEqual({ kind: 'path', pathId: 'p1' })
+    root.setPointerCapture = root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+    root.dispatchEvent(new PointerEvent('pointermove', { ...at, pointerId: 1 }))
+    expect(root.style.cursor).toBe('pointer')
+    for (const button of [0, 2]) {
+      onSelectPath.mockClear()
+      root.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerId: 1, button, buttons: button || 1 }))
+      expect(onSelectPath, `button ${button}`).toHaveBeenLastCalledWith('p1')
+    }
     dispose()
   })
 
