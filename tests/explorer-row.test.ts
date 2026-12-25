@@ -420,7 +420,7 @@ describe('Object Explorer row styles', () => {
     // The end wraps below the row, which clips it; explorer-smoke measures it in the narrowest pane.
     const row = '.explorer-row:is(.counted, .filtered)'
     expect([declared(row, 'flex-wrap'), declared(row, 'align-content'), declared(row, 'overflow'), declared('.oe-count', 'flex')]).toEqual([['wrap'], ['flex-start'], ['clip'], ['none']])
-    expect([declared('.oe-label', 'width'), declared('.oe-label', '--oe-label-room')]).toEqual([['var(--oe-label-share)'], ['max(0px, 100cqw - var(--oe-indent, 0px) - 49px)']])
+    expect([declared('.oe-label', 'width'), declared('.explorer-row', '--oe-label-room')]).toEqual([['var(--oe-label-share)'], ['max(0px, 100cqw - var(--oe-indent, 0px) - 49px)']])
     // The name asks for all its text, so the count and "(filtered)" never come back at its cost.
     expect(declared(`${row} > .oe-label`, 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-room)))'])
     expect(declared('.oe-filtered', 'flex')).toEqual(['none'])
@@ -572,6 +572,10 @@ describe('Object Explorer row styles', () => {
   })
   it('keep a login\'s name whole up to 65 % of its row while its static chips give way first (M5)', () => {
     expect(declared('.explorer-row.static-chips', '--oe-label-share')).toEqual(['65cqw'])
+    // The row's share reaches the name only while the name declares none of its own.
+    const own = (...row: string[]) => computed(['.oe-label'], false, [['.explorer-row', ...row]]), held = (...row: string[]) => computed(['.explorer-row', ...row])
+    expect([own().has('--oe-label-share'), own('.has-chips', '.static-chips').has('--oe-label-share')]).toEqual([false, false])
+    expect([held().get('--oe-label-share'), held('.has-chips', '.static-chips').get('--oe-label-share')]).toEqual(['min(35cqw, 10em, var(--oe-label-room))', '65cqw'])
     expect(declared('.explorer-row.has-chips > .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most))))'])
     expect(declared('.explorer-row.has-chips > .oe-label', 'min-width')).toEqual(['0'])
   })

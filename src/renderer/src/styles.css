@@ -521,9 +521,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * cqw, 10em): the automatic minimum of a flex item that clips rather than scrolls (overflow: clip) is the smaller of its
  * min-content and its specified width. So a server's tag shows whole beside a short name, and a long name keeps a share. The
  * share is no more than a row has after its indent, arrow, icon and gaps (48 px; cqw leaves out the padding), so a deep
- * row's name is cut in the pane instead of making it scroll sideways.
+ * row's name is cut in the pane instead of making it scroll sideways. The row holds both, so a kind of row can set its own
+ * share: declared on the label, they would win over the row's.
  */
-.oe-label { --oe-label-room: max(0px, 100cqw - var(--oe-indent, 0px) - 49px); --oe-label-share: min(35cqw, 10em, var(--oe-label-room)); flex: 1000 1 0; width: var(--oe-label-share); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
+.explorer-row { --oe-label-room: max(0px, 100cqw - var(--oe-indent, 0px) - 49px); --oe-label-share: min(35cqw, 10em, var(--oe-label-room)); }
+.oe-label { flex: 1000 1 0; width: var(--oe-label-share); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-row.folder .oe-label { color: var(--varia-objectExplorer-headingForeground); }
 .explorer-row.system-folder .oe-label { color: var(--varia-objectExplorer-sublabelForeground); }
 .explorer-row.system-folder .oe-icon.folder { opacity: 0.72; }
