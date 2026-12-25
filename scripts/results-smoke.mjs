@@ -1496,8 +1496,12 @@ try {
   const localMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   const localItems = await menuItemNames(localMenu)
   for (const item of ['Copy', 'Copy with Headers', 'Select All', 'Sort Ascending', 'Sort Descending', 'Clear Sort', 'Fit Column']) expect(localItems).toContain(item)
-  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'View', 'Close Results']) expect(localItems).not.toContain(item)
+  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'Close Results']) expect(localItems).not.toContain(item)
   expect(await menuItemNames(localMenu, { disabled: true })).toContain('Save Results As…')
+  // Its View menu has the white space marks and none of a query result's panels.
+  await localMenu.getByRole('menuitem', { name: 'View', exact: true }).click()
+  await expect.poll(() => menuItemNames(page.getByRole('menu', { name: 'View', exact: true }))).toEqual(['Show Spaces and Tabs', 'Show All White Space'])
+  await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   // A page saves through main's dialog: the same CSV a results grid writes, in the order shown.
   await mountLocal(localTable, { label: 'Local page', preset: 'page', suggestedName: 'Orders-Columns' })

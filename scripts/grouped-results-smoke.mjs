@@ -41,8 +41,8 @@ async function run(sql) {
 
 async function toggleFromPalette() {
   await page.keyboard.press('F1')
-  await page.keyboard.type('show results as tabs')
-  await expect(quickInputActive(page)).toContainText('Query: Show Results as Tabs')
+  await page.keyboard.type('results as tabs')
+  await expect(quickInputActive(page)).toContainText('Query: Results as Tabs')
   await page.keyboard.press('Enter')
 }
 
@@ -376,7 +376,7 @@ try {
   await expect(resultTabPanel(page)).toBeVisible()
   console.log('Grouped results checks: the Messages strip opens beside the tabs when the pane fits both rows, a grid and the strip.')
 
-  // 8. The palette's Show Results as Tabs from a grid switches the layout, and the grid of the same view takes the focus
+  // 8. The palette's Results as Tabs from a grid switches the layout, and the grid of the same view takes the focus
   // back; then Stacked again from the editor: every grid is drawn, nothing was rebuilt.
   await resultTab(page, 'Result 1').click()
   await gridCell(resultGrid(page, 'Result 1'), 1, 0).click()
