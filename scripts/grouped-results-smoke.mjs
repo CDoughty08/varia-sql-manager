@@ -517,9 +517,9 @@ try {
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
   // The summary keeps its room, so the Show group is whole only in a wider pane, and
   // the editor keeps room of its own beside it.
-  await popoutWidth(wideWindow + 300)
-  await expect.poll(available).toBe(1300)
-  await checkWidth(860)
+  await popoutWidth(wideWindow + 440)
+  await expect.poll(available).toBe(1440)
+  await checkWidth(1000)
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).not.toMatch(/\bshow\b/)
   // While a group is left to fold, the rows show whole beside it too.
   expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed · [\d,]+ rows?/)
