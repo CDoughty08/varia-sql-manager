@@ -930,7 +930,9 @@ try {
     await expect(control).toBeDisabled()
     await expect(control).toHaveAttribute('title', /Reconnect to the server first\./)
   }
-  await expect(monitor().getByText(/^\d+ sessions?\b/)).toHaveCount(0)
+  const lostPane = monitor().getByRole('region', { name: 'First pane', exact: true })
+  await expect(lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true }).last()).toBeVisible()
+  await expect(lostPane.getByText(/^\d+ sessions?\b/)).toHaveCount(0)
   await expect.poll(async () => { const state = await backendState(); return state.status === 'ready' && state.generation > lostGeneration }, { timeout: 30000 }).toBe(true)
   await monitor().getByRole('button', { name: 'Reconnect…', exact: true }).click()
   const { window: reconnectWin, dialog } = await connectDialogWindow(app)
