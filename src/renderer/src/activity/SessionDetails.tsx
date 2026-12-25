@@ -1,8 +1,8 @@
 // The Details flyout (docs/activity-monitor.md, Session actions): a nonmodal panel over the monitor's right side for one session,
 // showing the catalogue's sections (Identity and Now, the three texts, waits, transactions, tempdb, and locks on request),
-// with Refresh, Copy and Close. The monitor goes on sampling under it; Escape or Close cancels a read still running and puts
-// the focus back where it was, on the session's row.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+// with Refresh, Copy and Close. The monitor goes on sampling under it; Escape anywhere in the monitor (its page handles the key) or Close
+// cancels a read still running, and a focus that was in here goes back where it was, on the session's row.
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { DetailsSection } from '../../../shared/activity/catalog'
 import type { ActivityDetailsResult } from '../../../shared/activity/schema'
 import { isElement, returnFocusTo } from '../core/focus'
@@ -46,15 +46,9 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
     if (!active || active === owner.body) node.focus()
   }, [status, details.locks])
   const close = () => activity.closeDetails(monitorId)
-  const keyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-  }
   const shown = result && detailsState(result)
   const copy = () => { if (result) void window.varia.writeClipboardText(detailsText(result, session.job)).then(answer => setCopied(answer.ok), () => setCopied(false)) }
-  return <aside ref={panel} className="activity-details" role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} onKeyDown={keyDown} data-activity-details={session.sessionId}>
+  return <aside ref={panel} className="activity-details" role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} data-activity-details={session.sessionId}>
     <div className="activity-details-head">
       <h2 id={titleId} className="activity-details-title">Session {session.sessionId}{session.login && <span className="activity-details-login"> · {session.login}</span>}</h2>
       <button type="button" className="activity-tool icon-only" aria-label="View live plan" title={`View Live Plan (sys.dm_exec_query_statistics_xml)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name="execution-plan" /></button>

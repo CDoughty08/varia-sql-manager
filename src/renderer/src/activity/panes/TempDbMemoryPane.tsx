@@ -136,7 +136,11 @@ export default function TempDbMemoryPane({ state, handle, snapshot }: {
   const why = activity.offlineReason(state.id), captureTitle = 'Capture a manual one-shot buffer pool breakdown (sys.dm_os_buffer_descriptors, OPTION (MAXDOP 1))'
   // The button a snapshot started or was cancelled from may go with it: focus then stays here, on the toolbar's.
   const capture = useRef<HTMLButtonElement>(null)
+  const status = useRef(bufferPool.status)
   useEffect(() => {
+    // Showing the pane is not one of those: the focus stays where it is.
+    if (status.current === bufferPool.status) return
+    status.current = bufferPool.status
     const active = capture.current?.ownerDocument.activeElement
     if (!active || active === active.ownerDocument.body) returnFocusTo(capture.current, undefined, { raise: false })
   }, [bufferPool.status])
@@ -185,6 +189,7 @@ function MemoryLiveView({ table, state, handle, snapshot }: {
 
 function BufferPoolView({ state }: { readonly state: MonitorState }) {
   const { activity } = useWorkbench()
+  const why = activity.offlineReason(state.id)
   const panel = state.bufferPool
   const table = useMemo(() => bufferPoolTable(panel.result?.databases ?? []), [panel.result])
 
@@ -192,7 +197,7 @@ function BufferPoolView({ state }: { readonly state: MonitorState }) {
     <div className="activity-pane-grid" data-activity-buffer-pool={panel.status}>
       {panel.status === 'idle' && <EmptyState icon="database" title="Buffer Pool Snapshot (Manual One-Shot)"
         detail="Reading sys.dm_os_buffer_descriptors scans all buffer pool pages and can briefly contend on large-RAM servers, so Varia never polls it on a live timer. Run a bounded one-shot snapshot with OPTION (MAXDOP 1) only when you need it."
-        actions={[{ label: captureBufferPool, disabled: !!activity.offlineReason(state.id), run: () => activity.askBufferPoolSnapshot(state.id) }]} />}
+        actions={[{ label: captureBufferPool, disabled: !!why, title: why, run: () => activity.askBufferPoolSnapshot(state.id) }]} />}
       {panel.status === 'loading' && <EmptyState icon="loading" title="Capturing Buffer Pool Snapshot…"
         detail={`Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) (at most ${bufferPoolBudgetSeconds} s)…`}
         actions={[{ label: 'Cancel', run: () => activity.cancelBufferPoolSnapshot(state.id) }]} />}

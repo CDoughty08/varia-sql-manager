@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const read = (...parts: string[]) => readFileSync(join(...parts), 'utf8')
@@ -330,6 +330,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
       const source = read('src', 'renderer', 'src', 'activity', 'panes', `${name}.tsx`)
       expect(source.match(/<PaneStatus /g)?.length, name).toBe(source.match(/<PaneState /g)?.length)
     }
+    // The Stale chip replaces the age in a slot as tall as it, which in a narrow document is a line of its own.
+    expect(css).toMatch(/^\.activity-state \{[^}]*\bmin-height: 20px;/m)
+    expect(css).toMatch(/@container \(max-width: 640px\) \{ \.activity-state \{ flex: 1 0 100%; \} \}/)
+    // A narrow pane's pinned buttons are icons that keep their names, so the choices beside them keep the row.
+    expect(css).toMatch(/^\.scroll-strip\.activity-pane-strip \{ container: activity-tools \/ inline-size; \}/m)
+    expect(css).toMatch(/@container activity-tools \(max-width: 560px\) \{\s*\.scroll-strip-end > \.activity-tool \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-tool > span:last-child \{[^}]*clip-path: inset\(50%\);/)
     const details = css.match(/^\.activity-details \{([^}]*)\}/m)?.[1]
     expect(details).toMatch(/\bposition: absolute;/)
     expect(details).toMatch(/\bmax-width: 100%;/)
@@ -342,6 +348,17 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(rule('.qs-ranked-pane')).toMatch(/\bflex: none;/)
     expect(rule('.qs-chart-section')).toMatch(/\bflex: none;/)
     expect(rule('.qs-plan-viewer-wrap')).toMatch(/\bflex: 1 0 240px;/)
-    expect(rule('.qs-split')).toMatch(/\boverflow: hidden auto;/)
+    // Its scroll bar's track is always there: nothing changes width as the page starts to scroll, and the sections' lines end at a line.
+    expect(rule('.qs-split')).toMatch(/\boverflow: hidden scroll;/)
+    expect(css).toMatch(/\.qs-split::-webkit-scrollbar-track \{ border-inline-start: 1px solid var\(--varia-panel-border\); \}/)
+  })
+
+  it('writes every time in Activity Monitor, plans and Query Store with the shared 24-hour clock', () => {
+    const files = ['activity', 'live', 'plans', 'query-store'].flatMap(folder => readdirSync(join('src', 'renderer', 'src', folder), { recursive: true, encoding: 'utf8' }).filter(name => /\.tsx?$/.test(name)).map(name => join(folder, name)))
+    expect(files.length).toBeGreaterThan(40)
+    // The system's own format is 12-hour on many computers. Numbers may use toLocaleString; dates may not.
+    const own = /toLocale(?:Time|Date)String|Intl\.DateTimeFormat|(?:new Date\(.*\)|(?:At|[dD]ate|[tT]ime))\.toLocaleString/
+    expect(files.filter(name => own.test(read('src', 'renderer', 'src', name)))).toEqual([])
+    for (const bad of ['new Date(entry.context.startedAt).toLocaleString()', 'new Date(result.readAt).toLocaleTimeString()', 'date.toLocaleString()']) expect(bad).toMatch(own)
   })
 })

@@ -6,6 +6,7 @@ import ActivityMonitor from '../src/renderer/src/activity/ActivityMonitor'
 import { splitRange, stackedPanes } from '../src/renderer/src/activity/ActivityMonitorService'
 import { PaneStatus, type PaneProblem } from '../src/renderer/src/activity/panes/PaneState'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { ActivityDetailsResult } from '../src/shared/activity/schema'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing } from '../src/renderer/src/live/ring'
@@ -45,6 +46,18 @@ describe('Activity Monitor page', () => {
     expect(host.querySelector('.activity-banner')).toBeNull()
   })
 
+  it('says a probe that stopped for good has stopped, and leaves the overview\'s reason to the permission banner', async () => {
+    const denied = (probe: 'activity.overview' | 'activity.sessions') => ({ state: 'failing', intervalMs: 2_000, effectiveIntervalMs: 2_000, lastSampleAt: Date.now() - 9_000,
+      error: { probe, code: 'PERMISSION_DENIED', message: 'Denied.', retryInMs: 0, terminal: true } }) as const
+    const fx = await monitor(snapshot => ({ ...snapshot, status: 'live', probes: { 'activity.overview': denied('activity.overview'), 'activity.sessions': denied('activity.sessions') } }))
+    expect(fx.host.querySelector('.activity-banner')).not.toBeNull()
+    expect(fx.host.querySelector('.activity-state > [role="status"]')!.textContent).toBe('Sessions: Denied.')
+    await act(async () => { fx.host.querySelector<HTMLButtonElement>('button.stale-badge')!.click() })
+    expect(document.body.textContent).toContain('Overview: Denied.')
+    expect(document.body.textContent).toContain('Sampling has stopped until you choose Refresh Now.')
+    expect(document.body.textContent).not.toContain('keeps trying')
+  })
+
   it('puts the focus back where it was when Details closes, and leaves it alone when it had moved on', async () => {
     const fx = await monitor()
     const session = { sessionId: 57, loginTime: '2026-11-09T08:00:00.000', hostProcessId: 4100 }, button = [...fx.host.querySelectorAll('button')].find(item => !item.disabled)!
@@ -61,6 +74,34 @@ describe('Activity Monitor page', () => {
     act(() => other.focus())
     await act(async () => { fx.activity.closeDetails(fx.documentId) })
     expect(document.activeElement).toBe(other)
+  })
+
+  it('closes Details with Escape from anywhere in the monitor, and Tab passes over what it covers', async () => {
+    const fx = await monitor(), session = { sessionId: 57, loginTime: '2026-11-09T08:00:00.000', hostProcessId: 4100 }
+    await act(async () => { fx.activity.openDetails(fx.documentId, session) })
+    const panel = () => fx.host.querySelector<HTMLElement>('.activity-details')
+    const toggles = [...fx.host.querySelectorAll<HTMLElement>('.activity-tile-toggle')]
+    // The flyout from x 700; the tile buttons 100 px apart, so it covers the last ones.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const at = toggles.indexOf(this as HTMLElement), [left, width] = this === panel() ? [700, 300] : at < 0 ? [0, 10] : [100 + at * 100, 26]
+      return { left, right: left + width, width, top: 0, bottom: 20, height: 20, x: left, y: 0 } as DOMRect
+    })
+    cleanups.push(() => vi.restoreAllMocks())
+    const press = (key: string, init: KeyboardEventInit = {}) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })) })
+    act(() => toggles[5]!.focus())
+    await press('Tab')
+    act(() => toggles[6]!.focus())
+    expect(toggles).not.toContain(document.activeElement)
+    expect(document.activeElement).not.toBe(document.body)
+    act(() => toggles[5]!.focus())
+    await press('Tab', { shiftKey: true })
+    act(() => toggles[6]!.focus())
+    expect(document.activeElement).toBe(toggles[5])
+    await press('Escape', { shiftKey: true })
+    expect(panel()).not.toBeNull()
+    await press('Escape')
+    expect(panel()).toBeNull()
+    expect(document.activeElement).toBe(toggles[5])
   })
 
   it('gives a pane\'s failure in its status line, which reads the counts alone otherwise', async () => {
@@ -102,6 +143,34 @@ describe('Activity Monitor page', () => {
     expect(fx.activity.get(fx.documentId)?.paused).toBe(false)
   })
 
+  it('disables what needs the connection in Details and Buffer Pool once it is gone, and says why', async () => {
+    const result = { sessionId: 57, readAt: new Date(2026, 10, 9, 14, 5, 0).toISOString(), elapsedMs: 12, state: 'present', session: { sessionId: 57, loginTime: '2026-11-09T08:00:00.000' } } as unknown as ActivityDetailsResult
+    const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' }))
+    fx.api.activityDetails.mockImplementation(async () => ({ ok: true, value: result }))
+    await act(async () => {
+      fx.activity.setPane(fx.documentId, 'primary', 'tempdbMemory')
+      fx.activity.setTempDbMemoryView(fx.documentId, 'bufferPool')
+      fx.activity.openDetails(fx.documentId, { sessionId: 57, loginTime: '2026-11-09T08:00:00.000', hostProcessId: 4100 })
+    })
+    const details = fx.host.querySelector<HTMLElement>('.activity-details')!
+    expect(details.querySelector('.activity-details-foot')!.textContent).toBe('Read at 14:05:00 in 12 ms')
+    const needing = () => [...['View live plan', 'View cached plan', 'Refresh details'].map(name => details.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!), ...details.querySelectorAll<HTMLButtonElement>('.activity-details-load button'),
+      ...[...fx.host.querySelectorAll<HTMLButtonElement>('[data-activity-grid="tempdbMemory"] button')].filter(button => button.textContent === 'Capture Buffer Pool Snapshot…')]
+    expect(needing().map(button => button.disabled)).toEqual([false, false, false, false, false, false])
+    await act(async () => { fx.connections.remove('c1') })
+    await fx.show({ ...fx.liveViews.last.handle.getSnapshot(), status: 'ended', ended: { ended: 'disconnected', ticks: 1, elapsedMs: 1 } })
+    expect(needing()).toHaveLength(6)
+    for (const button of needing()) expect([button.disabled, button.title.includes('Reconnect to the server first.')], button.ariaLabel ?? button.textContent!).toEqual([true, true])
+  })
+
+  it('leaves the focus alone when the TempDB & Memory pane is shown', async () => {
+    const fx = await monitor()
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await act(async () => { fx.activity.setPane(fx.documentId, 'secondary', 'tempdbMemory') })
+    expect(fx.host.querySelector('[data-activity-grid="tempdbMemory"]')).not.toBeNull()
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('shows an ordinary disconnect as a state, with Reconnect', async () => {
     const { host } = await monitor(snapshot => ({ ...snapshot, status: 'ended', ended: { ended: 'disconnected', ticks: 1, elapsedMs: 1 } }))
     const banner = host.querySelector('.activity-banner')!
@@ -118,6 +187,10 @@ describe('Activity Monitor page', () => {
     expect(cost()).toBe('12 ms')
     await fx.show({ ...handle.getSnapshot(), status: 'paused', probes: probe('paused', 12) })
     expect(cost()).toBe('12 ms')
+    // A tab switch mounts the page anew.
+    const again = await monitor(snapshot => ({ ...snapshot, status: 'paused', probes: probe('paused', 12) }))
+    expect(again.host.querySelector('.activity-cost-value')!.textContent).toBe('12 ms')
+    expect(again.host.querySelector<HTMLElement>('.activity-cost')!.title).toContain('When it last sampled:\nOverview: every 2 s, last 12 ms')
   })
 
   it('swaps a chart for its table from the card\'s title row, and says what a press shows', async () => {

@@ -27,20 +27,21 @@ import { ChartTableToggle, LiveChart } from '../live/LiveChart'
 import type { LiveHandle, LiveSnapshot } from '../live/LiveService'
 import { scaledRing, type RingReader } from '../live/ring'
 import { freshness, pillStatus } from '../live/status'
-import { splitLimits, splitRange, stackedPanes, type MonitorState, type PaneSlot } from './ActivityMonitorService'
+import { probeSettings, splitLimits, splitRange, stackedPanes, type MonitorState, type PaneSlot } from './ActivityMonitorService'
 import TabLabel from '../kit/TabLabel'
 import { tileName } from '../kit/Tile'
 import ProcessesPane from './panes/ProcessesPane'
 import { FileIoPane, WaitsPane } from './panes/ResourcePanes'
 import SessionTablePane from './panes/SessionTablePanes'
 import SessionDetails from './SessionDetails'
+import { skipCovered } from './covered-focus'
 import { BufferPoolConfirm } from './BufferPoolConfirm'
 import { KillConfirm } from './KillConfirm'
 import RecentQueriesPane from './panes/RecentQueriesPane'
 import TempDbMemoryPane from './panes/TempDbMemoryPane'
 import ScrollStrip from '../kit/ScrollStrip'
 import { followPointerDrag } from '../kit/pointer-drag'
-import { chartScaleOf, gridRows, lateProbes, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type LateProbe, type TileReading } from './tiles'
+import { chartScaleOf, gridRows, lateNote, lateProbes, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type LateProbe, type TileReading } from './tiles'
 
 const noHandle = { subscribe: () => () => {}, getSnapshot: () => undefined }
 const activitySettingKeys: readonly string[] = [
@@ -52,20 +53,22 @@ const activitySettingKeys: readonly string[] = [
 export const sideBySideWidth = 1400
 
 /** Leaf status badge so its 1 s clock updates freshness without re-rendering ActivityMonitor or its charts. */
-function ActivityStateBadge({ documentId, snapshot }: { readonly documentId: string; readonly snapshot: LiveSnapshot }) {
+function ActivityStateBadge({ documentId, snapshot, shown }: { readonly documentId: string; readonly snapshot: LiveSnapshot; readonly shown: readonly LiveProbeId[] }) {
   const now = useTicker(true)
-  const fresh = freshness(snapshot, now), pill = pillStatus(snapshot), late = fresh.stale ? lateProbes(snapshot) : []
+  const fresh = freshness(snapshot, now, shown), pill = pillStatus(snapshot), late = fresh.stale ? lateProbes(snapshot, shown) : []
+  // The permission banner says the overview's reason aloud itself.
+  const spoken = monitorNotice(snapshot)?.kind === 'permission' ? late.filter(probe => probe.id !== overviewProbe) : late
   if (!pill) return null
-  return <>
+  return <span className="activity-state">
     <LivePill {...pill} />
-    {fresh.stale ? <StaleChip documentId={documentId} label={staleLabel(fresh.stale.since, now)} late={late} /> : <StaleBadge updatedAt={fresh.updatedAt} now={now} />}
+    {fresh.stale ? <StaleChip documentId={documentId} label={staleLabel(fresh.stale.since, now)} late={late} status={snapshot.status} /> : <StaleBadge updatedAt={fresh.updatedAt} now={now} />}
     {/* Read once, as the reason changes: the chip's own words are a time. */}
-    <span className="visually-hidden" role="status">{late.map(probe => `${probe.title}: ${probe.message}`).join(' ')}</span>
-  </>
+    <span className="visually-hidden" role="status">{spoken.map(probe => `${probe.title}: ${probe.message}`).join(' ')}</span>
+  </span>
 }
 
 /** "Stale since 22:44:03", which opens why: a failed sample moves nothing on the page. It goes by itself once a sample succeeds. */
-function StaleChip({ documentId, label, late }: { readonly documentId: string; readonly label: string; readonly late: readonly LateProbe[] }) {
+function StaleChip({ documentId, label, late, status }: { readonly documentId: string; readonly label: string; readonly late: readonly LateProbe[]; readonly status: LiveSnapshot['status'] }) {
   const { activity } = useWorkbench()
   const [open, setOpen] = useState(false)
   const chip = useFocusLost<HTMLSpanElement>(() => activity.focusView(documentId))
@@ -73,15 +76,15 @@ function StaleChip({ documentId, label, late }: { readonly documentId: string; r
     <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" autoFocusOnKeyboard tabCloses triggerClassName="stale-badge" triggerDataAttributes={{ 'data-stale': '' }}
       triggerTitle="Show why the data is out of date" triggerContent={<><Icon name="warning" /><span>{label}</span></>}
       popoverClassName="activity-stale-popover" popoverAriaLabel="Why the data is out of date">
-      <StaleReasons late={late} onFocusLost={() => activity.focusView(documentId)} />
+      <StaleReasons late={late} status={status} onFocusLost={() => activity.focusView(documentId)} />
     </StateChipPopover>
   </span>
 }
-function StaleReasons({ late, onFocusLost }: { readonly late: readonly LateProbe[]; readonly onFocusLost: () => void }) {
+function StaleReasons({ late, status, onFocusLost }: { readonly late: readonly LateProbe[]; readonly status: LiveSnapshot['status']; readonly onFocusLost: () => void }) {
   const box = useFocusLost<HTMLDivElement>(onFocusLost)
   return <div ref={box}>
-    {late.map(probe => <InlineError key={probe.title} role="status" context={`Activity Monitor: ${probe.title}`} code={probe.code} message={`${probe.title}: ${probe.message}`} copy={!!probe.code} />)}
-    <p className="activity-note">What is shown is from the last good sample. Activity Monitor keeps trying.</p>
+    {late.map(probe => <InlineError key={probe.id} role="status" context={`Activity Monitor: ${probe.title}`} code={probe.code} message={`${probe.title}: ${probe.message}`} copy={!!probe.code} />)}
+    <p className="activity-note">{lateNote(late, status)}</p>
   </div>
 }
 
@@ -106,15 +109,27 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
     { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
   ] as const, [documentId, stopped, paused])
+  // The way the last Tab went, for a focus that lands under the Details flyout.
+  const tabbed = useRef<-1 | 0 | 1>(0)
   if (!state || !handle || !snapshot) return null
+  const shown = probeSettings(state).flatMap(({ probe, paused }) => paused ? [] : [probe])
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A dialog or popover opened from here is outside the page, though its keys bubble here.
+    const own = event.currentTarget.contains(event.target as Node)
+    tabbed.current = own && event.key === 'Tab' ? event.shiftKey ? -1 : 1 : 0
+    if (!own || event.key !== 'Escape' || event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !state.details) return
+    event.preventDefault()
+    event.stopPropagation()
+    activity.closeDetails(documentId)
+  }
   const server = connection?.displayName || connection?.server || state.server
   const ring = handle.ring(overviewProbe)
   const readings = tileReadings(ring, settings)
   return <DocumentFrame id={`activity-${documentId}`} title="Activity Monitor" crumbs={[{ label: server, title: connection ? `${connection.server} · ${connection.serverVersion}` : state.server }]}
-    state={<ActivityStateBadge documentId={documentId} snapshot={snapshot} />}
-    tools={<HeaderTools state={state} snapshot={snapshot} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
+    state={<ActivityStateBadge documentId={documentId} snapshot={snapshot} shown={shown} />} onKeyDown={keyDown}
+    tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
     // The Details flyout lies over the monitor's right side, so nothing under it changes size; the rest stays usable (nonmodal).
-    body={<div className="document-body activity-layout">
+    body={<div className="document-body activity-layout" onFocus={event => { if (state.details && tabbed.current) skipCovered(event.target, event.currentTarget, tabbed.current) }}>
       <div className="document-content">
         <div className="activity-body">
           <Banner snapshot={snapshot} documentId={documentId} login={connection?.login} version={connection?.productVersion ?? connection?.serverVersion} edition={connection?.engineEdition} />
@@ -132,16 +147,15 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
 }
 
 /** The interval picker, the chart window and what sampling costs. */
-function HeaderTools({ state, snapshot }: { readonly state: MonitorState; readonly snapshot: LiveSnapshot }) {
+function HeaderTools({ state, snapshot, shown }: { readonly state: MonitorState; readonly snapshot: LiveSnapshot; readonly shown: readonly LiveProbeId[] }) {
   const { activity } = useWorkbench()
   const running = Object.entries(snapshot.probes).filter(([, probe]) => probe.state !== 'paused' && probe.state !== 'unavailable')
-  const costs = running.filter(([, probe]) => probe.costMs !== undefined)
+  const sampled = running.filter(([, probe]) => probe.costMs !== undefined)
+  // Always there, at one width: paused or stopped it is what the shown probes last cost, which the snapshot keeps, and before
+  // the first sample it is a dash.
+  const costs = sampled.length ? sampled : Object.entries(snapshot.probes).filter(([id, probe]) => (shown as readonly string[]).includes(id) && probe.costMs !== undefined)
   const cost = costs.reduce((sum, [, probe]) => sum + probe.costMs!, 0)
-  const detail = running.map(([id, probe]) => `${probeSpecs[id as keyof typeof probeSpecs]?.title ?? id}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
-  // Always there, at one width: paused or stopped it keeps the last cost, and before the first sample it is a dash.
-  const last = useRef<{ readonly text: string; readonly detail: string }>(undefined)
-  if (costs.length > 0) last.current = { text: `${Math.round(cost).toLocaleString('en-US')} ms`, detail }
-  const shown = last.current
+  const detail = (sampled.length ? running : costs).map(([id, probe]) => `${probeSpecs[id as keyof typeof probeSpecs]?.title ?? id}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
   // Two compact pickers (Calm Pro's "Last 15 min"), so the title and its state keep their room in the one header row.
   return <>
     <select className="activity-select" aria-label="Refresh interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
@@ -150,8 +164,8 @@ function HeaderTools({ state, snapshot }: { readonly state: MonitorState; readon
     <select className="activity-select" aria-label="Chart window" value={String(state.windowMinutes)} onChange={event => activity.setWindow(state.id, Number(event.target.value))}>
       {chartWindowsMinutes.map(minutes => <option key={minutes} value={String(minutes)}>Last {formatInterval(minutes * 60_000)}</option>)}
     </select>
-    <span className="activity-cost" title={`What a sample costs on the server\n${shown ? costs.length > 0 ? shown.detail : `When it last sampled:\n${shown.detail}` : 'No sample yet'}`}>
-      <Icon name="watch" /><span className="visually-hidden">Sample cost </span><span className="activity-cost-value">{shown?.text ?? '—'}</span>
+    <span className="activity-cost" title={`What a sample costs on the server\n${!costs.length ? 'No sample yet' : sampled.length ? detail : `When it last sampled:\n${detail}`}`}>
+      <Icon name="watch" /><span className="visually-hidden">Sample cost </span><span className="activity-cost-value">{costs.length ? `${Math.round(cost).toLocaleString('en-US')} ms` : '—'}</span>
     </span>
   </>
 }

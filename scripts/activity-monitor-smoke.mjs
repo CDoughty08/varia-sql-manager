@@ -623,7 +623,15 @@ try {
   const lead = monitor().getByRole('dialog', { name: /^Session 57/ })
   await expect(lead).toBeVisible()
   await expect.poll(async () => (await calls('activity.details')).at(-1)?.params).toMatchObject({ sessionId: 57, loginTime: '2026-11-09T08:00:00.000' })
-  await lead.getByRole('button', { name: 'Close details', exact: true }).click()
+  // Tab passes over the controls it covers, and Escape closes it from the pane under it too.
+  await chains.getByRole('gridcell', { name: '57', exact: true }).click()
+  for (let stop = 0; stop < 12; stop++) {
+    await page.keyboard.press('Shift+Tab')
+    const [focused, over] = await Promise.all([box(monitor().locator('css=:focus')), box(lead)])
+    expect(focused.x + Math.min(120, focused.width / 2), `stop ${stop} before the pane`).toBeLessThanOrEqual(focused.y + focused.height <= over.y ? Infinity : over.x + 1)
+  }
+  await chains.getByRole('gridcell', { name: '57', exact: true }).click()
+  await page.keyboard.press('Escape')
   await expect(lead).toHaveCount(0)
   await rm(join(control, 'activity-blocked'))
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
@@ -867,6 +875,7 @@ try {
   // Every tile's caption reads whole, clear of its chart button, in one row of eight or two of four, in the theme's font
   // and in a wider one (Linux's fallback); the tiles stay short enough that, stacked in split view, the first pane's tabs
   // show inside the document, and both panes keep a pane's height.
+  await first.getByRole('tab', { name: 'Sessions', exact: true }).click()
   for (const [width, height] of [[1600, 1000], [1440, 900], [1280, 800], [1024, 768]]) {
     await fit(width, height)
     expect(await cutCaptions(), `captions at ${width} x ${height}`).toEqual([])
@@ -882,7 +891,7 @@ try {
     const content = await box(documentContent(monitor()))
     const [firstBox, secondBox] = await Promise.all([box(monitor().getByRole('region', { name: 'First pane', exact: true })), box(monitor().getByRole('region', { name: 'Second pane', exact: true }))])
     expect(firstBox.y + 40, `first pane at ${width} x ${height}`).toBeLessThan(content.y + content.height)
-    expect(Math.min(firstBox.height, secondBox.height)).toBeGreaterThanOrEqual(119)
+    expect(Math.min(firstBox.height, secondBox.height)).toBeGreaterThanOrEqual(141)
     expect(secondBox.y).toBeGreaterThan(firstBox.y + firstBox.height)
     // The splitter moves at every one of these sizes, and its value is the share it is drawn at.
     const splitter = monitor().getByRole('separator', { name: 'Resize the panes', exact: true })
@@ -893,6 +902,11 @@ try {
       await page.keyboard.press(key)
       await expect.poll(async () => Math.abs(await share() - Number(await splitter.getAttribute('aria-valuenow'))), `${key} at ${width} x ${height}`).toBeLessThanOrEqual(1)
       reached.push(await share())
+      // At its smallest too, a pane shows its grid's header and a row.
+      for (const grid of [sessionsGrid, monitor().getByRole('grid', { name: /^Wait categories/ })]) {
+        await expect(grid.locator(gridPart.columnHeader).first(), `header after ${key} at ${width} x ${height}`).toBeVisible()
+        await expect(gridCell(grid, 0, 0), `row after ${key} at ${width} x ${height}`).toBeVisible()
+      }
     }
     expect(reached[1] - reached[0], `splitter travel at ${width} x ${height}`).toBeGreaterThan(20)
   }

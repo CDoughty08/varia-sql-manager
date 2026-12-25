@@ -2,13 +2,15 @@
 // each tile's value in its own unit, its secondary figures, and the threshold it has crossed. Pure, so the words and
 // tones are tested once; the view only draws them.
 import { activityEditions, probeSpecs, seriesSpecs, tileSpecs, unavailableMessage, type SeriesSpec, type ThresholdSpec, type TileSpec } from '../../../shared/activity/catalog'
-import { liveProbes, type LiveUnit } from '../../../shared/live/catalog'
+import { liveProbes, type LiveProbeId, type LiveUnit } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { TileTone } from '../../../shared/theme/tones'
+import { formatClock } from '../kit/format'
 import type { ChartScale } from '../live/ChartView'
 import { formatNumber } from '../live/chart-format'
 import type { LiveSnapshot } from '../live/LiveService'
 import type { RingReader } from '../live/ring'
+import { lateProbeEntries } from '../live/status'
 
 export const overviewProbe = 'activity.overview' as const
 const overviewIds: readonly string[] = (liveProbes[overviewProbe].series ?? []).map(series => series.id)
@@ -141,13 +143,25 @@ export function overviewNotice(snapshot: LiveSnapshot): OverviewNotice | undefin
   return undefined
 }
 
-/** A running probe whose data is out of date, and why: its last sample failed, or it is only late (no reason yet). */
-export interface LateProbe { readonly title: string; readonly code?: string; readonly message: string }
-export function lateProbes(snapshot: LiveSnapshot): LateProbe[] {
-  return Object.entries(snapshot.probes).filter(([, probe]) => probe.state === 'failing' || probe.state === 'stale').map(([id, { error }]) => ({
-    title: probeSpecs[id as keyof typeof probeSpecs]?.title ?? id,
-    ...error ? { code: error.code, message: error.message } : { message: 'No new sample has arrived in time.' }
+/** A shown probe whose data is out of date, and why: its last sample failed, or it is only late (no reason yet). `stopped`: the
+ *  backend samples it no more until a refresh. */
+export interface LateProbe { readonly id: string; readonly title: string; readonly code?: string; readonly message: string; readonly stopped?: true }
+export function lateProbes(snapshot: LiveSnapshot, shown?: readonly LiveProbeId[]): LateProbe[] {
+  return lateProbeEntries(snapshot, shown).map(([id, { error, state, lastSampleAt }]) => ({
+    id, title: probeSpecs[id as keyof typeof probeSpecs]?.title ?? id,
+    ...error ? { code: error.code, message: error.message, ...error.terminal ? { stopped: true as const } : {} }
+      : { message: state === 'paused' ? `The last sample is from ${formatClock(lastSampleAt!)}.` : 'No new sample has arrived in time.' }
   }))
+}
+/** Whether new data will come by itself, under the reasons: only a running view tries again, and not a probe that stopped for good. */
+export function lateNote(late: readonly LateProbe[], status: LiveSnapshot['status']): string {
+  const old = 'What is shown is from the last good sample.'
+  if (status !== 'live' && status !== 'connecting') return status === 'paused' ? `${old} Sampling is paused.` : old
+  const names = (probes: readonly LateProbe[]) => probes.map(probe => probe.title).join(', ')
+  const stopped = late.filter(probe => probe.stopped), trying = late.filter(probe => !probe.stopped)
+  if (!stopped.length) return `${old} Activity Monitor keeps trying.`
+  const until = `Sampling has stopped${trying.length ? ` for ${names(stopped)}` : ''} until you choose Refresh Now.`
+  return trying.length ? `${old} Activity Monitor keeps trying ${names(trying)}. ${until}` : `${old} ${until}`
 }
 
 /**

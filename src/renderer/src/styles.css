@@ -3993,7 +3993,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
 /* It has no box of its own, so its words stand on the title's line, as the age beside it does. */
 .document-heading > .live-pill { flex: none; }
-.document-heading > .live-pill > span:last-child { align-self: baseline; }
+:is(.document-heading, .activity-state) > .live-pill > span:last-child { align-self: baseline; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
@@ -4849,6 +4849,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-pane-problem { color: var(--varia-foreground); }
 .activity-pane-problem > .codicon { margin-right: var(--varia-space-1); font-size: var(--varia-glyph-sm); vertical-align: middle; color: var(--varia-banner-warningForeground); }
 .activity-stale { display: inline-flex; flex: none; }
+/* What it is doing and how old its data is: as tall with the Stale chip as with the words it replaces. */
+.activity-state { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); min-height: 20px; }
+.activity-state > .stale-badge { height: 20px; }
 .activity-stale-popover .inline-error { padding: 0; }
 .activity-stale-popover .activity-note { margin-top: var(--varia-space-2); }
 .activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; }
@@ -4860,6 +4863,14 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    which at a 1,280 px window pushes the panes out of the document), four rows of two under 560 px. */
 @container (max-width: 960px) { .activity-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @container (max-width: 560px) { .activity-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* In a narrow document the state has a line of its own, always, so its words never decide how many lines the header has. */
+@container (max-width: 640px) { .activity-state { flex: 1 0 100%; } }
+/* A narrow pane shows the buttons that stay beside its choices as icons, their names kept as the verbs' are, so the choices keep the room. */
+.scroll-strip.activity-pane-strip { container: activity-tools / inline-size; }
+@container activity-tools (max-width: 560px) {
+  .scroll-strip-end > .activity-tool { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-tool > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 /* A narrow monitor shows its verbs as their icons, their names kept in the tooltip and for assistive technology, so the
    title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
    does too, for its filters. */
@@ -14784,8 +14795,10 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-overview-jumps { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .qs-overview-grid { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 220px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
 /* The list and the chart are as tall as section-sizes.ts says, and the plan has the rest but never less than is usable: the
-   page scrolls instead, over the Script drawer. */
-.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden auto; scrollbar-gutter: stable; }
+   page scrolls instead, over the Script drawer. The scroll bar's track is always drawn, so the lines end at it and nothing
+   changes width when the page starts to scroll. */
+.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden scroll; }
+@media (forced-colors: none) { .qs-split::-webkit-scrollbar-track { border-inline-start: 1px solid var(--varia-panel-border); } }
 .qs-ranked-pane { display: flex; flex-direction: column; flex: none; box-sizing: border-box; overflow: hidden; }
 .qs-pane-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: 26px; flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .qs-pane-title { font-weight: 600; color: var(--varia-foreground); }

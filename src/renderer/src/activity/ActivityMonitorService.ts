@@ -170,8 +170,8 @@ export function mergeFacets(known: Readonly<Record<string, LiveFacet>> | undefin
 export interface ActivityMonitorSnapshot { readonly monitors: Readonly<Record<string, MonitorState>> }
 
 export const splitLimits = { minimum: 0.25, maximum: 0.75, default: 0.55, step: 0.05 } as const
-/** Stacked in split view: neither pane goes below `pane` px, both together keep `both`, and the charts give way until they have `comfortable`. */
-export const stackedPanes = { pane: 120, both: 366, comfortable: 406, splitter: 5 } as const
+/** Stacked in split view: neither pane goes below `pane` px (its tabs, toolbar and status line, the grid's header, one row and a scroll bar), both together keep `both`, and the charts give way until they have `comfortable`. */
+export const stackedPanes = { pane: 142, both: 392, comfortable: 432, splitter: 5 } as const
 /** The shares the splitter can reach: the limits above and, stacked in `height` px, what the pane floor leaves, so its value is always where it is drawn. */
 export function splitRange(height?: number): { readonly minimum: number; readonly maximum: number } {
   const room = (height ?? 0) - stackedPanes.splitter

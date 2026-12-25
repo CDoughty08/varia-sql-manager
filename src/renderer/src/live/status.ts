@@ -93,20 +93,32 @@ export function pillStatus(snapshot: LiveSnapshot, shown?: readonly LiveProbeId[
   return { state: 'live', intervalMs }
 }
 
+/**
+ * The shown probes whose data is out of date. While the view runs, those that fail or are overdue. A paused or stopped view
+ * reads every probe paused, so there a shown one was late if its last sample failed or it is further behind the newest one than
+ * a running probe may be: a fresher probe never speaks for it. Pass `shown`, or a probe nobody looks at counts as late too.
+ */
+export function lateProbeEntries(snapshot: LiveSnapshot, shown?: readonly LiveProbeId[]): [string, LiveProbeSnapshot][] {
+  const entries = Object.entries(snapshot.probes).filter(([id]) => !shown || (shown as readonly string[]).includes(id))
+  const running = entries.filter(([, probe]) => probe.state !== 'paused' && probe.state !== 'unavailable')
+  if (running.length) return running.filter(([, probe]) => probe.state === 'stale' || probe.state === 'failing')
+  const newest = Math.max(...entries.map(([, probe]) => probe.lastSampleAt ?? 0))
+  return entries.filter(([, probe]) => probe.state === 'paused' && probe.lastSampleAt !== undefined && (!!probe.error || newest - probe.lastSampleAt > 2 * probe.effectiveIntervalMs))
+}
+
 /** The newest sample of the shown probes that run (the "Updated 3 s ago" time; of all of them when none that runs has one, so
- *  a paused or stopped view still says how old its figures are), and since when one of them has been out of date, for the
- *  states kit's StaleBadge. A retry time is left out: the snapshot does not say when the error came, so
- *  a countdown from it would not move. */
+ *  a paused or stopped view still says how old its figures are), and since when one of them has been out of date
+ *  (`lateProbeEntries`), for the states kit's StaleBadge. A retry time is left out: the snapshot does not say when the error
+ *  came, so a countdown from it would not move. */
 export function freshness(snapshot: LiveSnapshot, now: number, shown?: readonly LiveProbeId[]): { readonly updatedAt?: number; readonly stale?: { readonly since: number } } {
   const all = shown ? shown.flatMap(probe => snapshot.probes[probe] ? [snapshot.probes[probe]] : []) : Object.values(snapshot.probes)
   const probes = all.filter(probe => probe.state !== 'paused' && probe.state !== 'unavailable')
   const sampled = (from: readonly LiveProbeSnapshot[]) => from.flatMap(probe => probe.lastSampleAt === undefined ? [] : [probe.lastSampleAt])
   const running = sampled(probes), times = running.length ? running : sampled(all)
   const updatedAt = times.length ? Math.max(...times) : undefined
-  // A view that is not running reads its probes paused, so only a running one can be late.
-  const late = probes.filter(probe => probe.state === 'stale' || probe.state === 'failing')
+  const late = lateProbeEntries(snapshot, shown)
   if (!late.length) return updatedAt === undefined ? {} : { updatedAt }
-  return { ...updatedAt === undefined ? {} : { updatedAt }, stale: { since: Math.min(...late.map(probe => probe.lastSampleAt ?? now)) } }
+  return { ...updatedAt === undefined ? {} : { updatedAt }, stale: { since: Math.min(...late.map(([, probe]) => probe.lastSampleAt ?? now)) } }
 }
 
 /**
