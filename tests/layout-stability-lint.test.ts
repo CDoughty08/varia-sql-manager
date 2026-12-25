@@ -26,7 +26,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(sliceBetween(app, "if (result.status === 'connected') {", "if (result.status === 'review')", 'App.tsx')).toContain('&& !workbench.dialogs.current) {')
     const followUp = sliceBetween(app, 'const bridgeSql = pendingBridgeSqlRef.current', 'if (!next.document) {', 'App.tsx')
     expect(followUp).toContain('dialog: workbench.dialogs.current })')
-    expect(followUp).toContain("if (next.focusExplorer) focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true })")
+    expect(followUp).toContain('if (next.focusExplorer) focusConnected(connectKeepsFocusRef.current)')
     // Nothing returns before the SQL that SSIS Studio handed over has its query.
     expect(followUp.slice(0, followUp.indexOf('documents.newQuery(bridgeSql.sql'))).not.toContain('return')
     // The topmost modal is the last one drawn, and the ones before it are inert.
