@@ -1,6 +1,6 @@
 # Moving rows
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled that a schema can be strict, lax or
+Part of the [platform proposal](platform-proposal.md). Status: settled are that a schema can be strict, lax or
 programmatic, that a tool can create tables, and that the design leaves room now for running row work inside the database.
 The rest is my proposal. Nothing is built, and names in the examples may change.
 
@@ -22,7 +22,10 @@ first row is read or written. In lax, a value that no longer fits the type in yo
 unexpectedly empty, is a [bad row](platform-events.md#bad-rows).
 
 I suggest lax because a new column nobody uses should not stop a load at night, and your C# still gets the types it was
-compiled with.
+compiled with. Rune warns about such a column once. One click then writes into the graph that it is known and not used.
+
+**If a column was renamed,** Rune may suggest the new one by its type and place. It compares values only if rows were
+read.
 
 **When it runs.** Rune reads the columns once, when the Data Flow starts, and saves the list with the execution. A retry
 reads them again, unless a destination of that Data Flow had already committed. Then it uses that list. If a column on it
@@ -96,6 +99,7 @@ graph copy-tables id=c5t8wn {
     }
     dataflow copy id=d4h6m {
       after create on=success
+      if-unknown run-again
       step read tool=sql.read id=s8n2q {
         connection sales
         table from="table.Source"
@@ -107,7 +111,6 @@ graph copy-tables id=c5t8wn {
         target from="table.Target"
         schema programmatic map="TableRules.Map"
         mode replace
-        if-unknown run-again
       }
     } // copy
   } // table
@@ -142,17 +145,17 @@ keeps it, stops, or creates it again, as you choose.
 | **Sort** | Orders rows, only where you need it | Has an error output, which [SSIS Sort lacks](https://learn.microsoft.com/en-us/sql/integration-services/data-flow/transformations/sort-transformation) |
 | **Aggregate** | Sum, count, average, smallest, largest, count distinct, join text | Takes your own Function, with a merge rule |
 | **Split** | One output per condition | A row can go to the first match or to every match. SSIS has [only the first](https://learn.microsoft.com/en-us/sql/integration-services/data-flow/transformations/conditional-split-transformation) |
-| **Filter** | Keeps the rows that match a condition, in C# | You need no Split with an output left open |
+| **Filter** | Keeps the rows that match a condition, in C# | You need no Split with an output that [leads nowhere](platform-proposal.md#the-canvas) |
 | **Derive** | Adds or replaces columns, in C# | The same language as everywhere else, with IntelliSense |
 | **Flatten** | Turns JSON or XML text in a column [into rows](platform-web.md#from-nested-to-rows) | Each list gets its own output |
 | **Distinct** | One row per key | You say which row to keep, such as the newest. Two that are equally new are an error, unless you accept either |
 
 Pivot and unpivot come later. Every step has the same error output, with the row, the column and the reason.
 
-- **Memory.** Filter, derive, split and union hold one batch at a time. The others have a memory limit, and so have all
-  but the first of several destinations that [commit together](platform-proposal.md#the-canvas). Above it they
-  *spill* to the worker's disk, encrypted, up to a second limit where the step fails. The step shows how much it
-  spilled.
+- **Memory.** Filter, derive, split and union hold one batch at a time. The others have a memory limit, 1 GB per step at
+  first, and so have all but the first of several destinations that [commit together](platform-proposal.md#the-canvas).
+  Above it they *spill* to the worker's disk, encrypted, up to a second limit, 20 GB at first, where the step fails. The
+  step shows how much it spilled.
 - **Nulls.** An empty key matches nothing in a join or lookup, as in SQL, unless you tick it. Distinct and group by
   treat empty values as one group. Sums skip them. Expressions follow C#.
 - **Text.** Each step that compares text shows how: *exact* (the default), *ignore case*, or *ignore case and accents*,
@@ -196,7 +199,7 @@ Pivot and unpivot come later. Every step has the same error output, with the row
 - **Rows that the login cannot see,** because of row level security or the `WHERE` of a view, count as missing. A merge
   adds them again unless a unique index refuses, and a `DELETE` leaves them (tested).
 - **To replace one day or month,** [delete it and load it in one
-  transaction](platform-containers.md#loops-for-big-and-wide-work).
+  transaction](platform-containers.md#loops-for-big-and-wide-work). A link on the destination draws that Sequence for you.
 
 ## Marking inserts, updates and deletes
 
@@ -233,7 +236,7 @@ SQL Server has two ways. Your DBA, or a step in your graph, switches one on.
 
 | | Change tracking | Change data capture (CDC) |
 | --- | --- | --- |
-| **Gives** | [The key and the kind of change](https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/about-change-tracking-sql-server). The step joins to the table for today's values | Every change with its values, [old ones too](https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/cdc-fn-cdc-get-all-changes-capture-instance-transact-sql), or [one final row per key](https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/cdc-fn-cdc-get-net-changes-capture-instance-transact-sql) |
+| **Gives** | [The key and the kind of change](https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/about-change-tracking-sql-server). The step joins to the table for today's values | Every change with its values, [old ones too](https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/cdc-fn-cdc-get-all-changes-capture-instance-transact-sql), or [one final row per key](https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/cdc-fn-cdc-get-net-changes-capture-instance-transact-sql), which the form suggests. For *every change* it offers a Distinct |
 | **Needs** | A primary key | [SQL Server Agent](https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/about-change-data-capture-sql-server). One row per key needs a primary key or unique index |
 | **Position** | A version number | A log position (LSN). Each row also has a position column that includes its order inside the transaction |
 | **Keeps changes for** | The time your DBA sets | Three days by default |

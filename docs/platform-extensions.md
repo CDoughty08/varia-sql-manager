@@ -1,9 +1,9 @@
 # Extensions
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled the direction: extensions are .NET
-assemblies loaded in process, with safeguards. Varia compiles and deploys them, so it controls the interfaces. They have
-the full C# language, and many of Varia's own parts are extensions too, with open source. The rest is my proposal. Only
-parts of it were tried, in small prototypes on one Windows PC.
+Part of the [platform proposal](platform-proposal.md). Status: the direction is settled: extensions are .NET assemblies
+loaded in process, with safeguards. Varia compiles and deploys them, so it controls the interfaces. They have the full C#
+language, and many of Varia's own parts are extensions too, with open source. The rest is my proposal. Only parts of it
+were tried, in small prototypes on one Windows PC.
 
 **The aim: Varia's own containers, tools and connectors can do nothing that yours cannot.** SSIS has no documented way
 to write your own container, and its SQL Server Destination names a load format that [the
@@ -23,11 +23,11 @@ Most people only use them. For one method of your own, a [Script](platform-propo
 | **Tool in a Function** | Add, format a date, send a message | One plain C# method with a label |
 | **Flow tool in a Function** | If, For, For each, While | While Varia compiles the Function, it says which basic statements to use, such as a branch or a loop |
 | **Row step** | Filter, lookup, sort | A plain method, or code that takes whole batches. It can also [describe what it means](platform-rows.md#the-seam), so that a database can do the work |
-| **Connector** | SQL Server, PostgreSQL, ODBC | Opens a connection that several steps can share, reads and writes batches, gets ready, commits, finds out what became of an old transaction, and says [which row work its database can do](platform-rows.md#the-seam) |
+| **Connector** | SQL Server, PostgreSQL, ODBC | Opens a connection that several steps can share, reads and writes batches, gets ready, commits, finds out what became of an old transaction, says [which row work its database can do](platform-rows.md#the-seam), and explains its [known errors](platform-executions.md#a-look-at-a-known-error) |
 | **File store, file format** | SFTP, Excel | [Lists, reads and writes files](platform-files.md#sftp-ftp-and-file-stores), or turns bytes into rows |
 | **Watched work** | An SSIS package | Starts work elsewhere, saves its id, looks at it and stops it, on any worker |
 | **Host tool** | A Windows service | Check, apply and verify, as lists of [operations](platform-automation.md#how-it-works) |
-| **Event, alert channel, webhook check** | A queue, Teams | Looks for something new, or sends a notice |
+| **Event, alert channel, webhook check** | RabbitMQ, Teams | Looks for something new, or sends a notice |
 | **Password source** | [Another vault](platform-secrets.md#another-vault) | Fetches a password by its path, or a token with its end time |
 
 ## Forms and looks
@@ -84,13 +84,13 @@ without the extension. Its lists, checks and buttons need it, and so does buildi
 | **Show** | The SQL or request. Parts known only during a run are marked | You open that view |
 | **Button** | A message, a change to accept, or a draft to edit and run | You press it |
 
-**When this code may run.** Never because a graph opened, and never in a project you have not trusted. If a Git pull
-changed an extension's code, Varia asks first. `rune check` runs none of it unless you say so, because a stranger's pull
-request could bring its own. It has a process of its own on your computer, with limits, so one that hangs ends neither the
-app nor an execution. From stage 3 the designer can also run it on a worker of an environment, but only in a version
-accepted there, and only for someone who may [run unsaved work](platform-servers.md#permissions) there, which Production
-blocks. *Sample* also needs *See row data*. A test button in Rune Operation, such as **Test connection**, needs the right
-to change what it tests.
+**When this code may run.** Never because a graph opened, and never in a project you have not trusted. If a pull, a merge
+or another branch changed an extension's code, Varia asks first. `rune check` runs none of it unless you say so, because a
+stranger's pull request could bring its own. It has a process of its own on your computer, with limits, so one that hangs
+ends neither the app nor an execution. From stage 3 the designer can also run it on a worker of an environment, but only
+in a version accepted there, and only for someone who may [run unsaved work](platform-servers.md#permissions) there, which
+Production blocks. *Sample* also needs *See row data*. A test button in Rune Operation, such as **Test connection**, needs
+the right to change what it tests.
 
 **On the canvas,** an extension supplies an icon, a summary line, ports and lanes. Varia draws the shape, colours, errors
 and progress.
@@ -119,6 +119,8 @@ becomes public in that same release.
    release pins that version. Other environments accept an extension whose source is in the same project, like any other
    code of that project. Everywhere on a server, approval is needed for ready-made packages, for source from another
    repository, and for code that runs [beside the server](#where-it-runs). On your own laptop, your own code needs none.
+   An approval counts for the whole server, because the code runs with the worker's account in every project. Extensions
+   that come with Varia count as approved with each update.
 5. **Load.** Each extension is loaded separately, so two can use different versions of one library. An extension can also
    name another that it builds on, and then uses that one's copy (tried in a small prototype). So your own step can use
    `SqlBulkCopy` on a connection that our SQL Server connector opened. A Script builds on the connectors it uses. All
@@ -216,15 +218,15 @@ separate program added about 40 ns of processor time per row.
 | --- | --- |
 | 0 | For each as a prototype, in a graph and in a Function. Panels for For each, SQL Server write and one text file, made from descriptions only |
 | 1 | The graph containers except Data Flow, the row steps, Check table and Compare, and the file and SQL Server connectors, with their panels |
-| 3 | Events except schedules, Teams alerts, password sources, the SFTP and FTP file stores, the PostgreSQL and web API connectors, the program and SSIS package steps |
+| 3 | Events except schedules, with RabbitMQ as the first queue, Teams alerts, password sources, the SFTP and FTP file stores, the PostgreSQL and web API connectors, the program and SSIS package steps |
 | 3b | The tools in Functions |
 | 4 | Host tools |
 
 - **Same rules for ours.** They use only the public interfaces, and the build fails if one does not. In a second test they
   get an unknown publisher and new names, and must still work, panels included.
-- **One test kit for everyone.** It kills the process at every step, retries, and compares with a clean run. A container
-  that kept a counter in memory, not in its saved state, looked right in a clean run, and gave wrong rows after 22 of 66
-  kills.
+- **One test kit for everyone.** It kills the process at every point where the step talks to something, and between those
+  points, then retries, and compares with a clean run. A container that kept a counter in memory, not in its saved state,
+  looked right in a clean run, and gave wrong rows after 22 of 66 kills.
 - **The interfaces stay on trial until stage 6.** One is frozen only after two different extensions have used it. Until
   then they can change, and everyone's code is compiled again.
 

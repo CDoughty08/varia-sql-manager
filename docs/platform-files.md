@@ -1,7 +1,7 @@
 # Files and programs
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner wants text files that beat SSIS in every way,
-typed lists for loops, and SFTP, FTP and SSIS packages early. How they work here is my proposal. Nothing is built.
+Part of the [platform proposal](platform-proposal.md). Status: the aim is text files that beat SSIS in every way, typed
+lists for loops, and SFTP, FTP and SSIS packages early. How they work here is my proposal. Nothing is built.
 
 ## Text files
 
@@ -33,8 +33,8 @@ step prices tool=file.read id=sf2k9 {
 
 Fixed width uses `format fixed`, and each column has `at=1 width=10`, in characters or bytes.
 
-**Guessing types.** Pick a file, and Rune reads all of it. You can stop early, and the screen then says *first 2,000,000
-rows only*. Each guess shows why:
+**Guessing types.** Pick a file, and Rune reads all of it, up to 1 GB. It reads on in a larger one until you press Stop.
+The screen then says *first 2,000,000 rows only*. Each guess shows why:
 
 - **Price**: `decimal(9,2)`. All 48,210 rows fit. Longest: `118204,50`, line 9,412.
 - **Sku**: text. Most look like whole numbers, but line 31,877 has `12A`, and 640 start with a zero.
@@ -180,8 +180,8 @@ cloud storage later. Each store says what it can do:
   you turn on **Resume** and the source has not changed.
 - **Files still being written** are skipped by `unchanged-for`. On Windows a folder listing can show an old size and time
   [until the writer closes the file](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times) (tested). So Rune
-  asks each file itself, and there a file that is still open for writing does not count as finished. The file event does the
-  same.
+  asks each file itself, and there a file that is still open for writing does not count as finished. The [file
+  event](platform-events.md#events) does the same, on every file store.
 - **Modified times over FTP** are asked for with the commands that [always answer in
   UTC](https://www.rfc-editor.org/rfc/rfc3659). An old server may have only `LIST`, which gives [local time, and no hour
   for older files](https://cr.yp.to/ftp/list/binls.html). There, a time that only moved by an hour or lost its hour counts

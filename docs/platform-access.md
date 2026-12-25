@@ -4,7 +4,7 @@ Part of the [platform proposal](platform-proposal.md). Status: my proposal. Noth
 
 ## An SSH connection
 
-An SSH connection belongs to the environment, and many [targets](platform-targets.md) can share it:
+An SSH connection belongs to the environment, and many [machines](platform-targets.md) can share it:
 
 ```kdl
 connection ssh-deploy kind=ssh {
@@ -35,8 +35,8 @@ it may come from: your workers, or the jump host if you use one. A jump host als
 
 ### Is it the right host?
 
-**A new host is never accepted silently.** Until its key is confirmed, no step runs there. A confirmed key counts at once,
-without a release.
+**A new host is never accepted silently.** Until its key is confirmed, no step runs there. A confirmed key counts at once.
+A change of its address, account, way to sign in or pools waits for [an approval](platform-servers.md#changing-a-setting).
 
 - **By hand:** the test shows the fingerprint, and you compare it on the host. **Test all** lists every new one.
 - **From a file:** import a `known_hosts` file.

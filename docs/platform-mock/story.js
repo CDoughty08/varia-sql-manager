@@ -115,7 +115,7 @@ const GRAPH_FACTS = {
     items: [{ id: 'members', x: 24, y: 30, w: 230, t: 'Changed members', sub: 'changed-members.sql, crm', i: 'database', tone: 'blue' }, { id: 'loop', box: true, x: 300, y: 24, w: 420, h: 124, t: 'For each batch', ex: 'in customers.Chunk(100)', sub: 'one at a time', i: 'sync', tone: 'orange', items: [{ id: 'call', x: 24, y: 50, w: 230, t: 'Send the batch', lines: ['POST /v2/members/batch'], i: 'globe', tone: 'blue' }] }, { id: 'save', x: 300, y: 190, w: 230, t: 'Save how far', sub: 'Run SQL, warehouse', i: 'bookmark', tone: 'blue' }],
     wires: [{ from: 'members', to: 'loop' }, { from: 'loop', to: 'save', out: 'b', in: 't' }] }) },
   'roll-out-shop': { file: 'platform-ops/shop/roll-out-shop.graph', project: 'platform-ops', conns: ['ssh-deploy', 'slack'], jobs: ['Roll out shop'], draw: (o = {}) => { const v = HOST_VALUES[o.machine], version = o.machine === 'test-web-01' ? '2026.12.4' : '2026.12.3'; return {
-    items: [{ id: 'host', box: true, x: 24, y: 24, w: 916, h: 384, t: 'For each target', ex: 'host in web', sub: '1, then 3, then the rest', i: 'remote', tone: 'orange', lanes: [{ y: 236, t: 'After each batch' }], items: [
+    items: [{ id: 'host', box: true, x: 24, y: 24, w: 916, h: 384, t: 'For each target', ex: 'host in frontend', sub: '1, then 3, then the rest', i: 'remote', tone: 'orange', lanes: [{ y: 236, t: 'After each batch' }], items: [
       { id: 'shop', box: true, x: 14, y: 44, w: 888, h: 176, t: 'Install version', ex: v ? `shop ${version}` : 'version', sub: 'records what each machine got', i: 'package', tone: 'blue', items: [
         { id: 'put', box: true, x: 14, y: 44, w: 660, h: 116, t: 'Put it in place', sub: 'switch-shop.blueprint', i: 'layers', tone: 'purple', items: [
           { id: 'unpack', x: 12, y: 44, w: 146, t: 'Unpack', lines: [v ? `versions/${version}` : { ex: 'into folder' }], i: 'archive', tone: 'teal' }, { id: 'settings', x: 176, y: 44, w: 146, t: 'Settings', lines: ['3 values'], i: 'settings-gear', tone: 'teal' }, { id: 'switch', x: 340, y: 44, w: 146, t: 'Switch', lines: ['/srv/shop/current'], i: 'link', tone: 'teal' }, { id: 'restart', x: 504, y: 44, w: 144, t: 'Restart', sub: 'shop, if changed', lines: ['as administrator'], i: 'debug-restart', tone: 'teal' }] },
@@ -123,7 +123,7 @@ const GRAPH_FACTS = {
       { id: 'check', x: 28, y: 284, w: 270, t: 'Shop answers', lines: ['shop.acme.example/health', 'up to 2 min, asked from the worker'], i: 'pulse', tone: 'green' }] }],
     wires: [{ from: 'unpack', to: 'settings', out: 'r', in: 'l' }, { from: 'settings', to: 'switch', out: 'r', in: 'l' }, { from: 'switch', to: 'restart', out: 'r', in: 'l' }, { from: 'put', to: 'answers', out: 'r', in: 'l' }] } } },
   'patch-hosts': { file: 'platform-ops/hosts/patch-hosts.graph', project: 'platform-ops', conns: ['ssh-deploy', 'win-deploy'], jobs: ['Patch hosts'], draw: () => ({
-    items: [{ id: 'host', box: true, x: 24, y: 24, w: 916, h: 452, t: 'For each target', ex: 'host in hosts', sub: '1, then 25 %, then the rest', i: 'remote', tone: 'orange', lanes: [{ y: 412, t: 'After each batch: no health check. A batch counts as good when its machines succeed' }], items: [
+    items: [{ id: 'host', box: true, x: 24, y: 24, w: 916, h: 452, t: 'For each target', ex: 'host in all', sub: '1, then 25 %, then the rest', i: 'remote', tone: 'orange', lanes: [{ y: 412, t: 'After each batch: no health check. A batch counts as good when its machines succeed' }], items: [
       { id: 'facts', x: 14, y: 90, w: 160, t: 'Read facts', sub: 'host.shell', i: 'list-tree', tone: 'gray' },
       { id: 'linux', box: true, x: 200, y: 44, w: 700, h: 344, t: 'If', ex: 'facts.Os.IsLinux', i: 'git-compare', tone: 'yellow', items: [
         { id: 'base', x: 14, y: 46, w: 170, t: 'Base setup', sub: 'base-setup.blueprint', lines: ['6 steps, 4 as administrator'], i: 'layers', tone: 'purple' },
@@ -154,7 +154,7 @@ const USERS = (() => {
     g(fin + 'orders/changed-orders.sql', [orders, 'Read changed orders', 'changed']), g(fin + 'orders/save-loaded-to.sql', [orders, 'Save how far', 'save']), g(fin + 'orders/did-it-save.sql', [orders, 'Save how far, If the result is unknown', 'save']), g(fin + 'orders/order.types', [price, 'For each discount', 'each']), g(fin + 'shared/Discounts.cs', [price, 'For each discount', 'each']), g(fin + 'shared/TaxRules.cs', [price, 'Send row', 'send']),
     g('logistics/carriers/save-status-lines.blueprint', ['logistics/carriers/track-parcels.graph', 'Save its lines', 'readf']), g('logistics/carriers/tracking.types', ['logistics/carriers/parse-tracking.function', 'What it gives', '']), g('logistics/carriers/parse-tracking.function', ['logistics/carriers/track-parcels.graph', 'Read the message', '']), g('address-tools/PostalCodes.cs', [fin + 'shared/clean-address.blueprint', 'Find region', 'region']),
     g('customers/exports/partner-file.blueprint', [partners, 'Write the file', 'write']), g('customers/exports/mark-sent.sql', [partners, 'Mark as sent', 'mark']), g('customers/loyalty/changed-members.sql', ['customers/loyalty/sync-loyalty.graph', 'Changed members', 'members']),
-    g('platform-ops/shop/switch-shop.blueprint', ['platform-ops/shop/roll-out-shop.graph', 'Put it in place', 'put']), g('platform-ops/shop/web.targets', ['platform-ops/shop/roll-out-shop.graph', 'For each target', 'host']), g('platform-ops/hosts/base-setup.blueprint', ['platform-ops/hosts/patch-hosts.graph', 'Base setup', 'base']),
+    g('platform-ops/shop/switch-shop.blueprint', ['platform-ops/shop/roll-out-shop.graph', 'Put it in place', 'put']), g('platform-ops/shop/frontend.targets', ['platform-ops/shop/roll-out-shop.graph', 'For each target', 'host']), g('platform-ops/hosts/base-setup.blueprint', ['platform-ops/hosts/patch-hosts.graph', 'Base setup', 'base']),
     g('address-tools/postal-codes.csv', ['address-tools/PostalCodes.cs', 'RegionOf', ''])
   ])
 })()
@@ -216,7 +216,7 @@ const MORE_GRAPHS = (() => {
     'logistics/stock/keep-stock.graph': ['Follow the changes of the stock level', [], [['q', 'load', 'Load the position', 'warehouse', "SELECT Version\nFROM etl.LoadedTo\nWHERE Name = 'stock-level';"], ['iff', 'branch', 'If there is a position', 'position is not null', [['q', 'upper', 'Read the upper end', 'sales', 'SELECT CHANGE_TRACKING_CURRENT_VERSION() AS Version;'], ['flow', 'tx', 'Changes', [['r', 'read', 'Read changes', 'sales', 'dbo.StockLevel'], ['w', 'apply', 'Apply to StockLevel', 'warehouse', 'dbo.StockLevel', 'Apply changes', 'Warehouse, Sku']]], ['s', 'save', 'Save the position', 'warehouse', "UPDATE etl.LoadedTo SET Version = @version\nWHERE Name = 'stock-level';", bind(['version', 'upper.Version'])]]]]],
     'customers/exports/mirror-exports.graph': ['Keep a second copy of the exports', [], [['prog', 'program', 'Mirror exports', 'landing', 'robocopy.exe exports \\\\files02\\exports /MIR'], ['prog', 'ps', 'Clean the share', 'partners', 'Remove-OldExports.ps1 -Days 30']]],
     'customers/quality/compare-customers.graph': ['Compare the customers of CRM and Warehouse', [], [['c', 'cmp', 'Customers, left and right', 'warehouse', 'dbo.Customer'], ['mail', 'mail', 'Mail the differences', 'data-team@acme.example', 'Customers that differ']]],
-    'platform-ops/hosts/host-steps.graph': ['One of each step for machines', [], [['each', 'host', 'For each target', 'hosts', 'host', [['prog', 'facts', 'Read facts', 'ssh-deploy', 'host.shell'], ['prog', 'me', 'nginx', 'ssh-deploy', 'nginx, at least 1.28.0'], ['prog', 'next', 'Restart nginx', 'ssh-deploy', 'nginx, if it changed']]]]]
+    'platform-ops/hosts/host-steps.graph': ['One of each step for machines', [], [['each', 'host', 'For each target', 'all', 'host', [['prog', 'facts', 'Read facts', 'ssh-deploy', 'host.shell'], ['prog', 'me', 'nginx', 'ssh-deploy', 'nginx, at least 1.28.0'], ['prog', 'next', 'Restart nginx', 'ssh-deploy', 'nginx, if it changed']]]]]
   }
 })()
 /** The kinds of steps of the small graphs: name, icon, tone, tool. */
@@ -414,6 +414,7 @@ const LOAD_ORDERS_KDL = `graph load-orders id=g7k2m9qx {
       result loaded type=bigint combine=sum from=load.RowsWritten
       dataflow price-and-load id=d8m2e {
         title "Price and load"
+        if-unknown run-again
         step clean call="../shared/clean-address.blueprint" ref=b9q3tz id=s8c2p {
           title "Clean address"
           in rows from=extract.keep part=part
@@ -433,7 +434,6 @@ const LOAD_ORDERS_KDL = `graph load-orders id=g7k2m9qx {
           target "dbo.OrderLine"
           mode merge key=OrderLineId
           batch-size from=batchSize
-          if-unknown run-again
         }
         step rejects tool=file.write id=sw0rb {
           title "Bad rows file"
@@ -441,7 +441,6 @@ const LOAD_ORDERS_KDL = `graph load-orders id=g7k2m9qx {
           connection landing
           path value=#"$"rejects/{region}-{part}.csv""#
           if-exists replace
-          if-unknown run-again
         }
       } // price-and-load
     } // part
@@ -554,6 +553,44 @@ const SALESLINES_COLUMNS = [['OrderLineId', 'bigint'], ['OrderId', 'bigint'], ['
 const FIND_SETTLEMENT = { name: 'find-settlement.sql', path: 'finance/settlement/find-settlement.sql', release: 42, connection: 'bank', table: 'dbo.SettlementBatch' }
 /** dbo.Invoice, stg.Invoice and the files of landing/invoices have the same 8 columns. */
 const INVOICE_COLUMNS = [['InvoiceNo', 'nvarchar(20)'], ['LineNumber', 'int'], ['SupplierNo', 'nvarchar(10)'], ['Sku', 'nvarchar(20)'], ['Quantity', 'int'], ['Amount', 'decimal(9,2)'], ['InvoiceDate', 'date'], ['Comment', 'nvarchar(200)']]
+/** "Load into staging" of import-invoices, as its file has it. */
+const LOAD_STAGING_KDL = `dataflow staging id=d2v6m {
+  title "Load into staging"
+  after empty on=success
+  step read tool=file.read id=s3b7q {
+    title "Read the file"
+    connection landing
+    path from=file.Path
+    separator ";"
+    decimal-mark ","
+    header line=1
+${INVOICE_COLUMNS.map(([n, ty]) => `    column ${n} type=${/\(/.test(ty) ? `"${ty}"` : ty}${n === 'InvoiceDate' ? ' format="dd.MM.yyyy"' : ''}`).join('\n')}
+  }
+  step sup tool=rows.lookup id=s3n8d {
+    title "Look up the supplier"
+    in rows from=read.rows
+    connection warehouse
+    table "dbo.Supplier"
+    match SupplierNo
+    add SupplierAddress from=Address
+    add PostalCode
+    no-match empty
+  }
+  step clean call="../shared/clean-address.blueprint" ref=b9q3tz id=s7d1w {
+    title "Clean supplier address"
+    in rows from=sup.rows
+    map Address from=SupplierAddress
+    set default-country "NO"
+  }
+  step write tool=sql.write id=s8h2z {
+    title "Fill stg.Invoice"
+    in rows from=clean.good
+    connection warehouse
+    target "stg.Invoice"
+    mode add
+  }
+} // staging
+`
 /** What "Merge order lines" sends, one statement for each batch. */
 const MERGE_SQL = `MERGE dbo.OrderLine WITH (HOLDLOCK) AS t
 USING (
@@ -582,6 +619,8 @@ const FINDINGS = [
 ]
 /** Whether the changed rule is here and has run: after the pull is allowed, or when somebody ran it. */
 const ruleRan = () => !!(WORK.rule || WORK.git.pull && WORK.git.allowed)
+/** The reason that was written in import-invoices, on the page of the rules or on its graph, so that the changed rule leaves its step alone. */
+const ruleWhy = () => { const f = FINDINGS.find(x => x.pulled), e = EDITS.get(GRAPH_FACTS[f.graph].file)?.e; return WORK.ruleOk || (e?.ignored || []).includes(f.msg) && e.ignoredWhy?.[f.msg] || '' }
 /** What the pull brought that is still to be allowed. A rule that somebody ran is allowed by that. */
 const leftToAllow = () => !WORK.git.pull || WORK.git.allowed ? 0 : WORK.rule ? 1 : 2
 /** The mail lost a value in the merge that goes on, until shell/merge has repaired it. */
@@ -608,6 +647,8 @@ const noBuildOf = of => { const at = pathNow({ 'price-line': 'finance/orders/pri
 const standingProblems = () => [
   ...FINDINGS.filter(f => !f.pulled || ruleRan() && !WORK.ruleOk).map(f => ['finance', f.graph, f.sev, f.msg, f.name, 'rule ' + f.rule, { load: 'graph/canvas?sel=load&low=problems', now: 'graph/canvas?sel=now&low=problems', clear: 'graph/for-each?sel=clear&low=problems' }[f.step]]),
   ['finance', 'import-invoices', 'Suggestion', 'Empty, load and publish belong together. Run all of it again on a retry?', 'For each file', 'Rune', 'graph/for-each?sel=file&low=problems'],
+  ['finance', 'import-invoices', 'Warning', 'Nobody connected the output "rejected" of Clean supplier address. Its rows end there.', 'Clean supplier address', 'build', 'graph/for-each?sel=clean&low=problems'],
+  ['finance', 'full-load-sales', 'Warning', 'Nobody connected the output "rejected" of Clean address. Its rows end there.', 'Clean address', 'build', 'graph/sequence?sel=clean&low=problems'],
   ['finance', 'full-load-sales', 'Not checked', 'Its SQL is put together while the graph runs, so rules cannot read it.', 'Switch in month', 'rules', 'graph/sequence?sel=switch&low=problems'],
   ['logistics', 'stage-stock', 'Not checked', 'The table name is C#, so rules cannot read it.', 'Clear old rows', 'rules', 'graph/branches?g=stock&low=problems']
 ].map(([project, graph, sev, msg, where, from, go]) => ({ project, graph, path: GRAPH_FACTS[graph].file, sev, msg, where, from, go }))
@@ -616,19 +657,19 @@ const MSG_1105 = errorText(1105)
 
 /* ---- parameters of the projects ---- */
 /**
- * Every parameter, once: project, name, type, default, at {dev, test, prod, us} where an environment has its own value, range, used (by which graphs), changed (who set the value of Production), wait (live only with that release).
+ * Every parameter, once: project, name, type, default, at {dev, test, prod, us} where an environment has its own value, range, used (by which graphs), changed (who set the value of Production), wait (live only with that release), is (set for an address: a new one needs one approval).
  * paramsOf('finance') gives those of one project, paramValue('batchSize', 'prod') is '10000'.
  */
 const PARAMETERS = [
   ['finance', 'batchSize', 'int', '1000', { test: '5000', prod: '10000' }, 'load-orders, full-load-sales', { range: '100 to 100000', changed: 'Goes live with finance 41', wait: 'finance 41' }], ['finance', 'regions', 'list<string>', 'NO, SE, DK', { us: 'US' }, 'load-orders'], ['finance', 'closeDay', 'int', '5', {}, 'close-month, open-month, post-accruals', { range: '1 to 28' }], ['finance', 'keepRejectsDays', 'int', '30', { test: '7', prod: '90' }, 'import-invoices, load-iban'],
-  ['finance', 'taxTable', 'string', 'dbo.TaxRate', {}, 'vat-return'], ['finance', 'oldLedger', 'string', 'LEDGER2', {}, ''], ['finance', 'rejectFolder', 'string', 'rejects-local', { dev: 'rejects', test: 'rejects', prod: 'rejects', us: 'rejects' }, '3 graphs', { changed: 'Mateo Silva, 12 Oct' }], ['finance', 'fullLoadParts', 'int', '8', { prod: '16' }, 'full-load-sales', { changed: 'Aisha Khan, 27 Nov' }],
-  ['finance', 'invoiceFolder', 'string', 'invoices', {}, 'import-invoices'], ['finance', 'settleCutoff', 'time', '22:00', { prod: '23:30', us: '18:00' }, 'settle-cards', { changed: 'Aisha Khan, 2 Dec' }], ['finance', 'currency', 'string', 'NOK', { us: 'USD' }, '5 graphs'], ['finance', 'keepInvoicesFor', 'TimeSpan', '90 days', { dev: '7 days', test: '7 days' }, 'import-invoices'], ['finance', 'tellFinance', 'string', 'data-team@acme.example', { prod: 'finance-ops@acme.example', us: 'finance-us@acme.example' }, 'settle-cards', { changed: 'Mateo Silva, 1 Dec' }],
+  ['finance', 'taxTable', 'string', 'dbo.TaxRate', {}, 'vat-return'], ['finance', 'oldLedger', 'address', 'LEDGER2', {}, ''], ['finance', 'rejectFolder', 'string', 'rejects-local', { dev: 'rejects', test: 'rejects', prod: 'rejects', us: 'rejects' }, '3 graphs', { changed: 'Mateo Silva, 12 Oct' }], ['finance', 'fullLoadParts', 'int', '8', { prod: '16' }, 'full-load-sales', { changed: 'Aisha Khan, 27 Nov' }],
+  ['finance', 'invoiceFolder', 'string', 'invoices', {}, 'import-invoices'], ['finance', 'settleCutoff', 'time', '22:00', { prod: '23:30', us: '18:00' }, 'settle-cards', { changed: 'Aisha Khan, 2 Dec' }], ['finance', 'currency', 'string', 'NOK', { us: 'USD' }, '5 graphs'], ['finance', 'keepInvoicesFor', 'TimeSpan', '90 days', { dev: '7 days', test: '7 days' }, 'import-invoices'], ['finance', 'tellFinance', 'address', 'data-team@acme.example', { prod: 'finance-ops@acme.example', us: 'finance-us@acme.example' }, 'settle-cards', { changed: 'Mateo Silva, 1 Dec' }],
   ['logistics', 'stockSites', 'list<string>', 'OSL, STO', { prod: 'OSL, STO, CPH, HEL', test: 'OSL', us: 'NYC, CHI' }, 'stage-stock', { changed: 'Mateo Silva, 9 Dec' }], ['logistics', 'stageParts', 'int', '4', { prod: '12' }, 'stage-stock, stage-deps', { changed: 'Aisha Khan, 9 Dec' }], ['logistics', 'keepStageDays', 'int', '7', { prod: '30' }, '3 graphs', { changed: 'Mateo Silva, 9 Dec' }], ['logistics', 'carriers', 'list<string>', 'Nordpost', { prod: 'Nordpost, Fjord Freight', us: 'Nordpost' }, 'track-parcels', { changed: 'Mateo Silva, 6 Oct' }],
   ['logistics', 'maxParcelAge', 'TimeSpan', '14 days', {}, 'track-parcels'], ['logistics', 'answerWithin', 'TimeSpan', '1 hour', {}, 'track-parcels'], ['logistics', 'dockDoors', 'int', '6', { prod: '24', us: '18' }, 'stage-combo', { changed: 'Mateo Silva, 9 Dec' }],
   ['customers', 'loyaltyPage', 'int', '200', { prod: '500' }, 'sync-loyalty', { changed: 'Aisha Khan, 1 Dec' }], ['customers', 'partnerList', 'string', 'partners-test', { prod: 'partners', us: 'partners-us' }, 'export-partners', { changed: 'Mateo Silva, 14 Aug' }], ['customers', 'exportFolder', 'string', '/outbound', {}, 'export-partners'], ['customers', 'maxMissing', 'decimal', '0.5', { prod: '0.1' }, 'check-customers', { changed: 'Aisha Khan, 1 Dec' }],
-  ['customers', 'freshWithin', 'TimeSpan', '26 hours', {}, 'check-customers'], ['customers', 'loyaltyTiers', 'int', '4', {}, 'sync-loyalty'], ['customers', 'sendExports', 'bool', 'false', { prod: 'true' }, 'export-partners', { changed: 'Mateo Silva, 14 Aug' }], ['customers', 'tellCustomers', 'string', 'data-team@acme.example', {}, 'check-customers'],
-  ['platform-ops', 'healthUrl', 'string', '/health', {}, 'roll-out-shop'], ['platform-ops', 'healthWait', 'TimeSpan', '30 s', { prod: '5 min', us: '5 min' }, 'roll-out-shop', { changed: 'Mateo Silva, 9 Dec' }], ['platform-ops', 'keepVersions', 'int', '2', { prod: '3', us: '3' }, 'roll-out-shop', { changed: 'Mateo Silva, 9 Dec' }], ['platform-ops', 'restartAfter', 'time', '03:00', {}, 'patch-hosts']
-].map(([project, name, type, def, at, used, o]) => ({ project, name, type, default: def, at, used, range: '', changed: '', wait: '', ...o }))
+  ['customers', 'freshWithin', 'TimeSpan', '26 hours', {}, 'check-customers'], ['customers', 'loyaltyTiers', 'int', '4', {}, 'sync-loyalty'], ['customers', 'sendExports', 'bool', 'false', { prod: 'true' }, 'export-partners', { changed: 'Mateo Silva, 14 Aug' }], ['customers', 'tellCustomers', 'address', 'data-team@acme.example', {}, 'check-customers'],
+  ['platform-ops', 'healthUrl', 'address', 'https://shop.acme.example/health', {}, 'roll-out-shop'], ['platform-ops', 'healthWait', 'TimeSpan', '30 s', { prod: '5 min', us: '5 min' }, 'roll-out-shop', { changed: 'Mateo Silva, 9 Dec' }], ['platform-ops', 'keepVersions', 'int', '2', { prod: '3', us: '3' }, 'roll-out-shop', { changed: 'Mateo Silva, 9 Dec' }], ['platform-ops', 'restartAfter', 'time', '03:00', {}, 'patch-hosts']
+].map(([project, name, type, def, at, used, o]) => ({ project, name, type, default: def, at, used, range: '', changed: '', wait: '', is: type === 'address' ? type : undefined, ...o }))
 const paramsOf = project => PARAMETERS.filter(p => p.project === project)
 const paramValue = (name, where = 'prod') => { const p = PARAMETERS.find(x => x.name === name); return p ? p.at[where] ?? p.default : '' }
 
@@ -640,11 +681,11 @@ const paramValue = (name, where = 'prod') => { const p = PARAMETERS.find(x => x.
 const ACTS = {
   settle: { at: '08:43', needs: ['1238'], alerts: ['unk'], waiting: -1 }, partners: { at: '08:43', needs: ['1240'], running: 1, waiting: -1 }, track: { at: '08:43', running: 1, waiting: -1 }, patch: { at: '08:43', needs: ['1250'], running: 1, waiting: -1 }, refuse: { at: '08:43', needs: ['1250'], waiting: -1 }, fresh: { at: '08:42', needs: ['1234'] }, ask: { at: '08:44' }, withdraw: { at: '08:43', needs: ['f41'], releases: '' }, leave: { at: '08:43' },
   approve: { at: '08:44', needs: ['f41'], releases: '' }, fix: { at: '08:44' }, goback: { at: '08:44', get needs() { return heldNow('finance') ? ['f41'] : [] } }, orders: { at: '08:46', needs: ['1234'], running: 1 }, address: { at: '08:46' }, retried: { get at() { return retryWay().top ? '08:51' : '08:49' }, needs: ['1234'], alerts: ['fail'], runningNow: 1 },
-  ...Object.fromEntries([1238, 1240, 1250, 1257].map(no => ['stop' + no, { at: '08:42', needs: no === 1257 || no === 1238 ? [] : [String(no)], waiting: -1 }])), stop1260: { at: '08:42' }, stop1261: { at: '08:42' },
+  ...Object.fromEntries([1238, 1240, 1250, 1257].map(no => ['stop' + no, { at: '08:42', needs: no === 1257 || no === 1238 ? [] : [String(no)], waiting: -1 }])), stop1260: { at: '08:42', full: '08:42:12' }, stop1261: { at: '08:42' },
   // Approved for later, sent back, a second release that waits, two starts that are left out, and what else a person did on one page that others show.
-  patchlater: { at: '08:43', needs: ['1250'] }, sendback: { at: '08:44', needs: ['f41'] }, submit43: { at: '08:43' }, live43: { at: '08:45', after: 'submit43', needs: ['f41', 'f43'] }, back43: { at: '08:45', after: 'submit43', needs: ['f43'] }, gone43: { at: '08:44', after: 'submit43', needs: ['f43'] }, book: { at: '08:44', needs: ['f41'] }, skip91: { at: '08:42' }, skip92: { at: '08:42' }, backuptest: { at: '08:53' }, nginx: { at: '08:43', alerts: ['hosts'] }, out1260: { at: '08:45' }, check1260: { at: '08:44' }, limit1260: { at: '08:44' },
+  patchlater: { at: '08:43', needs: ['1250'] }, sendback: { at: '08:44', needs: ['f41'] }, submit43: { at: '08:43' }, live43: { at: '08:45', after: 'submit43', needs: ['f41', 'f43'] }, back43: { at: '08:45', after: 'submit43', needs: ['f43'] }, gone43: { at: '08:44', after: 'submit43', needs: ['f43'] }, book: { at: '08:44', needs: ['f41'] }, skip91: { at: '08:42' }, skip92: { at: '08:42' }, backuptest: { at: '08:53' }, nginx: { at: '08:43', needs: ['hosts'], alerts: ['hosts'] }, out1260: { at: '08:45' }, check1260: { at: '08:44' }, limit1260: { at: '08:44' },
   // web-06 of 1260: a person said that its restart is done, or that it must be sent again, or the look settled it.
-  web6: { at: '08:48', needs: ['w6'] }, web6again: { at: '08:48', needs: ['w6'] }, web6look: { at: '08:49', needs: ['w6'] }
+  web6: { at: '08:48', needs: ['w6'] }, web6again: { at: '08:48', needs: ['w6'] }, web6look: { at: '08:49', needs: ['w6'] }, web6still: { at: '08:47' }
 }
 ACTS.retried.after = 'orders'; ACTS.backupnow = { at: '08:45' }; ACTS.stop1263 = { at: '08:46', after: 'orders' }
 /** Which acts a state shows as done. */
@@ -654,11 +695,11 @@ const ACTS_SHOWN = {
   'runs/unknown': s => s.settled === '1' || s.by === '1' ? ['settle'] : [], 'runs/queue': s => [...(s.gone || '').split(',').filter(Boolean).map(no => 'stop' + no), ...s.many ? [] : (s.skip === '1' ? '91' : s.skip || '').split(',').filter(Boolean).map(n => 'skip' + n)], 'runs/waiting': s => s.gone && s.kind !== 'time' ? ['stop' + { partners: 1240, patch: 1250, track: 1257 }[s.kind || 'partners']] : s.on2 ? { track: ['track'], time: [] }[s.kind] || ['partners'] : s.kind === 'patch' && s.answered ? [{ no: 'refuse', later: 'patchlater' }[s.answered] || 'patch'] : [],
   'jobs/job': s => s.case === 'retried' ? ['orders', 'retried'] : [], 'servers/access': s => s.gone ? ['leave'] : [], 'servers/secrets': s => s.gone ? ['leave'] : [], 'servers/sign-in-again': s => s.sg === 'gone' ? ['withdraw'] : [],
   'hosts/rollout-live': s => ['stopped', 'stopping'].includes(s.x) || s.no === '1268' && s.only === '4' ? ['stop1260'] : { out: ['out1260'], check: ['check1260'], limit: ['limit1260'], on: ['web6'], again: ['web6again'] }[s.x] || (s.no === '1266' ? ['out1260'] : s.no === '1265' && s.fix && s.p === '1' ? ['nginx'] : []),
-  'hosts/unknown-host': s => s.kind ? [] : s.done ? ['web6'] : ['up', 'reboot'].includes(s.look) ? ['web6look'] : [],
+  'hosts/unknown-host': s => s.kind ? [] : s.done ? ['web6'] : ['up', 'reboot'].includes(s.look) ? ['web6still', 'web6look'] : s.look === 'still' ? ['web6still'] : [],
   'hosts/run-on-some': s => s.at === 'd' ? ['out1260'] : [], 'hosts/versions': s => s.at === 'stop' ? ['stop1260'] : [], 'hosts/drift': s => s.diff === 'fixed' ? ['nginx'] : [],
-  'servers/deploy': s => s.cm || s.case === 'tests' ? ['prep', 'build'].includes(s.st) ? [] : ['submit43', ...{ live: ['live43'], back: ['back43'], gone: ['gone43'] }[s.st] || []] : s.case === 'mail' ? s.st === 'live' ? ['address'] : [] : s.case === 'hot' ? s.st === 'live' ? ['fix'] : [] : s.case === 'logistics' ? [] : [...s.case === 'fix' ? ['fix'] : [], ...{ live: ['approve'], back: ['sendback'], gone: ['withdraw'], book: ['book'] }[s.st] || []], 'servers/releases': s => s.held ? ['goback'] : s.fix ? ['fix'] : [],
+  'servers/deploy': s => s.cm || s.case === 'tests' ? ['prep', 'build'].includes(s.st) ? [] : ['submit43', ...{ live: ['live43'], back: ['back43'], gone: ['gone43'] }[s.st] || []] : s.case === 'mail' ? s.st === 'live' && (s.conn || 'mail') === 'mail' ? ['address'] : [] : s.case === 'hot' ? s.st === 'live' ? ['fix'] : [] : s.case === 'logistics' ? [] : [...s.case === 'fix' ? ['fix'] : [], ...{ live: ['approve'], back: ['sendback'], gone: ['withdraw'], book: ['book'] }[s.st] || []], 'servers/releases': s => s.held ? ['goback'] : s.fix ? ['fix'] : [],
   'servers/backup': s => [...s.tested ? ['backuptest'] : [], ...SAVED.get('backup now')?.done ? ['backupnow'] : []],
-  'servers/environment': s => s.mk ? ['ask'] : [], 'servers/connection': s => s.mk ? ['ask'] : [], 'runs/executions': s => [...(s.gone || '').split(',').filter(Boolean).map(no => 'stop' + no), ...s.after === '1' ? ['orders', 'retried'] : s.fresh ? ['fresh'] : []],
+  'servers/environment': s => ['mail', 'done'].includes(s.pend) ? ['ask'] : [], 'servers/connection': s => ['mail', 'done'].includes(s.pend) ? ['ask'] : [], 'runs/executions': s => [...(s.gone || '').split(',').filter(Boolean).map(no => 'stop' + no), ...s.after === '1' ? ['orders', 'retried'] : s.fresh ? ['fresh'] : []],
   'runs/execution': s => s.after === '1' ? ['orders', 'retried'] : s.canceled ? ['fresh'] : [],
   ...Object.fromEntries([ 'runs/execution-timeline', 'runs/compare', 'runs/saved-values', 'insight/loads'].map(id => [id, s => s.after === '1' || id === 'runs/compare' && s.one === '1' ? ['orders', 'retried'] : []]))
 }
@@ -671,7 +712,7 @@ const handAll = () => SAVED.get('jobs/acted')?.hand || [], handRun = no => handA
 const takenNos = () => [...EXECS.map(e => e[0]), ...handAll().filter(r => !r.test).map(r => r.no), ...Object.values(SAVED.get('held starts') || {}).map(h => h.no), ...Object.values(SAVED.get('after runs') || {}), SAVED.get('day no') || 0]
 const nextHand = test => test ? 248 + handAll().filter(r => r.test).length : Math.max(1263, ...takenNos()) + 1
 /** A screen with an execution of its own gives {no, at, go}: its number, when it began and its page. */
-function beginRun(r) { if (r.no && handRun(r.no)) return r.no; const had = SAVED.get('jobs/acted') || {}, no = r.no || nextHand(r.test); SAVED.set('jobs/acted', { ...had, ...r.drop ? { dropped: 1 } : {}, hand: [...handAll(), { ...r, no, at: r.at || nowTime() + ':31', on: r.test ? '' : { 'Sync loyalty': 'edge-01', 'Export partners': 'edge-01', 'Month-end sales': 'etl-big-01' }[r.job] || (['prod-01', 'prod-02', 'prod-03'].includes(workerOf(no)) ? freeWorker() : '') }] }); if (r.drop) DONE.set('fresh', 'runs/start'); worldNow(); return no }
+function beginRun(r) { if (r.no && handRun(r.no)) return r.no; r = { project: r.test ? undefined : jobNamed(r.job)?.[7], ...r }; const had = SAVED.get('jobs/acted') || {}, no = r.no || nextHand(r.test); SAVED.set('jobs/acted', { ...had, ...r.drop ? { dropped: 1 } : {}, hand: [...handAll(), { ...r, no, at: r.at || tickAt(nowTime() + ':31'), on: r.test ? '' : { 'Sync loyalty': 'edge-01', 'Export partners': 'edge-01', 'Month-end sales': 'etl-big-01' }[r.job] || (['prod-01', 'prod-02', 'prod-03'].includes(workerOf(no)) ? freeWorker() : '') }] }); if (r.drop) DONE.set('fresh', 'runs/start'); worldNow(); return no }
 const usualSeconds = text => { const part = u => Number(String(text).match(new RegExp('(\\d+) ' + u + '\\b'))?.[1] || 0); return part('h') * 3600 + part('min') * 60 + part('s') || 60 }
 /** What an act leaves behind: [execution, state, took, text] and [job, state, sentence, started, took]. */
 const ACT_RUNS = {
@@ -696,38 +737,44 @@ const spanText = (from, to) => { const m = Math.max(0, minOf(to) - minOf(from)),
 const ENDS_AT = { 1240: '10:00', 1250: '11:26', 1257: '09:22', 1234: '26:15', 1238: '28:00' }, timeLeft = (no, time = nowTime()) => spanText(time, ENDS_AT[no])
 /** Undo of the last change to cleanup, limits or backups. Its message stays while another page is opened, so it works from every page. */
 const undoKeep = () => { const before = SAVED.get('keeping before'); if (!before) return; SAVED.set('keeping', before.was); SAVED.delete('keeping before'); tellAudit(before.by, 'Changed cleanup and size limits', `rune-${before.at}: undo of the last change`, { g: 'a' }); toast('Cleanup and limits are as they were', 'ok') }
-/** What a person did to an alert: {unk: {who: 'priya', at: '08:42', quiet: 'tomorrow 09:00', closed: 'why'}}. */
-const alertNotes = () => SAVED.get('alert notes') || {}, noteAlert = (id, o) => SAVED.set('alert notes', { ...alertNotes(), [id]: { at: nowTime(), ...alertNotes()[id], ...o } })
+/** What a person did to an alert: {unk: {who: 'priya', at: '08:42', given: 'mateo' who passed it on, passed: the same while who has not seen it, quiet: 'tomorrow 09:00', closed: 'why', by, closedAt}}. */
+const alertNotes = () => SAVED.get('alert notes') || {}, noteAlert = (id, o) => SAVED.set('alert notes', { ...alertNotes(), [id]: { at: nowTime(), ...alertNotes()[id], ...o, ...o.closed ? { by: person, closedAt: nowTime() } : {} } })
 /** One line in the history of an alert, and who has it from then on. */
-const tellAlert = (id, text, o = {}) => { if (id !== 'lab') tellAudit(text.split(': ')[0], 'Answered alert', `${ALERTS.find(a => a.id === id)?.title || 'An alert'}: ${text.split(': ').slice(1).join(': ')}`); const at = id !== 'lab' ? SAVED.get('audit')[0].at : `${nowTime()}:${['10', '31', '40', '52'][(alertNotes()[id]?.log || []).length % 4]}`; noteAlert(id, { ...o, ...'who' in o ? { at: nowTime() } : {}, ...o.quiet ? { hushed: nowTime() } : {}, log: [...alertNotes()[id]?.log || [], [at, text]] }) }, takeAlert = (id, who) => tellAlert(id, `${PEOPLE[who][0]}: Seen it`, { who })
+const tellAlert = (id, text, o = {}) => { if (id !== 'lab') tellAudit(text.split(': ')[0], 'Answered alert', `${ALERTS.find(a => a.id === id)?.title || 'An alert'}: ${text.split(': ').slice(1).join(': ')}`); const at = id !== 'lab' ? SAVED.get('audit')[0].at : `${nowTime()}:${['10', '31', '40', '52'][(alertNotes()[id]?.log || []).length % 4]}`; noteAlert(id, { ...o, ...'who' in o ? { at: nowTime(), passed: o.passed || '' } : {}, ...o.quiet ? { hushed: nowTime() } : {}, log: [...alertNotes()[id]?.log || [], [at, text]] }) }, takeAlert = (id, who) => tellAlert(id, `${PEOPLE[who][0]}: Seen it`, { who })
 /** 'Priya Raman has it since 08:42', or for how long nobody has. */
-const alertOwner = id => { const n = alertNotes()[id]; return n?.who ? `${PEOPLE[n.who][0]} has it since ${n.at}` : 'Nobody has it since 04:03' }
+const alertOwner = id => { const n = alertNotes()[id]; return n?.passed ? `Passed to ${PEOPLE[n.who][0]}, not seen yet` : n?.who ? `${PEOPLE[n.who][0]} has it since ${n.at}` : 'Nobody has it since 04:03' }
 /** When each thing that needs a person, and each alert, began today. What has no time is older than today. */
-const NEEDS_SINCE = { us: '08:31', 1240: '06:04', 1250: '07:26', 1234: '02:19', 1238: '04:02', f43: '08:43', shop: '08:06', w6: '08:43' }, ALERTS_SINCE = { fail: '02:19', unk: '04:03', hosts: '06:33' }
+const NEEDS_SINCE = { 'code:logistics': '08:12', us: '08:31', 1240: '06:04', 1250: '07:26', 1234: '02:19', 1238: '04:02', hosts: '06:33', f43: '08:43', shop: '08:06', w6: '08:43' }, ALERTS_SINCE = { fail: '02:19', unk: '04:03', hosts: '06:33' }
 /** Somebody presses Try now for rune-prod-us, on whatever page. Its own page lists the tries. */
 const triesUs = () => SAVED.get('us tries') || [], tryUs = () => { const had = triesUs(), last = had.at(-1) || '', sec = last.slice(0, 5) === nowTime() ? Math.min(59, Number(last.slice(6)) + 11) : 26; SAVED.set('us tries', [...had, `${nowTime()}:${String(sec).padStart(2, "0")}`].slice(-6)); toast('rune-prod-us does not answer on port 443. Next try by itself in 20 s', 'warn') }
 /** The earlier release that a project went back to in Production: {no, at, by, had: the approvals of before, on: later releases may go on}. An approval after it ends it. */
-const wentBack = p => { const own = (SAVED.get('went back') || {})[p], w = own ? p === 'finance' && DONE.has('goback') ? { ...own, at: actAt('goback') } : own : (p === 'finance' && DONE.has('goback') ? { no: 39, at: actAt('goback'), by: actBy('goback') || 'jonas', had: ['approve', 'live43'] } : null); return w && !(connLive(p)?.okAt >= w.at) && !(p === 'finance' && ['approve', 'live43'].some(k => DONE.has(k) && !w.had.includes(k))) ? w : null }
-/** A new address that was submitted as releases: {id, what, was, now, by, at, list: [[project, number]], ok, okAt}. connWaits() while nobody has approved it. */
-const connSent = () => SAVED.get('conn sent'), connWaits = () => { const c = connSent(); return c && !c.ok && !(c.id === 'mail' && DONE.has('address')) ? c : null }, connLive = p => { for (const c of [codeSent(), connSent()]) { const x = c?.ok && c.list.find(l => l[0] === p); if (x) return { ...c, no: x[1] } } return null }
-/** A project other than finance and logistics that was submitted: {pj, commit, graphs, by, at, list, ok, okAt}. codeWaits() while nobody has approved it. */
-const codeSent = () => SAVED.get('code sent'), codeWaits = () => { const c = codeSent(); return c && !c.ok ? c : null }
-/** Where Deploy... of a project leads. logistics 23 waits already, and holds all that is committed. */
-const deployGo = (p = 'finance') => p === 'finance' ? 'servers/deploy?st=prep' : p === 'logistics' ? 'servers/deploy?case=logistics' : 'servers/deploy?pj=' + p
+const wentBack = p => { const own = (SAVED.get('went back') || {})[p], w = own ? p === 'finance' && DONE.has('goback') ? { ...own, at: actAt('goback') } : own : (p === 'finance' && DONE.has('goback') ? { no: 39, at: actAt('goback'), by: actBy('goback') || 'jonas', had: ['approve', 'live43'] } : null); return w && !(w.oks === undefined ? connLive(p)?.okAt >= w.at : codeOks(p).length > w.oks) && !(p === 'finance' && ['approve', 'live43'].some(k => DONE.has(k) && !w.had.includes(k))) ? w : null }
+/** A changed connection that waits for its one approval, or got it: {id, what, was, now, by, at, list: [[project]] of all that use it, ok, okAt}. It is no release. connWaits() while nobody has approved it. */
+const connSent = () => SAVED.get('conn sent'), sendConn = (c, by) => { SAVED.set('conn sent', { ...c, by, at: nowTime().slice(0, 5) }); tellAudit(by, 'Changed connection', `${c.id}, ${c.rows[0][0].toLowerCase()}, waits for approval`, { g: 'r', why: c.why, was: c.was, now: c.now }); worldNow() }, connWaits = () => { const c = connSent(); return c && !c.ok && !(c.id === 'mail' && DONE.has('address') && !c.after) ? c : null }, connOks = () => SAVED.get('conn oks') || [], connLive = p => { const c = codeOks(p)[0]; return c ? { ...c, no: c.list[0][1] } : null }
+/** logistics 24 was submitted before the mock is opened. It has its own page, because it breaks a job. */
+const SENT_24 = { pj: 'logistics', commit: '5e7a0f4', what: '4 graphs', was: 'logistics 22', by: 'kari', at: '08:12', go: 'servers/deploy?case=logistics', list: [['logistics', 24]], graphs: [['stage-combo', 'takes a data window, not one day', 'Stage combo'], ['stage-stock', 'reads the rows of a window', 'Stage stock'], ['stage-deps', 'reads the rows of a window', 'Stage deps'], ['track-parcels', 'its Blueprint changed', 'Track parcels']] }
+/** The last release of a project other than finance that was submitted: {pj, commit, graphs, by, at, list, st: 'wait', 'book', 'live', 'back' or 'gone', ok, okAt, endBy, endAt, why}. Each project has its own. */
+const codeSent = p => (SAVED.get('code sent') || {})[p] || (p === 'logistics' ? SENT_24 : undefined), saveCode = (p, c) => { const all = { ...SAVED.get('code sent') }; if (c) all[p] = c; else delete all[p]; SAVED.set('code sent', all); worldNow() }
+/** Every such release that was approved here, the newest first. Of one project, or of all. */
+const codeOks = p => (SAVED.get('code oks') || []).filter(c => !p || c.pj === p), okCode = (c, by) => { const done = { ...c, st: 'live', ok: by, okAt: nowTime().slice(0, 5) }; SAVED.set('code oks', [done, ...codeOks()]); saveCode(c.pj, done); tellAudit(by, 'Approved release', connNames(c), { g: 'f' }); return done }
+/** Those that wait for approval now, and the one of a project. A project that went back holds its own. */
+const codeLine = () => [...new Set(['logistics', ...Object.keys(SAVED.get('code sent') || {})])].map(codeSent).filter(c => (c.st || 'wait') === 'wait' && !heldNow(c.pj)), codeWaits = p => codeLine().find(c => c.pj === p) || null, codeGo = c => c.go || 'servers/deploy?pj=' + c.pj
+/** Where Deploy... of a project leads. logistics 24 waits already, and holds all that is committed. */
+const deployGo = (p = 'finance') => p === 'finance' ? 'servers/deploy?st=prep' : p === 'logistics' ? 'servers/deploy?case=logistics' : 'servers/deploy?next=1&pj=' + p
 /** Deploy... on the page in front: of the project its file belongs to. A library has no releases of its own. */
 const deployHere = () => { const p = frameOf().project || 'finance'; return REPO_LIBRARIES[p] ? { off: `${p} goes out with the projects that use it` } : { go: deployGo(p) } }
-/** 'customers 18', or 'finance 43 and 3 more'. */
-const connNames = c => `${c.list[0].join(' ')}${c.list.length > 1 ? ` and ${c.list.length - 1} more` : ''}`
+/** 'customers 18' for a release, 'the new mail address' or 'the new address of crm' for a connection. */
+const connNames = c => c.pj ? c.list[0].join(' ') : `the new ${c.what}`
 /** Whether the later releases of a project wait until somebody lets them go on. */
 const heldNow = p => { const w = wentBack(p); return w && !w.on ? w : null }
-/** The rows of NEEDS or ALERTS that something settled. */
-const goneNow = what => new Set([...DONE.keys()].filter(k => !(k === 'orders' && DONE.has('stop1263') && !DONE.has('retried'))).flatMap(k => ACTS[k][what] || []))
+/** The rows of NEEDS or ALERTS that something settled. A thing whose alert is quiet, or was closed by a person, needs nobody for now. */
+const goneNow = what => new Set([...what === 'needs' ? NEEDS.filter(n => n.alert && (alertNotes()[n.alert]?.quiet || alertNotes()[n.alert]?.closed)).map(n => n.id) : [], ...[...DONE.keys()].filter(k => !(k === 'orders' && DONE.has('stop1263') && !DONE.has('retried'))).flatMap(k => ACTS[k][what] || [])])
 /** The numbers of the side bar and the title bar at a time of today, after everything that was done. What needs a person counts what this one can act on. */
 function countsAt(time = '08:42', who = person) {
   const solved = goneNow('needs'), closed = goneNow('alerts'), notes = alertNotes(), begun = EXECS.filter(e => e[3].slice(0, 5) <= time), over = e => minOf(e[3]) * 60 + Number(e[3].slice(6)) + secondsOf(e[4]) <= minOf(time) * 60 + 30, waits = e => ['wait', 'unk'].includes(e[5]), early = time < '08:42'
-  const held = heldNow('finance'), line = (['approve', 'withdraw', 'sendback', 'book', 'live43'].some(k => DONE.has(k)) || held ? 0 : 1) + (DONE.has('submit43') && !['live43', 'back43', 'gone43'].some(k => DONE.has(k)) ? 1 : 0) + (connWaits() ? 1 : 0) + (codeWaits() ? 1 : 0)
+  const held = heldNow('finance'), line = (['approve', 'withdraw', 'sendback', 'book', 'live43'].some(k => DONE.has(k)) || held ? 0 : 1) + (DONE.has('submit43') && !['live43', 'back43', 'gone43'].some(k => DONE.has(k)) ? 1 : 0) + codeLine().filter(c => c.at <= time).length
   return {
-    needs: NEEDS.filter(n => (NEEDS_SINCE[n.id] || '') <= time && !solved.has(n.id) && n.act.includes(who)).length, alerts: ALERTS.filter(a => (ALERTS_SINCE[a.id] || '') <= time && !closed.has(a.id) && !notes[a.id]?.closed && !notes[a.id]?.quiet).length + (notes.cal?.loud ? 1 : 0),
+    needs: NEEDS.filter(n => (NEEDS_SINCE[n.id] || '') <= time && !solved.has(n.id) && (n.act.includes(who) || n.passed === who)).length, alerts: ALERTS.filter(a => (ALERTS_SINCE[a.id] || '') <= time && !closed.has(a.id) && !(a.id === 'w6out' && rolledOut06()?.done) && !notes[a.id]?.closed && !notes[a.id]?.quiet).length + (notes.cal?.loud ? 1 : 0),
     running: begun.filter(e => early ? e[5] === 'run' || !over(e) : e[5] === 'run').length, waiting: begun.filter(e => waits(e) && (!early || over(e))).length + (early ? 0 : startsNow().length + (maintNow(time) && updatesHeld(time) ? 1 : 0) + (dayHeld(time) ? 1 : 0)), releases: [line ? `${line} waiting` : '', held ? '1 held' : '', DONE.has('book') ? '1 booked' : ''].filter(Boolean).join(', ')
   }
 }
@@ -755,22 +802,29 @@ function planNow() {
 }
 /** When Card settlement starts next by itself, 'tomorrow 04:00', or nothing when it is deleted, off or left out. settleGone() says why. */
 const settleNext = () => jobOff('Card settlement') || SAVED.get('jobs/acted')?.['out:Card settlement']?.start === 'Thu 24 Dec 04:00' ? '' : nextStartOf('Card settlement', 'tomorrow 04:00'), settleGone = () => jobOff('Card settlement')?.gone ? 'The job was deleted' : jobOff('Card settlement') ? 'The job is disabled' : 'The start of tomorrow is left out'
+/** What was answered about 1238: ans yes, no or calls, the note, what the look found and when. In words: 'it did not arrive, posted again'. */
+const settleSaid = () => ({ ans: 'yes', note: SAVED.get('settle note') || '', look: '', ...SAVED.get('settle said') }), settleWords = () => ({ yes: 'it arrived', no: 'it did not arrive, posted again', calls: '3 calls settled one by one' })[settleSaid().ans]
+/** 1260 after a person ended it without web-06: when, who is told of it (the one on call, or the next when it was them), and the later start that did web-06, with its time. */
+const rolledOut06 = () => DONE.has('out1260') ? { at: actAt('out1260'), by: actBy('out1260') || 'mateo', told: actBy('out1260') === 'priya' ? 'Mateo' : 'Priya', ...PANELS.webAfter?.() } : null
 /** Brings the ages, the time left and the owners in NEEDS and ALERTS to this moment. */
 function agesNow(time) {
   const back = (list, was) => list.splice(0, 1e9, ...was.map(([x, then]) => { for (const k of Object.keys(x)) if (!(k in then)) delete x[k]; return Object.assign(x, then) })); back(NEEDS, WORLD.needs); back(ALERTS, WORLD.alerts)
   ENDS_AT[1234] = [...ordersStarts().map(x => /^(today|tomorrow) (\d\d:\d\d)$/.exec(x)).filter(Boolean).map(at => hhmm(minOf(at[2]) + (at[1] === 'today' ? 0 : 1440))), '26:15'].sort()[0]
   for (const n of NEEDS) { if (ENDS_AT[n.id]) n.left = timeLeft(n.id, time); if (SAVED.get('who can') && n.project) n.act = canDo(n.id === '1234' ? 'retry' : n.act.includes('jonas') && !n.act.includes('priya') ? 'approve' : 'operate', n.project) }
   const need = id => NEEDS.find(n => n.id === id), notes = alertNotes(); ALERTS.find(a => a.id === 'fail').small = `Can be retried${rowsGone1234() ? ' from the top' : ''} until ${retryTill()}, ${timeLeft(1234, time)} left`; need('1234').till = `Can be retried${rowsGone1234() ? ' from the top' : ''} until ${retryTill()}`; need('f41').till = `finance ${liveNow('finance')[0]} stays until then`
-  const hot = keepHot(), since = SAVED.get('keeping at') || time; if (hot.length) ALERTS.push({ id: 'size', st: 'part', title: hot.length > 1 ? `${hot.length} kinds of files are near their size limit` : keepSays(hot[0]), small: `Told: Aisha ${since}`, since, whose: '', told: `Aisha ${since}`, no: null, job: '', go: 'jobs/alerts?row=size', seen: '' })
+  const hot = keepHot(), since = SAVED.get('keeping at') || time; if (hot.length) ALERTS.push({ id: 'size', st: 'part', title: hot.length > 1 ? `${hot.length} kinds of files are near their size limit` : keepSays(hot[0]), small: `Told: Aisha ${since}`, since, whose: '', told: `Aisha ${since}`, no: null, job: '', go: 'jobs/alerts?row=size', seen: '' }), NEEDS.push({ id: 'size', own: true, st: 'part', icon: 'warning', tone: 'warn', title: ALERTS.at(-1).title, project: '', where: 'prod', say: `Since ${since}`, till: 'Work stops at the limit', left: '', act: ['aisha'], button: 'Change the limit...', go: `servers/server?tab=set&sec=limits&at=limit-${hot[0].id}`, alert: 'size' })
+  if (notes.cal?.loud) NEEDS.push({ id: 'cal', own: true, st: 'part', icon: 'calendar', tone: 'warn', title: 'Calendar Norway is filled until 31 December', project: '', where: 'prod', say: '11 days off in 2027 are not known', till: 'Two schedules count Monday to Friday', left: '8 days', act: ['priya'], button: 'Import holidays...', go: 'jobs/calendar?imp=1', alert: 'cal' })
+  if (rolledOut06() && !rolledOut06().done) ALERTS.push({ id: 'w6out', st: 'bad', title: 'Roll out shop 1260 failed: web-06 was left out', small: `Told: ${rolledOut06().told} ${rolledOut06().at}`, since: rolledOut06().at, whose: '', told: `${rolledOut06().told} ${rolledOut06().at}`, no: 1260, job: 'Roll out shop', go: 'jobs/alerts?row=w6out', seen: '' })
   for (const a of ALERTS) { const n = notes[a.id]; if (n?.who) { a.whose = PEOPLE[n.who][0]; a.seen = n.at } }
-  const who = notes.unk?.who; if (who) need('1238').say = `1,204 payments, posted or not? ${PEOPLE[who][0]} has it since ${notes.unk.at}`
+  const who = notes.unk?.who; if (who) need('1238').say = `1,204 payments, posted or not? ${alertOwner('unk')}`
+  for (const n of NEEDS) { const x = notes[n.alert]; if (x?.given && !n.act.includes(x.who)) n.passed = x.who }
   if (!settleNext()) Object.assign(need('1238'), { till: settleGone(), left: '' })
   const night = ALERTS.find(a => a.id === 'unk'); if (night && !who) night.alone = spanText('04:03', time)
   if (DONE.has('stop1263')) Object.assign(need('1234'), { title: 'Nightly orders 1263 stopped', say: `The retry of 1234 was stopped by ${PEOPLE[actBy('stop1263')]?.[0] || 'Kari Nordby'} at ${actAt('stop1263')}. SE is loaded up to part 5`, button: 'Retry 1263 on rune-prod...', go: 'runs/retry?x=1263&part=6' })
-  if (['b', 'c'].includes(rollAt(time))) NEEDS.splice(1, 0, { id: 'w6', st: rollAt(time) === 'c' ? 'unk' : 'away', icon: rollAt(time) === 'c' ? 'question' : 'debug-disconnect', tone: 'warn', title: rollAt(time) === 'c' ? 'Roll out shop 1260: web-06 is unknown' : 'Roll out shop 1260 has no contact with web-06', project: 'platform-ops', where: 'prod', say: rollAt(time) === 'c' ? 'The restart was sent and no answer came. 7 of 8 machines are done' : '5 of 8 machines are done. Varia only looks at web-06, until 08:45:02', till: 'The limit Web hosts stays taken', left: '', act: canDo('operate', 'platform-ops'), button: rollAt(time) === 'c' ? 'Settle web-06...' : 'Open 1260', go: rollAt(time) === 'c' ? 'hosts/unknown-host' : 'hosts/rollout-live?at=b', alert: '' })
+  if (['b', 'c'].includes(rollAt(time))) NEEDS.splice(1, 0, { id: 'w6', st: rollAt(time) === 'c' ? 'unk' : 'away', icon: rollAt(time) === 'c' ? 'question' : 'debug-disconnect', tone: 'warn', title: rollAt(time) === 'c' ? 'Roll out shop 1260: web-06 is unknown' : 'Roll out shop 1260 has no contact with web-06', project: 'platform-ops', where: 'prod', say: rollAt(time) === 'c' ? 'The restart was sent and no answer came. 7 of 8 machines are done' : '5 of 8 machines are done. Varia only looks at web-06, until 08:45:02', till: rollAt(time) === 'c' ? 'It stays open until somebody says what happened' : 'It becomes unknown at 08:45', left: '', act: canDo('operate', 'platform-ops'), button: rollAt(time) === 'c' ? 'Settle web-06...' : 'Open 1260', go: rollAt(time) === 'c' ? 'hosts/unknown-host' : 'hosts/rollout-live?at=b', alert: '' })
   if (time >= '08:06' && !SAVED.get('shop ok')) NEEDS.push({ id: 'shop', st: 'wait', icon: 'package', tone: 'info', title: 'shop 2026.12.4 waits for approval', project: 'platform-ops', where: 'prod', say: 'Sent by GitHub acme/shop at 08:06. It is live in Test since 08:01', till: '2026.12.3 stays the newest until then', left: '', act: canDo('approve', 'platform-ops'), button: 'Open', go: 'hosts/built-files', alert: '' })
-  const code = codeWaits(); if (code) NEEDS.push({ id: 'code', st: 'wait', icon: 'ssis-deploy', tone: 'info', title: `${connNames(code)} waits for approval`, project: code.pj, where: 'prod', say: `${code.what}. Submitted by ${PEOPLE[code.by][0]} at ${code.at}`, till: code.was ? `${code.was} runs until then` : 'Nothing of it runs until then', left: '', act: canDo('approve').filter(k => k !== code.by), button: 'Open release', go: 'servers/deploy?pj=' + code.pj, alert: '' })
-  const conn = connWaits(); if (conn) NEEDS.push({ id: 'conn', st: 'wait', icon: 'plug', tone: 'info', title: `${connNames(conn)} ${conn.list.length > 1 ? 'wait' : 'waits'} for approval`, project: conn.list.length > 1 ? '' : conn.list[0][0], where: 'prod', say: `Only the ${conn.what} is new: ${conn.now}. Submitted by ${PEOPLE[conn.by][0]} at ${conn.at}`, till: `${conn.was} is used until then`, left: '', act: canDo('approve').filter(k => k !== conn.by), button: 'Open release', go: conn.id === 'mail' ? 'servers/deploy?case=mail' : 'servers/environment?c=' + conn.id, alert: '' })
+  for (const code of codeLine()) NEEDS.push({ id: 'code:' + code.pj, st: 'wait', icon: 'ssis-deploy', tone: 'info', title: `${connNames(code)} waits for approval`, project: code.pj, where: 'prod', say: `${code.what}. Submitted by ${PEOPLE[code.by][0]} at ${code.at}`, till: code.was ? `${code.was} runs until then` : 'Nothing of it runs until then', left: '', act: canDo('approve').filter(k => k !== code.by), button: 'Open release', go: codeGo(code), alert: '' })
+  const conn = connWaits(); if (conn) NEEDS.push({ id: 'conn', st: 'wait', icon: 'plug', tone: 'info', title: `${connNames(conn).replace(/^t/, 'T')} waits for approval`, project: conn.list.length > 1 ? '' : conn.list[0][0], where: 'prod', say: `${conn.now}, for ${conn.list.map(l => l[0]).join(', ')}. Saved by ${PEOPLE[conn.by][0]} at ${conn.at}`, till: `${conn.was} is used until then`, left: '', act: canDo('approve').filter(k => k !== conn.by), button: 'Open the change', go: 'servers/deploy?case=mail&conn=' + conn.id, alert: '' })
   if (extWaits().length) NEEDS.push({ id: 'ext', own: true, st: 'wait', icon: 'extensions', tone: 'info', title: `${plural(extWaits().length, 'extension')} ${extWaits().length === 1 ? 'waits' : 'wait'} for approval`, project: '', where: 'prod', say: extWaits().map(k => ({ switch: 'Switch partition from Kari', vault11: 'Acme vault 1.1.0 from Mateo', oracle: 'Oracle.ManagedDataAccess.Core from Mateo' }[k])).join(', '), till: 'A release that uses one cannot go live', left: '', act: ['aisha'], button: 'Open Trust', go: 'servers/trust', alert: '' })
   if (DONE.has('submit43')) NEEDS.push({ id: 'f43', st: 'wait', icon: 'ssis-deploy', tone: 'info', title: 'finance 43 waits for approval', project: 'finance', where: 'prod', say: `Submitted by Kari Nordby at ${actAt('submit43')}${SAVED.get('made 43') ? '. ' + SAVED.get('made 43').what : ['approve', 'sendback', 'withdraw'].some(k => DONE.has(k)) ? '' : ', after finance 41'}`, till: 'Production stays as it is until then', left: '', act: ['jonas', 'aisha'], button: 'Open release', go: SAVED.get('made 43') ? 'servers/releases?view=history&row=43' : 'servers/deploy?cm=1', alert: '' })
 }
@@ -778,8 +832,10 @@ function agesNow(time) {
  * Where the rollout 1260 is: 'early' before it, '' after batch 2, 'b' with no contact with web-06, 'c' with web-06 unknown, 'on' when a person said that it is done, 'again' when its restart is to be sent again, 'd' all done, or how it ended before that.
  * Every list and page asks here, so they tell the same at the same time. rollSays() is its row: [state, what is done, what it does or waits for].
  */
-const rollAt = (time = nowTime()) => DONE.has('out1260') ? 'out' : DONE.has('limit1260') ? 'limit' : DONE.has('check1260') ? 'stop' : DONE.has('stop1260') ? actAt('stop1260') >= '08:43' ? 'mid' : 'stop' : time >= '08:50' || DONE.has('retried') || DONE.has('web6look') ? 'd' : DONE.has('web6') ? 'on' : DONE.has('web6again') ? 'again' : time >= '08:45' ? 'c' : time >= '08:43' ? 'b' : time < '08:40' ? 'early' : ''
+const rollAt = (time = nowTime()) => DONE.has('out1260') ? 'out' : DONE.has('limit1260') ? 'limit' : DONE.has('check1260') ? 'stop' : DONE.has('stop1260') ? actAt('stop1260') >= '08:43' && !stop1260().asked ? 'mid' : 'stop' : time >= '08:50' || DONE.has('retried') || DONE.has('web6look') ? 'd' : DONE.has('web6') ? 'on' : DONE.has('web6again') ? 'again' : time >= '08:45' ? 'c' : time >= '08:43' ? 'b' : time < '08:40' ? 'early' : ''
 const rollSays = (at = rollAt()) => ({ '': ['run', '4 of 8 machines done', 'Health check before web-05 to web-08, answer 503, try 2 of 10'], b: ['run', '5 of 8 machines done', 'No contact with web-06 since 08:43:02'], c: ['unk', '7 of 8 machines done', 'web-06 is unknown: its restart got no answer'], on: ['run', '7 of 8 machines done', 'web-06 is settled as done, and Varia asks whether it answers'], again: ['run', '7 of 8 machines done', 'The restart of web-06 is sent again when it answers'], d: ['ok', '8 of 8 machines done', ''] })[at] || ['', '', '']
+/** The stop of 1260: {at, asked: 'yes' when batch 3 waited for its answer, 'no' when that answer was no}, and how long it had run. The page, the lists and the audit record tell the same second. */
+const stop1260 = () => { const a = ACTED.get('stop1260'); return { at: a?.full || '08:42:12', asked: a?.asked || '' } }, ran1260 = () => Math.max(1, secondsOf(stop1260().at) - secondsOf('08:40:02'))
 /** How a person settled web-06 of 1260: {how: 'done' or 'again', who, at, why}, or nothing. */
 const web6Said = () => { const k = ['web6', 'web6again'].find(x => DONE.has(x)); return k && { how: k === 'web6' ? 'done' : 'again', who: PEOPLE[actBy(k)]?.[0] || 'Priya Raman', at: actAt(k) + (actAt(k) > '08:48' ? ':14' : ':10'), why: SAVED.get('web6 why') || (k === 'web6' ? 'I looked at the console: shop started 08:43' : 'Its console shows the old process, from 13 December') } }
 /** An execution that is not over: it runs, or 1260 stands still at web-06 and keeps its limit. */
@@ -801,15 +857,17 @@ const fix1234 = (o = {}) => { const r = repairOf(), kind = o.quiet ? btn : pri; 
 /** Puts what a start by hand does into the sentence of a job that is switched off. It stays off. */
 /** Is Patch hosts still disabled, as Mateo Silva left it? */
 const patchOff = () => !SAVED.get('jobs/acted')?.['off:Patch hosts']?.on
-/** Whether a start takes the limit Web hosts: a job that uses it, on at least one machine of the list web. db-01 alone does not. */
-const needsWeb = (job, hosts) => LIMITS['Web hosts'].jobs.includes(job) && (!hosts || hosts.some(n => MACHINES.find(m => m[0] === n)?.[6].includes('web')))
+/** Whether a start takes the limit Web hosts: a job that uses it, on at least one machine of the group frontend. db-01 alone does not. */
+const needsWeb = (job, hosts) => LIMITS['Web hosts'].jobs.includes(job) && (!hosts || hosts.some(n => groupsFor(n).includes('frontend')))
 const besideOff = (j, text) => { const m = j[2].match(/^Will not run:[^.]*/); j[2] = m ? `${m[0]}. ${text}${j[2].slice(m[0].length).replace(/^\.?/, '.').replace(/\.$/, '')}` : j[2] }
-/** Machines that a person added here: {name, ip, groups, lists, conn, who, at, ok (its host key is confirmed)}. They stand in MACHINES after the ten of the story. */
-const addedMachines = () => SAVED.get('machines added') || [], addedOne = name => addedMachines().find(m => m.name === name), machinesNow = () => MACHINES.splice(10, 99, ...addedMachines().map(m => [m.name, m.ip, 'Ubuntu 26.04', 4, 16, m.groups, m.lists, m.conn]))
-/** The new version of the list web or hosts that was saved here: {base (the edits since version 14), who, at, why}. */
-const listSaved = list => SAVED.get('list ' + list)
-/** Adds a machine, or changes what is known about it, and saves the lists it is in. */
-function addMachine(m) { const had = addedOne(m.name), all = { ip: '10.0.4.19', groups: ['frontend', 'stockholm'], lists: [], conn: 'ssh-deploy', who: person, at: nowTime(), ...had, ...m }; SAVED.set('machines added', [...addedMachines().filter(x => x.name !== m.name), all]); if (!had) for (const l of all.lists) { const was = listSaved(l); SAVED.set('list ' + l, { base: [was?.base, l === 'web' ? `+${all.name}:${all.groups.join(' ')}~${all.name}.address:${all.address || all.name + '.acme.example'}` : ''].filter(Boolean).join('~'), who: all.who, at: all.at, why: '' }); tellAudit(all.who, 'Changed list of targets', `${l}, version ${{ web: 15, hosts: 9 }[l]}: ${all.name} added`, { g: 'r' }) } machinesNow() }
+/** Machines that a person added here: {name, ip, address, groups, conn, who, at, ok (its host key is confirmed)}. They stand in MACHINES after the ten of the story. */
+const addedMachines = () => SAVED.get('machines added') || [], addedOne = name => addedMachines().find(m => m.name === name), OWN_GROUPS = MACHINES.map(m => m[5]), machinesNow = () => { const saved = (SAVED.get('list machines')?.base || '').split('~'); MACHINES.splice(10, 99, ...addedMachines().map(m => [m.name, m.ip, 'Ubuntu 26.04', 4, 16, m.groups, m.conn])); MACHINES.forEach((m, k) => { const e = saved.findLast(x => x.startsWith(m[0] + '.groups:')); m[5] = e ? e.split(':')[1].split(/[ ,]+/).filter(Boolean) : OWN_GROUPS[k] || m[5] }) }
+/** What was saved here in the list of machines: {base: the edits since version 14, log: [{ver, at, who, what, why, was, base}]}. */
+const listSaved = () => SAVED.get('list machines'), listVer = () => MACHINE_LIST.ver + (listSaved()?.log.length || 0)
+/** Saves the next version of the list. base: all edits since version 14. o: {what, why, who, at}. */
+function saveMachines(base, o) { const was = listSaved(), e = { ver: String(listVer() + 1), at: o.at || nowTime().slice(0, 5), who: o.who || person, what: o.what, why: o.why || '', was: was?.base || '', base }; SAVED.set('list machines', { base, log: [...was?.log || [], e] }); tellAudit(e.who, 'Changed machines', `version ${e.ver}: ${e.what}`, { g: 'r' }) }
+/** Adds a machine, or changes what is known about it. A new one makes a new version of the list, unless o.kept says that it is saved already. */
+function addMachine(m, o = {}) { const had = addedOne(m.name), all = { ip: '10.0.4.19', groups: ['frontend', 'stockholm'], conn: 'ssh-deploy', who: person, at: nowTime(), ...had, ...m }; SAVED.set('machines added', [...addedMachines().filter(x => x.name !== m.name), all]); if (!had && !o.kept) saveMachines([listSaved()?.base, `+${all.name}:${all.groups.join(' ')}`, `${all.name}.address:${all.address || all.name + '.acme.example'}`].filter(Boolean).join('~'), { who: all.who, at: all.at, what: `${all.name} added` }); machinesNow() }
 /** db-01 has crm-db on it. A start of Sync loyalty while 1250 restarts it tries again until crm-db answers. */
 function crmAway(e, time, job) {
   const at = DONE.has('patch') && !DONE.has('stop1250') && actAt('patch'), back = at && hhmm(minOf(at) + 5), from = e[3].slice(0, 5); if (!at || from < at || from >= back) return
@@ -861,6 +919,7 @@ function worldNow(time = nowTime()) {
   const loyal = loyaltyAt(time); if (lateLoyal > 1262) { delete ROWS_LOADED[lateLoyal]; lateLoyal = 0 }
   if (time >= '08:45' && loyal && !(off['off:Sync loyalty'] && !off['off:Sync loyalty'].on) && !off['ev:Every 15 minutes'] && !deletedJobs().includes('Sync loyalty')) { const e = LATER[0].slice(0, 8), held = loyal !== '08:45' && SAVED.get('held starts')?.loyal, runs = held && time <= loyal, next = hhmm(Math.floor(minOf(loyal) / 15) * 15 + 15); if (held) { e[0] = held.no; e[3] = held.at; e[7] = 'After maintenance'; if (!runs) ROWS_LOADED[lateLoyal = held.no] = 12 } const beside = SAVED.get('held starts')?.day, went = runs && beside ? 31 + secondsOf(beside.at) - secondsOf(held.at) : 15; if (runs) e.splice(4, 3, '0:' + went, 'run', 'Running'); EXECS.push(e); job('Sync loyalty', runs ? 'run' : undefined, runs ? `Running since ${loyal}, held by maintenance until then` : `Runs next today at ${next}`, loyal, runs ? went + ' s so far' : '40 s'); if (!runs) crmAway(e, time, job) }
   for (const k of done) { for (const [no, st, took, text] of ACT_RUNS[k] || []) run(no, st, took, actText(k, text)); const [name, st, say, start, took] = ACT_JOBS[k] || []; if (name) job(name, st, actText(k, say), actText(k, start), took && actText(k, took)) }
+  if (done.includes('stop1260')) { const sec = ran1260(), clock = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; run(1260, 'stop', clock, actText('stop1260', stop1260().asked === 'no' ? 'Batch 3 refused by {who} at {at}' : 'Stopped by {who} at {at}')); job('Roll out shop', undefined, rollAt(time) !== 'mid' ? undefined : stop1260().at < '08:45' ? 'Stopped: web-01 to web-05 and web-07 have 2026.12.3, and web-06 has no contact' : 'Stopped: 7 of 8 machines have 2026.12.3, and web-06 is unknown', undefined, `${Math.floor(sec / 60)} min${sec % 60 ? ` ${sec % 60} s` : ''}`) }
   // web-06 is left out when a person says so, and 1260 ends with that.
   if (done.includes('out1260')) { const sec = (minOf(actAt('out1260')) - minOf('08:40')) * 60 + 38; EXECS.find(e => e[0] === 1260)[4] = `${Math.floor(sec / 60)}:${sec % 60}`; job('Roll out shop', undefined, undefined, undefined, `${Math.floor(sec / 60)} min ${sec % 60} s`) }
   if (done.includes('orders') && !retried && !done.includes('stop1263')) job('Nightly orders', undefined, undefined, undefined, retryRan() < 60 ? `${retryRan()} s so far` : `${Math.floor(retryRan() / 60)} min so far`)
@@ -875,9 +934,9 @@ function worldNow(time = nowTime()) {
   if (retried && dayHeld(time)) job('Check customers', 'wait', `Held by maintenance until ${maintNow(time).until}. The day is loaded`)
   else if (retried) { const at = dayStart(), ran = time > at.slice(0, 5) && time >= hhmm(minOf(at) + 2); job('Check customers', ran ? 'ok' : 'run', ran ? 'Runs next when the next day is loaded' : `Running since ${at.slice(0, 5)}, for today. It waited for Nightly orders`, at.slice(0, 5), ran ? '1 min 8 s' : 'just started'); if (!SAVED.has('day no')) SAVED.set('day no', SAVED.get('held starts')?.day?.no || (takenNos().includes(1264) ? nextHand() : 1264)); EXECS.push([SAVED.get('day no'), 'Check customers', 'customers', at, ran ? '1:08' : '0:31', ran ? 'ok' : 'run', ran ? 'Succeeded' : 'Running', 'Day is loaded']) }
   for (const r of handAll()) {
-    const list = r.test ? JOBS_TEST : JOBS, j = list.find(x => x[0] === r.job) || ['', '', '', '', '', '', '', 'platform-ops']
+    const list = r.test ? JOBS_TEST : JOBS, j = list.find(x => x[0] === r.job) || ['', '', '', '', '', '', '', r.project || 'platform-ops']
     // A job under a shared limit waits for its place, and begins when the other one ends.
-    const isOff = j[1] === 'off', web = !r.test && !r.look && needsWeb(r.job, r.hosts || /^(\S+) only$/.exec(r.values?.find(v => v[0] === 'hosts')?.[1] || '')?.slice(1)), holder = web && !r.stopped && EXECS.find(e => holdsOn(e) && e[0] !== r.no && e[0] !== 1250 && LIMITS['Web hosts'].jobs.includes(e[1]))
+    const isOff = j[1] === 'off', web = !r.test && !r.look && needsWeb(r.job, r.hosts || (v => v ? machinesOf(v.split(',')[0]) : undefined)(r.values?.find(v => v[0] === 'hosts')?.[1])), holder = web && !r.stopped && EXECS.find(e => e[5] === 'run' && e[0] !== r.no && e[0] !== 1250 && LIMITS['Web hosts'].jobs.includes(e[1]))
     if (holder) { const say = `Waits for the limit Web hosts, held by ${holder[1]} ${holder[0]}`; r.waited = holder[0]; EXECS.push([r.no, r.job, j[7], r.at, '0:00', 'wait', say, r.who + ', Run now']); if (isOff) { besideOff(j, `${r.no} waits for Web hosts`); continue } j[2] = `Execution ${r.no} waits for the limit Web hosts, held by ${holder[1]} ${holder[0]}`; j[1] = 'wait'; j[3] = r.at.slice(0, 5); j[4] = 'not begun yet'; continue }
     if (r.waited && r.waited === 1260 && !r.begun && r.at > '08:49:26') delete r.waited
     if (r.waited && !r.begun && !r.stopped) r.begun = r.waited === 1260 && !DONE.has('stop1260') ? '08:49:26' : time.slice(0, 5) + ':31'
@@ -885,7 +944,8 @@ function worldNow(time = nowTime()) {
     ;(r.test ? TEST_RUNS : EXECS).push([r.no, r.job, project, r.begun || r.at, say, st, r.stopped ? `Stopped by ${r.stopped}` : over ? r.look ? r.job === 'Check hosts' ? 'Succeeded' : 'Preview only, nothing changed' : r.hosts ? `Succeeded, ${r.hosts.length} of ${plural(r.hosts.length, 'machine')}` : 'Succeeded' : r.note ? 'Running, ' + r.note : 'Running', r.who + (r.look && r.job !== 'Check hosts' ? ', Preview' : r.how ? ', ' + r.how : ', Run now'), ...r.test ? ['today', releaseNow(project, 'test')] : []])
     if (r.look) continue
     if (isOff) { besideOff(j, st === 'run' ? `${r.no} runs since ${(r.begun || r.at).slice(0, 5)}, started by ${r.who}` : st === 'ok' ? `${r.no} succeeded, started by ${r.who}` : `${r.no} was stopped by ${r.stopped}`); j[3] = (r.begun || r.at).slice(0, 5); j[4] = st === 'run' ? took < 60 ? `${took} s so far` : `${Math.floor(took / 60)} min so far` : took < 60 ? `${took} s` : `${Math.floor(took / 60)} min ${took % 60} s`; continue }
-    if (r.past && st === 'run') { j[2] = `Loads 22 past days now. ${j[2].replace(/\. Before that.*/, '')}`; j[1] = 'run' }
+    if (r.past) j[2] = j[2].replace(/\. Before that.*/, '')
+    if (r.past && st === 'run') { j[2] = `${off['rest:' + r.job] ? 'Loads 1 December' : 'Loads 22 past days'} now. ${j[2]}`; j[1] = 'run' }
     else if (st === 'run') { j[2] = `Running since ${r.at.slice(0, 5)} as ${r.no}, started by ${r.who}${r.note ? ', ' + r.note : ''}. ${j[1] === 'bad' ? 'Runs next tomorrow at 02:15' : r.job === 'Roll out shop' ? 'By hand only' : j[2]}`; j[1] = 'run' } else if (st === 'ok' && ['bad', 'run', 'none', 'wait', ...r.sizes ? ['stop', 'unk'] : []].includes(j[1])) j[1] = 'ok'; else if (r.stopped && (r.job === 'Nightly orders' || r.sizes)) j[1] = 'stop'
     if (r.sizes && r.ver && st !== 'run') j[2] = st === 'ok' ? `By hand only. ${r.no} put ${r.ver} on ${r.hosts.length === 1 ? r.hosts[0] : `${r.hosts.length} machines`}` : `By hand only. ${r.no} was stopped by ${r.stopped}`
     j[3] = r.at.slice(0, 5); j[4] = st === 'run' ? took < 60 ? `${took} s so far` : `${Math.floor(took / 60)} min so far` : took < 60 ? `${took} s` : `${Math.floor(took / 60)} min ${took % 60} s`
@@ -893,6 +953,25 @@ function worldNow(time = nowTime()) {
   afterRuns(time); EXECS.sort((a, b) => a[0] - b[0]); holdNow(); planNow()
 }
 /** Before a state is opened by address: no screen that was open goes on showing what somebody did in the morning before. What a page is about stays. */
+/* ---- one fresh sign-in counts for 10 minutes ---- */
+/** The sign-ins of the last minutes: 'kind|person|server' and the mock's clock at that moment. */
+const SIGNED = new Map()
+/** The kinds that share a sign-in. approve: releases and packages. machine: lists, groups and commands of machines. rows: rows that leave the server. access: roles, keys, builders. debug: a debugger that attaches. */
+const SIGN_KINDS = { approve: 'approvals and going back to a release', machine: 'changes to machines', rows: 'rows that leave the server', access: 'changes to access', debug: 'attaching a debugger', test: 'tests at a new address', trust: 'what this server accepts', server: 'settings of this server' }
+const signKey = (kind, srv, by) => [kind, by || (typeof person === 'undefined' ? 'kari' : person) || 'kari', srv || 'prod'].join('|')
+const minutesOf = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m }
+/** The time of a sign-in that still counts for this kind of action on this server, or ''. */
+const signedIn = (kind, srv, by) => { const at = SIGNED.get(signKey(kind, srv, by)), d = at ? minutesOf(nowTime()) - minutesOf(at) : -1; return d >= 0 && d < 10 ? at : '' }
+/** Remembers a sign-in that just succeeded. */
+const signNow = (kind, srv, by) => { SIGNED.set(signKey(kind, srv, by), nowTime()) }
+/**
+ * A main button that needs a fresh sign-in. The first press opens the sheet (ask), and within 10 minutes the next one acts at once (done) and a quiet
+ * line stands before it. signBtn('Approve finance 41 on rune-prod', 'approve', {by, srv, ask: {set: 'dlg=sign'}, done: {do: 'sign'}, off, why, ...btn}).
+ * The button inside the sheet remembers the sign-in: signs: 'approve:prod:jonas', or signNow() where it is handled in code.
+ */
+const signBtn = (label, kind, o = {}) => { const { ask = { set: 'dlg=sign' }, done = { do: 'sign' }, by, srv, ...rest } = o, now = !rest.off && signedIn(kind, srv, by); return `${now ? signNote(kind, srv, by) : ''}${pri(label, { ...rest, ...now ? done : ask })}` }
+/** The quiet line beside a button that does not ask again: 'Signed in at 08:44, counts until 08:54'. '' when a sign-in is needed. */
+const signNote = (kind, srv, by) => { const at = signedIn(kind, srv, by); if (!at) return ''; const t = minutesOf(at) + 10; return `<span class="xs dim row g4" title="One sign-in counts 10 minutes for ${esc(SIGN_KINDS[kind] || 'this kind of action')} on ${esc(PLACES[srv || 'prod']?.[0] || 'this server')}">${icon('shield', 's')}Signed in at ${at}, counts until ${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}</span>` }
 function forgetActs() {
   for (const [id, s] of [...HOLD, ...Object.values(OPEN).flat().map(e => [e.id, e.s])]) for (const k of s && ACTS_SHOWN[id] ? Object.keys(s) : []) {
     const shown = x => ACTS_SHOWN[id](x)?.length || 0, { [k]: was, ...rest } = s, first = SCENES.get(id)?.start?.[k]; if (first !== undefined) rest[k] = first
@@ -901,15 +980,30 @@ function forgetActs() {
 }
 /** Takes an act back: an execution that was stopped is retried and waits again. No open screen goes on showing it as done. */
 /** Does an act from a screen that has no state of its own for it, such as a dialog over another page. */
-function doAct(k, by) { DONE.set(k, 'before'); ACTED.set(k, { at: lastOf([ACTS[k].at, clockMin]), by: by || person }); worldNow() }
+function doAct(k, by) { DONE.set(k, 'before'); { const at = lastOf([ACTS[k].at, clockMin]); ACTED.set(k, { at, full: tickAt(at === ACTS[k].at && ACTS[k].full || at), by: by || person }) } worldNow() }
 function undoAct(k) { DONE.delete(k); ACTED.delete(k); for (const [id, s] of [...HOLD, ...Object.values(OPEN).flat().map(e => [e.id, e.s])]) if (ACTS_SHOWN[id]?.(s)?.includes(k)) { if (k.startsWith('skip')) { const left = (s.skip === '1' ? '91' : s.skip || '').split(',').filter(n => n && 'skip' + n !== k).join(','); if (left) s.skip = left; else delete s.skip } else { const left = k.startsWith('stop') && (s.gone || '').split(',').filter(n => n && 'stop' + n !== k).join(','); if (left) s.gone = left; else delete s.gone; delete s.answered } } worldNow() }
 /* Versions of Production and the audit record: every change that is saved here gets its number and its line. */
 /** The number that the next saved change gets. A new job has one too. */
 const nextVersion = () => Math.max(212, ...(SAVED.get('versions') || []).map(v => Number(v[0]) || 0), ...JOBS.filter(j => j.made).map(j => j.made.version)) + 1
+/** The time with seconds of what is done now. It is always later than what was written down before it. at: when it happened, if that is known. */
+function tickAt(at) {
+  const had = SAVED.get('audit') || [], last = lastOf([had[0]?.at || '', ...handAll().filter(r => !r.test).map(r => r.at), ...[...ACTED.values()].map(a => a.full || '')]), want = at?.length > 5 ? at : `${at || nowTime()}:${['07', '19', '26', '38', '44', '53'][had.length % 6]}`; if (want > last) return want
+  const sec = minOf(last) * 60 + Number(last.slice(6)) + 4; return `${hhmm(Math.floor(sec / 60))}:${String(sec % 60).padStart(2, '0')}`
+}
 /** Notes a change as a version: who is a key of PEOPLE, changes are [[thing, part, before, after]], kind is Jobs, Events, Calendars or Values. o: {why, job, plain (no number, for on and off), undo: {what the page needs to put it back}}. Gives the number. */
 function noteVersion(who, title, changes, kind, o = {}) { const no = o.plain ? '' : String(nextVersion()); SAVED.set('versions', [Object.assign([no, `Wed 23 Dec ${o.at || nowTime()}`, who, title, o.why || '', changes, kind, o.job || ''], { undo: o.undo }), ...SAVED.get('versions') || []]); tellAudit(who, o.did || (kind === 'Values' ? 'Changed connections and values' : `Changed ${kind.toLowerCase().replace(/s$/, '')}`), title + (no ? `, version ${no}` : ''), { g: kind === 'Jobs' && o.plain ? 'x' : 'r', why: o.why, was: changes.map(c => `${c[1]} ${c[2]}`).join(', '), now: changes.map(c => `${c[1]} ${c[3]}`).join(', ') }); worldNow(); return no }
+/** What became of the version that a changed connection or value was saved in: approved (live), or ended before it ever counted. An ended change has no way back to offer. */
+function noteFate(c, say, live = false) { const v = c?.ver && (SAVED.get('versions') || []).find(x => x[0] === c.ver); if (!v) return; v.fate = { id: c.id, say, live, parts: c.rows.map(r => r[0]), pw: !!c.pw }; if (!live) for (const k of Object.keys(v.undo || {})) if (k === 'v_' + c.id || k.startsWith(`c_${c.id}_`)) delete v.undo[k] }
+/** The rows of a version that counted: without those of a change that waits for its approval, was taken back, sent back or replaced. */
+const countedRows = v => { const c = connWaits(), f = v.fate && !v.fate.live ? v.fate : c?.ver && c.ver === v[0] ? { id: c.id, parts: c.rows.map(r => r[0]), pw: c.pw } : null; return f ? v[5].filter(([id, part]) => !(id === f.id && (part === 'Value' || f.parts.includes(part) || f.pw && /^(password|key|token|secret)$/i.test(part)))) : v[5] }
+/** The version of Production that counts now: the newest that holds a change which counted. */
+const versionNow = () => ENV_VERSIONS.find(v => v[0] && (countedRows(v).length || !v[5].length))
+/** What to say of it beside the version: "Taken back by Mateo Silva at 08:44", with the name in front when the version holds more than that change. */
+const fateOf = v => { const c = connWaits(), say = v.fate?.say || (c?.ver && c.ver === v[0] ? 'Waits for approval' : ''), id = v.fate?.id || c?.id; return say && v[5].some(d => d[0] !== id) ? `${id}: ${say[0].toLowerCase()}${say.slice(1)}` : say }
 /** One line in the audit record. g: a access and server, r releases and settings, x executions. */
-const tellAudit = (who, did, on, o = {}) => SAVED.set('audit', [{ at: `${nowTime()}:${['07', '19', '26', '38', '44', '53'][(SAVED.get('audit') || []).length % 6]}`, who, did, on, g: 'x', ...o }, ...SAVED.get('audit') || []])
+/** A saved change of a connection or a value that did not go live: taken back by the person who saved it ('gone'), or sent back by an approver ('back'). Its page still says what it was. */
+const endConn = (c, by, end = 'gone', reason = '') => { const endAt = nowTime().slice(0, 5); if (connSent()?.id === c.id) SAVED.delete('conn sent'); SAVED.set('conn past', [{ ...c, end, endBy: by, endAt, reason }, ...SAVED.get('conn past') || []]); noteFate(c, `${end === 'back' ? 'Sent back' : 'Taken back'} by ${PEOPLE[by][0]} at ${endAt}`); tellAudit(by, end === 'back' ? 'Sent back change' : 'Took back change', `${c.id}, ${c.now}`, { g: 'r', why: reason }); worldNow() }
+const tellAudit = (who, did, on, o = {}) => SAVED.set('audit', [{ who, did, on, g: 'x', ...o, at: tickAt(o.at) }, ...SAVED.get('audit') || []])
 /** What was done since about the thing a message tells of: [words of the message, act, what to say, button, where]. A function for where asks when it is drawn. */
 const MESSAGE_SAID = [
   ['1238', 'settle', 'Card settlement 1238: settled by', 'Open 1238', () => 'runs/unknown?settled=1'], ['1238', 'stop1238', 'Card settlement 1238: stopped by', 'Open 1238', () => runPage(1238)],
@@ -991,7 +1085,7 @@ const freeWorker = (but = '') => { const on = WORKERS.filter(w => w.pool === 'de
 const poolNow = name => { const own = WORKERS.filter(w => w.pool === name), on = own.filter(w => w.st !== 'drain'), out = own.filter(w => w.st === 'drain').map(w => w.name); return { used: own.reduce((n, w) => n + w.used, 0), open: on.reduce((n, w) => n + w.places, 0), say: [on.map(w => w.name).join(', '), out.length ? `${out.join(' and ')} ${out.length > 1 ? 'take' : 'takes'} no new work` : ''].filter(Boolean).join('. ') } }
 /** Who holds the places of the shared limits, and what each worker runs: always what runs in EXECS. */
 function holdNow() {
-  const on = EXECS.filter(holdsOn), limits = SAVED.get('doc prod/limits')?.mine || {}
+  const on = EXECS.filter(e => e[5] === 'run'), limits = SAVED.get('doc prod/limits')?.mine || {}
   for (const [name, l] of Object.entries(LIMITS)) { l.places = +(limits['n:' + name] || WORLD.places[name]); l.was = WORLD.places[name]; l.since = l.places === l.was ? '' : limits['at:' + name] || '' }
   for (const [name, l] of Object.entries(LIMITS)) l.held.splice(0, 1e9, ...WORLD.held[name].filter(h => on.some(e => e[0] === h[2])), ...on.filter(e => e[0] === 1263 && l.jobs.includes(e[1])).map(e => [e[1], 'Merge order lines', e[0], '08:46:20']),
     ...on.filter(e => handRun(e[0]) && l.jobs.includes(e[1])).flatMap(e => ({ 'Stage stock': clearsYet(e) ? [] : ['Read the stock counts'], 'Stage deps': clearsYet(e) ? [] : ['Fill stg.StockDeps'], 'Stage combo': clearsYet(e) ? [] : ['Merge stock'], 'Import invoices': ['Load into staging'], 'Nightly orders': ['Merge order lines'], 'Month-end sales': ['Add to stg.Sales'], 'Roll out shop': ['the whole execution'], 'Sync loyalty': ['Send the batch'], 'Patch hosts': ['the whole execution'] }[e[1]] || []).map(step => [e[1], step, e[0], e[3]])))
@@ -1008,5 +1102,5 @@ const CLOCKS = {
 const CARRIED = [
   ['retried', 'jobs/job', { job: 'Nightly orders', case: '', env: '' }, { case: 'retried' }], ['retried', 'runs/execution', { x: '', after: '' }, { after: '1' }], ['retried', 'runs/executions', { after: '', gone: '', env: '' }, { after: '1' }], ['retried', 'runs/execution-timeline', { after: '' }, { after: '1' }], ['retried', 'runs/saved-values', { after: '' }, { after: '1' }],
   ['settle', 'runs/unknown', { settled: '', by: '', ans: '', looked: '', late: '', calls: '', open: '' }, { settled: '1' }], ['partners', 'runs/waiting', { kind: 'partners', on2: '', gone: '', pop: '' }, { on2: '1' }], ['track', 'runs/waiting', { kind: 'track', on2: '', gone: '', pop: '' }, { on2: '1' }], ['patch', 'runs/waiting', { kind: 'patch', answered: '', gone: '', pop: '' }, { answered: 'yes' }], ['patchlater', 'runs/waiting', { kind: 'patch', answered: '', gone: '', pop: '' }, { answered: 'later' }], ['refuse', 'runs/waiting', { kind: 'patch', answered: '', gone: '', pop: '' }, { answered: 'no' }],
-  ...[['stop1240', 'partners'], ['stop1250', 'patch'], ['stop1257', 'track']].map(([k, kind]) => [k, 'runs/waiting', { kind, answered: '', on2: '', pop: '' }, { gone: '1' }]), ['stop1260', 'hosts/rollout-live', { no: '', x: '', at: '' }, { x: 'stopped' }], ['approve', 'servers/deploy', { case: '', st: '', dlg: '' }, { st: 'live' }], ['fix', 'servers/releases', { fix: '', held: '', view: '', case: '' }, { fix: '1' }]
+  ...[['stop1240', 'partners'], ['stop1250', 'patch'], ['stop1257', 'track']].map(([k, kind]) => [k, 'runs/waiting', { kind, answered: '', on2: '', pop: '' }, { gone: '1' }]), ['stop1260', 'hosts/rollout-live', { no: '', x: '', at: '' }, { x: 'stopped' }], ['approve', 'servers/deploy', { case: '', cm: '', pj: '', st: '', dlg: '' }, { st: 'live' }], ['fix', 'servers/releases', { fix: '', held: '', view: '', case: '' }, { fix: '1' }]
 ]

@@ -1,7 +1,7 @@
 # Functions: a complete visual language
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled that Functions are a complete language.
-The detail is for discussion.
+Part of the [platform proposal](platform-proposal.md). Status: settled is that Functions are a complete language. The
+detail is for discussion.
 
 Functions can express any program: execution wires, variables, loops, recursion, events, error handling, parallel work,
 and your own types and interfaces. They compile to readable C#. Nothing is forbidden for having side effects.
@@ -15,7 +15,8 @@ A Function is code. It runs in one process, holds its memory there, and a retry 
 record. Every step is saved, and it survives restarts.
 
 A retry repeats a Function's effects unless you mark them **Remember**. If a worker is lost after such an effect, the
-Function does not start again by itself, unless you chose [*Run it again*](platform-recovery.md).
+Function does not start again by itself, unless you chose [*Run it again*](platform-recovery.md#did-it-arrive) on it. *Ask
+a person* is the default.
 
 **A remembered call** saves its answer in Rune's own store when it finishes, under a key. The key is a name that you give
 the call, unique in the Function, such as `call "Cards.Charge" order remember="charge"`, together with the keys of the
@@ -49,7 +50,7 @@ function price-line id=f2w8nd {
   }
   result priced type=bigint combine=sum
 
-  on row {
+  on row as=line {
     var running value="line.Quantity * line.UnitPrice"
     for-each discount in="Discounts.For(line.DiscountCodes)" {
       if "discount.IsValid" {
@@ -64,8 +65,9 @@ function price-line id=f2w8nd {
 }
 ```
 
-The canvas shows the same thing as nodes: white execution wires give the order, coloured data wires carry values. The
-file stores nested statements, one per line, so two people can merge it.
+The canvas shows the same thing as nodes: white execution wires give the order, coloured data wires carry values. A method
+call is a node, and a sum stays one line of C#. *NetAmount* is rounded where it leaves the Function, by SQL Server's rule,
+and its pin says so. The file stores nested statements, one per line, so two people can merge it.
 
 ## Containers
 
@@ -109,7 +111,7 @@ a result, not a variable, because five items running together would overwrite ea
 | Execution and data wires, pure nodes without execution pins | **Loops and branches are containers** that nest to any depth. No wire runs backwards. No power is lost, and the C# stays readable |
 | Variables, structs, enums, lists, maps, sets, interfaces | **Values cannot change under you.** A computing node runs once, just before its first reader. If a variable it used could change before a later reader, the editor asks which value you mean |
 | Events, custom events, handlers | **Handlers are listed in the file**, never attached invisibly at run time |
-| Functions and macros | **Several named exits** (found, not found) make macros unnecessary |
+| Functions and macros | **Several named exits** make macros unnecessary. `exit found { ... }` declares one, and `return found { ... }` leaves through it |
 | Waiting nodes | **Waiting works anywhere** except expression boxes, and the C# becomes async by itself |
 | Breakpoints, watches, stepping, animated wires | **Text files**, with diff and merge |
 
@@ -121,10 +123,11 @@ a result, not a variable, because five items running together would overwrite ea
   before its container does.
 - **Types:** structs, enums, one-of types, collections, type parameters and interfaces, from a `.types` file or plain
   C#. Functions can be passed as values.
-- **Variables** have three lifetimes: *call*, *instance* (one hosted copy) and *execution*. The last is a variable of the
-  graph, so [work that may run at the same time](platform-containers.md#variables-and-results) can read it but not change
-  it. To keep a value longer, [save it with a step](platform-executions.md#keeping-a-value-between-executions). Login
-  tokens need no variable, because the [connection renews them](platform-web.md#sign-in).
+- **Variables** have three lifetimes: *call*, *instance* (one hosted copy, written `lives=instance`) and *execution*. The
+  last is a variable of the graph, so [work that may run at the same time](platform-containers.md#variables-and-results)
+  can read it but not change it. To keep a value longer, [save it with a
+  step](platform-executions.md#keeping-a-value-between-executions). Login tokens need no variable, because the [connection
+  renews them](platform-web.md#sign-in).
 - **Calls go every way.** Functions call Functions, Scripts and tools such as SQL, HTTP, files, processes and remote
   hosts. Graphs, Blueprints and Scripts call Functions. I suggest that a Function does not call a Graph, because it
   runs as one piece and a Graph saves every step. Put both in a Graph.
@@ -155,16 +158,16 @@ component, and the loop combines the results.
 - **Effects inside loops have identity.** A loop or row handler that acts needs a key that is unique for each item or
   row, and a duplicate is an error. A retry then never confuses one customer with another.
 - **No limit on loop count.** Each step has a deadline you set, a memory limit for its process, and a Stop button that
-  generated loops obey. Recursion that goes too deep fails with an error where possible, and the memory limit catches
-  the rest.
+  generated loops obey. A Function may call itself 1,000 deep, unless you change that on it. The error lists the last few
+  calls with their values.
 - **Cleanup still runs after Stop.** Finally blocks get their own time allowance, 60 seconds unless you change it. A
   server taken out of a load balancer is put back. If time runs out, the execution lists what was not cleaned up.
 
 ## Growing out of one
 
 Large visual logic is harder to read than code. When a Function outgrows the screen, Rune suggests **Collapse to
-Function**, then **Convert to Script**, and never blocks. Conversion is one way and keeps the id, signature and tests,
-so callers do not change.
+Function** (Ctrl+Shift+E), then **Convert to Script**, and never blocks. Conversion is one way and keeps the id, signature
+and tests, so callers do not change.
 
 ## What was tested
 

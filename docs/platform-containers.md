@@ -1,7 +1,7 @@
 # Containers
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner chose nested containers in the style of SSIS,
-and no built-in way to cut up a large load. The detailed rules here are for discussion.
+Part of the [platform proposal](platform-proposal.md). Status: settled are nested containers in the style of SSIS, and no
+built-in way to cut up a large load. The detailed rules here are for discussion.
 
 Loops and branches are containers, like the Sequence and Loop containers in SSIS. Graphs and Functions use the same
 ones, drawn and edited the same way. Any container can hold any other, to any depth, except that a [Data
@@ -12,15 +12,16 @@ Flow](platform-proposal.md#the-canvas) holds only row steps.
 | **Data Flow** | Holds steps that rows stream through. Graphs only |
 | **Sequence** | Gives several steps one result, one time limit and one off switch. It can also be [one transaction](#one-transaction), or [keep one connection](#keep-one-connection) |
 | **For each** | Repeats for every item in a list, one at a time unless you allow more |
-| **For**, **While** | Repeats by count or condition |
+| **For**, **While** | Repeats by count or condition. While also has a highest number of turns |
 | **For each target** | For each, for [machines](platform-automation.md), with batches and the health check you draw. Graphs only |
-| **If**, **Switch** | One lane per choice |
+| **If**, **Switch** | One lane per choice. A Switch fails if its value fits no lane, unless it has an **Otherwise** lane |
 | **Parallel** | One lane per thing to do at the same time. Functions only |
 
 ## From outside, one node
 
 Order wires connect to a container's edge and never cross into it. What follows waits until everything inside has
-finished, then runs on success, on failure, or either way.
+finished, then runs on success, on failure, or either way. If several wires lead into one step, each must hold. Failure
+wires are the exception: when all their steps have ended, one failure is enough.
 
 Row wires stay inside a Data Flow. The one exception is a wire from a Stage to a later Data Flow, because those rows are
 already saved. That Data Flow may sit inside a loop, so you can stage once and then load region by region. Name the region
@@ -98,15 +99,15 @@ needs values of its own, loop over a [list of targets](platform-targets.md) inst
 Any container can have a **Catch** and a **Finally** lane, and so can the whole Graph or Function. A Data Flow's lanes
 hold ordinary steps, not row steps.
 
-- **Catch.** An error goes to the nearest Catch, outwards one container at a time, and stops there. That container then
-  counts as succeeded, unless the Catch itself fails. The execution then ends as *Succeeded, 1 error caught*, and a job
-  can alert on that.
+- **Catch.** An error goes to the nearest Catch, outwards one container at a time, and stops there. The lane can read
+  `error`, with its `Message`, `Step`, `Number` and `Item`. The container then counts as succeeded, unless the Catch
+  itself fails. The execution then ends as *Succeeded, 1 error caught*, and a job can alert on that.
 - **A failure wire is not a Catch.** It runs extra work, such as a message, and the execution still ends as failed.
 - **An End step** ends the graph it stands in, once the steps already running have finished. You choose *succeeded*,
   *nothing to do*, or *failed* with a message. *Failed* goes to the nearest Catch, like any other error.
 - **Finally** runs after success, failure or Stop, from the innermost container outwards. After a Stop, a cancel or a time
-  limit, cleanup lanes get their own time allowance, which you can change. It counts from when the lane begins to run. A
-  cleanup step that runs out of time has failed.
+  limit, cleanup lanes get their own time allowance, 60 seconds unless you change it. It counts from when the lane begins
+  to run. A cleanup step that runs out of time has failed.
 - **Unknown results come first.** Neither lane starts while a result inside its own container is unknown, unless a fresh
   start is waiting that [may go ahead without it](platform-executions.md#an-unknown-result-and-a-fresh-start). Loop items
   already running carry on, but new ones wait until the result is settled, unless the loop is set to **Keep going**. After
@@ -161,8 +162,8 @@ the execution lists the cleanup that is still owed.
 A Sequence can be marked **one transaction** when everything it changes uses one database connection. Its steps then run
 one at a time, they all commit or none do, and a retry repeats all of them.
 
-**One setting for all.** The Sequence has one number of tries and
-one answer to [*When the result is unknown*](platform-recovery.md#did-it-arrive). Those of the steps inside do not count.
+**One setting for all.** The Sequence has one number of retries, one wait between them and one answer to [*If the result
+is unknown*](platform-recovery.md#did-it-arrive). Those of the steps inside do not count.
 
 **Every step that names this connection works inside the open transaction,** also when it only reads, so a Lookup sees the
 rows that an earlier step added. A Data Flow in it follows [the rule below](#keep-one-connection). The build warns
@@ -213,13 +214,14 @@ or an ordinary work table.
 
 ## Editing
 
-- Drag steps in and out, wrap a selection, unwrap, or collapse. Open a container full size, with a breadcrumb back.
-  Containers resize themselves.
+- Drag steps in and out, wrap a selection, unwrap, or collapse. Open any container [full
+  size](platform-proposal.md#in-place-and-full-size), as you can a Data Flow. Containers resize themselves.
 - If a change would break a wire, hide a variable or alter when a step runs, Rune says so and offers a fix.
 - **Save as Blueprint** or **Save as Function** works on any container. A Data Flow becomes a Blueprint. The outer
   values it reads become inputs.
-- **Run just this container**, with sample values for what it reads. Its writes go to samples too, unless you choose
-  **Use the real connections**. That button first lists every table, file, host and address it would change.
+- To see rows at one step, use [**Try with 200 rows**](platform-designer.md#row-previews-while-designing).
+- **Run just this container**, with sample values for what it reads. Its writes go to samples too, unless you choose **Use
+  the real connections**. That button first lists every table, file, host and address it would change.
 - **Switch off** any step or container outside a Data Flow, or the whole Data Flow, and what follows runs as if it had
   succeeded, as in SSIS. A Data Flow that reads its Stage is skipped too. If something reads its result, you supply a
   value. The deploy screen lists everything left off, and what still runs after it, such as a step that [saves how far a

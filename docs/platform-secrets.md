@@ -1,9 +1,9 @@
 # Secrets
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled one simple design: post-quantum
-encryption with NIST-approved methods, and one key that Varia makes or that you provide. FIPS 140 is not a goal for now.
-The details are my proposal. The earlier design with [keepers](platform-keepers.md) is parked, and could return as an
-extension that you choose to install.
+Part of the [platform proposal](platform-proposal.md). Status: settled is one simple design: post-quantum encryption with
+NIST-approved methods, and one key that Varia makes or that you provide. FIPS 140 is not a goal for now. The details are
+my proposal. Another design, with [keepers](platform-keepers.md), is parked and could become an extension that you choose
+to install.
 
 **Best is no password at all.** With Windows service accounts, Kerberos and [managed
 identities](#cloud-sign-in-without-a-password), Varia has no password to store. The rest of this page is for passwords
@@ -31,29 +31,32 @@ same key. At each start, the server checks that it has the right one.
 2. **The server stores it encrypted,** each password with a random key of its own, which the server key encrypts. The
    name, environment and address are locked to it. Someone who can edit the database cannot attach it to another address.
    Each secret also names the projects that may use it, and only someone who may save that secret can add one.
-3. **A worker gets it** only for work that it holds: an execution, a look for an event, or a button or list that someone
+3. **A worker gets it** only for work that it holds: an execution, a look for an event, a button or list that someone
    used, such as **Test connection**, or **Refresh** on a [list that fills
-   itself](platform-targets.md#lists-that-fill-themselves). It gets passwords only for connections that name its own
-   [pool](platform-workers.md#pools), and other secrets only for the pieces that use them. An execution uses what is in
-   its release or its [list of targets](platform-targets.md). An event uses its connection as it is in the project's live
-   release.
+   itself](platform-targets.md#lists-that-fill-themselves), or the two checks before a retry, which only read: [was the
+   target restored](platform-executions.md#was-the-target-restored), and [a look at a known
+   error](platform-executions.md#a-look-at-a-known-error). It gets passwords only for connections that name its own
+   [pool](platform-workers.md#pools), and other secrets only for the pieces that use them. An execution uses the
+   connections that its release names, as they are [approved](platform-servers.md#changing-a-setting) in the environment,
+   or those of its [list of targets](platform-targets.md). An event uses its connection in the same way.
 
    The password is encrypted for that worker's process, and kept in memory only. The keys of the Stages it reads or writes
    come the same way. A worker never gets the server key.
 
 No screen in Varia shows a saved password again. Code that uses one can still read it, and so can someone who debugs that
-code. To change the address of a connection, you type its password again. The password for the old address stays until no
-kept release uses that address, so the live release and a rollback still work. Every save is in the [audit
+code. To change the address of a connection, you type its password again. The old address and its password stay in use
+until that change is approved, and are deleted once no running execution needs them. Every save is in the [audit
 record](platform-operating.md#the-audit-record), by name. The history shows which executions used it.
 
-**Changing the server key** is one command on the server's host. Varia makes the new key and has you save a copy, or you
-provide it. The command encrypts the small keys again, not the data. The server's signing key is stored the same way and
-stays, so desktops and workers still recognize the server. If someone may have copied the old server key, let the command
-make a new signing key too. It then signs the kept releases and built files again. You add the workers and installed
-runners again, confirm the new fingerprint on each desktop, and give the new public key to any server that trusts *Passed
-in Test* from this one. The old key still opens old copies of the database, so also change all stored passwords and
-webhook secrets, and set up authenticator apps again. In a pair, stop the other server first, and give it the new key
-before it starts. Older backups still need the older key, so keep that for as long as you keep them.
+**Changing the server key** is one command on the server's host, `rune server key change`. Varia makes the new key and has
+you save a copy, or you provide it. The command encrypts the small keys again, not the data. The server's signing key is
+stored the same way and stays, so desktops and workers still recognize the server. If someone may have copied the old
+server key, let the command make a new signing key too. It then signs the kept releases, approved connections and built
+files again. You add the workers and installed runners again, confirm the new fingerprint on each desktop, and give the
+new public key to any server that trusts *Passed in Test* from this one. The old key still opens old copies of the
+database, so also change all stored passwords and webhook secrets, and set up authenticator apps again. In a pair, stop
+the other server first, and give it the new key before it starts. Older backups still need the older key, so keep that for
+as long as you keep them.
 
 **If the key is lost,** the stored passwords must be typed again, and backups, Stages and captured rows cannot be opened.
 The server's signing key is lost with it. Varia makes a new one, and the steps above for a new signing key apply here too.
@@ -78,10 +81,10 @@ That is why setup insists on a copy. If you provide the key, keeping a copy is u
   confident](https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security) in it. ML-KEM
   protects passwords only on their way, so a stolen database or backup does not depend on it.
 - **Each stored secret names its method,** so that it can be changed later.
-- **Each signature covers what it is for:** a list of parts with its project and commit, a release with its number,
-  environment and settings, a built file with its name and version, *Passed in Test* for one list, the server's
-  certificate, a request from a worker or runner, or an encryption key with the server or worker process it belongs to. A
-  signature made for one of these is refused for any other.
+- **Each signature covers what it is for:** a list of parts with its project, number and commit, a release with its number
+  and environment, a connection with its environment and address, a built file with its name and version, *Passed in Test*
+  for one list, the server's certificate, a request from a worker or runner, or an encryption key with the server or
+  worker process it belongs to. A signature made for one of these is refused for any other.
 - **Varia writes no encryption of its own.** It uses .NET's classes, or OpenSSL where those do not work.
 
 ### Windows, Linux and Mac
@@ -131,7 +134,7 @@ reduce it: connections without a password, and a vault that the worker asks by i
 | Between desktop, server and workers | TLS 1.3, with ML-KEM where the system offers it. The server needs a certificate that your computers trust, because you sign in through a browser. Passwords are encrypted with ML-KEM in any case |
 | Between the server and PostgreSQL or S3-compatible storage on another machine, and between two copies of PostgreSQL | TLS, with the certificate checked. Without it the server does not start |
 | Between the server and a file share | Whatever the share offers. Rows, results and backups in it are already encrypted, as above |
-| Releases | [Signed](platform-servers.md#deploying-and-who-may) |
+| Releases and approved connections | [Signed](platform-servers.md#deploying-and-who-may) |
 | A worker to your databases, web services and hosts | Whatever the other side offers. Certificates are checked. A connection that skips the check, or sends a password unencrypted, is marked so, and the approver sees it |
 
 **The server's certificate.** Setup takes one that you have, such as from your company, or makes one that is good only for
@@ -208,7 +211,8 @@ source](platform-extensions.md#the-core-decides-and-saves) interface, which come
 
 - **The worker fetches it** when the execution needs it. It does not pass through the Varia Server,
   unless a step sends it to a host whose [runner calls out](platform-automation.md#how-it-works).
-- **The vault and path are part of the release,** and a worker tries them before the release goes live.
+- **The vault and path are part of the connection,** and a worker tries them before a [change to
+  it](platform-servers.md#changing-a-setting) goes live.
 - **The worker needs its own way in,** best its service account or a certificate.
 - **If the vault does not answer,** new steps wait and an alert opens. If a database refuses the login, the password is
   fetched once more for that step.

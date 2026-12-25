@@ -120,12 +120,13 @@ sequence verify id=q4m8t {
 
 ## Without running twice
 
-Varia never changes the Agent job. You can move one job at a time, because an Agent job can start a Rune job from the
-[command line](platform-operating.md#command-line).
+Varia never changes the Agent job. The list of moves is kept with the project, because a move can take weeks. You can move
+one job at a time, because an Agent job can start a Rune job from the [command line](platform-operating.md#command-line).
 
 1. Run the graph in Development and compare its result with Agent's.
 2. **Read Agent again** shows what changed there since the import.
-3. Disable that job and let a running one finish. A disabled job [can still be started by
+3. Disable that job in SQL Workbench, which Varia opens for you, and let a running one finish. A disabled job [can still
+   be started by
    hand](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-add-job-transact-sql).
 4. Enable the Rune job, and choose *leave* for the starts it missed before the move. Varia warns if it can see that the
    Agent job is still enabled or running.

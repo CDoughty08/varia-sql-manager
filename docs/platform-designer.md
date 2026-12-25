@@ -1,7 +1,6 @@
 # Working in the designer
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner suggested notes kept as comments, and asked
-that any setting can take a parameter, shown plainly. The details are my proposal.
+Part of the [platform proposal](platform-proposal.md). Status: my proposal. Nothing is built.
 
 ## Notes
 
@@ -53,7 +52,8 @@ would accept that. Notes with authors and replies would need a real node, but Gi
 
 ## Settings that are not fixed
 
-Every setting, in every panel, has the same button at the end of its row, with the same three choices:
+Every setting that can change has the same three choices at the end of its row, in every panel, opened with a click or a
+key. Some settings are [always fixed](#what-stays-fixed).
 
 | Choice | Meaning | In the file |
 | --- | --- | --- |
@@ -64,8 +64,11 @@ Every setting, in every panel, has the same button at the end of its row, with t
 Here `from=` is always a name and `value=` is always C#. Braces in fixed text are only braces. If you insert a variable
 into a text box, the row changes to C#: `path value=#"$"rejects/{region}.csv""#`.
 
-This covers connections, table names, paths and SQL text too. Conditions, loop lists and keys are always C#, so they
-have no button.
+**Fixed** shows only a small icon, with *Fixed* as its tooltip and its name for screen readers. **Variable** and **C#**
+stand there as words, so they stand out. The room that this saves goes to the value.
+
+This covers connections, table names, paths and SQL text too. Conditions, loop lists and keys are always C#, so they have
+no button.
 
 ### What you see
 
@@ -73,17 +76,20 @@ have no button.
  Load orders                                         Write to SQL Server
  [ All | Not fixed (3) | Errors (1) ]          Show values for: [ Test v ]
  -------------------------------------------------------------------------
- Connection      warehouse                                    [ Fixed    ]
+ Connection      warehouse                                             (=)
  Target table    "stg.Orders_" + region                       [ C#       ]
                  now  stg.Orders_NO
  Batch size      batchSize                                    [ Variable ]
                  now  5000, from environment Test
- Retries         region.Trim()                                [ C#       ]
-                 Error: Cannot implicitly convert type 'string' to 'int'
+ Time limit      region.Trim()                                [ C#       ]
+                 Error: Cannot implicitly convert type 'string' to 'TimeSpan'
+ Retries         set on Price and load
 ```
 
-- **On the canvas,** the step lists these settings in words: `Batch size = 5000 (batchSize)`. It shows three, then *and
-  2 more*. Errors come first. Zoomed out, only the count remains.
+The `(=)` stands for the small icon. *Not fixed* filters the panel to the other two kinds.
+
+- **On the canvas,** the step lists these settings in words: `Batch size = 5000 (batchSize)`. It shows three, then *and 2
+  more*. Errors come first. Zoomed out, only the count remains.
 - **Value now** never guesses. If a step fills the variable, it says *set by Count files when it runs*, with the value
   from your last run. A secret shows its name only.
 - **The Values list** is one grid of every such setting in the graph, with what is written, its value and its origin.
@@ -103,8 +109,9 @@ Click a parameter's value to see every place that could set it. The lowest fille
 ```
 
 A parameter is declared once, in the graph or the project, so it has one default. *Show values for* switches the whole
-panel to an environment, a job or a past execution. A job sets parameters, never a setting inside a step. If a job should
-change a setting, choose **Make a parameter** on its button. A Blueprint's inputs come from its caller.
+panel to an environment, a job or a past execution. An environment's values are read once, when you pick it, and shown
+with that time. A job sets parameters, never a setting inside a step. If a job should change a setting, choose **Make a
+parameter** on its button. A Blueprint's inputs come from its caller.
 
 ### When it is worked out, and errors
 
@@ -118,6 +125,8 @@ change a setting, choose **Make a parameter** on its button. A Blueprint's input
   read.
 
 ### What stays fixed
+
+These show nothing at the end of their row:
 
 | Always fixed | Why |
 | --- | --- |
@@ -154,8 +163,8 @@ rules "../company-rules" {
 
 An **error** stops the build. Varia ships these three, and one for step names, as files to copy.
 
-- **What a rule sees:** steps, containers, wires, connections and settings. T-SQL comes already parsed. SQL built while
-  the graph runs is listed as *not checked*.
+- **What a rule sees:** one graph or one job, with its steps, containers, wires, connections and settings. T-SQL comes
+  already parsed. SQL built while the graph runs is listed as *not checked*.
 - **Where it runs:** in the designer, in `rune check --rules-from main`, and in the build. The deploy
   screen shows the warnings.
 - **A rule that crashes or hangs** counts as an error.
@@ -173,9 +182,23 @@ what they find is shown as a warning. When a new release goes live, they run aga
 rules of a release never run there before it is live, because they would be code that nobody has approved, on a worker of
 that environment.
 
-**Who may change a rule** is decided by Git. After a pull that changed one, Varia [asks before running
-it](platform-extensions.md#forms-and-looks). `--rules-from main` takes the rules, and the list of them in `rune.project`,
-from main, so a pull request can neither weaken a rule nor run its own.
+**Who may change a rule,** or how serious it is, is decided by Git. After a pull, a merge or another branch that changed
+one, Varia [asks before running it](platform-extensions.md#forms-and-looks). `--rules-from main` takes the rules, and the
+list of them in `rune.project`, from main, so a pull request can neither weaken a rule nor run its own.
+
+## Running on your own computer
+
+A graph that you run from the designer uses the connections that you filled in for your computer. They may lead to
+Production. The **Run** button then carries the red *PROD* tag.
+
+- **Reading needs no question.** A run that writes asks once, at its start, and names every server and table that it
+  changes, as far as they are known then. Connections always are.
+- **What is not known yet stands there too.** A name that is worked out later shows as its C#, with its connection. A
+  procedure or a program shows as *may change more on DWH01 / Warehouse*. The question says how many such steps there are.
+- **It is your own access.** The run uses your sign-in, not a worker's, and is not an execution of the Production
+  environment, which [never runs unsaved work](platform-servers.md#permissions).
+- **The first 200 rows of each wire** are kept on your computer, encrypted, for 7 days. On a server this happens only when
+  somebody asks for it.
 
 ## Debugging
 
@@ -184,7 +207,7 @@ from main, so a pull request can neither weaken a rule nor run its own.
 The engine saves its state between steps, so most debugging needs no C# debugger.
 
 - **Pause** before or after any step, container or loop item, on any error, or when a C# condition is true, such as
-  `order.Id == 4711`.
+  `order.Id == 4711`. Your pauses are kept on your computer, not in the graph file.
 - **Look** at variables, settings as worked out, results, saved rows, and the exact SQL about to be sent.
 - **Pause on a row wire** and go on one batch at a time. The whole Data Flow waits, and its open transaction keeps its
   locks, so a pause has a time limit.
@@ -240,8 +263,18 @@ part](https://learn.microsoft.com/en-us/dotnet/api/microsoft.codeanalysis.compil
 
 ## Row previews while designing
 
-The previews of a [text file](platform-files.md#text-files) and a [web answer](platform-web.md#the-panel) are designed.
-For a SQL source, run its query in SQL Workbench. A preview on every step comes later, because even reading is not always
-safe: a preview can load a busy server, a query can call a procedure that changes data, and real customer rows end up on
-screen. A safe version might use only sample files, or rows captured in an earlier run, and never contact a source or run
-a step that acts.
+Every step of a Data Flow has **Try with 200 rows**. It reads up to 200 rows from the source, runs everything up to and
+including that step, and shows the rows in the lower pane. Nothing has to be run before, and nothing is written.
+
+- **If the step itself writes or acts on another system,** the try stops before it and shows the rows that would arrive.
+- **If a step before it acts on another system,** such as a web call that sends something, it stops before that step and
+  says so. That goes for a source too, unless its query is marked [*only reads*](platform-recovery.md#your-own-sql).
+- **Values from earlier steps,** such as `last.Version`, come from steps that only read. They run first. Any other value
+  you type.
+- **If the rows come from a Stage,** it begins at the source that fills the Stage.
+- **A sort or a total** knows only these 200 rows, so its result is not the real one.
+- **It can still load a busy server,** because a query that sorts does all its work before the first row. Rune stops the
+  query after 200 rows.
+
+The rows are real, so masked columns [stay hidden](platform-proposal.md#debugging) here too. A [text
+file](platform-files.md#text-files) and a [web answer](platform-web.md#the-panel) have previews of their own.

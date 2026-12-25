@@ -14,7 +14,7 @@ files, templates, commands, services and packages lead.
 | **Folder** | Path, owner, rights | It exists | Deleting a full one needs *with everything in it*. It never follows links, and stops at a disk or share that is mounted inside |
 | **Link** (Linux) | Path, and where it points | It points there | |
 | **Unpack** | A zip, a tar or an artifact that is a folder, and where to put it | Every file matches by hash | It reads every file |
-| **Package** | Name or installer file, version. Or *all installed packages* (apt and dnf) | The system lists that version, or offers nothing newer | [Below](#packages) |
+| **Package** | Name or installer file, version. Or *all installed packages* (apt and dnf), `all-installed #true` | The system lists that version, or offers nothing newer | [Below](#packages) |
 | **Service** | Name, running or stopped, start at boot. On Windows also program and account | It stayed up for 10 seconds, or as you set | [Below](#services) |
 | **User**, **Group** | Name, groups, password | Account and groups match | [Passwords](#passwords) |
 | **Registry value** | Key, name, type, value | Type and value match | 64-bit view unless you choose 32-bit. They can [differ](https://learn.microsoft.com/en-us/windows/win32/winprog64/registry-redirector) |
@@ -22,10 +22,11 @@ files, templates, commands, services and packages lead.
 | **IIS site** | Name, folder, addresses, application pool | Site and pool are started | For https, the certificate must be on the host |
 | **Command** | Program, arguments, your own check | Your check says so, see below | Without a check: *at least once* or *at most once* |
 | **Wait until ready** | A port, or a web address and its answer | It answered | |
-| **Reboot** | Always, or only if one is owed | The host [has started again](platform-automation.md#safety-when-things-break) | If the host cannot say whether one is owed, the step fails and says so. Choose *always* there |
+| **Reboot** | Always, or only if one is owed (`when owed`) | The host [has started again](platform-automation.md#safety-when-things-break) | If the host cannot say whether one is owed, the step fails and says so. Choose *always* there |
 
-- **The check of a Command** is a second command. If it ends with 0, the step is done. With 1, or another number that you
-  list, the command runs. Anything else fails the step, because the check itself may be broken.
+- **The check of a Command** is a second command, in a `check` block. `only-reads #true` marks a command that changes
+  nothing. If it ends with 0, the step is done. With 1, or another number that you list, the command runs. Anything else
+  fails the step, because the check itself may be broken.
 - **Wait until ready** is one more kind of the [Wait step](platform-events.md#wait-partway-through-a-graph), with the same
   limit. With a `connection`, the host itself asks, using its own `curl` or PowerShell, so `localhost` means that host.
   Without one, the worker asks.

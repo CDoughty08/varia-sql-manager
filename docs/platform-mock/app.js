@@ -5,7 +5,9 @@ const HOLD = new Map()
 /** The open documents of each product: {key, id, s}. TABS shows the same as ids of screens; what is done to it counts too. */
 const OPEN = { sql: [], ssis: [], rune: [], ops: [] }, TABS = { sql: [], ssis: [], rune: [], ops: [] }, LASTDOC = {}
 /** As many tabs as can show their names. */
-const maxTabs = () => Math.max(4, Math.min(8, Math.floor((innerWidth - 350) / 160)))
+const maxTabs = () => Math.max(4, Math.floor((innerWidth - (innerWidth < 1400 && !SIDEBAR.pin ? 115 : 350)) / 130))
+/** The side bar in a window below 1400 px: a strip of signs. pin: it stays open. over: the sign that opened it over the page, or ''. */
+const SIDEBAR = { pin: false, over: '' }
 let current = 'home', walk = null, floating = null, toasts = [], drawer = false, theme = 'dark'
 /** drawing: {id, state} of the screen being drawn, or drawn last. base: the screen under an overlay. person: who looks. */
 let drawing = null, base = null, overlaid = '', person = 'kari', visiting = false, sideShut = false
@@ -62,6 +64,8 @@ function openDocs(ws) {
 const setDocs = (ws, list) => { OPEN[ws] = list; const ids = list.map(e => e.id); mirror.set(ws, ids); TABS[ws] = [...ids] }
 /** What was edited in a file, whichever screen shows it: {e: the edits, s: the state that has them}. Scenes with shares take part, so every page of one graph has the same steps. */
 const EDITS = new Map()
+/** The connections that were added to a project beside a graph: [name, address on this computer]. */
+const ownConns = project => [...EDITS].filter(([path]) => path.startsWith(project + '/')).flatMap(([, x]) => x.e?.conns || [])
 /** Pages that draw a part of a graph in their own way have only its edits (shares: 'e'), not its state. What was changed on the page goes to the graph, and what was changed elsewhere since comes to the page. */
 const EDITS_SEEN = new WeakMap()
 function sameEdits(scene, key, s) {
@@ -74,7 +78,7 @@ function putEdits(key, e) {
   const had = EDITS.get(key), own = had?.s && had.id && docKey(SCENES.get(had.id), had.s) === key; if (own) e ? had.s.e = e : delete had.s.e
   EDITS.set(key, { ...own ? had : {}, e })
 }
-/** Puts the screen into the tab of its document. A document that is new gets one, and the one not used for longest makes room. */
+/** Puts the screen into the tab of its document. A document that is new gets one. No tab is closed for it. */
 function enterDoc(scene, s) {
   if (read(scene.notab, s) || overOf(scene, s)) return
   const ws = wsOf(scene, s), key = docKey(scene, s), list = openDocs(ws)
@@ -87,7 +91,6 @@ function enterDoc(scene, s) {
   if (at && own && own !== at) list.splice(list.indexOf(own), 1)
   if (!at) list.push(at = { key })
   Object.assign(at, { key, id: scene.id, s, used: Date.now() + Math.random() }); LASTDOC[ws] = key
-  if (list.length > maxTabs()) list.splice(list.indexOf(list.filter(e => e !== at).sort((a, b) => (a.used || 0) - (b.used || 0))[0]), 1)
   setDocs(ws, list)
 }
 function showDoc(ws, key) {
@@ -108,7 +111,7 @@ function openAgain(ws) {
 function closeDocs(ws, keys, sure) {
   const unsaved = sure ? [] : keys.filter(k => UNSAVED.get(k)); if (unsaved.length) { asking = { ws, keys, unsaved }; return render() }
   openDocs(ws).forEach((e, k) => { if (keys.includes(e.key) && e.key !== 'peek') CLOSED.push([ws, { ...e }, k]) })
-  for (const k of keys) if (UNSAVED.delete(k)) { FIELD_STORE.delete('doc ' + k); if (scopeNow === 'doc ' + k) FIELDS.clear(); const e = openDocs(ws).find(x => x.key === k); if (e) HOLD.set(e.id, { ...SCENES.get(e.id).start }) }
+  for (const k of keys) if (UNSAVED.delete(k)) { FIELD_STORE.delete('doc ' + k); if (scopeNow === 'doc ' + k) FIELDS.clear(); const e = openDocs(ws).find(x => x.key === k); if (e) { SCENES.get(e.id).forget?.(e.s); HOLD.set(e.id, { ...SCENES.get(e.id).start }) } }
   const list = openDocs(ws), here = SCENES.get(base?.id || current), active = here && wsOf(here) === ws ? docKey(here, base?.s || holdOf(current)) : '', at = list.findIndex(e => e.key === active)
   const left = list.filter(e => !keys.includes(e.key)); setDocs(ws, left)
   if (!keys.includes(active)) return render()
@@ -138,8 +141,8 @@ const remember = hash => { if (under) { history.replaceState({ n: stepNow() }, '
 /** The place that is so many steps away: [icon, name, where it is], or nothing. */
 const placeAt = by => { const t = way + by >= 0 && TRAIL.get(WAY[way + by]), e = t && SCENES.has(t.id) && t.s && { id: t.id, s: t.s }; if (!e) return null; try { const scene = SCENES.get(t.id); return overOf(scene, t.s) ? ['window', scene.title, ''] : tabParts(e).p } catch { return null } }
 const walkWay = by => { if (by < 0 && under) return closeOver(); if (placeAt(by)) history.go(by) }
-/** Back and forward stand at the end of the row of tabs, in every product. */
-const wayButtons = () => { const one = (by, ic, word, key) => { const p = placeAt(by); return ib(ic, p ? `${word} to ${p[1]}, ${key}` : word, { ...p ? { do: '$way:' + by } : { off: by < 0 ? 'Nothing was open before this' : 'You have not gone back' }, ctx: '$places' }) }; return `<span class="grow"></span><div class="row" style="gap:0;padding:0 6px;flex:none">${one(-1, 'arrow-left', 'Back', 'Alt+Left')}${one(1, 'arrow-right', 'Forward', 'Alt+Right')}</div>` }
+/** Back and forward stand beside the search box in the title bar, in every product. */
+const wayButtons = () => { const one = (by, ic, word, key) => { const p = placeAt(by); return ib(ic, p ? `${word} to ${p[1]}, ${key}` : word, { ...p ? { do: '$way:' + by } : { off: by < 0 ? 'Nothing was open before this' : 'You have not gone back' }, ctx: '$places' }) }; return `<div class="row ways" style="gap:0">${one(-1, 'arrow-left', 'Back', 'Alt+Left')}${one(1, 'arrow-right', 'Forward', 'Alt+Right')}</div>` }
 const asPerson = (id, s) => { if (person !== 'kari' || s.as || SCENES.get(id).start?.as) s.as = person }
 /* What was done, and what time it is then. ACTS, ACTS_SHOWN, CLOCKS and CARRIED in story.js say it; a state opened by address begins with nothing done. */
 const DONE = new Map(), actsShown = (scene, s) => { try { return ACTS_SHOWN[scene.id]?.(s) || [] } catch { return [] } }
@@ -147,7 +150,7 @@ const lastOf = times => times.filter(Boolean).sort().at(-1) || ''
 /** When each act was done here, and by whom: its own time in ACTS, or later when the clock was past that already. The clock never goes back (clockMin) until a state is opened by address. */
 const ACTED = new Map(), actAt = k => ACTED.get(k)?.at || ACTS[k].at, actBy = k => ACTED.get(k)?.by || ''; let clockMin = ''
 const hhmm = min => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`, minOf = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))
-function noteActs(scene, s) { const shown = actsShown(scene, s), at = scene.id + '|' + docKey(scene, s); for (const [k, from] of DONE) if (from === at && !shown.includes(k)) { DONE.delete(k); ACTED.delete(k) } for (const k of shown) if (!DONE.has(k)) { const after = ACTS[k].after; DONE.set(k, at); if (!ACTED.has(k)) ACTED.set(k, { at: lastOf([ACTS[k].at, clockMin, after && DONE.has(after) ? hhmm(minOf(actAt(after)) + minOf(ACTS[k].at) - minOf(ACTS[after].at)) : '']), by: s.as || person }) } }
+function noteActs(scene, s) { const shown = actsShown(scene, s), at = scene.id + '|' + docKey(scene, s); for (const [k, from] of DONE) if (from === at && !shown.includes(k)) { DONE.delete(k); ACTED.delete(k) } for (const k of shown) if (!DONE.has(k)) { const after = ACTS[k].after; DONE.set(k, at); if (!ACTED.has(k)) { const t = lastOf([ACTS[k].at, clockMin, after && DONE.has(after) ? hhmm(minOf(actAt(after)) + minOf(ACTS[k].at) - minOf(ACTS[after].at)) : '']); ACTED.set(k, { at: t, full: tickAt(t === ACTS[k].at && ACTS[k].full || t), by: s.as || person }) } } }
 /** A walk is one story: what an earlier step did is done in the later ones. */
 function relive(w) { for (const { go: to } of w.flow.steps.slice(0, w.at)) { const [id, values] = parse(to), scene = SCENES.get(id); if (scene) for (const k of actsShown(scene, { ...scene.start, ...values })) if (!DONE.has(k)) DONE.set(k, 'walk') } }
 /**
@@ -159,7 +162,7 @@ function noteWork(scene, s) {
   if (wsOf(scene, s) === 'rune' && /^[\w-]+(\/[\w.-]+)*\/[\w-]+(\.\w+)+$/.test(key) && (REPO_LIBRARIES[project] || ['finance', 'logistics', 'customers', 'platform-ops'].includes(project))) { if (!BASE_FILES.some(f => f.path === key) && !WORK.ops.some(o => o.to === key)) marks[key] ??= 'A'; if (FIELDS.size || Object.values(s.e || {}).some(x => x && (typeof x !== 'object' || Object.keys(x).length))) marks[key] ??= 'M' }
   if (scene.shares && scene.shares !== 'e') EDITS.set(key, { e: s.e, s, id: scene.id })
   if (scene.probs && !key.includes('@')) { const list = scene.probs(s); if (list) WORK.live.set(key, list.map(p => ({ project, graph: key.split('/').pop().replace(/\.graph$/, ''), path: key, ...p }))) }
-  WORK.by = WORK.by.filter(r => r.s !== s && !(r.id === scene.id && r.key === key)); if (Object.keys(marks).length) WORK.by.push({ s, id: scene.id, key, marks, stamp: JSON.stringify([marks, [...FIELDS].map(([k, f]) => [k, f.mode, f.value]), s.e, s.text]) })
+  WORK.by = WORK.by.filter(r => r.s !== s && !(r.key === key && (r.id === scene.id || r.auto && scene.shares && SCENES.get(r.id)?.shares))); if (Object.keys(marks).length) WORK.by.push({ s, id: scene.id, key, marks, auto: !read(scene.touches, s)?.[key] && Object.keys(marks).length === 1, stamp: JSON.stringify([marks, [...FIELDS].map(([k, f]) => [k, f.mode, f.value]), s.e, s.text, Object.entries(s).filter(([k]) => /^w_/.test(k))]) })
   const git = scene.gitNow?.(s); if (git) WORK.git = git
   filesNow()
 }
@@ -222,7 +225,7 @@ function go(target, push = true) {
     if (fresh) {
       // What was done on this screen before stays done when it opens anew.
       if (!visiting) for (const [k, from] of DONE) if (from.startsWith(id + '|')) DONE.set(k, 'before')
-      const next = { ...Object.fromEntries(Object.entries(s).filter(([k]) => k.startsWith('$') && !k.startsWith('$z'))), ...scene.start, ...values }
+      const next = { ...Object.fromEntries(Object.entries(s).filter(([k]) => k.startsWith('$') && !k.startsWith('$z') && !(visiting && k.startsWith('$b_')))), ...scene.start, ...values }
       if (scene.shares && !visiting && EDITS.get(docKey(scene, next))?.e) next.e = EDITS.get(docKey(scene, next)).e
       // Another document on the same screen: the open one keeps its own state in its tab.
       if (openDocs(wsOf(scene, s)).some(e => e.s === s) && docKey(scene, next) !== docKey(scene, s)) HOLD.set(id, s = next)
@@ -240,11 +243,11 @@ function go(target, push = true) {
 }
 /** Opens a state by address, as the guide does: nobody typed anything yet, and the screen's own person looks. */
 function visit(target, push = true) {
-  forgetActs()
+  forgetActs(); RAN_HERE.clear(); localRun = LOCAL_RUNS.at(-1)[0]; pausedRun = '58'; pausedOver = false
   FIELD_STORE.clear(); FIELDS.clear(); SAVED.clear(); CHOSEN.clear(); SCROLLS.clear(); DONE.clear(); UNSAVED.clear(); MAPS.clear(); EDITS.clear(); movedBack = null; for (const list of Object.values(OPEN)) for (const x of list) delete x.s?.e; CLOSED.length = 0; workClear(); filesNow(); shutDown = false; planFor = ''; ACTED.clear(); clockMin = ''; base = messages = moving = asking = recording = opened = drawnFor = null; bellSeen = new Set(); visiting = true; toasts = []
   Object.assign(SIDE, { q: '', sq: '', dq: '', pq: '', changed: false }); SIDE.shown.clear()
   // Nothing of the screen before is under it: neither what an overlay stood on, nor its clock.
-  current = 'home'; clockNow = null
+  current = 'home'; clockNow = null; SIDEBAR.over = ''; SIGNED.clear()
   try { go(target, push) } finally { visiting = false }
 }
 function change(text, s = holdOf(current)) {
@@ -273,12 +276,12 @@ function drawToasts() {
   const at = document.querySelector('.toasts'); if (!at) return
   const shown = toasts.slice(-3), more = toasts.length - shown.length
   at.innerHTML = (more ? `<button type="button" class="toast-n" data-do="$bell" title="Show them all">${more} more</button>` : '') + each(shown, t => `<div class="toast" role="status"><span class="${t.tone}">${icon({ ok: 'pass', bad: 'error', warn: 'warning' }[t.tone] || 'info')}</span><div class="grow">${esc(t.text)}${t.act ? `<div style="margin-top:5px">${btn(t.act[0], t.act[1])}</div>` : ''}</div><button type="button" class="ib s" aria-label="Close" data-drop="${t.id}">${icon('close', 's')}</button></div>`)
-  if (toasts.length) placeToasts(at)
+  callByNewNames(at); if (toasts.length) placeToasts(at)
 }
 /** Toasts stand where they cover no control: at the right above the status bar, above the foot of a panel, beside the panel, or at the left. */
 function placeToasts(at) {
   const box = app.getBoundingClientRect(), h = at.offsetHeight, w = at.offsetWidth, foot = [...app.querySelectorAll('.panel-f,.r-foot,.dlg-f')].map(e => e.getBoundingClientRect()).filter(r => r.width), panels = [...app.querySelectorAll('.panel,aside')].map(e => e.getBoundingClientRect()).filter(r => r.width && r.right > box.right - 4), docks = [...app.querySelectorAll('.dock')].map(e => e.getBoundingClientRect()).filter(r => r.height)
-  const spots = [[14, 36], ...foot.map(r => [14, box.bottom - r.top + 10]), ...panels.map(r => [box.right - r.left + 14, 36]), ...docks.map(r => [14, box.bottom - r.top + 10]), ...panels.flatMap(r => docks.map(d => [box.right - r.left + 14, box.bottom - d.top + 10])), [14, box.height - 92 - h], [box.width - w - 292, 36]].filter(([r, b]) => r + w < box.width && b + h < box.height - 40)
+  const spots = [[14, 36], ...foot.map(r => [14, box.bottom - r.top + 10]), ...panels.map(r => [box.right - r.left + 14, 36]), ...docks.map(r => [14, box.bottom - r.top + 10]), ...panels.flatMap(r => docks.map(d => [box.right - r.left + 14, box.bottom - d.top + 10])), [14, box.height - 92 - h], [box.width - w - 292, 36], ...docks.map(r => [box.width - w - 292, box.bottom - r.top + 10])].filter(([r, b]) => r + w < box.width && b + h < box.height - 40)
   const things = [...app.querySelectorAll('button,input,select,textarea,[contenteditable],.why')].filter(e => !at.contains(e) && !e.closest('.cvi')).map(e => e.getBoundingClientRect()).filter(r => r.width)
   // Text to read counts too, less than a control: elements that hold text themselves.
   const words = [...app.querySelectorAll('.panel *,.dock td,.dock .tr,main td,.cv [data-drag]')].filter(e => !at.contains(e) && (e.dataset.drag || [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim()))).map(e => e.getBoundingClientRect()).filter(r => r.width && r.height)
@@ -289,16 +292,33 @@ function placeToasts(at) {
 
 /** Every problem of the repository but those of one file. A file that was opened here counts as it is now, the others as they stand. */
 const repoProblems = (but = '') => [...goneProblems(), ...usedProblems(), ...mergeProblems(), ...standingProblems().filter(p => !WORK.live.has(p.path)), ...[...WORK.live.values()].flat()].filter(p => p.path !== but && !goneFiles.includes(p.path) && (!p.made || REPO_FILES.some(f => f.path === p.path)))
+/** How many warnings finance has now, in words. */
+const financeWarns = () => { const n = repoProblems().filter(p => p.project === 'finance' && p.sev === 'Warning').length; return `${n} warning${n === 1 ? '' : 's'}` }
 /** Every finding of a rule can be ignored, on every page: the link leads to the step in its graph, where a reason is asked. */
 const isFinding = p => /^rules?\b/.test(String(p.from || '')), ignoreLink = p => { const go = p.go && /[?&]sel=/.test(p.go) ? p.go : standingProblems().find(x => x.msg === p.msg)?.go; return go ? link('Ignore...', { go: `${go}${/low=problems/.test(go) ? '' : '&low=problems'}&ign=${encodeURIComponent(p.msg)}` }) : '' }
 const withIgnore = (p, act) => { const all = [act, isFinding(p) ? ignoreLink(p) : ''].filter(Boolean); return all.length > 1 ? `<span class="row g12">${all.join('')}</span>` : all[0] || '' }
+/** The links of a row as what can be done with it: a fix first, then Ignore, then Go there, which a click on the row does too. */
+const ACT_ICONS = { 'Go there': 'go-to-file', 'Ignore...': 'circle-slash', 'Rename': 'edit', 'Undo': 'discard', 'Connect it': 'plug' }
+const actsIn = html => { const box = document.createElement('template'); box.innerHTML = html || ''; const last = a => a[1] === 'Go there' ? 2 : a[1] === 'Ignore...' ? 1 : 0; return [...box.content.querySelectorAll('button,a')].map(b => { const { set, go, do: act, menu: m, toast: t, hit } = b.dataset, o = Object.fromEntries(Object.entries({ set, go, do: act, menu: m, toast: t, hit: hit || b.closest('[data-hit]')?.dataset.hit, tip: b.title || undefined }).filter(x => x[1] !== undefined)); return [ACT_ICONS[b.textContent.trim()] || 'lightbulb', b.textContent.trim(), o] }).sort((a, b) => last(a) - last(b)) }
+/** Shows the setting a problem is about, also when its step is selected already: opens its group, brings it into view, puts the cursor in it and marks it for a moment. */
+function showField(label) {
+  const s = SCENES.has(current) && holdOf(current); if (!app.querySelector('.panel') && s?.nopanel) { delete s.nopanel; render() }
+  const panel = app.querySelector('.panel'), named = e => (e.querySelector('label')?.textContent || '').trim().toLowerCase(), find = () => [...app.querySelectorAll('.panel .set')].find(e => named(e) === label.toLowerCase()), shut = label && panel && !find() ? [...panel.querySelectorAll('.sect[aria-expanded="false"]')].map(b => b.dataset.set) : []; if (shut.length) { change(shut.join(';')); render() }
+  const at = label && find() || app.querySelector('.panel .set.bad') || app.querySelector('.cv .nd.sel,.cv .bx.sel'); if (!at) return
+  if (at.closest('.panel')) { at.scrollIntoView({ block: 'nearest' }); at.querySelector('.ce,.in,select,input,button,.link')?.focus({ preventScroll: true }) }
+  at.classList.remove('pointed'); void at.offsetWidth; at.classList.add('pointed'); setTimeout(() => at.classList.remove('pointed'), 1700)
+}
+document.addEventListener('click', event => {
+  const row = event.target.closest?.('[data-keep="problems"] tbody tr,[data-keep="problems"] [role=row]'), b = event.target.closest?.('button,a'), there = b && /^Go there$/.test(b.getAttribute('aria-label') || b.textContent.trim()); if (!there && (!row || b)) return
+  const label = row ? row.querySelectorAll('td')[2]?.textContent.split(', ').slice(1).join(', ').trim() : b.title.startsWith('To ') ? b.title.slice(3) : '', at = current; setTimeout(() => { if (current === at) showField(label) })
+})
 /** The Problems pane of every editor: one table, with what it is about at the left of the bar. mine: the rows of this file, each {sev, msg, where, from, act, set | go, sel, stale}. o: {project, path, name, right, first: the scope a page begins with, rest: rows after all, acts(p) for rows of other files}. */
 function problemsPaneOf(s, mine, o) {
   const scope = s.scope || o.first || 'graph', others = repoProblems(o.path).filter(p => !o.skip?.(p)), here = others.filter(p => p.project === o.project), more = scope === 'graph' ? [] : (scope === 'all' ? others : here).map(p => ({ ...p, file: p.graph })), wide = scope !== 'graph', narrow = innerWidth - 276 - (o.first || s.nopanel ? 0 : 384) < (wide ? 1010 : 880), errors = [...mine, ...scope === 'graph' ? [] : here].filter(p => p.sev === 'Error').length, rank = p => ['Error', 'Warning', 'Not checked', 'Suggestion'].indexOf(p.sev)
-  const row = p => ({ sel: p.sel, ...(p.set ? { set: p.set } : p.go ? { go: p.go } : {}), tone: p.tone, c: [`<span class="${(SEVERITY[p.sev] || ['', 'dim'])[1]} nw">${icon((SEVERITY[p.sev] || ['circle-slash'])[0], 's')} ${p.sev}</span>`, { h: `${p.msgH ?? esc(p.msg)}${p.stale ? ' <span class="dim">not checked since the pull</span>' : ''}` }, p.whereH || esc(p.where), ...(wide ? [esc((scope === 'all' && p.project ? p.project + ' / ' : '') + (p.file || o.name))] : []), esc(String(p.from || '').replace('rule ', '')), p.act ?? withIgnore(p, link('Go there', { go: p.go }))] })
+  const row = p => { const acts = actsIn(p.act ?? withIgnore(p, link('Go there', { go: p.go }))), there = acts.find(a => a[1] === 'Go there')?.[2] || {}, hid = acts.slice(1).find(a => a[2].hit)?.[2].hit; return { sel: p.sel, ...(p.set ? { set: p.set } : p.go ? { go: p.go } : there.go ? { go: there.go } : there.set ? { set: there.set } : {}), acts, ...(hid ? { hit: hid } : {}), tone: p.tone, c: [`<span class="${(SEVERITY[p.sev] || ['', 'dim'])[1]} nw">${icon((SEVERITY[p.sev] || ['circle-slash'])[0], 's')} ${p.sev}</span>`, { h: `${p.msgH ?? esc(p.msg)}${p.stale ? ' <span class="dim">not checked since the pull</span>' : ''}` }, p.whereH || esc(p.where), ...(wide ? [esc((scope === 'all' && p.project ? p.project + ' / ' : '') + (p.file || o.name))] : []), esc(String(p.from || '').replace('rule ', ''))] } }
   const rows = [...mine.map(p => ({ project: o.project, ...p })), ...more.map(p => ({ ...p, act: o.acts?.(p) }))]; if (wide) rows.sort((a, b) => rank(a) - rank(b)); rows.push(...o.rest || [])
   return bar(`${seg('scope', scope, [...(o.name ? [['graph', `This ${o.unit || 'graph'} ${mine.length}`]] : []), ['project', `${o.project} ${mine.length + here.length}`], ['all', `Everything ${mine.length + others.length}`]])}<span class="sm dim nw">Checked 08:42</span><span class="grow"></span>${errors ? `<span class="sm dim ell">You can save and run other parts. You cannot build until the ${errors === 1 ? 'error is' : `${errors} errors are`} gone.</span>` : ''}${o.right || ''}${btn('Check again', { icon: 'refresh', toast: 'Checked again. Nothing changed', cls: 'quiet', short: 1 })}`)
-    + (rows.length ? `<div class="fill col">${grid({ keep: 'problems', fix: true, lean: wide ? ['From', o.fileHead || 'Graph'] : ['From'], cols: [{ n: '', w: 112 }, { n: 'What', w: narrow ? 240 : 340 }, { n: 'Where', w: narrow ? 140 : 190 }, ...(wide ? [{ n: o.fileHead || 'Graph', w: scope === 'all' ? 170 : 130 }] : []), { n: 'From', w: wide ? 120 : 150 }, ''], rows: rows.map(row) })}</div>` : '<div class="empty"><b>No problems</b><span>' + (o.none || 'Checked 08:42.') + '</span></div>')
+    + (rows.length ? `<div class="fill col">${grid({ keep: 'problems', fix: true, lean: wide ? ['From', o.fileHead || 'Graph'] : ['From'], cols: [{ n: '', w: 112 }, { n: 'What', w: narrow ? 240 : 340 }, { n: 'Where', w: narrow ? 140 : 190 }, ...(wide ? [{ n: o.fileHead || 'Graph', w: scope === 'all' ? 170 : 130 }] : []), { n: 'From', w: wide ? 120 : 150 }], rows: rows.map(row) })}</div>` : '<div class="empty"><b>No problems</b><span>' + (o.none || 'Checked 08:42.') + '</span></div>')
 }
 
 /* ---- the frame around a screen ---- */
@@ -321,7 +341,7 @@ function frameFor(scene, s) {
     const project = own.project || FRAME.project, rest = repoProblems(path).filter(p => p.project === project), n = (list, sev) => list.filter(p => p.sev === sev).length, mine = repoProblems().filter(p => p.path === path), two = project === 'finance' && path !== GRAPH_FACTS['load-orders'].file ? 2 : 0
     own = { ...own, errors: (own.errors ?? n(mine, 'Error')) + (own.errors === undefined || own.counted ? 0 : goneProblems(path).length + usedProblems(path).length) + n(rest, 'Error'), warnings: (own.warnings === undefined ? n(mine, 'Warning') : Math.max(0, own.warnings - two)) + n(rest, 'Warning') }
   }
-  own = { ...own, ...counts, changed: own.changed ?? changedFiles(), merging: own.merging ?? !!WORK.git.merging, toAllow: own.toAllow ?? leftToAllow(), behind: own.behind ?? (WORK.git.pull ? 0 : FRAME.behind), ahead: own.ahead ?? (WORK.git.ahead && WORK.git.push !== 'done' ? (WORK.git.merged ? 4 : 1) + (WORK.git.parts || []).length : 0) }
+  own = { ...own, ...counts, changed: own.changed ?? changedFiles(), merging: own.merging ?? !!WORK.git.merging, toAllow: own.toAllow ?? leftToAllow(), behind: own.behind ?? (WORK.git.pull ? 0 : FRAME.behind), ahead: own.ahead ?? (WORK.git.ahead && WORK.git.push !== 'done' ? PANELS.toPush(WORK.git) : 0) }
   return { ...FRAME, env: key, server: place[0] || '', envName: place[1] || '', person: PEOPLE[s.as] ? s.as : person, values: s.vals || FRAME.values, answering: (own.servers ?? FRAME.servers) - Object.keys(lost).length, ...own, lost }
 }
 frameNow = () => { const at = drawing || (SCENES.has(current) ? { id: current, state: holdOf(current) } : null); return at ? frameFor(SCENES.get(at.id), at.state) : { ...FRAME } }
@@ -364,9 +384,11 @@ const madeHere = path => BASE_FILES.some(f => f.path === path) ? undefined : WOR
 const isGone = path => goneFiles.includes(path) || WORK.ops.some(o => o.made?.[0] === path && !o.made[1]) && !WORK.by.some(r => r.key === path)
 /** Ctrl+Z and Ctrl+Y take a move, a rename or a delete of a file back too, in the order things were done. after: when the page made its own last change, or 0. */
 let movedBack = null
-const canUndoMove = (after = 0) => { const g = WORK.ops.at(-1)?.g; return !!g && !walk && g.t > after }, canRedoMove = () => !!movedBack && movedBack.n === WORK.ops.length
-const undoMove = after => canUndoMove(after) && (SCENES.get(MOVER).on.undo(moving?.done ? moving : { what: '' }), true)
-const redoMove = () => { if (!canRedoMove()) return false; if (movedBack.ops) { WORK.ops.push(...movedBack.ops); movedBack = null; filesMoved(); return true } startMove(movedBack.s); movedBack = null; return true }
+/** SQL that SQL Workbench saved into a file, undone from that file or its graph: {t, paths, on(), turn(), undone}. */
+const sqlSaved = () => { const x = PANELS.sqlSaved, scene = SCENES.get(current); return x && !walk && scene && x.on() && x.paths.includes(docKey(scene, holdOf(current)).split('@')[0]) ? x : null }, sqlLast = (after = 0) => { const x = sqlSaved(); return x && !x.undone && x.t > Math.max(after, WORK.ops.at(-1)?.g.t || 0) ? x : null }
+const canUndoMove = (after = 0) => { const g = WORK.ops.at(-1)?.g; return !!sqlLast(after) || !!g && !walk && g.t > after }, canRedoMove = () => !!sqlSaved()?.undone || !!movedBack && movedBack.n === WORK.ops.length
+const undoMove = after => sqlLast(after) ? sqlLast(after).turn() : canUndoMove(after) && (SCENES.get(MOVER).on.undo(moving?.done ? moving : { what: '' }), true)
+const redoMove = () => { if (!canRedoMove()) return false; if (sqlSaved()?.undone) return sqlSaved().turn(); if (movedBack.ops) { WORK.ops.push(...movedBack.ops); movedBack = null; filesMoved(); return true } startMove(movedBack.s); movedBack = null; return true }
 
 function renameMade(from, to) {
   const cut = p => { const at = p.lastIndexOf('/'); return [p.slice(0, at), p.slice(at + 1).replace(/\.\w+$/, '')] }, [dir, name] = cut(to), [dir0, name0] = cut(from), all = [...[...HOLD].map(([id, s]) => ({ id, s })), ...openDocs('rune'), ...WORK.by, ...TRAIL.values()]
@@ -384,22 +406,44 @@ function renameMade(from, to) {
 }
 /** Name, second line and environment of a tab. Its screen is asked as if it were the one that is drawn. */
 const tabParts = e => { const t = SCENES.get(e.id), was = drawing; try { return drawAs(e.id, e.s, () => { const mark = t.frame ? frameFor(t, e.s).env : read(t.env, e.s); return { p: movedName(docKey(t, e.s), placeLine(wsOf(t, e.s), docKey(t, e.s), read(t.tab, e.s) || ['file', t.title, ''], mark)), mark } }) } finally { drawing = was } }
+/** An environment in words, for tooltips and names that are read aloud: 'Production on rune-prod'. */
+const envWords = key => PLACES[key] ? key === 'lap' ? 'This computer' : `${PLACES[key][1]} on ${PLACES[key][0]}` : ''
+/** The tabs that find no place in the row: the ones not used for longest. The button at its end lists them. */
+const tabsAway = (ws, list = openDocs(ws)) => new Set(list.length > maxTabs() ? [...list].sort((a, b) => (b.used || 0) - (a.used || 0)).slice(maxTabs() - 1).map(e => e.key) : [])
+
 /** The row of open documents of a product. */
 function tabRow(ws, activeKey) {
   // A tab whose screen cannot say its name is dropped, so it does not take the others with it.
   const parts = openDocs(ws).map(e => { try { return [e, tabParts(e)] } catch (error) { if (e.key === activeKey) throw error; console.error('tab', e.id, error); return null } }).filter(Boolean); if (parts.length < openDocs(ws).length) setDocs(ws, parts.map(p => p[0]))
-  return `<div class="tabs" role="tablist">${each(parts, ([e, { p: [ic, name, sub, o = {}], mark }]) => { const on = e.key === activeKey, left = UNSAVED.get(e.key) || ws !== 'rune' && o.changed; return `<div class="tab ${on ? 'on' : ''} ${left ? 'dirty' : ''}" role="tab" aria-selected="${on}" tabindex="0" data-tab="${esc(e.key)}" data-ctx="$tab:${esc(e.key)}" title="${esc(name)}${sub ? '\n' + esc(sub) : ''}${left ? left > 0 && left !== true ? `\n${plural(left, 'change')} not saved` : '\nNot saved' : ''}">${ws === 'ops' && tabInk(name, mark) ? `<span class="row" style="color:var(--${tabInk(name, mark)})">${icon(ic)}</span>` : icon(ic)}<span class="t"><b class="ell">${esc(name)}</b><small>${mark ? env(mark) : ''}<span class="ell">${esc(sub || '')}</span></small></span>${left ? '<span class="edited"></span>' : ''}<button type="button" class="ib s x" aria-label="Close ${esc(name)}" title="Close, Ctrl+W" data-close="${esc(e.key)}">${icon('close', 's')}</button></div>` })}${wayButtons()}</div>`
+  const away = tabsAway(ws, parts.map(p => p[0])); if (away.has(activeKey)) { away.delete(activeKey); away.add(parts.find(([e]) => !away.has(e.key) && e.key !== activeKey)[0].key) }
+  return `<div class="tabs" role="tablist">${each(parts.filter(([e]) => !away.has(e.key)), ([e, { p: [ic, name, sub, o = {}], mark }]) => { const on = e.key === activeKey, left = UNSAVED.get(e.key) || ws !== 'rune' && o.changed; return `<div class="tab ${on ? 'on' : ''} ${left ? 'dirty' : ''}" role="tab" aria-selected="${on}" tabindex="0"${mark ? ` data-env="${mark}"` : ''} aria-label="${esc([name, sub, mark && envWords(mark), left && 'not saved'].filter(Boolean).join(', '))}" data-tab="${esc(e.key)}" data-ctx="$tab:${esc(e.key)}" title="${esc(name)}${sub ? '\n' + esc(sub) : ''}${mark ? '\n' + esc(envWords(mark)) : ''}${left ? left > 0 && left !== true ? `\n${plural(left, 'change')} not saved` : '\nNot saved' : ''}">${ws === 'ops' && tabInk(name, mark) ? `<span class="row" style="color:var(--${tabInk(name, mark)})">${icon(ic)}</span>` : icon(ic)}<span class="t"><b class="ell">${esc(name)}</b><small><span class="ell">${esc(sub || '')}</span></small></span>${left ? '<span class="edited"></span>' : ''}<button type="button" class="ib s x" aria-label="Close ${esc(name)}" title="Close, Ctrl+W" data-close="${esc(e.key)}">${icon('close', 's')}</button></div>` })}${away.size ? `<span class="row" style="flex:none;padding:0 6px">${btn(String(away.size), { icon: 'chevron-down', menu: '$away', cls: 'quiet', tip: `${plural(away.size, 'more open tab')}`, hit: 'tabs-away' })}</span>` : ''}</div>`
 }
+/**
+ * The strip of signs that stands for a side bar with a tree. Every sign opens the bar over the page: [sign, name, count or dot, what it looks for].
+ * Side bars that are the work of their page, such as Git and Find in files, have no box of a tree and stay as they are.
+ */
+const railOf = (ws, f) => ws === 'ops' ? serverTree().filter(r => !r.d && r.i).map(r => [r.i, r.l, r.i === 'server' ? '' : r.n || '', r.i === 'server' ? r.tag || '' : ''])
+  : ws === 'sql' ? Object.keys(DATABASES).map(n => ['server', n, '', '<span class="dot"></span>']) : ws === 'ssis' ? [['ssis-solution', 'LegacyETL', '', '']]
+    : [['files', 'Files', '', ''], ['git-compare', `Changed files`, f.changed || '', ''], ['folder-library', 'Libraries', '', '']]
+const railFits = side => innerWidth < 1400 && /data-sidekey=/.test(side)
+/** At the top of the engine's strip: the open repository by its name, with the same menu as the bar has. */
+const railRepo = side => { const [, to, name] = /side-h"><button[^>]*data-menu="([^"]+)"[^>]*><b class="ell"[^>]*>([^<]+)/.exec(side) || []; return to ? ib('repo', name, { menu: to, hit: 'rail-repo' }) : '' }
+const railHtml = (ws, f, side) => `<nav class="rail" aria-label="Side bar">${ws === 'rune' ? railRepo(side) : ''}${each(railOf(ws, f), ([ic, name, n, dot]) => ib(ic, `${name}${n ? `, ${n}` : ''}`, { do: '$rail:' + name, on: SIDEBAR.over === name }).replace('</button>', `${n ? `<span class="badge">${esc(n)}</span>` : ''}${dot}</button>`))}<span class="grow"></span>${ib('layout-sidebar-left', 'Open the side bar, Ctrl+B', { do: '$rail:*', on: SIDEBAR.over === '*' })}</nav>`
+/** The bar with its pin, for a narrow window. */
+const railSide = side => side.replace(/(<div class="side-h">[\s\S]*?)(<\/div>)/, (_, a, b) => `${a}${ib(SIDEBAR.pin ? 'pinned' : 'pin', SIDEBAR.pin ? 'Fold the side bar to a strip of signs' : 'Keep the side bar open', { do: '$pin', on: SIDEBAR.pin, hit: 'side-pin' })}${b}`)
 const BARS = { sql: 'Query', ssis: 'SSIS', rune: 'Graph', ops: 'Operate' }
+/** Whether something in the side bar waits for a name or an answer: a new file, a file that is renamed. Then it is open over the page. */
+const namesInside = side => !!moving || /<input(?![^>]*data-sidekey)/.test(side)
+const sideNav = (ws, f, side) => !side ? '' : !railFits(side) ? `<nav class="side">${side}</nav>` : SIDEBAR.pin ? `<nav class="side">${railSide(side)}</nav>` : `${railHtml(ws, f, side)}<nav class="side ${SIDEBAR.over || namesInside(side) ? 'over' : 'fold'}">${railSide(side)}</nav>`
 function shell(scene, s) {
   // A state that shows a start by hand makes it one, before anything counts: scene.begins(s).
   const ws = wsOf(scene, s); clockNow = null; if (scene.begins) { worldNow(); scene.begins(s) } clockNow = clockOf(scene, s); if (clockNow.day === NOW.split(', ')[0]) clockMin = lastOf([clockMin, clockNow.time]); worldNow(clockNow.time)
-  const f = frameFor(scene, s), side = sideShut || scene.side === false ? '' : (typeof scene.side === 'function' ? scene.side : ws === 'ops' ? sideServers(scene.sel) : ws === 'sql' ? sideSql(scene.sel) : ws === 'ssis' ? sideSsis(scene.sel) : sideEngine(scene.sel))(s), mover = moving && ws === 'rune' && current !== MOVER && SCENES.get(MOVER)
+  const f = frameFor(scene, s), side = sideShut || scene.side === false ? '' : (typeof scene.side === 'function' ? scene.side : ws === 'ops' ? sideServers(read(scene.sel, s)) : ws === 'sql' ? sideSql(scene.sel) : ws === 'ssis' ? sideSsis(scene.sel) : sideEngine(scene.sel))(s), mover = moving && ws === 'rune' && current !== MOVER && SCENES.get(MOVER)
   const key = docKey(scene, s), had = UNSAVED.get(key); savingNow = null
   const value = x => read(x, s), main = scene.render(s); if (savingNow) UNSAVED.set(key, savingNow); else if (savingNow === 0 || had) UNSAVED.delete(key)
   const bottom = (value(scene.status) || statusBar(ws, f)).replace(/\w{3} \d{1,2} \w{3} \d{4}, \d\d:\d\d(?=<)/, `${clockNow.day}, ${clockNow.time}`), needs = `${plural(f.needs, 'thing')} on your servers ${f.needs === 1 ? 'needs' : 'need'} you`
-  return `<div class="title"><span class="brand">${icon('varia')}</span><button type="button" class="menu-b one" data-menu="$bar" aria-label="Menu">${icon('three-bars')}</button>${each(['File', 'Edit', 'View', BARS[ws], 'Tools', 'Window', 'Help'], m => `<button type="button" class="menu-b" data-menu="$bar:${m}">${m}</button>`)}<div class="wsw">${each(WS, ([id, label, , home]) => `<button type="button" aria-pressed="${id === ws}" data-ws="${id}" data-home="${home}">${label}${id === 'ops' && f.needs ? `<span class="n" title="${needs}">${f.needs}</span>` : ''}</button>`)}</div><button type="button" class="cmd" data-go="shell/search">${icon('search')}<span class="grow ell">${ws === 'ops' ? 'Search jobs, executions and commands' : 'Search commands, files, steps and columns'}</span>${kbd('Ctrl+Q')}</button>${ib('bell', f.messages ? `${plural(f.messages, 'message')} since you last looked` : 'No new messages', { do: '$bell', cls: messages ? 'on' : '' }).replace('</button>', `${f.messages ? `<span class="badge">${f.messages}</span>` : ''}</button>`)}${ib('symbol-color', 'Dark or light', { do: '$theme' })}<div class="wc" aria-hidden="true"><span>${icon('remove')}</span><span>${icon('chrome-maximize')}</span><span>${icon('close')}</span></div></div>
-  <div class="work">${side ? `<nav class="side">${mover ? byMover('side') : side}</nav>` : ''}<main class="main">${value(scene.notabs) ? '' : tabRow(ws, docKey(scene, s))}${main}</main>${mover && moving.show ? `<div class="movebox row top g0" style="align-items:stretch">${byMover('moved')}</div>` : ''}</div>
+  return `<div class="title"><span class="brand">${icon('varia')}</span><button type="button" class="menu-b one" data-menu="$bar" aria-label="Menu">${icon('three-bars')}</button>${each(['File', 'Edit', 'View', BARS[ws], 'Tools', 'Window', 'Help'], m => `<button type="button" class="menu-b" data-menu="$bar:${m}">${m}</button>`)}<div class="wsw">${each(WS, ([id, label, , home]) => `<button type="button" aria-pressed="${id === ws}" data-ws="${id}" data-home="${home}">${label}${id === 'ops' && f.needs ? `<span class="n" title="${needs}">${f.needs}</span>` : ''}</button>`)}</div>${wayButtons()}<button type="button" class="cmd" data-go="shell/search">${icon('search')}<span class="grow ell">${ws === 'ops' ? 'Search jobs, executions and commands' : 'Search commands, files, steps and columns'}</span>${kbd('Ctrl+Q')}</button>${ib('bell', f.messages ? `${plural(f.messages, 'message')} since you last looked` : 'No new messages', { do: '$bell', cls: messages ? 'on' : '' }).replace('</button>', `${f.messages ? `<span class="badge">${f.messages}</span>` : ''}</button>`)}${ib('symbol-color', 'Dark or light', { do: '$theme' })}<div class="wc" aria-hidden="true"><span>${icon('remove')}</span><span>${icon('chrome-maximize')}</span><span>${icon('close')}</span></div></div>
+  <div class="work">${sideNav(ws, f, side && (mover ? byMover('side') : side))}<main class="main">${value(scene.notabs) ? '' : tabRow(ws, docKey(scene, s))}${main}</main>${mover && moving.show ? `<div class="movebox row top g0" style="align-items:stretch">${byMover('moved')}</div>` : ''}</div>
   <footer class="status">${bottom}</footer>${overOf(scene, s) ? '' : value(scene.over) || ''}${mover ? `<div class="movebox bellbox">${byMover('over')}</div>` : ''}${messagesHtml()}${askHtml()}${planHtml()}<div class="toasts"></div>`
 }
 
@@ -408,7 +452,7 @@ function messagesHtml() { const at = SCENES.get('shell/status'); if (!messages |
 function askHtml() {
   if (!asking) return ''
   const names = asking.unsaved.map(k => openDocs(asking.ws).find(e => e.key === k)).filter(Boolean).map(e => tabParts(e).p[1]), n = asking.unsaved.reduce((all, k) => all + (UNSAVED.get(k) || 0), 0)
-  return dialog({ title: `Close ${names.join(' and ')}?`, w: 440, close: '$shutno', body: `<p>${plural(n, 'change')} there ${n === 1 ? 'is' : 'are'} not saved. The server never saw ${n === 1 ? 'it' : 'them'}.</p>`, foot: btn('Close without saving', { do: '$shutsure', cls: 'danger' }) + '<span class="grow"></span>' + btn('Cancel', { do: '$shutno' }) + btn(`Look at ${n === 1 ? 'it' : 'them'}`, { do: '$shutlook', cls: 'pri', main: 1 }) })
+  return dialog({ title: `Close ${names.join(' and ')}?`, w: 440, close: '$shutno', body: `<p>${plural(n, 'change')} there ${n === 1 ? 'is' : 'are'} not saved.${asking.ws === 'ops' ? ` The server never saw ${n === 1 ? 'it' : 'them'}.` : ''}</p>`, foot: btn('Close without saving', { do: '$shutsure', cls: 'danger' }) + '<span class="grow"></span>' + btn('Cancel', { do: '$shutno' }) + btn(`Look at ${n === 1 ? 'it' : 'them'}`, { do: '$shutlook', cls: 'pri', main: 1 }) })
 }
 
 /* ---- drawing ---- */
@@ -426,12 +470,15 @@ const signOf = e => e.tagName + JSON.stringify(e.dataset) + (e.getAttribute('ari
 function focusNow() {
   const at = document.activeElement; if (!at || at === document.body || !app.contains(at)) return null
   if (at.isContentEditable) return at.dataset.ce ? { ce: at.dataset.ce, caret: beforeCaret(at).length } : null
-  const sign = signOf(at), into = at.dataset.into, all = [...app.querySelectorAll(at.tagName)].filter(e => signOf(e) === sign); return { tag: at.tagName, sign, n: all.indexOf(at), into, value: at.value, caret: /^(INPUT|TEXTAREA)$/.test(at.tagName) && at.type !== 'checkbox' ? [at.selectionStart, at.selectionEnd] : null }
+  const row = at.matches(ROWS) && isRow(at) ? { list: [...app.querySelectorAll('.gr, .rowl')].filter(e => e.matches('.gr') || e.previousElementSibling?.matches('.rowl') !== true).findIndex(e => e === listAt(at) || e.parentElement === listAt(at)), k: rowsIn(listAt(at)).indexOf(at), sel: at.matches('.sel') } : null
+  const sign = signOf(at), into = at.dataset.into, all = [...app.querySelectorAll(at.tagName)].filter(e => signOf(e) === sign); return { tag: at.tagName, sign, row, n: all.indexOf(at), into, value: at.value, caret: /^(INPUT|TEXTAREA)$/.test(at.tagName) && at.type !== 'checkbox' ? [at.selectionStart, at.selectionEnd] : null }
 }
+/** The same row of the same list, also when its words or what a press on it does have changed. */
+const rowAgain = r => { const e = r && [...app.querySelectorAll('.gr, .rowl')].filter(e => e.matches('.gr') || e.previousElementSibling?.matches('.rowl') !== true)[r.list]; if (!e) return null; const rows = rowsIn(e.matches('.gr') ? e : e.parentElement); return r.sel && rows.find(x => x.matches('.sel')) || rows[r.k] }
 function focusAgain(f) {
   if (!f || (document.activeElement && document.activeElement !== document.body)) return
   if (f.ce) return focusCode(f.ce, f.caret)
-  const next = f.into ? app.querySelector(`[data-into="${CSS.escape(f.into)}"]`) : [...app.querySelectorAll(f.tag)].filter(e => signOf(e) === f.sign)[f.n]; if (!next) return
+  const next = f.into ? app.querySelector(`[data-into="${CSS.escape(f.into)}"]`) : [...app.querySelectorAll(f.tag)].filter(e => signOf(e) === f.sign && (!f.row?.sel || e.matches('.sel')))[f.n] || rowAgain(f.row); if (!next) return
   next.focus({ preventScroll: true }); if (f.caret && next.setSelectionRange) try { next.setSelectionRange(...f.caret) } catch { /* A number box has no caret to set. */ }
 }
 /** Draws a screen as if it were the current one. */
@@ -447,9 +494,16 @@ function drawBase(scene, over) {
 let redrawing = false
 /** Jobs and events that were given another name here show it wherever a screen writes the old one. SAVED 'names': {'Nightly orders': {to, test}}. */
 const asWritten = name => name[0] + '\u2060' + name.slice(1)
+/** Files that were renamed: [name without its ending as it was, as it is now]. What runs on a server keeps the name it was released with. */
+const newStems = () => WORK.ops.length && SCENES.get(current) && wsOf(SCENES.get(current), holdOf(current)) === 'rune' ? REPO_FILES.filter(f => f.was).map(f => [f.was, f.path].map(p => p.split('/').pop().replace(/\.\w+$/, ''))).filter(([a, b]) => a !== b && /-/.test(a)) : []
 function callByNewNames(root) {
+  // The pages of a pause are written about execution 58, and the run after it about 59.
+  if (pausedRun !== '58' && /^code\/(debug-(session|rows|function)|run-again)$/.test(current)) { const re = /((?:[Ee]xecution|in|since|from|is|with|of|kept from) )5([89])\b(?!,\d)/g, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const t = walk.currentNode, now = t.nodeValue.replace(re, (_, a, d) => a + (d === '8' ? pausedRun : Number(pausedRun) + 1)); if (now !== t.nodeValue && !t.parentElement.closest('textarea,.guide,.toasts')) t.nodeValue = now } }
+  const stems = newStems()
+  if (stems.length) { const re = new RegExp(`(?<![\\w/.-])(${stems.map(x => x[0]).join('|')})(?![\\w-]|\\.\\w)`, 'g'), to = Object.fromEntries(stems), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const t = walk.currentNode, now = t.nodeValue.replace(re, x => to[x]); if (now !== t.nodeValue && !t.parentElement.closest('textarea,.guide,pre,[contenteditable]')) t.nodeValue = now } }
   const names = Object.entries(SAVED.get('names') || {}).filter(([, n]) => !!n.test === (typeof frameOf === 'function' && ['test', 'dev'].includes(frameOf().env))); if (!names.length) return
-  const swap = text => names.reduce((t, [was, n]) => t.replaceAll(was, n.to), text), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  // A new name that holds the old one, and one that was put in before, stay as they are.
+  const to = Object.fromEntries([...names.map(([, n]) => [n.to, n.to]), ...names.map(([was, n]) => [was, n.to])]), re = new RegExp(Object.keys(to).sort((a, b) => b.length - a.length).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g'), swap = text => text.replace(re, x => to[x]), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   while (walk.nextNode()) { const t = walk.currentNode, now = swap(t.nodeValue); if (now !== t.nodeValue && !t.parentElement.closest('textarea,.guide')) t.nodeValue = now }
 }
 function render() { settleMove(); redrawing = true; try { drawAll() } finally { redrawing = false } }
@@ -480,7 +534,7 @@ function drawAll() {
   keepFor = here
   callByNewNames(app); if (s?.pop && !over) app.querySelectorAll('.btn[data-set]').forEach(b => { if (b.dataset.set === 'pop=' + s.pop && !b.closest('.pop')) b.setAttribute('aria-expanded', 'true') })
   if (scene) settleAll()
-  focusAgain(focus); focusBox(focus); drawToasts(); markWalk()
+  focusAgain(focus); focusBox(focus); if (sideTo) sideFocus(); drawToasts(); markWalk()
 }
 /** The box on top: a dialog, or what a button of the screen opened. Menus and lists that float are not one. */
 const topBox = () => [...app.querySelectorAll('.dlg,.pop')].filter(e => e !== floating && !floating?.contains(e) && e.offsetWidth && !e.closest('[inert],.cvi') && !e.querySelector(':scope>.menu,:scope>.sug')).at(-1)
@@ -504,11 +558,16 @@ function drawGuide() {
   app.classList.toggle('dr', !!(drawer && scene)); app.querySelector(':scope>.gd')?.remove()
   if (drawer && scene) { app.insertAdjacentHTML('beforeend', guideDrawer(scene)); app.querySelector(':scope>.gd').style.top = document.getElementById('bar').offsetHeight + 'px' }
 }
+/** What a step of a walk asks to press. A choice of a filter that is drawn as one button is behind that button. */
+const hitAt = hit => app.querySelector(`[data-hit="${CSS.escape(hit)}"]`) || app.querySelector(`[data-holds~="${CSS.escape(hit)}"]`)
 /** Outlines what the step of a walk asks to press, and brings it into sight. */
 function markWalk() {
-  const hit = walk?.flow.steps[walk.at].hit, at = hit && app.querySelector(`[data-hit="${hit}"]`); if (!at) return
+  const hit = walk?.flow.steps[walk.at].hit, at = hit && hitAt(hit); if (!at) return
+  if (at.closest('.side.fold')) { SIDEBAR.over = '*'; return render() }
   at.scrollIntoView({ block: 'nearest', inline: 'nearest' }); for (const e of [document.scrollingElement, app]) { e.scrollTop = 0; e.scrollLeft = 0 }
   at.style.outline = '3px solid #d9a400'; at.style.outlineOffset = '2px'
+  // The button of a row stands there only on hover. In a walk it stays.
+  const row = at.closest('.ra'); if (row) { row.style.opacity = '1'; row.style.pointerEvents = 'auto' }
 }
 /** Draws a little later: a change event comes while the mouse is still down, and its click needs the button it is on. */
 let pressing = false, waiting = false
@@ -520,7 +579,75 @@ document.addEventListener('pointerup', () => { pressing = false; if (waiting) { 
 const AIMED = new Map()
 const drawCv = (cv, o, zoom) => { const at = [cv.scrollLeft, cv.scrollTop]; cv.innerHTML = (o.fn ? fgraphInner : canvasInner)(cv.dataset.cv, zoom); app.querySelectorAll(`[data-hud="${CSS.escape(cv.dataset.cv)}"] .pct`).forEach(e => { e.textContent = Math.round(zoom * 100) + '%' }); [cv.scrollLeft, cv.scrollTop] = at }
 const partOf = (cv, id) => { const e = !id ? null : cv.querySelector(`[data-drag="${CSS.escape(id)}"]`), at = e?.classList.contains('bh') ? e.parentElement : e; return at ? { x: at.offsetLeft, y: at.offsetTop, w: at.offsetWidth, h: at.offsetHeight } : null }
-function settleAll() { fitBars(); fitTabs(); foldCrumbs(); app.querySelectorAll(':scope>.work .cv[data-cv]').forEach(settleCanvas); placeNear() }
+function settleAll() { joinChips(); settleRows(); fitBars(); fitTabs(); foldCrumbs(); app.querySelectorAll(':scope>.work .cv[data-cv]').forEach(settleCanvas); placeNear() }
+/* ---- filters: round choices of one row that set the same key are one control ---- */
+/** The rows of the lists that joinChips() made, by number. */
+const JOINED = []
+/** Choices drawn as chips become what filter() of the kit draws: side by side up to four, else one button with a list. Those without results go. */
+function joinChips() {
+  JOINED.length = 0; const keyOf = e => e.dataset.set ? 'set ' + e.dataset.set.split('=')[0] : e.dataset.do ? 'do ' + e.dataset.do.split(':')[0] : 'go ' + (e.dataset.go || '').split('?')[0]
+  const plain = e => e.textContent.replace(/[\ue000-\uf8ff]/g, '').trim(), partOfChip = e => { const [, label, n] = plain(e).match(/^(.*?)(?:\s+\(?(\d[\d,]*)\)?)?$/) || [, plain(e), '']; return label ? [label, n] : [plain(e), ''] }, zero = n => n !== undefined && n !== '' && Number(String(n).replace(/,/g, '')) === 0
+  for (const first of app.querySelectorAll('button.chip.pick')) {
+    if (!first.isConnected || first.previousElementSibling?.matches('button.chip.pick') && keyOf(first.previousElementSibling) === keyOf(first)) continue
+    const run = []; for (let e = first; e?.matches('button.chip.pick') && keyOf(e) === keyOf(first); e = e.nextElementSibling) run.push(e); if (run.length < 2) continue
+    const all = run.map(e => { const [label, n] = partOfChip(e); return { e, label, n, on: e.classList.contains('on') } }), rows = all.filter((r, k) => r.on || !k || !zero(r.n)), box = document.createElement('span'); first.before(box)
+    if (rows.length < 5) {
+      box.className = 'seg flt'; box.setAttribute('role', 'group')
+      for (const { e, label, n, on } of rows) { const ic = e.querySelector('.i'); e.className = ''; e.setAttribute('aria-pressed', on); e.innerHTML = `${ic ? ic.outerHTML : ''}${esc(label)}${n ? `<span class="cnt">${esc(n)}</span>` : ''}`; box.append(e) }
+    } else {
+      const on = rows.filter(r => r.on), said = on.length === 1 ? on[0] : { label: on.length ? `${on.length} chosen` : 'Nothing' }, hit = run.find(e => e.dataset.hit && !e.dataset.hit.includes('_'))?.dataset.hit, k = JOINED.push(rows.map(r => ({ label: r.label, n: r.n, on: r.on, x: Object.fromEntries(['set', 'do', 'go', 'toast', 'hit'].filter(a => r.e.dataset[a] !== undefined).map(a => [a, r.e.dataset[a]])) }))) - 1
+      box.outerHTML = `<button type="button" class="btn flt ${on.some(r => r !== rows[0]) ? 'set1' : ''}" data-menu="$joined:${k}" aria-haspopup="menu" aria-label="Show: ${esc(said.label)}${said.n ? ' ' + esc(said.n) : ''}" title="Choose what the list shows"${hit ? ` data-hit="${esc(hit)}"` : ''} data-holds="${esc(run.map(e => e.dataset.hit).filter(Boolean).join(' '))}">${icon('filter')}${esc(said.label)}${said.n ? `<span class="cnt">${esc(said.n)}</span>` : ''}${icon('chevron-down', 's')}</button>`
+    }
+    for (const r of all) if (r.e.matches('.chip')) r.e.remove()
+  }
+}
+const filterMenu = rows => menu((rows || []).map(r => [r.x?.icon || null, r.label, { ...r.x, icon: undefined, on: r.on, r: r.n === undefined || r.n === '' ? undefined : String(r.n) }]))
+MENUS.$filter = (s, key) => filterMenu(FILTERS.get(key))
+MENUS.$joined = (s, k) => filterMenu(JOINED[k])
+
+/* ---- rows of a list: the keyboard, and what can be done with one ---- */
+const ROWS = '.gr tbody tr, .rowl', isRow = r => !r.matches('.grp') && (r.dataset.set !== undefined || r.dataset.go !== undefined || r.dataset.do !== undefined || !!r.querySelector('[data-rowmenu]'))
+const listAt = row => row.closest('.gr') || row.parentElement, rowsIn = list => [...list.querySelectorAll(ROWS)].filter(r => listAt(r) === list && isRow(r)), rowAt = e => { const r = e?.closest?.(ROWS); return r && isRow(r) ? r : null }
+/** One row of every list can be reached with Tab: the chosen one, or the first. */
+const holdRow = row => { for (const r of rowsIn(listAt(row))) { r.tabIndex = r === row ? 0 : -1; for (const b of r.querySelectorAll('.ra button')) b.tabIndex = r === row ? 0 : -1 } }
+function settleRows() {
+  const lists = new Set(); for (const r of app.querySelectorAll(ROWS)) if (isRow(r)) lists.add(listAt(r))
+  for (const list of lists) { const rows = rowsIn(list), on = rows.find(r => r.matches('.sel')); if (list.matches('.gr')) list.setAttribute('role', 'grid'); if (on) for (const r of rows) r.setAttribute('aria-selected', r === on || r.matches('.sel')); holdRow(on || rows[0]) }
+}
+/** The menu of a row: its own acts, or else what the panel beside the list can do with it. The row is chosen first, so both are about the same thing. */
+function rowMenu(row) {
+  const own = row.querySelector('[data-rowmenu]'); if (own) return { html: own.innerHTML, row }
+  const k = [...app.querySelectorAll('.main ' + ROWS.split(', ')[0] + ', .main .rowl')].indexOf(row), chosen = app.querySelector('.main .sel') && row.dataset.set !== undefined
+  if (chosen && !row.matches('.sel')) { change(row.dataset.set); render(); row = [...app.querySelectorAll('.main .gr tbody tr, .main .rowl')][k] || row }
+  const words = e => wordsOf(e).replace(/\s*Ctrl\+Enter$/, ''), rows = [], from = row.matches('.sel') ? [...app.querySelectorAll('.main .panel :is(.panel-h,.panel-b,.panel-f) .btn')].filter(b => !b.closest('.gr,.set,.seg,.note,.ckw,.dt,.rowl') && !b.matches('[aria-pressed],.flt') && b.offsetWidth) : []
+  if (row.dataset.go) rows.push(`<button type="button" role="menuitem" class="mi" data-go="${esc(row.dataset.go)}">${icon('go-to-file')}<span>Open</span></button>`)
+  for (const b of [...row.querySelectorAll('.btn:not(.flt),.ib')].filter(b => !b.closest('td.edit')).concat(from).slice(0, 9)) { const mi = document.createElement('button'), ic = b.querySelector('.i:not(.s)'); mi.type = 'button'; mi.className = 'mi' + (b.disabled ? ' off' : ''); mi.setAttribute('role', 'menuitem'); Object.assign(mi.dataset, b.dataset); delete mi.dataset.main; if (b.disabled) { mi.setAttribute('aria-disabled', 'true'); mi.dataset.why = b.title || '' } mi.innerHTML = `${ic ? ic.outerHTML : '<span class="i"></span>'}<span>${esc(words(b))}</span>${b.disabled && b.title ? `<span class="r">${esc(b.title)}</span>` : ''}`; rows.push(mi.outerHTML) }
+  return rows.length ? { html: `<div class="menu" role="menu">${rows.join('')}</div>`, row } : null
+}
+/** Shows the menu of a row at the pointer, or under the row when it was asked for with a key. */
+function openRowMenu(row, x, y) {
+  const got = rowMenu(row); if (!got) return false
+  const r = got.row.getBoundingClientRect(), left = x || r.left + 24, top = y || r.bottom; float({ getBoundingClientRect: () => ({ left, right: left, top: y ? top : r.top, bottom: top }) }, got.html); floatFrom = null
+  if (!x) floating.querySelector('.mi:not(.off)')?.focus(); rowFrom = x ? null : got.row; return true
+}
+/** The row whose menu was opened with a key. Esc gives it the keyboard back. */
+let rowFrom = null
+/** Arrow keys, Home and End go along the rows of a list. Where one row is always chosen the choice goes along. Enter and Space press the row. */
+function rowKeys(event, combo) {
+  const row = event.target.matches?.(ROWS) && rowAt(event.target); if (!row) return false
+  const list = listAt(row), rows = rowsIn(list), k = rows.indexOf(row), to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: rows.length - 1 }[combo]
+  if (combo === 'Shift+F10' || combo === 'ContextMenu') { if (row.dataset.ctx) { const r = row.getBoundingClientRect(); rowFrom = row; row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom })); (floating || document.querySelector('.menu'))?.querySelector('.mi:not(.off)')?.focus() } else if (!openRowMenu(row)) return false }
+  else if (combo === 'Enter' || combo === 'Space' || combo === ' ') row.click()
+  else if (to !== undefined) {
+    const next = rows[to]; if (!next) { event.preventDefault(); return true }
+    const all = [...app.querySelectorAll('.gr, .main')], n = all.indexOf(list), follows = next.dataset.set !== undefined && rows.some(r => r.matches('.sel')) && !next.matches('.sel'); holdRow(next); next.focus(); if (follows) { next.click(); const now = [...app.querySelectorAll('.gr, .main')][n]; (now && rowsIn(now)[to])?.focus() }
+  } else {
+    const mi = [...row.querySelector('[data-rowmenu]')?.content.querySelectorAll('.menu>.mi:not(.off)') || []].find(m => m.querySelector('.kbd')?.textContent === combo); if (!mi) return false
+    const at = document.importNode(mi, true); at.hidden = true; app.append(at); at.click(); at.remove()
+  }
+  event.preventDefault(); return true
+}
+document.addEventListener('focusin', event => { const row = rowAt(event.target); if (row && !redrawing && app.contains(row)) holdRow(row) })
 /** A graph's tool bar that is too narrow for its run and its place gives up words in this order: "Values for", the zoom steps, the words of the buttons, and in half a window the tools that the Graph menu has too. The chip of the run and the last part of the path stay whole. */
 function fitBars() {
   for (const bar of app.querySelectorAll('.bar.gb')) {
@@ -552,6 +679,12 @@ function foldCrumbs() {
     dots.title = gone.map(e => e.textContent).join(' / '); CRUMBS.push(gone.map(e => ['', e.textContent, { go: e.dataset.go, set: e.dataset.set, off: e.dataset.go || e.dataset.set ? undefined : true }]))
   }
 }
+/** After a sign of the strip was pressed: its row in the side bar has the keyboard, or the row that is chosen. */
+let sideTo = ''
+function sideFocus() {
+  const name = sideTo; sideTo = ''; if (!name) return; if (!SIDEBAR.over) return app.querySelector(`.rail [data-do="$rail:${CSS.escape(name)}"]`)?.focus()
+  const rows = [...app.querySelectorAll('.side.over .tr')], at = rows.find(e => e.querySelector('.lb')?.textContent === name) || rows.find(e => e.matches('.sel')) || rows[0]; at?.scrollIntoView({ block: 'nearest' }); at?.focus({ preventScroll: true })
+}
 /** The one thing on the page that opened the box of s.pop: its data-set names the box, and what else it sets is so now. */
 function openerOf(p) {
   const s = holdOf(current), want = s.pop && 'pop=' + s.pop; if (!want) return null
@@ -573,17 +706,18 @@ function placeNear() {
 function settleCanvas(cv) {
   const key = cv.dataset.cv, o = CANVAS.get(key), box = cv.parentElement; if (!o || !cv.clientWidth || !cv.clientHeight || !cv.querySelector('.cvi')) return
   const hud = box.querySelector(':scope>[data-zoomer]'), size = () => { const c = cv.querySelector('.cvi'); return [Number(c.dataset.w), Number(c.dataset.h)] }
-  const own = drawing?.state['$z_' + key] || o.zoom; let zoom = zoomOf(o), [w, h] = size()
+  const own = drawing?.state['$z_' + key]; let zoom = zoomOf(o), [w, h] = size()
   const part = o.fit && o.fit !== '*' ? partOf(cv, o.fit) : null, W = cv.clientWidth, H = cv.clientHeight
   if (!own) {
-    const fit = part ? Math.min(1, W / (part.w + 40), H / (part.h + 40)) : Math.min(1, W / w, H / h), want = Math.floor(Math.max(part ? 0.6 : 0.8, fit) * 100) / 100
+    const most = Math.min(1, Number(o.zoom) || 1), all = Math.min(most, W / w, H / h), want = Math.floor((part ? Math.max(0.6, Math.min(most, W / (part.w + 40), H / (part.h + 40))) : all >= 0.8 ? all : Math.max(Math.min(0.68, most), Math.min(0.8, most, W / w))) * 100 + 1e-6) / 100
     if (want !== zoom) { o.auto = zoom = want; drawCv(cv, o, zoom); [w, h] = size() }
   }
   const over = w * zoom > cv.clientWidth + 1 || h * zoom > cv.clientHeight + 1
-  // Where something is out of sight the control stands under the canvas. Else in the first corner without a step.
+  // The control floats at the bottom right. Where something is out of sight, or a step is there, it stands under the canvas, at the same end.
   if (hud) {
-    const strip = over && H > 150; box.classList.toggle('strip', strip); hud.style.cssText = ''
-    if (!strip) { const c = box.getBoundingClientRect(), a = hud.getBoundingClientRect(), things = [...box.querySelectorAll('.nd,.bh,.fn,.wl,:scope>.pop,:scope>.r-map,:scope>.hud:not([data-zoomer])')].map(e => e.getBoundingClientRect()).filter(r => r.width); for (const [v, s] of [['bottom', 'right'], ['bottom', 'left'], ['top', 'right'], ['top', 'left']]) { const x = s === 'right' ? c.right - 14 - a.width : c.left + 14, y = v === 'bottom' ? c.bottom - 14 - a.height : c.top + 14; if (!things.some(t => t.left < x + a.width + 4 && t.right > x - 4 && t.top < y + a.height + 4 && t.bottom > y - 4)) { hud.style.cssText = `inset:auto;${v}:14px;${s}:14px`; break } } }
+    const under = () => { const c = box.getBoundingClientRect(), a = hud.getBoundingClientRect(); return [...box.querySelectorAll('.nd,.bh,.fn,.wl,:scope>.pop,:scope>.r-map,:scope>.hud:not([data-zoomer])')].map(e => e.getBoundingClientRect()).some(t => t.width && t.right > c.right - 18 - a.width && t.bottom > c.bottom - 18 - a.height && t.left < c.right && t.top < c.bottom) }
+    box.classList.remove('strip'); hud.style.cssText = ''; const strip = H > 150 && (over || under()); box.classList.toggle('strip', strip)
+    if (!strip && H <= 150) { const c = box.getBoundingClientRect(), a = hud.getBoundingClientRect(), things = [...box.querySelectorAll('.nd,.bh,.fn,.wl,:scope>.pop,:scope>.r-map,:scope>.hud:not([data-zoomer])')].map(e => e.getBoundingClientRect()).filter(r => r.width); for (const [v, s] of [['bottom', 'right'], ['bottom', 'left'], ['top', 'right'], ['top', 'left']]) { const x = s === 'right' ? c.right - 14 - a.width : c.left + 14, y = v === 'bottom' ? c.bottom - 14 - a.height : c.top + 14; if (!things.some(t => t.left < x + a.width + 4 && t.right > x - 4 && t.top < y + a.height + 4 && t.bottom > y - 4)) { hud.style.cssText = `inset:auto;${v}:14px;${s}:14px`; break } } }
   }
   const want = o.aim || (Array.isArray(o.sel) ? o.sel[0] : o.sel), at = partOf(cv, want), seen = `${keepFor}|${key}`
   if (at && AIMED.get(seen) !== want + '|' + zoom) {
@@ -680,7 +814,10 @@ const BUILT = {
     const to = PANELS.home[graph] || 'graph/canvas'; go(to + (to.includes('?') ? '&' : '?') + 'sel=' + id); SCENES.get(current).on.lane(holdOf(current), `${what}:${id}`); render()
   },
   $param(s, id) { const f = fieldNow(id), d = DRAWN.get(id) || {}, first = f.mode === 'cs' ? fitNow(d, String(f.value ?? '')).now ?? d.now : f.value, name = String(d.label || id.split('.').pop()).replace(/[^A-Za-z0-9]+(\w)/g, (_, c) => c.toUpperCase()).replace(/^[A-Z]+(?![a-z])|^[A-Z]/, x => x.toLowerCase()); FIELDS.set(id, { mode: 'var', value: name, now: first, from: 'its default', err: '' }); FIELDS.set('par.' + name, { mode: 'fixed', value: String(first ?? ''), err: '' }); s.$what = `Make parameter ${name}`; const [, file] = read(SCENES.get(current).tab, s) || []; toast(`${name} is a parameter${file ? ` of ${file.replace(/\.\w+$/, '')}` : ''} now. ${/\.(function|blueprint)$/.test(file || '') ? 'Who calls it' : 'A job or an environment'} can set it`) },
-  $side() { sideShut = !sideShut },
+  /** In a narrow window Ctrl+B opens the bar over the page and closes it again. */
+  $side() { if (app.querySelector('.rail')) { SIDEBAR.over = SIDEBAR.over ? '' : '*'; sideTo = '*'; return } if (SIDEBAR.pin && innerWidth < 1400) { SIDEBAR.pin = false; SIDEBAR.over = ''; return } sideShut = !sideShut },
+  $rail(s, name) { SIDEBAR.over = SIDEBAR.over === name ? '' : name; sideTo = name; if (name === 'Changed files') SIDE.changed = !!SIDEBAR.over; else if (name === 'Files') SIDE.changed = false },
+  $pin() { SIDEBAR.pin = !SIDEBAR.pin; SIDEBAR.over = '' },
   $discard(s) { FIELDS.clear(); delete s.pop; toast('What was typed here is gone. The screen shows what is live') },
   /** Keeps the typed values as the live ones and raises the version. on.saved(s) of the screen can do the rest. */
   $save(s) { const kept = SAVED.get(scopeNow) || new Map(), n = FIELDS.size; for (const [id, f] of FIELDS) kept.set(id, { base: String(DRAWN.get(id)?.value ?? f.base ?? ''), f: { mode: f.mode, value: f.value, now: f.now, from: f.from, err: '' } }); kept.times = (kept.times || 0) + 1; SAVED.set(scopeNow, kept); FIELDS.clear(); delete s.pop; delete s.whysave; const f = frameOf(); toast(`${plural(n, 'change')} saved on ${f.server || 'this computer'}`, 'ok'); SCENES.get(current).on?.saved?.(s) },
@@ -735,11 +872,11 @@ const splitOf = (key, o = {}) => { const file = fileNamed(String(key).split('@')
 const BARMENUS = {
   File(s, scene, ws) {
     const key = docKey(scene, s), name = tabParts({ id: scene.id, s }).p[1], list = openDocs(ws), here = `${ws}>${key}`
-    const make = { rune: [...NEW_DOCS.map(([ic, l, { go: to, ...o }]) => mg(ic, l, to, o)), '-', mg('new-folder', 'Folder', 'shell/new-project?dlg=&file=1&kind=folder'), mg('project', 'Project...', 'shell/new-project')], ops: [mg('agent-job', 'Job...', 'jobs/new-job'), mg('agent-schedule', 'Event...', 'jobs/schedule'), mg('server', 'List of machines...', 'hosts/list-editor')], sql: [['query-tsql', 'Query', { do: '$newquery', key: 'Ctrl+N' }]], ssis: [['ssis-package', 'Package...', { go: 'insight/ssis-studio?dlg=newpack' }]] }[ws]
+    const make = { rune: [...NEW_DOCS.map(([ic, l, { go: to, ...o }]) => mg(ic, l, to, o)), '-', mg('new-folder', 'Folder', 'shell/new-project?dlg=&file=1&kind=folder'), mg('project', 'Project...', 'shell/new-project')], ops: [mg('agent-job', 'Job...', 'jobs/new-job'), mg('agent-schedule', 'Event...', 'jobs/schedule'), mg('server', 'Machine...', 'hosts/machines?add=1'), mg('server', 'List of targets...', 'hosts/list-editor?doc=new')], sql: [['query-tsql', 'Query', { do: '$newquery', key: 'Ctrl+N' }]], ssis: [['ssis-package', 'Package...', { go: 'insight/ssis-studio?dlg=newpack' }]] }[ws]
     return [
       ['new-file', 'New', { sub: make }], mg('search', 'Open a file or command...', 'shell/search', { key: 'Ctrl+Q' }), mg('repo', 'Open a repository...', 'shell/open-repository?from=folder'), mg('history', 'Recent', 'shell/start'), '-',
       ws === 'ops' ? mg('plug', 'Connect to a server...', 'servers/connect') : null, ws === 'ops' ? mg('cloud-download', 'Install a server...', 'servers/guides?g=first') : null, ws === 'ops' ? '-' : null,
-      ws === 'ops' ? ['save', 'Save', scene.on?.save && (UNSAVED.get(docKey(scene, s)) || FIELDS.size) ? { do: 'save', key: 'Ctrl+S' } : FIELDS.size ? { set: 'pop=save', key: 'Ctrl+S' } : { off: 'Nothing is changed here' }] : ['save', 'Save', { off: 'Every edit is saved as you make it' }],
+      ws === 'ops' || ws === 'ssis' ? ['save', 'Save', scene.on?.save && (UNSAVED.get(docKey(scene, s)) || FIELDS.size) ? { do: 'save', key: 'Ctrl+S' } : FIELDS.size ? { set: 'pop=save', key: 'Ctrl+S' } : { off: 'Nothing is changed here' }] : ['save', 'Save', { off: 'Every edit is saved as you make it' }],
       ws === 'rune' ? mg('git-commit', 'Commit...', 'shell/git', { r: `${frameOf().changed} changed` }) : null, ws === 'rune' ? ['ssis-deploy', `Deploy ${frameOf().project}...`, deployHere()] : null, '-',
       scene.shutNow?.(s) || ['close', `Close ${name}`, { do: `$shut:${here}`, key: 'Ctrl+W' }], ['close-all', 'Close the others', scene.tabList ? scene.tabList(s).length > 1 ? { do: 'only' } : { off: 'This is the only one' } : list.length > 1 ? { do: `$shutrest:${here}` } : { off: 'This is the only one' }], [null, 'Close all', { do: `$shutall:${ws}` }], reopenRow(ws), '-', ['sign-out', 'Exit', { do: '$exit', key: 'Alt+F4' }]
     ]
@@ -767,12 +904,12 @@ const BARMENUS = {
     ]
   },
   Graph(s, scene) {
-    const step = /^(graph|rows)$/.test(scene.area) ? SEEN(s) : '', canvas = onGraph(scene), many = canvas && !!s.sel, first = { off: 'Select a step first' }, away = { off: 'Works on the canvas of the graph' }, path = pathFirst(docKey(scene, s).split('@')[0]), halts = scene.on?.halt ? dotsOf(path).size ? { do: 'halt', key: 'Alt+F5' } : { off: 'No pause is set in this file' } : { ...PANELS.runAndPause(path), key: 'Alt+F5' }, dotted = dotsOf(path).has(String(s.sel || '').split(',')[0])
+    const step = /^(graph|rows)$/.test(scene.area) ? SEEN(s) : '', canvas = onGraph(scene), many = canvas && !!s.sel, first = { off: 'Select a step first' }, away = { off: 'Works on the canvas of the graph' }, path = pathFirst(docKey(scene, s).split('@')[0]), halts = scene.on?.halt ? dotsOf(path).size ? { do: 'halt', key: 'Alt+F5' } : { off: 'No pause is set in this file' } : { ...PANELS.runAndPause(path), key: 'Alt+F5' }, at = scene.area === 'rows' ? PANELS.stepHere(s) : String(s.sel || '').split(',')[0], dotted = dotsOf(path).has(at)
     // F5 is the button of the bar.
     const press = app.querySelector('.bar.gb [data-hit="run"]:not(:disabled)')?.dataset
     return [
-      ['play', 'Run here', scene.on?.run ? { do: 'run', key: 'F5' } : press ? { go: press.go, set: press.set, do: press.do, toast: press.toast, key: 'F5' } : graphInFront() ? { go: 'graph/before-run', key: 'F5' } : { off: 'This file does not run by itself' }], ['server', 'Run on', !graphInFront() ? { off: 'No graph is open here' } : { sub: [mg('server', 'rune-dev, Test...', 'graph/before-run'), mg('server', 'rune-dev, Development...', 'graph/before-run?where=dev'), ['server', 'rune-prod, Production', { off: 'Only releases run there' }]] }], ['debug-alt', 'Run to the first pause', halts], ['debug-breakpoint', dotted ? 'Do not pause before the step' : 'Pause before the step', scene.on?.dot ? s.sel ? { do: 'dot', key: 'F9' } : first : { off: 'Works on the canvas of a graph or a Function' }], ['debug-rerun', 'Run again from a step...', ((f, g) => !f || f.kind !== 'graph' ? { off: 'No graph is open here' } : !LOCAL_RUNS.some(r => r[1] === g && r[5] !== 'pause') ? { off: `${g} has no finished execution on this computer` } : !PANELS.drawingOf(g) ? { off: 'Works on the canvas of the graph' } : { go: 'code/run-again-from?g=' + g })(fileNamed(path), path.split('/').pop().replace(/\.\w+$/, ''))], graphInFront() ? mg('checklist', 'Before you run', 'graph/before-run') : ['checklist', 'Before you run', { off: 'No graph is open here' }], '-',
-      ['add', 'Add a step...', canvas ? { set: `pop=add:${String(s.sel || '').split(',')[0]};q=;wire=`, key: 'Insert' } : graphInFront() ? { do: '$home:pop=add:;q=', key: 'Insert' } : { off: 'No graph is open here' }], ['ssis-container', 'Wrap in...', canvas ? many ? { set: 'pop=wrap', key: 'Ctrl+G' } : first : away], ['layers', 'Save as Blueprint...', canvas ? many ? { set: 'bp=1;nopanel=;pop=' } : first : away], ['arrow-right', 'Connect to...', canvas ? step ? { set: `pop=connect:${step};q=`, key: 'Ctrl+Shift+L' } : first : away],
+      ['play', s.halt && scene.on?.goon ? 'Go on' : 'Run here', scene.on?.run ? { do: s.halt && scene.on.goon ? 'goon' : 'run', key: 'F5' } : press ? { go: press.go, set: press.set, do: press.do, toast: press.toast, key: 'F5' } : graphInFront() ? { do: '$runhere', key: 'F5' } : { off: 'This file does not run by itself' }], ['server', 'Run on', !graphInFront() ? { off: 'No graph is open here' } : { sub: [mg('server', 'rune-dev, Test...', 'graph/before-run'), mg('server', 'rune-dev, Development...', 'graph/before-run?where=dev'), ['server', 'rune-prod, Production', { off: 'Only releases run there' }]] }], ['debug-alt', 'Run to the first pause', halts], ['debug-breakpoint', dotted ? 'Do not pause before the step' : 'Pause before the step', scene.on?.dot ? at ? { do: 'dot', key: 'F9' } : first : { off: 'Works on the canvas of a graph or a Function' }], ['debug-rerun', 'Run again from a step...', ((f, g) => !f || f.kind !== 'graph' ? { off: 'No graph is open here' } : !LOCAL_RUNS.some(r => r[1] === g && r[5] !== 'pause') ? { off: `${g} has no finished execution on this computer` } : !PANELS.drawingOf(g) ? { off: 'Works on the canvas of the graph' } : { go: 'code/run-again-from?g=' + g })(fileNamed(path), path.split('/').pop().replace(/\.\w+$/, ''))], graphInFront() ? mg('checklist', 'Before you run', 'graph/before-run') : ['checklist', 'Before you run', { off: 'No graph is open here' }], '-',
+      ['add', 'Add a step...', canvas ? { set: `pop=add:${String(s.sel || '').split(',')[0]};q=;wire=`, key: 'Insert' } : scene.area === 'rows' && scene.on?.addhere ? { do: 'addhere', key: 'Insert' } : graphInFront() ? { do: '$home:sel=;wire=;pop=add:;q=', key: 'Insert' } : { off: 'No graph is open here' }], ['ssis-container', 'Wrap in...', canvas ? many ? { set: 'pop=wrap', key: 'Ctrl+G' } : first : away], ['layers', 'Save as Blueprint...', canvas ? many ? { set: 'bp=1;nopanel=;pop=' } : first : away], ['arrow-right', 'Connect to...', canvas ? step ? { set: `pop=connect:${step};q=`, key: 'Ctrl+Shift+L' } : first : away],
       ['circle-slash', 'Switch the step off', scene.on?.off && (step || many) ? { do: 'off', key: 'Ctrl+E' } : canvas || step === '' ? first : away], ['comment', 'Add a note', canvas ? step ? { set: `pop=note:${step}`, key: 'Ctrl+Alt+M' } : first : away], ['layout', 'Tidy the canvas', canvas ? { do: 'tidy' } : app.querySelector('.cv[data-cv]') ? { do: '$tidy' } : { off: 'No canvas here' }], '-',
       ['symbol-parameter', 'Parameters and settings', canvas ? { set: 'sel=;wire=;nopanel=;bp=' } : graphInFront() ? { do: '$home:sel=;nopanel=' } : { off: 'No graph is open here' }], mg('beaker', 'Tests', 'code/tests', { key: 'Ctrl+R' }), ['check', 'Check the project', { do: '$pane:problems:project', key: 'Ctrl+Shift+B' }], '-', ['ssis-deploy', `Deploy ${frameOf().project}...`, deployHere()]
     ]
@@ -814,7 +951,7 @@ const BARMENUS = {
     if (own) return [['arrow-right', 'Next document', own.length > 1 ? { do: 'next:1', key: 'Ctrl+PgDn' } : { off: 'This is the only one' }], ['arrow-left', 'Previous document', own.length > 1 ? { do: 'next:-1', key: 'Ctrl+PgUp' } : { off: 'This is the only one' }], splitOf(here, { key: 'Ctrl+\\' }), mg('multiple-windows', 'Move to a window of its own', 'shell/tabs?win=1'), '-', ...own.map((t, k) => [t[0], t[1], { ...t[3] ? { go: t[3] } : { set: 'focus=' }, on: !k, r: t[2] }])]
     return [
       ['arrow-right', 'Next document', list.length > 1 ? { do: '$nexttab:1', key: 'Ctrl+PgDn' } : { off: 'This is the only one' }], ['arrow-left', 'Previous document', list.length > 1 ? { do: '$nexttab:-1', key: 'Ctrl+PgUp' } : { off: 'This is the only one' }], splitOf(here, { key: 'Ctrl+\\' }), mg('multiple-windows', 'Move to a window of its own', 'shell/tabs?win=1'), '-',
-      ...list.map((e, k) => { const { p, mark } = tabParts(e); return [p[0], p[1], { do: `$tab:${ws}>${e.key}`, on: e.key === here, r: [p[2], mark && ENVS[mark]].filter(Boolean).join(', '), ...(k < 8 && !p[2] ? { key: 'Alt+' + (k + 1) } : {}) }] })
+      ...list.map((e, k) => { const { p, mark } = tabParts(e); return [p[0], p[1], { do: `$tab:${ws}>${e.key}`, on: e.key === here, r: [p[2], mark && !String(p[2]).includes(PLACES[mark][1]) && PLACES[mark][1]].filter(Boolean).join(', '), ...(k < 8 && !p[2] ? { key: 'Alt+' + (k + 1) } : {}) }] })
     ]
   },
   Help() {
@@ -861,8 +998,14 @@ BUILT.$undomove = () => { undoMove() }; BUILT.$redomove = () => { redoMove() }
 /** Goes to the page of the file in front, as it was left, and changes something there: $home:view=both. */
 BUILT.$home = (s, set) => {
   const path = docKey(SCENES.get(current), s).split('@')[0], file = fileNamed(path), [to] = parse(file?.go || ''), scene = SCENES.get(to); if (!scene) return
-  go(HOLD.has(to) && docKey(scene, holdOf(to)) === path ? to : file.go); if (set) { change(set); render() } return true
+  // The pages of Data Flows have their own names for the same two boxes.
+  if (/^rows\//.test(to)) set = set.replace(/pop=add:[^;]*(;q=)?/, 'pop=;add= ').replace('find=1', 'pop=find')
+  go(HOLD.has(to) && docKey(scene, holdOf(to)) === path ? to : file.go); if (set) { if (/;add=/.test(set)) delete holdOf(current).$zadd; change(set); render() } return true
 }
+/** Run here from a page that only shows a part of a graph: it runs on the canvas of that graph, and asks first when it would change Production. */
+BUILT.$runhere = () => PANELS.runHome()
+/** Try with 200 rows from a page that has no such pane: the graph opens and shows the rows below. */
+BUILT.$tryhome = (s, id) => PANELS.tryHome(s, id)
 /** Takes a pause away, on any page that lists them. */
 BUILT.$undot = (s, arg) => { const [path, id] = arg.split('>'); dotsOf(path).delete(id); toast(`The pause is gone. ${plural(dotsOf(path).size, 'pause')} left`); render(); return true }
 /** Runs the graph in front to its first pause. $halt:load sets one before load first. */
@@ -871,7 +1014,7 @@ BUILT.$halt = (s, id) => {
   if (!SCENES.get(current).on?.halt) BUILT.$home(s, ''); SCENES.get(current).on?.halt?.(holdOf(current)); render(); return true
 }
 /** The row "Stop at a step and look" of the menus beside Run. step: the step that is selected. */
-const stopRow = (s, step) => { const path = docKey(SCENES.get(current), s).split('@')[0], dots = dotsOf(path); return ['debug-alt', 'Stop at a step and look', pathFirst(path) === 'finance/orders/load-orders.graph' ? { go: 'code/debug-session' } : dots.size ? { do: '$halt', key: 'Alt+F5' } : step ? { do: '$halt:' + step } : { off: 'Select a step first' }] }
+const stopRow = (s, step) => { const path = docKey(SCENES.get(current), s).split('@')[0], dots = dotsOf(path); return ['debug-alt', 'Stop at a step and look', dots.size ? { do: '$halt', key: 'Alt+F5' } : step ? { do: '$halt:' + step } : { off: 'Select a step first' }] }
 /** Whether this page is the canvas of a graph, where steps can be changed. */
 const onGraph = scene => !!scene?.on?.twice
 /** Opens a list of the pane below: on the graph in front as it stands, on a page that has the same list there, or else on load-orders. $pane:problems:project */
@@ -919,6 +1062,8 @@ MENUS.$tabs = (s, k) => menu((TABS_OVER[k] || []).map(([name, n, set]) => [null,
 MENUS.$places = () => { const rows = [], had = new Set(); for (const by of [0, -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, 1, 2, 3, 4]) { const p = placeAt(by), key = p && p[1] + p[2]; if (p && !had.has(key) && had.add(key) && rows.length < 12) rows.push([p[0], p[1], { ...by ? { do: '$way:' + by } : { set: 'zz=' }, r: p[2], on: !by }]) } return menu([{ h: 'Places you were' }, ...rows]) }
 /** The row that brings a closed tab back, for the menus File and that of a tab. */
 const reopenRow = ws => { const e = CLOSED.findLast(([w, x]) => w === ws && !openDocs(ws).some(y => y.key === x.key) && !goneFiles.includes(x.key))?.[1]; return ['history', e ? `Open ${tabParts(e).p[1]} again` : 'Open the closed tab again', e ? { do: '$reopen', key: 'Ctrl+Shift+T' } : { off: 'No tab was closed' }] }
+MENUS.$away = s => { const ws = wsOf(SCENES.get(base?.id || current), base?.s || s), away = tabsAway(ws); return menu(openDocs(ws).filter(e => away.has(e.key)).map(e => { const { p: [ic, name, sub] } = tabParts(e); return [ic, name, { do: `$tabto:${ws}>${e.key}`, r: sub || '' }] })) }
+BUILT.$tabto = (s, to) => { const k = to.indexOf('>'); showDoc(to.slice(0, k), to.slice(k + 1)); return true }
 MENUS.$tab = (s, key) => { const ws = wsOf(SCENES.get(current), s), list = openDocs(ws), here = `${ws}>${key}`; return menu([['close', 'Close', { do: '$shut:' + here, key: 'Ctrl+W' }], [null, 'Close the others', list.length > 1 ? { do: '$shutrest:' + here } : { off: 'This is the only one' }], ['close-all', 'Close all', { do: '$shutall:' + ws }], reopenRow(ws), '-', splitOf(key), mg('multiple-windows', 'Move to a window of its own', 'shell/tabs?win=1'), '-', ['copy', 'Copy the name', { toast: `${tabParts(list.find(e => e.key === key) || { id: current, s }).p[1]} is on the clipboard|ok` }]]) }
 
 /* ---- the fields ---- */
@@ -932,7 +1077,12 @@ const readField = id => { const at = fieldAt(id); return at?.querySelector('.ce'
 const NAMES = Object.fromEntries(VARS.map(([n, t, now]) => [n, { bool: now === 'true', int: Number(now), long: Number(now) }[t] ?? now]).reduce((all, [n, x]) => { const [first, second] = n.split('.'), had = all.find(e => e[0] === first); if (!second) all.push([n, x]); else if (had) had[1][second] = x; else all.push([first, { [second]: x }]); return all }, []))
 /** What the shared names are worth where "Values for" points: batchSize is 5,000 in Test and 10,000 in Production. */
 const FIRST_VALUES = new Map(VARS.map(v => [v[0], v[2]])), WORTH = { test: { batchSize: '5000', 'environment.Name': 'Test', 'execution.Number': '57' }, dev: { batchSize: '1000', 'environment.Name': 'Development', 'execution.Number': '57' }, prod: { batchSize: '10000' }, us: { batchSize: '1000' }, none: { batchSize: '5000', 'environment.Name': 'Test', 'execution.Number': '57' } }
-const valuesKey = () => { const v = drawing?.state?.vals || frameOf().values || FRAME.values; return v === 'lap' ? 'none' : v }
+let valuesAt = null
+/** Asked for every value that is shown, so the answer is kept until this task is over. */
+const valuesKey = () => {
+  const s = drawing?.state || (SCENES.has(current) ? holdOf(current) : null); if (valuesAt && valuesAt.s === s && valuesAt.on === current && valuesAt.vals === s?.vals) return valuesAt.v
+  const v = s && drawing && s.vals || frameOf().values || FRAME.values; valuesAt = { s, on: current, vals: s?.vals, v: v === 'lap' ? 'none' : v }; queueMicrotask(() => valuesAt = null); return valuesAt.v
+}
 /** Names that a screen gives instead of those of load-orders: names: s => ({Price: 129, Code: 'XMAS10'}). A Function has its inputs there, not the variables of a graph. */
 const screenNames = () => { const at = drawing && SCENES.get(drawing.id); return at?.names ? read(at.names, drawing.state) || null : null }
 const worthOf = ([name, , now]) => { if (FIRST_VALUES.get(name) !== now) return now; const s = drawing?.state || {}; if (name === 'region' && /^[A-Z]{2}$/.test(s.region || '')) return s.region; return (WORTH[valuesKey()] || {})[name] ?? now }
@@ -1023,7 +1173,7 @@ function csStatic(c, n, args) {
   if (c === 'char' && is(1) && a[0].t === 'char' && /^Is(Digit|Letter|LetterOrDigit|WhiteSpace|Upper|Lower)$/.test(n)) return B({ IsDigit: /\d/, IsLetter: /\p{L}/u, IsLetterOrDigit: /[\p{L}\d]/u, IsWhiteSpace: /\s/, IsUpper: /\p{Lu}/u, IsLower: /\p{Ll}/u }[n].test(a[0].v))
   if (c === 'Convert') { if (n === 'ToString' && is(1)) return S(csText(a[0])); if (n === 'ToHexString' && a[0]?.t === 'byte[]') return S(a[0].v.replace(/^0x/, '')); if (/^To(Int32|Int64|Decimal|Double)$/.test(n) && is(1) && (csNum(a[0].t) || a[0].t === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(a[0].v))) { const x = Number(a[0].v), whole = /Int/.test(n); return { v: whole ? csEven(x) : x, t: { ToInt32: 'int', ToInt64: 'long', ToDecimal: 'decimal', ToDouble: 'double' }[n] } } }
   if (/^Date/.test(c)) { if (/^(Utc)?Now$/.test(n) && !args) return { v: n === 'Now' ? '2026-12-23 08:42:00' : '2026-12-23 07:42:00', t: 'date' }; if (n === 'Today' && !args) return { v: '2026-12-23 00:00', t: 'date' }; if (n === 'FromDateTime' && a[0]?.t === 'date') return { v: String(a[0].v).slice(0, 10), t: 'date' }; if (n === 'Parse' && a[0]?.t === 'string' && /^\d{4}-\d\d-\d\d/.test(a[0].v)) return { v: a[0].v, t: 'date' } }
-  if (c === 'StringComparison' || c === 'MidpointRounding') return { v: `${c}.${n}`, t: 'enum' }
+  if (c === 'StringComparison' || c === 'StringComparer' || c === 'MidpointRounding') return { v: `${c}.${n}`, t: 'enum' }
   csStop('later')
 }
 const CS_TEXT = 'Length Trim TrimStart TrimEnd ToUpper ToUpperInvariant ToLower ToLowerInvariant Contains StartsWith EndsWith Replace Substring Split PadLeft PadRight IndexOf LastIndexOf Insert Remove ToString Equals IndexOfAny Normalize CompareTo GetHashCode GetType AsSpan CopyTo ToCharArray EnumerateRunes ReplaceLineEndings First FirstOrDefault Last LastOrDefault Single Any All Count Where Select Reverse Distinct Take Skip TakeWhile SkipWhile ToArray ToList Aggregate Max Min OrderBy Concat ElementAt Chunk Zip GroupBy ToHashSet Append Prepend'.split(' ')
@@ -1059,7 +1209,7 @@ function csMember(o, n, args, path) {
     if (n === 'Count') return I(arg ? v.filter(cond(0)).length : v.length); if (n === 'Any') return B(arg ? v.some(cond(0)) : v.length > 0); if (n === 'All') return B(v.every(cond(0))); if (n === 'Where') return L(v.filter(cond(0))); if (n === 'Select') return L(v.map(f(0)))
     if (/^(First|Last)(OrDefault)?$/.test(n)) { const l = arg ? v.filter(cond(0)) : v, x = /^First/.test(n) ? l[0] : l.at(-1); return x || (/Default/.test(n) ? { v: null, t: 'null' } : csStop('err', 'The list is empty here')) }
     if (/^(Sum|Max|Min|Average)$/.test(n)) { const l = arg ? v.map(f(0)) : v; if (l.some(x => !csNum(x.t))) csStop('later'); if (!l.length) return n === 'Sum' ? { v: 0, t: 'num' } : csStop('err', 'The list is empty here'); const sum = l.reduce((x, y) => csMath('+', x, y)); return n === 'Sum' ? sum : n === 'Average' ? { v: csTidy(sum.v / l.length), t: 'decimal' } : { v: Math[n.toLowerCase()](...l.map(x => x.v)), t: l[0].t } }
-    if (n === 'Contains') { const x = a(0); return B(v.some(y => csSame(x, y))) } if (n === 'Distinct' && !arg) return L(v.filter((x, k) => v.findIndex(y => y.v === x.v) === k)); if (n === 'Take' || n === 'Skip') { const x = a(0).v; return L(n === 'Take' ? v.slice(0, x) : v.slice(x)) } if (/^To(List|Array)$/.test(n)) return o; if (n === 'Reverse') return L([...v].reverse())
+    if (n === 'Contains') { const x = a(0); return B(v.some(y => csSame(x, y))) } if (/^Distinct(By)?$/.test(n)) { const by = n === 'DistinctBy', key = x => { const y = by ? f(0)(x) : x; if (['raw', 'fn', 'class', 'list'].includes(y.t)) csStop('later'); return y.t === 'rec' ? JSON.stringify(Object.entries(y.v)) : nc(by ? 1 : 0) ? String(y.v).toLowerCase() : `${y.t} ${y.v}` }; if (by && !arg) csStop('err', 'DistinctBy takes a function, such as x => x.Code'); const seen = v.map(key); return L(v.filter((_, k) => seen.indexOf(seen[k]) === k)) } if (n === 'Take' || n === 'Skip') { const x = a(0).v; return L(n === 'Take' ? v.slice(0, x) : v.slice(x)) } if (/^To(List|Array)$/.test(n)) return o; if (n === 'Reverse') return L([...v].reverse())
     if (/^OrderBy/.test(n)) { const key = v.map(x => [f(0)(x).v, x]); key.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0) * (/Desc/.test(n) ? -1 : 1)); return L(key.map(x => x[1])) }
     csStop('later')
   }
@@ -1259,8 +1409,15 @@ const beforeCaret = box => { if (box.value !== undefined) return box.value.slice
 /* The list of names: in a C# field while a word is typed, after @ in any other field, and from the Variable chip. */
 let nameList = null
 /** kind 'cs' or 'pick'. box: with a line to type in, for lists that were opened by a button. */
+const MEMBERS = { text: [['Trim()'], ['ToUpper()'], ['ToLower()'], ['Length', 'int'], ['Substring(0, 3)'], ['Replace("a", "b")'], ['StartsWith("a")', 'bool'], ['EndsWith("a")', 'bool'], ['Contains("a")', 'bool'], ['PadLeft(10)'], ['Split(\',\')', 'list']], date: [['Year', 'int'], ['Month', 'int'], ['Day', 'int'], ['AddDays(1)', ''], ['AddMonths(1)', ''], ['ToString("yyyy-MM-dd")']], number: [['ToString("N0")'], ['ToString("0.00")']], list: [['Count', 'int'], ['First()', 'item'], ['Last()', 'item'], ['Any()', 'bool'], ['Distinct()', 'list'], ['Contains("a")', 'bool']] }
+/** What can follow the dot behind a name with a plain value: the usual members of its type, each with what it gives. */
+function memberRows(id, q, all) {
+  const at = q.lastIndexOf('.'), head = q.slice(0, at), from = at > 0 && all.find(r => r[1] === head); if (!from || all.some(r => r[1].startsWith(head + '.'))) return []
+  const kind = /^(n?var)?char|^string|^text/i.test(from[2]) ? 'text' : /^date/i.test(from[2]) ? 'date' : /^(int|long|short|bigint|decimal|double|number)/.test(from[2]) ? 'number' : /^(list|array)/.test(from[2]) ? 'list' : ''
+  return (MEMBERS[kind] || []).map(([m, t = 'string']) => { const now = work(`${head}.${m}`, DRAWN.get(id)?.names).now; return [/\(/.test(m) ? 'symbol-method' : 'symbol-field', `${head}.${m}`, t || from[2], now === undefined ? '' : t === 'string' ? `"${now}"` : now] })
+}
 function nameRows(id, q, kind) {
-  const o = DRAWN.get(id), low = q.toLowerCase(), all = namesFor(id), fits = kind === 'cs' ? all : all.filter(r => fitsType(o, r[2]))
+  const o = DRAWN.get(id), low = q.toLowerCase(), named = namesFor(id), all = kind === 'cs' ? [...named, ...memberRows(id, q, named)] : named, fits = kind === 'cs' ? all : all.filter(r => fitsType(o, r[2]))
   return { rows: fits.filter(r => r[1].toLowerCase().includes(low)).sort((a, b) => b[1].toLowerCase().startsWith(low) - a[1].toLowerCase().startsWith(low)), other: all.filter(r => !fits.includes(r)) }
 }
 function listHtml() {
@@ -1362,6 +1519,8 @@ document.addEventListener('click', event => {
   }
   if (event.target.dataset?.shutover !== undefined || (event.target.classList?.contains('scrim') && overlaid === current && !event.target.closest('.work'))) return closeOver()
   const at = event.target.closest('button,[data-go],[data-set],[data-do],[data-menu],[data-toast],[data-tab]'), inFloat = floating && floating.contains(event.target) && floating, own = inMover(event.target)
+  // The side bar over the page folds when something is pressed beside it, and when a row of it leads somewhere.
+  if (SIDEBAR.over && !inFloat && app.contains(event.target) && !event.target.closest('.rail,.toasts,.gd')) { const to = event.target.closest('.side.over [data-go],.side.over [data-do^="$peek"],.side.over [data-do^="$open"]'), inside = event.target.closest('.side.over'); if (!inside || to && !event.target.closest('.tw[data-do]')) { SIDEBAR.over = ''; if (!at) return render(); if (!inside) setTimeout(() => app.contains(app.querySelector('.side.over')) && render()) } }
   // A press beside the new name, or beside a question about a file, takes it back.
   if (moving && (moving.rename || moving.ask || moving.$by) && !own && app.contains(event.target)) { moving = null; if (!at) return render(); setTimeout(() => app.contains(at) && render()) }
   if (!at) {
@@ -1388,6 +1547,7 @@ document.addEventListener('click', event => {
   if (d.ins !== undefined && fieldId && inFloat) { const held = fieldNow(fieldId), hit = VARS.find(([n]) => n === d.ins); const cs = held.mode === 'cs'; const value = cs ? (held.value || readField(fieldId)).replace(/[\w.]*$/, d.ins) : d.ins; closeFloat(); FIELDS.set(fieldId, { mode: cs ? 'cs' : 'var', value, now: hit && worthOf(hit), from: hit ? fromWords() : undefined, err: '' }); render(); return cs ? focusCode(fieldId) : undefined }
   if (d.menu) { if (floatFrom === at) return closeFloat(); return openMenu(at, d.menu, event.detail === 0) }
   if (inFloat) closeFloat()
+  if (d.signs) signNow(...d.signs.split(':'))
   if (d.toast) { const [text, tone] = d.toast.split('|'); toast(text, tone) }
   if (d.set) {
     // A second press on what opened a box closes it.
@@ -1403,9 +1563,9 @@ document.addEventListener('click', event => {
 document.addEventListener('auxclick', event => { const tab = event.button === 1 && event.target.closest?.('[data-tab]'); if (tab) { event.preventDefault(); closeDocs(wsOf(SCENES.get(base?.id || current), base?.s), [tab.dataset.tab]) } })
 /** Dragging a bar of a timeline: on.moved(s, 'name>number'). On the way on.moving(s, 'name>number') may change what follows it, and gives the text above the bar. */
 let barDrag = null
-document.addEventListener('pointerdown', event => { const at = event.button === 0 && event.target.closest?.('[data-gdrag]'); if (at) barDrag = { at, x: event.clientX, a: Number(at.dataset.a), to: Number(at.dataset.a), gt: at.closest('.gt') } })
+document.addEventListener('pointerdown', event => { const at = event.button === 0 && event.target.closest?.('[data-gdrag]'); if (at) barDrag = { at, x: event.clientX, a: Number(at.dataset.a), to: Number(at.dataset.a), left: at.style.left, gt: at.closest('.gt') } })
 document.addEventListener('pointermove', event => { const d = barDrag; if (!d || (!d.on && Math.abs(event.clientX - d.x) < 4)) return; d.on = true; const { from, to, snap } = d.gt.dataset, span = to - from, moved = (event.clientX - d.x) / d.at.parentElement.clientWidth * span; d.to = Math.max(Number(from), Math.min(Number(to), Math.round((d.a + moved) / snap) * snap)); d.at.style.left = (d.to - from) / span * 100 + '%'; const said = SCENES.get(current).on?.moving?.(holdOf(current), `${d.at.dataset.gdrag}>${d.to}`); if (said) d.at.dataset.at = said })
-document.addEventListener('pointerup', () => { const d = barDrag; barDrag = null; if (!d?.on) return; swallow = true; setTimeout(() => { swallow = false }); if (d.to !== d.a) SCENES.get(current).on?.moved?.(holdOf(current), `${d.at.dataset.gdrag}>${d.to}`); render() })
+document.addEventListener('pointerup', () => { const d = barDrag; barDrag = null; if (!d?.on) return; swallow = true; setTimeout(() => { swallow = false }); if (d.to !== d.a) SCENES.get(current).on?.moved?.(holdOf(current), `${d.at.dataset.gdrag}>${d.to}`, d.a); render() })
 /** Dragging a tab moves it along the row. A line shows where it will stand. */
 let tabDrag = null
 document.addEventListener('pointerdown', event => { const at = event.button === 0 && !event.target.closest?.('.x') && event.target.closest?.('.tabs .tab[data-tab]'); if (at) tabDrag = { at, x: event.clientX, key: at.dataset.tab } })
@@ -1420,7 +1580,7 @@ document.addEventListener('pointerup', () => {
   if (from >= 0 && d.to !== d.key) { const [e] = list.splice(from, 1), to = list.findIndex(x => x.key === d.to); list.splice(to < 0 ? list.length : to, 0, e); setDocs(ws, list) }
   render()
 })
-document.addEventListener('contextmenu', event => { const at = event.target.closest('[data-ctx]'); if (at) { event.preventDefault(); const html = SCENES.has(current) ? menuHtml(at.dataset.ctx) : null, r = at.getBoundingClientRect(), x = event.clientX || r.left + 12, y = event.clientY || r.bottom; if (html) { float({ getBoundingClientRect: () => ({ left: x, right: x, top: y, bottom: y }) }, html); if (event.button !== 2) floating.querySelector('.mi:not(.off)')?.focus() } } })
+document.addEventListener('contextmenu', event => { const at = event.target.closest('[data-ctx]'), row = rowAt(event.target); if (row && SCENES.has(current) && !(at && row.contains(at)) && !event.target.closest('input,textarea,[contenteditable]')) { event.preventDefault(); if (event.button === 2 || event.clientX) openRowMenu(row, event.clientX, event.clientY); else openRowMenu(row); return } if (at) { event.preventDefault(); const html = SCENES.has(current) ? menuHtml(at.dataset.ctx) : null, r = at.getBoundingClientRect(), x = event.clientX || r.left + 12, y = event.clientY || r.bottom; if (html) { float({ getBoundingClientRect: () => ({ left: x, right: x, top: y, bottom: y }) }, html); if (event.button !== 2) floating.querySelector('.mi:not(.off)')?.focus() } } })
 /** 'Ctrl+Shift+F5' for a key event. Screens list such names in keys: {}. */
 const comboOf = e => { const k = e.key === ' ' ? 'Space' : e.key.length === 1 && (e.ctrlKey || e.altKey || e.metaKey) ? e.key.toUpperCase() : e.key; return `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey && (e.key.length > 1 || e.ctrlKey || e.altKey) ? 'Shift+' : ''}${k}` }
 function menuKeys(event) {
@@ -1481,9 +1641,11 @@ document.addEventListener('keydown', event => {
   if (chord && !/^(Control|Shift|Alt|Meta)$/.test(event.key)) { chord = ''; toasts = toasts.filter(t => !t.chord); drawToasts(); event.preventDefault(); if (combo === 'Ctrl+H') return go('shell/options?keys=1'); return event.key === 'Escape' ? undefined : toast(`Ctrl+K ${combo} does nothing here`) }
   if (scene && combo === 'Ctrl+K' && !scene.keys?.['Ctrl+K'] && !recording) { event.preventDefault(); chord = combo; return toast('Ctrl+K was pressed. Ctrl+H shows the keys that work here', '', { chord: 1 }) }
   if (event.key === 'Escape') {
+    if (floating && rowFrom?.isConnected) { closeFloat(); rowFrom.focus(); rowFrom = null; return }
     if (floating) { const from = floatFrom, id = nameList?.kind === 'pick' && nameList.id; closeFloat(); if (id) { dropAt(id); (fieldAt(id)?.querySelector('[data-fx],[data-pick]') || from)?.focus?.() } else if (!typing) from?.focus?.(); return }
     if (planFor) { planFor = ''; return render() } if (asking) { asking = null; return render() } if (messages) { messages = null; return render() } if (moving) { moving = null; return render() }
     const s = scene && holdOf(current)
+    if (SIDEBAR.over && app.querySelector('.side.over') && !app.querySelector('.dlg,.pop')) { const from = SIDEBAR.over; SIDEBAR.over = ''; sideTo = from; return render() }
     if (scene && overOf(scene, s)) { if (s.pop && scene.escape !== 'close') { delete s.pop; return render() } return closeOver() }
     if (s?.dlg) { delete s.dlg; return render() } if (s?.new && !s.pop && app.querySelector('.dlg [data-set="new="]')) { delete s.new; return render() } if (scene?.back && !s.pop && !s.ask && !s.rename && !typing) return scene.back(s); if (s?.ask && app.querySelector('.pop,.dlg')) { delete s.ask; return render() } if (s?.pop) { delete s.pop; return render() }
     // Esc in a field takes back what was typed since the cursor came into it, and goes to the canvas.
@@ -1511,11 +1673,14 @@ document.addEventListener('keydown', event => {
   if (combo === 'Ctrl+Q') { event.preventDefault(); return scene && overlaid === 'shell/search' ? closeOver() : go('shell/search') }
   if (combo === 'Ctrl+Enter' && !event.defaultPrevented) { const box = topBox(), at = [...(box || app).querySelectorAll('[data-main]:not(:disabled)')].filter(e => e.offsetWidth && !e.closest('[inert]')).at(box ? 0 : -1) || (box && [...box.querySelectorAll('.btn.pri,.btn.danger')].find(e => e.offsetWidth && !e.disabled)); if (at) { event.preventDefault(); return at.click() } if (box) return event.preventDefault() }
   if (!event.defaultPrevented && treeKeys(event)) return
+  if (scene && !event.defaultPrevented && !scene.keys?.[combo] && rowKeys(event, combo)) return
   const cell = event.key === 'Enter' && event.target.closest?.('td.edit'); if (cell) { const row = cell.parentElement, next = event.shiftKey ? row.previousElementSibling : row.nextElementSibling; event.preventDefault(); return next?.children[cell.cellIndex]?.querySelector('input')?.focus() }
   // The menu of what is selected on a canvas opens from the keyboard too, also when the focus is elsewhere.
   if ((combo === 'Shift+F10' || event.key === 'ContextMenu') && !typing && !event.target.closest?.('[data-ctx]:not(.cv)')) { const at = app.querySelector('.cv .sel[data-ctx], .cv .sel>[data-ctx]') || app.querySelector('.cv[data-ctx]'), r = at?.getBoundingClientRect(); if (at) { event.preventDefault(); at.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: at.matches('.cv') ? r.left + r.width / 2 : r.left + 24, clientY: at.matches('.cv') ? r.top + r.height / 3 : r.top + Math.min(r.height, 60) })); return } }
   if (event.key === 'F10' && !event.shiftKey && scene && !scene.keys?.F10 && !typing) { event.preventDefault(); const b = [...app.querySelectorAll('.title .menu-b')].find(x => x.offsetWidth); return openMenu(b, b.dataset.menu, true) }
   if (event.target.matches?.('.fn,.tab') && event.key === 'Enter') return event.target.click()
+  // A button of a box, a panel or a pane that has the keyboard is pressed by Enter and Space, whatever these keys do on the page under it.
+  if (/^(Enter| )$/.test(event.key) && !event.ctrlKey && event.target.closest?.('.dlg button,.dlg a,.pop button,.panel button,.panel a,.dock button')) return
   // A screen's own keys. In a text box only those that cannot be typed there.
   const key = scene?.keys?.[combo] || (!event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || !event.shiftKey) && scene?.keys?.[event.key]) || (scene && keyPlace(combo))
   // The keys of the menus work from a text box too, except those that the box itself uses.
@@ -1547,7 +1712,7 @@ function guideBar() {
 const lines = list => `<ul style="list-style:disc;padding-left:18px">${each(list, x => `<li>${x}</li>`)}</ul>`
 function guideDrawer(s) {
   const walks = [...FLOWS.values()].filter(f => f.steps.some(x => parse(x.go)[0] === s.id))
-  return `<aside class="gd"><div class="row"><h2 class="grow">${esc(s.title)}</h2><button type="button" class="gb" data-g="drawer">Close</button></div><p>${s.about || ''}</p>${s.try ? `<h3>Try</h3>${lines(s.try)}` : ''}${s.vs ? `<h3>How this differs from other tools</h3>${lines(s.vs.map(([tool, theirs, ours]) => `<b>${esc(tool)}:</b> ${esc(theirs)} <b>Here:</b> ${esc(ours)}`))}` : ''}${Object.keys(s.states).length ? `<h3>States</h3>${lines(Object.entries(s.states).map(([q, label]) => `<button type="button" class="l" data-g="state:${esc(q)}">${esc(label)}</button>`))}` : ''}${walks.length ? `<h3>Walks through here</h3>${lines(walks.map(f => `<button type="button" class="l" data-g="walk:${f.id}">${esc(f.title)}</button>`))}` : ''}${s.open ? `<h3>Open questions</h3>${lines(s.open)}` : ''}${s.features?.length ? `<h3>Features</h3><p class="dim">${s.features.map(n => `${n} ${esc(FEATURES[n]?.[0] || '')}`).join('; ')}</p>` : ''}${s.docs ? `<h3>Design</h3>${lines(s.docs.map(d => `<a href="../${d}.md" target="_blank" rel="noopener">${d}.md</a>`))}` : ''}<h3>Your note on this screen</h3><textarea id="note" aria-label="Your note" placeholder="What should change here?">${esc(notes[s.id] || '')}</textarea><p class="dim">Kept in this browser. "Your notes" in the guide copies them all as text.</p></aside>`
+  return `<aside class="gd"><div class="row"><h2 class="grow">${esc(s.title)}</h2><button type="button" class="gb" data-g="drawer">Close</button></div><p>${s.about || ''}</p>${s.try ? `<h3>Try</h3>${lines(s.try)}` : ''}${s.vs ? `<h3>How this differs from other tools</h3>${lines(s.vs.map(([tool, theirs, ours]) => `<b>${esc(tool)}:</b> ${esc(theirs)} <b>Here:</b> ${esc(ours)}`))}` : ''}${Object.keys(s.states).length ? `<h3>States</h3>${lines(Object.entries(s.states).map(([q, label]) => `<button type="button" class="l" data-g="state:${esc(q)}">${esc(label)}</button>`))}` : ''}${walks.length ? `<h3>Walks through here</h3>${lines(walks.map(f => `<button type="button" class="l" data-g="walk:${f.id}">${esc(f.title)}</button>`))}` : ''}${s.open?.length ? `<h3>Not decided yet</h3>${lines(s.open)}` : ''}${s.features?.length ? `<h3>Features</h3><p class="dim">${s.features.map(n => `${n} ${esc(FEATURES[n]?.[0] || '')}`).join('; ')}</p>` : ''}${s.docs ? `<h3>Design</h3>${lines(s.docs.map(d => `<a href="../${d}.md" target="_blank" rel="noopener">${d}.md</a>`))}` : ''}<h3>Your note on this screen</h3><textarea id="note" aria-label="Your note" placeholder="What should change here?">${esc(notes[s.id] || '')}</textarea><p class="dim">Kept in this browser. "Your notes" in the guide copies them all as text.</p></aside>`
 }
 function guideClick(g) {
   const order = [...SCENES.keys()], at = order.indexOf(guideId())
@@ -1569,12 +1734,15 @@ function guidePage(id) {
   if (id === 'guide/rules') return `<div class="guide">${top('How it should feel', 'The rules every screen follows. A screen that breaks one is a mistake in the mock.')}${grid({ cls: 'wrap roomy', cols: [{ n: 'Rule', w: 260 }, 'What it means', { n: 'See it', w: 190 }], rows: RULES.map(([r, t, to]) => [`<b>${esc(r)}</b>`, esc(t), link(SCENES.get(parse(to)[0])?.title || to, { go: to })]) })}</div>`
   if (id === 'guide/others') return `<div class="guide">${top('Compared with other tools', 'What is slow or hidden elsewhere, and what happens here instead.')}${grid({ cls: 'wrap', cols: [{ n: 'Tool', w: 170 }, 'There', 'Here', { n: 'Screen', w: 190 }], rows: [...SCENES.values()].flatMap(s => (s.vs || []).map(([tool, t, o]) => ({ tool, c: [`<b>${esc(tool)}</b>`, esc(t), esc(o), link(s.title, { go: s.id })] }))).sort((x, y) => x.tool.localeCompare(y.tool)).map(x => x.c) })}</div>`
   if (id === 'guide/features') { const where = {}; for (const s of SCENES.values()) for (const n of s.features || []) (where[n] ??= []).push(s); const wanted = Object.entries(FEATURES).filter(([, [, plan]]) => plan === 'Designed' || plan === 'Extension'), shown = wanted.filter(([n]) => where[n]).length; return `<div class="guide">${top('Features covered', `${shown} of the ${wanted.length} designed features and extensions are on at least one screen. Numbers are those of platform-parity.md.`)}${grid({ cols: [{ n: 'No', w: 50, num: true }, 'Feature', { n: 'Plan', w: 90 }, 'Screens'], cls: 'wrap', rows: wanted.map(([n, [name, plan]]) => ({ tone: where[n] ? '' : 'warn', c: [n, esc(name), plan, where[n] ? where[n].map(s => link(s.title, { go: s.id })).join(', ') : 'Not shown'] })) })}</div>` }
-  if (id === 'guide/questions') return `<div class="guide">${top('Open questions', 'Things the design pages leave open. The mock shows the suggested answer.')}${grid({ cls: 'wrap roomy', cols: ['Question', { n: 'Screen', w: 220 }], rows: [...SCENES.values()].flatMap(s => (s.open || []).map(q => [q, link(s.title, { go: s.id })])) })}</div>`
+  if (id === 'guide/questions') { const list = [...SCENES.values()].flatMap(s => (s.open || []).map(q => [q, link(s.title, { go: s.id })])); return `<div class="guide">${top('Open questions', 'What nobody has decided yet. What was decided is drawn on the screens and is not listed here.')}${list.length ? grid({ cls: 'wrap roomy', cols: ['Question', { n: 'Screen', w: 220 }], rows: list }) : '<p>Nothing is open.</p>'}</div>` }
   if (id === 'guide/notes') { const text = Object.entries(notes).map(([k, t]) => `## ${SCENES.get(k)?.title || k} (${k})\n${t}`).join('\n\n'); return `<div class="guide">${top('Your notes', 'Write one from "About this screen" on any screen. They stay in this browser. Copy the text below to send them.')}<textarea id="all" class="in mono" rows="22" style="margin-top:16px;display:block" readonly aria-label="All notes">${esc(text || 'No notes yet.')}</textarea></div>` }
   return `<div class="guide">${top('Varia system mock', `${SCENES.size} screens and ${FLOWS.size} walks through SQL Workbench, SSIS Studio, Rune Engine and Rune Operation. Nothing here is built, and every name and number is invented.`)}<div class="areas" style="margin-top:22px">${each(AREAS, x => `<div><h3>${esc(x.title)}</h3><p class="sm dim" style="margin-bottom:5px">${esc(x.text)}</p>${each(inArea(x.id), a)}</div>`)}</div></div>`
 }
 const RULES = [
-  ['Expressions live in the field', 'Every setting says beside it whether it is Fixed, a Variable or C#. Type = to write C# there, @ to pick a variable. Its value now is on the line below.', 'graph/canvas'],
+  ['Expressions live in the field', 'A small sign at its end opens the choice between Fixed, Variable and C#. The word stands there only for a Variable or C#. Type = to write C# there, @ to pick a variable. Its value now is on the line below.', 'graph/canvas'],
+  ['A row says what it is, not what it can do', 'What can be done with it is in the panel and in the menu of a right click. The main action shows on hover, on the chosen row and with the keyboard.', 'jobs/list'],
+  ['One filter for a list', 'Up to four choices stand side by side with their counts. More are one button. A choice without results is hidden. Round chips are only for states.', 'jobs/list'],
+  ['Red means Production', 'After the title, in the status bar, in a dialog or button that changes it, and where several environments stand together. A tab has a red edge.', 'servers/tree'],
   ['Edit where you look', 'The panel follows the selection. Edits count at once and Ctrl+Z takes them back. No OK, Cancel or Apply.', 'graph/canvas'],
   ['Canvas and text are one file', 'Both are open side by side, and a selection in one shows in the other.', 'graph/text-and-canvas'],
   ['The data is always in reach', 'Wires carry counts and open to rows. Columns show on hover.', 'rows/data-flow'],
@@ -1585,13 +1753,13 @@ const RULES = [
   ['Nothing connects behind your back', 'Opening a file reads only the file.', 'shell/start'],
   ['Quiet and dense', 'Defaults are quiet. What you changed is marked and can be reset.', 'graph/canvas'],
   ['Nothing jumps', 'A notice never moves the canvas, editor or grid. A lasting condition is a chip, a passing one a toast.', 'shell/status'],
-  ['State is never colour alone', 'Icon, word and colour go together. Production always carries its red tag.', 'insight/overview']
+  ['State is never colour alone', 'Icon, word and colour go together.', 'insight/overview']
 ]
 // Back and Forward show a screen as it was left. An address that was typed opens its state anew.
 addEventListener('popstate', event => {
-  const was = TRAIL.get(event.state?.n), hash = decodeURIComponent(location.hash.slice(1)) || 'home'
+  const was = TRAIL.get(event.state?.n), hash = decodeURI(location.hash.slice(1)) || 'home'
   // An address that was typed is a place of its own.
   if (!was || (was.s && !SCENES.has(was.id))) { steps++; WAY = [...WAY.slice(0, way + 1), steps]; way = WAY.length - 1; under = null; return visit(hash, false) }
   closeFloat(); leave(); if (was.s) HOLD.set(was.id, was.s); current = was.id; way = Math.max(0, WAY.indexOf(event.state.n)); guideAs = was.as || null; base = was.base || null; under = null; messages = asking = null; DONE.clear(); for (const [k, x] of was.done || []) DONE.set(k, x); clockMin = was.clock || ''; if (was.s?.as) person = was.s.as; render()
 })
-addEventListener('DOMContentLoaded', () => { app = document.getElementById('app'); theme = store.get('theme') || 'dark'; visit(decodeURIComponent(location.hash.slice(1)) || 'home', false); for (const x of missing) console.error('Missing: ' + x) })
+addEventListener('DOMContentLoaded', () => { app = document.getElementById('app'); theme = store.get('theme') || 'dark'; visit(decodeURI(location.hash.slice(1)) || 'home', false); for (const x of missing) console.error('Missing: ' + x) })

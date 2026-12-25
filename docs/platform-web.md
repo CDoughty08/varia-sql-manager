@@ -83,9 +83,13 @@ limits](platform-events.md#one-at-a-time). If the service tells one execution to
 | 408, any 5xx, a time limit, a broken answer | Tries again | **Unknown** |
 | Any other 4xx, or your `fail-when` finds an error in the body | Fails | Fails |
 
-- **Without a `Retry-After`,** which a service may leave out, Rune waits 1 second, then twice as long each time.
-- **If the waits for one request add up to more than 15 minutes,** the step fails and says when to come back. If a service
-  has its own signal, like [GitHub's
+- **One request is sent up to 5 times,** with waits of 1, 2, 4 and 8 seconds. This is not the setting
+  [*Retries*](platform-operating.md#three-more-ways-to-recover), which runs the whole Data Flow or step again and is 0
+  until you change it.
+- **A 429 does not count as one of the 5.** Without a `Retry-After`, which a service may leave out, Rune waits 1 second,
+  then twice as long each time.
+- **If the waits after a 429 add up to more than 15 minutes for one request,** the step fails and says when to come back.
+  If a service has its own signal, like [GitHub's
   403](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), you name it.
 - **Reading** means GET, all of Read web API, and a POST that you mark *only reads*.
 - **.NET repeats some calls by itself.** If a reused connection closes without an answer, `HttpClient` sends a call that
@@ -97,13 +101,14 @@ limits](platform-events.md#one-at-a-time). If the service tells one execution to
 - **An idempotency key** lets the service recognise a repeat. Rune sends its *write id*. Services forget keys, [Stripe
   after 24 hours or more](https://docs.stripe.com/api/idempotent_requests), so you enter how long one lasts. Some
   services also repeat a saved error: Stripe's API v1 gives the same 500 again for the same key. A person is asked when the
-  key's time is over, when the body would differ, or when the tries run out.
+  key's time is over, when the body would differ, or when the fifth time brings no answer either.
 - **Time limits:** 15 seconds to connect, 100 until the answer begins, and 60 without a new byte.
 
-**If page 437 of 500 fails,** the step tries that page again. Up to 16 MB, a page is held until it is complete, so a
-broken one never sends half its rows on. A larger one streams, and a break fails the Data Flow. If the tries run out,
-nothing is loaded and **a retry starts at page 1**, because a cursor may have expired. For a long read, put a [For
-each](platform-containers.md#loops-for-big-and-wide-work) over days around it. Then only the failed days repeat.
+**If page 437 of 500 fails,** Rune sends the request for that page again, up to 5 times in all. Up to 16 MB, a page is
+held until it is complete, so a broken one never sends half its rows on. A larger one streams, and a break fails the Data
+Flow. If the fifth fails too, nothing is loaded and **a retry starts at page 1**, because a cursor may have expired. For a
+long read, put a [For each](platform-containers.md#loops-for-big-and-wide-work) over days around it. Then only the failed
+days repeat.
 
 ## Sending rows
 

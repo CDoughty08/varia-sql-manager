@@ -42,21 +42,24 @@ the publisher's promise.
 ## Did it arrive?
 
 A worker sends its commit and the network dies. The rows may be there or not, and Rune does not guess. Every step that
-writes or sends something has a setting, **When the result is unknown**. Rune uses it only if it cannot find out by
+writes or sends something has a setting, **If the result is unknown**. For the steps inside a [Data
+Flow](platform-proposal.md#the-canvas), it is set on the Data Flow only. Rune uses it only if it cannot find out by
 itself. A database can sometimes [say what happened](#wait-until-the-old-attempt-is-over-then-look), a [file
 step](platform-files.md#file-steps) looks at the file's size and hash, and a [host
-step](platform-automation.md#safety-when-things-break) looks at the host. What commits together has one setting: on the
-*one transaction* Sequence, or on the first of the destinations that commit together. If you choose nothing, a person is
-asked. The form may suggest another answer, but never fills it in.
+step](platform-automation.md#safety-when-things-break) looks at the host. A *one transaction* Sequence has one setting for
+everything in it. If you choose nothing, a person is asked. The form may suggest another answer, but never fills it in.
 
 | Setting | What happens | Suggested for |
 | --- | --- | --- |
 | **Ask a person** | The step waits and an alert opens. The screen says whether the old transaction may still be running, because *not loaded* runs the step again, and too early that can double rows | Adding rows, web calls, mail |
-| **Run it again** | The step repeats. If Rune can see the old transaction, it first waits until that is over. If it cannot, the step says what can go wrong before you choose this. A step that adds rows always warns that they can double | Steps you designed to be repeated: a merge on a key with a unique index, deleting one day's rows and loading them again, or emptying and loading in one transaction |
+| **Run it again** | The step repeats. If Rune can see the old transaction, it first waits until that is over. If it cannot, the step says what can go wrong before you choose this. A step that adds rows always warns that they can double | Steps you designed to be repeated: a merge on a key with a unique index (without the index the form warns), deleting one day's rows and loading them again, or emptying and loading in one transaction |
 | **My own check** | A query, step or Function that you write answers *loaded*, *not loaded* or *cannot tell*. *Cannot tell* asks a person | Targets where your own graph writes something you can look for, such as a [value saved with the load](platform-executions.md#keeping-a-value-between-executions) |
 
-If the old worker later reports something else than was decided, an alert opens and the execution shows *loaded twice*
-or *not loaded*.
+**Settling an unknown result** as *loaded* or *not loaded* needs a note on where the person looked. It needs no fresh
+sign-in. The note is in the [audit record](platform-operating.md#the-audit-record).
+
+If the old worker later reports something else than was decided, an alert opens and the execution shows *loaded twice* or
+*not loaded*.
 
 ## Functions
 
@@ -70,10 +73,11 @@ which repeats every call that is not remembered, or [mark it as done](platform-o
 remembered call that was settled as loaded is not repeated. If the Function needs its answer, the person types it. *My own
 check* answers for the whole Function, so its *loaded* must mean that all the work is done.
 
-**A Function inside a Data Flow** makes the whole Data Flow wait in the same way. The Function's setting decides about its
-calls, and the load keeps its own. **A Script** counts as one call, because Rune cannot see inside it. Unless it is
-labelled [*pure* or *reads*](platform-functions.md#power-without-surprises), the worker gets permission before it starts,
-as for [SQL without a transaction](#your-own-sql). So if the worker is lost, the result is Unknown.
+**A Function inside a Data Flow** makes the whole Data Flow wait in the same way. The Data Flow's setting decides, for the
+Function's calls and for the load. A check of your own is then asked about each one whose result is unknown. **A Script**
+counts as one call, because Rune cannot see inside it. Unless it is labelled [*pure* or
+*reads*](platform-functions.md#power-without-surprises), the worker gets permission before it starts, as for [SQL without
+a transaction](#your-own-sql). So if the worker is lost, the result is Unknown.
 
 ## Wait until the old attempt is over, then look
 
@@ -81,9 +85,11 @@ A check that looks too early finds nothing, while the old commit may still be on
 once the old transaction is over. If Rune cannot see that, it counts as *cannot tell*, unless the check itself [blocks the
 old attempt](#proof-inside-the-target-is-yours-to-build). Rune finds out by reading whether the old transaction is over.
 Before it asks for permission, the worker reads the transaction's number, the name of the database server and when that
-database server last started. It sends them with the request, and the step shows that it reads them. The request also
-carries the step's results and changed variables, which count once the commit is confirmed. SQL without a transaction has
-no result yet at that moment. If it turns out to be loaded and a later step needs the result, a person types it.
+database server last started. On SQL Server it also reads [what a restore would
+change](platform-executions.md#was-the-target-restored). It sends them with the request, and the step shows that it reads
+them. The request also carries the step's results and changed variables, which count once the commit is confirmed. SQL
+without a transaction has no result yet at that moment. If it turns out to be loaded and a later step needs the result, a
+person types it.
 
 - **PostgreSQL** can say what became of a recent transaction, through `pg_xact_status`. That should settle most lost
   replies without anyone.
@@ -122,7 +128,8 @@ No transaction is added unless you ask for one. Without one, each statement may 
 permission before it sends the SQL. If the worker is then lost, the result is unknown.
 
 **A query that only reads.** A query step or source marked *only reads* needs no permission and is simply asked again.
-Rune sets that mark only for a plain `SELECT`, not for a procedure, which may mark rows as taken. You can change it.
+Rune sets that mark only for a plain `SELECT`, not for a procedure, which may mark rows as taken. The step shows the
+reason beside the mark, and you can change it.
 
 **If a later statement fails** in SQL without a transaction, the step has failed but the earlier ones stay, and a new try
 or a retry runs them again. The step warns about this and offers a transaction.

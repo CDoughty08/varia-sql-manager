@@ -1,7 +1,7 @@
 # Machines and deployments
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled that Rune stands in for Ansible and
-deployment tools, and that the runner is off until you turn it on for a group of hosts. The detail is for discussion.
+Part of the [platform proposal](platform-proposal.md). Status: settled are that Rune stands in for Ansible and deployment
+tools, and that the runner is off until you turn it on for a group of hosts. The detail is for discussion.
 
 Rune can stand in for Ansible and for deployment tools, with four additions: targets,
 *desired-state* steps (you say how the host should end up, not which commands to run), *rollouts* (a change that goes out
@@ -24,16 +24,20 @@ warm worker and no agent on each machine. Compilers and tests run at the same sp
 
 ## How it works
 
-- **Targets.** A graph names a target slot. Each environment fills it with a [list of targets and their
-  values](platform-targets.md), typed in or found by a query. The list freezes when an execution starts. An empty
-  list stops the start, and so does a [found list that has become much
+- **Targets.** Each environment has one [list of machines](platform-targets.md), with groups and values. A graph names
+  what its project asks for, such as `web`, and the environment fills that with a group. It freezes when an execution
+  starts. An empty group stops the start, and so does a [found list that has become much
   shorter](platform-targets.md#lists-that-fill-themselves).
-- **For each target** is a container on the canvas, with batch sizes such as 1, then 10%, then the rest. The hosts of a
-  batch run at the same time, unless `at-once` allows fewer.
+- **For each target** is a container on the canvas, with batch sizes such as 1, then 10%, then the rest. Numbers and
+  percents may be mixed, and a percent is rounded up to at least one host. The hosts of a batch run at the same time,
+  unless `at-once` allows fewer.
 
-  - **After each batch,** the last one too, it runs the health check you drew, and says so if there is none.
+  - **After each batch,** the last one too, it runs the health check you drew, and says so if there is none. With *Keep
+    going*, it also runs after a batch with an unknown host, which counts as failed.
+  - **Stop after this batch** is a button while it runs.
   - **For an approval between batches,** add `approve-next role="Operator"`. It asks someone with that role before each
-    next batch, but not after the last.
+    next batch, but not after the last. While it waits, the execution [gives its shared limit
+    back](platform-events.md#one-at-a-time).
   - **It stops at the first failed host,** as in [any For each](platform-containers.md#when-something-fails), unless you
     set a limit. With `limit=2` it stops at the third host that has failed, is unreachable or is unknown. It also stops if
     the health check fails, or if no host in a batch succeeded.
@@ -60,21 +64,21 @@ warm worker and no agent on each machine. Compilers and tests run at the same sp
   } // host
   ```
 - **The runner** is one signed native program, built only by Varia. You turn it on with a line on a group in the [list of
-  targets](platform-targets.md), such as `runner folder="/var/lib/varia" remove=after-each`. Until then it
-  is off and never used. The setting says what is copied, where to, and when it is removed: after
-  each execution, or never if you keep it there to skip the copy. Each execution that removes it uses a folder of its own
-  under that path. A kept copy is started only if its hash is right and no ordinary account can write to it or its folder.
-  If Rune cannot remove it, the execution lists it as still owed. With the runner off, steps use only what the host
-  already has: SSH and its shell, or PowerShell.
+  machines](platform-targets.md), such as `runner folder="/var/lib/varia" remove=after-each`. Until then it is off and
+  never used. The setting says what is copied, where to, and when it is removed: after each execution, or never if you
+  keep it there to skip the copy. Each execution that removes it uses a folder of its own under that path. A kept copy is
+  started only if its hash is right and no ordinary account can write to it or its folder. If Rune cannot remove it, the
+  execution lists it as still owed. With the runner off, steps use only what the host already has: SSH and its shell, or
+  PowerShell.
 - **[Connections](platform-access.md).** SSH from any worker. For Windows hosts without SSH, a Windows worker uses
   PowerShell remoting with Kerberos.
-- **For hosts that no worker can reach,** a person installs the runner there as a small service
-  that calls out. The command first lists the service, folder and account it makes. The runner joins the Varia Server [as a
-  worker does](platform-workers.md#adding-and-removing), with a token that works once and the server's fingerprint. The
-  token is for one name in the list of targets, and only someone who may change that list can make it, after a [fresh
-  sign-in](platform-servers.md#deploying-and-who-may). The runner then has a key of its own, so it can speak only for that
-  host. It takes operations only from that server, which passes them on from the worker. Rune never updates or removes it by
-  itself.
+- **For hosts that no worker can reach,** a person installs the runner there as a small service that calls out. The
+  command first lists the service, folder and account it makes. The runner joins the Varia Server [as a worker
+  does](platform-workers.md#adding-and-removing), with a token that works once and the server's fingerprint. The token is
+  for one name in the list of machines, and only someone who may change that list can make it, after a [fresh
+  sign-in](platform-servers.md#what-needs-a-fresh-sign-in). The runner then has a key of its own, so it can speak only for
+  that host. It takes operations only from that server, which passes them on from the worker. Rune never updates or
+  removes it by itself.
 - **Your C# and Functions run on the worker**, because a small native program cannot load new code. They ask the host
   questions through a `Host` interface. An [extension](platform-extensions.md) returns lists of reads and operations,
   and the engine sends lists from independent steps together. The step shows how many round trips it costs. Code that
@@ -121,18 +125,19 @@ next clean look closes.
 A machine has no transaction, so a host step can be **repeatable** but never **once**. How a file is replaced safely is in
 [Configuration files](platform-config.md#writing-it-on-the-host).
 
-- **After a lost connection, Rune only reads.** The worker asks for [permission](platform-recovery.md) before each
-  command, or each batch it sends to the runner, so Rune knows what may have been sent. It then looks whether the old
-  command still runs, whether the host has restarted since, and what the step's check says. If another worker does the
-  looking, this counts only once the old worker's own process is known to have ended, because a command may still be on
-  its way. If that settles it, the graph carries on. If not, the step is Unknown, and what you chose on it decides.
+- **After a lost connection, Rune only reads.** It tries to reach the host again for 2 minutes, unless you change *Look
+  for up to* on the connection. The worker asks for [permission](platform-recovery.md) before each command, or each batch
+  it sends to the runner, so Rune knows what may have been sent. It then looks whether the old command still runs, whether
+  the host has restarted since, and what the step's check says. If another worker does the looking, this counts only once
+  the old worker's own process is known to have ended, because a command may still be on its way. If that settles it, the
+  graph carries on. If not, the step is Unknown, and what you chose on it decides.
 - **"Restart if changed" is remembered.** Before a step changes something that a restart step names, Rune saves in its own
   store that the service still needs the restart you drew, and clears that only when the restart succeeds. Without this, a
   crash after the change and before the restart would leave the old configuration live behind a green run, which Ansible's
   own documentation warns about. The note belongs to the host and the service, so a later execution that reaches such a
   restart step does it, a fresh start included. Until then, previews and executions list it as owed.
-- **These notes are kept per environment and name.** The same name in two lists of one environment is the same
-  machine. A host used without a list goes by the name of its connection. Two environments, two names for one host, or two
+- **These notes are kept per environment and name.** A machine has one set of notes, whichever group brought it into a
+  loop. A host used without a list goes by the name of its connection. Two environments, two names for one host, or two
   Varia Servers do not see each other's notes.
 - **Stop, a cancel and a time limit** send nothing more to the host. They do not kill a command that already runs there,
   because half an installation is worse than a late stop. The step ends when the command has ended. If that takes longer

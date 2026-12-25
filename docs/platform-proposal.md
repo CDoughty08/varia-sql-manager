@@ -32,7 +32,7 @@ These areas have their own page:
 - [What is in and what is out](platform-parity.md)
 - [What other tools learned the hard way](platform-lessons.md)
 
-**Settled by the owner:**
+**What Varia is:**
 
 - **Canvas and language.** One canvas, with Data Flow as an explicit container. Loops and branches are containers that
   nest, as in SSIS. Functions are a complete language, and expressions are C#. A Graph and a Blueprint are the same kind
@@ -44,18 +44,19 @@ These areas have their own page:
   failed one. Each job sets how long a failed one can pick up where it stopped, 24 hours unless you change it.
 - **Your choice.** How a graph loads, what happens to bad rows, and what happens to a start when the job is busy or
   after a half-finished load. [Graphs do only what you put in them](#your-graphs-do-only-what-you-put-in-them).
-- **Servers.** Workers are there from the first step. Varia connects to several servers at once. You sign in through
-  OpenID Connect, a built-in account, or a Windows domain, on Windows servers first. In Production, a person approves each
-  release by signing in again, unless the administrators turn that off. Production blocks remote debugging unless the
-  administrators allow it. A second person is off by default, with a switch per environment. Companies can make their own
-  roles. The first server ships with [its own watchdog](platform-workers.md#if-the-server-dies), and the guided setup for
-  high availability waits for a later stage.
+- **Servers.** Workers are there from the first step. Varia connects to several servers at once. A release has [one
+  number](platform-servers.md#one-number-everywhere), the same on every server. You sign in through OpenID Connect, a
+  built-in account, or a Windows domain, on Windows servers first. In Production, a person approves each release by
+  signing in again, unless the administrators turn that off. Production blocks remote debugging unless the administrators
+  allow it. A second person is off by default, with a switch per environment. Companies can make their own roles. The
+  first server ships with [its own watchdog](platform-workers.md#if-the-server-dies), and the guided setup for high
+  availability waits for a later stage.
 - **Secrets.** The server stores them with post-quantum, NIST-approved encryption and [one
   key](platform-secrets.md#one-key), which Varia makes or you provide. FIPS 140 is not a goal for now. An extension can
-  link another vault. The earlier design with [keepers](platform-keepers.md) is parked.
-- **Extensions** are .NET assemblies that Varia compiles, deploys and loads in process, with the full C# language. Many
-  of Varia's own parts are [open extensions](platform-extensions.md) too. The first connectors are SQL Server, files,
-  PostgreSQL, web APIs over HTTP and BigQuery, in that order.
+  link another vault.
+- **Extensions** are .NET assemblies that Varia compiles, deploys and loads in process, with the full C# language. Many of
+  Varia's own parts are [open extensions](platform-extensions.md) too. The first connectors are SQL Server, files,
+  PostgreSQL, web APIs over HTTP and BigQuery, in that order. The first message queue is RabbitMQ.
 - **Scope.** The full scope stays, built in steps. Rune also stands in for Ansible and deployment tools, right after the
   first server. Checking a change before it is merged stays with your Git tools, which can run `rune check`. Varia is an
   MIT-licensed hobby project by one person.
@@ -68,9 +69,9 @@ none of them pairing free governance with declared commit points and loads that 
 
 ### Your graphs do only what you put in them
 
-**Settled by the owner:** Varia never creates a table, a file or anything else in your systems as a hidden side effect.
-A tool you placed in a graph, or a button you pressed, may create anything. A SQL destination can make its table, for
-example, as in SSIS. What Varia itself needs, it keeps on the Varia Server.
+Varia never creates a table, a file or anything else in your systems as a hidden side effect. A tool you placed in a
+graph, or a button you pressed, may create anything. A SQL destination can make its table, for example, as in SSIS. What
+Varia itself needs, it keeps on the Varia Server.
 
 The designer shows the exact statements and settings that a step sends. If something is left half done, Rune names it
 and leaves it to you.
@@ -80,7 +81,7 @@ and leaves it to you.
 The design rests on five choices:
 
 1. **One canvas.** Steps, containers and Data Flows sit side by side. A **Data Flow** is a container that rows stream
-   through. It opens in place, so there is no second tab as in SSIS.
+   through. It opens in place, and also [full size](#in-place-and-full-size), on the same canvas.
 2. **One contract.** Built-in tools, Blueprints, Functions, Scripts and extensions look the same from outside: typed
    ports, settings, connections, effects, permissions, and the capabilities they need from a worker.
    [Extensions](platform-extensions.md) has the details.
@@ -107,19 +108,39 @@ two is strict: Rune Engine never changes an environment except by deploying to i
 graph. Rune Operation connects to [several servers at once](platform-servers.md). What makes the four one platform is
 the paths between them:
 
-- A Workbench query becomes a source step with **Use as Rune source**, parameters and columns included.
-- A table in Object Explorer could show which graphs read or write it. This is [not decided](platform-parity.md#governance).
-- A failed execution opens the exact query, on the right connection, in the Workbench.
+- A Workbench query becomes a source step with **Use as Rune source**, parameters and columns included. Values that you
+  declared for a test stay out.
+- A table in Object Explorer could show which graphs read or write it. This is [not
+  decided](platform-parity.md#governance). Until then, Varia answers it inside one graph, and searches the files for the
+  rest.
+- A failed execution opens the exact query, on the right connection, in the Workbench. If the statement writes, its values
+  are not declared there, so it cannot run by accident. A PostgreSQL query opens as text only.
 - An SSIS package runs as a step in a graph, long before anyone converts it.
 - An execution opens the deployed version of its graph, not whatever is on the current branch.
 
 Workbench connections stay personal. A Rune project declares named connection *slots*, and each environment fills them.
-You can point a slot at a personal connection while developing, and that link never enters Git.
+You can point a slot at a personal connection while developing, and that link never enters Git. It may [lead to
+Production](platform-designer.md#running-on-your-own-computer).
 
 A **web version** of Rune Operation comes last in the [build order](#build-order). It is for watching and repair: see what
 runs and what failed, stop, retry or run a job, enable or disable it, and answer a waiting step. Approving a Production
 release, entering passwords, editing jobs and designing graphs stay in the desktop app and command line. That keeps the
 first web version small. Until then, the person on call needs one of those two.
+
+### The same on every screen
+
+- **One repository per window.** You switch it with the name at the top. Varia opens in the product where you closed it,
+  and Alt+1 to Alt+4 change between the four.
+- **Keys.** Ctrl+Shift+G opens Git everywhere. Search opens with Ctrl+Q on Windows, and with F1 on Linux and macOS, where
+  Ctrl+Q or Cmd+Q closes programs. It also finds the error texts of executions that you may see, but never rows.
+- **Lists have no standing buttons.** The actions of a row are in the panel of the selected row and in the right-click
+  menu. The main one also shows on the selected row and on the one under the pointer. The keyboard reaches all of them.
+  Rows are compact, unless something in them needs more height.
+- **One filter control per list.** Up to about four choices stand side by side. More go into one **Filter** list, with
+  counts. A choice without results is hidden, unless it is the chosen one. Round chips only show a state.
+- **Narrow windows.** Below about 1400 pixels, the side bar becomes a strip of icons. Each opens its part over the page,
+  where you can pin it.
+- **Production is marked in red,** in [a few fixed places](platform-servers.md#several-servers-at-once).
 
 ## The words, and when to use each
 
@@ -142,7 +163,7 @@ first web version small. Until then, the person on call needs one of those two.
 | **Runner** | An optional small program that carries out operations on a host, if you turn it on there. Not a worker | |
 | **Artifact** | A [built file or folder](platform-builds.md) with a name and version, identified by its hash | Deployments |
 | **Bundle** | The built, unchangeable package a worker runs | |
-| **Release** | A bundle plus one version of an environment's settings | |
+| **Release** | A bundle with [its number](platform-servers.md#one-number-everywhere), such as *finance 41*. It is the same in every environment | |
 
 A `.graph` and a `.blueprint` are the same kind of file, opened in the same editor, and both [run inline when
 called](platform-executions.md#calling-a-graph). A Graph has parameters and results, which are plain values, and a job
@@ -175,29 +196,33 @@ acme-data/                          a repository (the workspace)
     shared/
       clean-address.blueprint
       TaxRules.cs
-      laptop-web.targets            hosts for runs on your laptop. Environments keep their own
+      laptop.targets                machines for runs on your laptop. Environments keep their own
   address-tools/
     rune.project                    a library used by finance
 ```
 
 - **New project makes a Git repository for you,** unless the folder is in one already. It stays on your computer, and you
-  need no Git server. If something is not committed when you deploy, the deploy screen offers to commit it first, so every
-  release comes from a commit.
+  need no Git server. Varia uses the Git that is installed, and says so if there is none. If something is not committed
+  when you deploy, the deploy screen offers to commit it first, so every release comes from a commit.
 - **Folders mean nothing to the engine.** The file extension says what a file is. Nest and group any way you like.
   `blueprints/` is a default the designer offers, not a rule.
-- **Moves are safe.** Graphs, Blueprints and Functions carry a short permanent id, and references hold both path and id.
-  SQL and C# files stay plain and are found by path. A path or link that leads outside the repository is an error, because
-  it could pull in a private file of whoever opens or builds the project. Varia updates those paths when you move a file,
-  and `rune check` names any that broke elsewhere, along with ids duplicated by copying a file.
-- **Connections and parameters are declared once per project.** Graphs use them by name, and an unknown name is an
-  error. A Blueprint or library declares its own slots, which the caller maps.
-- **Libraries can be next door.** A project uses a library in the same workspace directly. Publish it as a NuGet package
-  only when another repository needs it, so existing private feeds work. The project's lockfile pins every direct and
-  indirect version by content hash. If two libraries disagree about a third, the build stops and shows both paths.
+- **Moves are safe.** Graphs, Blueprints and Functions carry a short permanent id, and references hold both path and id. A
+  project has one too, in the first line of `rune.project`. SQL and C# files stay plain and are found by path. A path or
+  link that leads outside the repository is an error, because it could pull in a private file of whoever opens or builds
+  the project. Varia updates those paths when you move a file, and `rune check` names any that broke elsewhere, along with
+  ids duplicated by copying a file.
+- **Connections and parameters are declared once per project.** Graphs use them by name, and an unknown name is an error.
+  A Blueprint or library declares its own slots, which the caller maps. A server knows a value by the name of its
+  parameter. So a rename says which servers have a value, and the next deploy offers to carry it over.
+- **Libraries can be next door.** A project uses a library in the same workspace directly. Such a library has no versions,
+  so it is compared with the last commit on main. Publish it as a NuGet package only when another repository needs it, so
+  existing private feeds work. The project's lockfile pins every direct and indirect version by content hash. If two
+  libraries disagree about a third, the build stops and shows both paths.
 - **A project deploys whole, and only changes count.** Each graph is hashed with everything it reaches, so the deploy
   screen can say "2 graphs changed, 41 identical", and only the changed parts are sent.
 - **Friday hotfixes have a path.** When main holds unfinished work, **Fix this release** opens a branch from the exact
-  sources that are running. You change one graph and deploy, and Varia warns until the fix is also on main.
+  sources that are running, in a folder of its own (a Git worktree), so files that you have changed can stay as they are.
+  You change one graph and deploy, and Varia warns until the fix is also on main.
 
 ### The file format
 
@@ -234,6 +259,7 @@ graph load-orders id=g7k2m9qx {
     }
   } // extract
   dataflow price-and-load id=d8m2e {
+    if-unknown run-again
     step clean call="../shared/clean-address.blueprint" ref=b9q3tz id=s8c2p {
       in rows from=extract.keep
       map Address from=ShipAddress
@@ -247,7 +273,6 @@ graph load-orders id=g7k2m9qx {
       connection warehouse
       target "dbo.OrderLines"
       mode merge key=OrderLineId
-      if-unknown run-again
     }
     step rejects tool=file.write id=sw0rb {
       in rows from=clean.rejected
@@ -255,7 +280,6 @@ graph load-orders id=g7k2m9qx {
       path value=#"$"rejects/orders-{Convert.ToHexString(last.Version)}.csv""#
       write temporary-name=#true
       if-exists replace
-      if-unknown run-again
     }
   } // price-and-load
   step save tool=sql.run id=s9r4c {
@@ -263,6 +287,7 @@ graph load-orders id=g7k2m9qx {
     connection warehouse
     query file="./save-loaded-to.sql"
     bind high from=now.Version
+    saves-progress #true
     if-unknown run-again
   }
   step notify tool=mail.send id=s6t4y {
@@ -276,13 +301,16 @@ graph load-orders id=g7k2m9qx {
 ```
 
 The first two steps read how far the last execution got and how far this one can go, and `save` [keeps the new
-value](platform-executions.md#keeping-a-value-between-executions) once the load has committed.
+value](platform-executions.md#keeping-a-value-between-executions) once the load has committed. A step can also have a
+`title`. The canvas shows it, while wires and C# use the short name.
 
-This is KDL 2, a small published text format, with stricter rules on top. Its braces suit deep nesting, where YAML
-relies on indentation. Few editors and review sites know it, so Varia supplies the colouring, checking and merging. In a
+This is KDL 2, a small published text format, with stricter rules on top. Its braces suit deep nesting, where YAML relies
+on indentation. Few editors and review sites know it, so Varia supplies the colouring, checking and merging. In a
 nine-case merge test, statement-per-line files conflicted twice where a Node-RED-style JSON file conflicted five times.
 The last two cases need a tool that understands steps, and a clean text merge can still produce a broken graph. So `rune
-merge`, a visual diff and `rune check` in CI are part of the product.
+merge`, a visual diff and `rune check` in CI are part of the product. **New project** writes the `.gitattributes` for it,
+and Varia asks once per copy of a repository whether Git may use `rune merge`. After a clean merge, Varia offers the tests
+before **Finish**, because the result can still be wrong. It does not run them by itself.
 
 **Edits stay small, so a review as plain text works.** The designer follows these rules:
 
@@ -290,7 +318,8 @@ merge`, a visual diff and `rune check` in CI are part of the product.
   undo gives back the same bytes.
 - **An edit touches only the lines it needs.** Order, spacing and comments stay. A moved step takes its comments along.
 - **A step keeps its id** when it is renamed, moved or wrapped.
-- **Dragging a node never changes the graph file,** because positions live in the layout file.
+- **Dragging a node never changes the graph file,** because positions live in the layout file. Which containers are folded
+  is remembered on your computer, never in Git.
 - **Every container ends with its name,** as in `} // extract`, or with its kind if it has no name, as in `} // if`. The
   designer writes it, and `rune check` reports a wrong one. Without it, a clean text merge can put a step outside its
   transaction.
@@ -323,18 +352,29 @@ flowchart LR
   F2 -.after success.-> save[Save how far] -.-> notify[Mail<br/>at least once]
 ```
 
-SSIS makes you choose between two surfaces and jump between them. Rune has one. A **Data Flow** is a container on it,
-like a Sequence, but for rows. Inside, **row wires** carry batches and every step runs at the same time. Outside,
-**order wires** say what comes after what. Dropping a table on an empty spot creates a Data Flow around it.
+SSIS makes you choose between two surfaces and jump between them. Rune has one. A **Data Flow** is a container on it, like
+a Sequence, but for rows. Inside, **row wires** carry batches and every step runs at the same time. Outside, **order
+wires** say what comes after what. A row step that you drop or type outside a Data Flow gets a Data Flow of its own around
+it. No message asks for one.
 
-1. **A Data Flow succeeds, fails and retries as one.** A retry starts it over but skips whatever Rune has recorded as
-   committed. To load a big table in parts, so that a kill at 90% repeats only the missing parts, draw a [For each
-   around it](platform-containers.md#loops-for-big-and-wide-work).
+1. **A Data Flow succeeds, fails and retries as one.** *Retries*, *Wait between tries* and [*If the result is
+   unknown*](platform-recovery.md#did-it-arrive) are set on the Data Flow only. A step inside shows one line instead, such
+   as *Retries: set on Price and load*, with a link. A retry starts it over but skips whatever Rune has recorded as
+   committed. To load a big table in parts, so that a kill at 90% repeats only the missing parts, draw a [For each around
+   it](platform-containers.md#loops-for-big-and-wide-work).
 2. **It holds row steps only.** Any other container can hold a Data Flow, but a Data Flow cannot hold a loop or an order
    wire. To branch by row, use a split. To loop within a row, use a Function. To group steps, use a Blueprint.
-3. **Rows leave a Data Flow only through a Stage**, which saves them durably. The next Data Flow reads from that Stage
-   and starts only when the Stage is complete. If the first was caught, switched off or not chosen, its reader counts as
-   not chosen too. A Stage is how you add a restart point.
+3. **Rows leave a Data Flow only through a Stage**, which saves them durably. The next Data Flow reads from that Stage and
+   starts only when the Stage is complete. If the first was caught, switched off or not chosen, its reader counts as not
+   chosen too. A Stage is how you add a restart point.
+4. **Rows of an output that nobody connected end there.** The build warns, and the count stays visible. An [error
+   port](platform-events.md#bad-rows) is different: there, a bad row with nowhere to go fails the step.
+
+#### In place and full size
+
+You can edit a Data Flow in place on the large canvas. Double-click its header, or press Enter on it, and it opens full
+size, with the path in the toolbar. Esc goes back. It is the same canvas, panel, lower pane and file, and every edit works
+in both.
 
 **Two destinations** on the same database connection can be marked *commit together*, which the designer suggests. They
 then publish in one transaction, in the order you list them, which covers order headers with lines and expire-then-insert
@@ -346,14 +386,15 @@ skips the finished one. That is safe only if the second attempt sees identical r
 same answers. A live table cannot promise that, so the compiler asks for a Stage after the source or an explicit "these
 may differ". That is why the example has a Stage. One filled beside a destination counts as a second destination here.
 
-**Outcomes.** A step, container or Data Flow ends as succeeded, failed, canceled, not chosen (a condition went the
-other way) or blocked (something it needed did not succeed). Branches not chosen are ignored where paths rejoin; blocked
-ones block. If some destinations committed, a failed Data Flow is shown as *partly committed*. No order wire fires while
-a result is unknown.
+**Outcomes.** A step, container or Data Flow ends as succeeded, failed, canceled, not chosen (a condition went the other
+way) or blocked (something it needed did not succeed). Branches not chosen are ignored where paths rejoin; blocked ones
+block. If some destinations committed, a failed Data Flow is shown as *partly committed*. No order wire fires while a
+result is unknown. An execution that was stopped with such a result shows *Unknown*, and says who stopped it.
 
-**The quality bar.** Every action works from the keyboard and can be undone. Graph and text open side by side. A run
-paints its state, counts and errors onto the canvas you designed on. A 500-step graph pans without dropping frames.
-Tidying the layout is always something you ask for: adding one node moved 67 of 100 in one test of automatic layout.
+**The quality bar.** Every action works from the keyboard and can be undone. Arrow keys walk along the wires, and Alt with
+an arrow moves the step. Graph and text open side by side. A run paints its state, counts and errors onto the canvas you
+designed on. A 500-step graph pans without dropping frames. Tidying the layout is always something you ask for: adding one
+node moved 67 of 100 in one test of automatic layout.
 
 ### Containers
 
@@ -414,7 +455,9 @@ or data that leaves the company.
   An output can carry the extra columns of one input only. A join lists what it wants from the other input. A union of two
   inputs lists every column, even if the union itself passes extra columns on. The build fails if an output promises extra
   columns that a step inside has dropped, by grouping, by building new rows, or by sending only some columns to a strict
-  input.
+  input. Inside an output, `in rows from=` names the step that fills it.
+- **C# names.** An input called `default-country` is `defaultCountry` in C#. Two that would get the same name are an
+  error.
 - **A strict input refuses extra columns when you connect it,** and offers to send only the ones it asks for. It never
   drops them silently.
 - **The caller maps names that differ, and gets its own names back.** *ShipAddress* goes in as `Address` and comes out as
@@ -430,7 +473,8 @@ A Blueprint made only of row steps can also be dropped inside a Data Flow, where
 wherever a step does, and its rows go through Stages. Double-click opens it in place, with this caller's real values.
 
 The declaration also states what streams, what is staged and what gets written, because those change the caller's
-recovery. The editor and CI compare it with the last published version and report these breaks:
+recovery. The editor and CI compare it with the last published version. For a Blueprint used only inside its own project,
+that is the newest live release that you can see, otherwise main. The screen says which. They report these breaks:
 
 - a new required input or column, or an input made strict
 - a column it did not ask for before, because that may be personal data
@@ -513,7 +557,8 @@ schedule](platform-events.md#cleanup-and-size-limits) and need the *See row data
 puts bad rows is your own. Rune does not encrypt it, clean it up or control who opens it, so choose its columns and its
 folder with care. Moving a capture, Stage or preview to another environment counts as an export. You mark a column as
 *masked* on its source, and an export replaces its values. The mark stays with the column through every Blueprint, as an
-extra column too, and anything a step works out from a masked column is masked as well.
+extra column too, and anything a step works out from a masked column is masked as well. Every screen shows such a value as
+•••. People with *See row data* can uncover it, and on a server that is recorded.
 
 ## The engine
 
@@ -590,19 +635,18 @@ a new one that keeps what the failed one had finished, unless you choose to run 
 
 - An **environment** (Dev, Test, Production) fills the project's slots (connections and targets), parameter values and
   worker pools.
-- Moving to the next environment uses the same bundle, even [on another
-  server](platform-servers.md#one-server-per-environment). The receiving environment makes its own signed release from it,
-  with its own settings. Executions stay on the release they started with. Jobs are not part of a release. The deploy
-  screen names any job that the new release would break.
+- Moving to the next environment uses the same release under the same number, even [on another
+  server](platform-servers.md#one-server-per-environment). The receiving environment adds its own settings and its own
+  approval. Executions stay on the release they started with. Jobs are not part of a release. The deploy screen names any
+  job that the new release would break.
 - The deploy screen shows the graph diff, settings diff, contract breaks, fixture results and empty slots before the
   button is enabled.
-- Rollback deploys an earlier bundle again. [Who may do it](platform-servers.md#deploying-and-who-may) depends on whether
-  you keep the newer settings. Passwords are always the current ones, but a path in an [outside
-  vault](platform-secrets.md#another-vault) goes back with the other settings. No deploy or rollback changes a job by
+- Rollback makes an [earlier release](platform-servers.md#deploying-and-who-may) live again. Settings and passwords stay
+  as they are now, and the screen lists the settings that have changed since. No deploy or rollback changes a job by
   itself. Rollback cannot unsend an email, remove loaded rows or undo what an installer did, and the screen says so.
-- If you change an environment setting, Rune says that the live release still uses the old value and offers a new
-  release.
-- PostgreSQL keeps each release with its bundle, and never cleans up one still in use, so runs, rollback and export all
+- [Changing a setting](platform-servers.md#changing-a-setting) needs no release. A plain value counts from the next start,
+  and a connection or an [address](platform-servers.md#which-values-are-addresses) after one approval.
+- PostgreSQL keeps each release for as long as an execution of it can still be shown, so runs, rollback and export all
   work while Git is offline. An export is a complete project.
 
 ### Jobs and events
@@ -663,23 +707,26 @@ secrets page](platform-secrets.md) has the design, and says what it does not pro
 
 ## Tests, change capture and trust
 
-1. **Tests as files.** A fixture holds input rows, expected rows and expected failures. It runs on the canvas, in CI and
-   before a deployment. It replaces every source and destination with its own sample. Other steps that would act outside
-   do not run, and are listed as not tested.
+1. **Tests as files.** A fixture holds input rows, expected rows and expected failures, in `give` and `expect` blocks.
+   `rune test finance/` runs them in the same worker as the designer, with the same names and words. It runs on the
+   canvas, in CI and before a deployment. It replaces every source and destination with its own sample. Other steps that
+   would act outside do not run, and are listed as not tested.
 2. **Change capture and streaming.** Support change capture as repeated bounded runs, where the database already has it
    switched on. Switching it on, or making or moving a replication slot, is a step you draw or your DBA's work. Always-on
    streams come later, as [jobs that run like a service](platform-workers.md#later-jobs-that-run-like-a-service).
 3. **Opening someone's project is a risk.** C# tooling can execute project code. An untrusted repository opens in a
-   restricted mode, as in SSIS Studio, and Varia asks again when a pull adds a package.
+   restricted mode, as in SSIS Studio. You can still look at its Git history, because Varia reads that without running
+   Git's hooks. Commit, pull and changing branch wait. Varia asks again when a pull, a merge or another branch brings
+   rules, packages or extensions that differ from what you allowed.
 
 ## SSIS and Rune
 
 SQL Server 2025 supports SSIS into 2036, so nobody is forced to move. Rune has to win by being better.
 
-Each part of a package gets one of four answers before anyone commits: **converted**, **assisted** (a draft that a
-person finishes, which includes most scripts), **hosted as is**, or **unsupported**. Conversion is one way, keeps the
-original, and is accepted by running both and comparing the rows. You pick a separate target for each and start both
-yourself.
+Each part of a package gets one of four answers before anyone commits: **converted**, **assisted** (a draft that a person
+finishes, which includes most scripts), **hosted as is**, or **unsupported**. A package with many hosted parts is better
+kept whole. Conversion is one way, keeps the original, and is accepted by running both and comparing the rows. You pick a
+separate target for each and start both yourself.
 
 SSIS Studio already contains a cross-platform .NET engine that must match Microsoft's behaviour. It stays
 separate, because matching SSIS's types and expressions would drag those rules into Rune. The importer depends on Rune,
@@ -703,13 +750,13 @@ not start until the gate passes. A failed gate means changing the design, not mo
 | Stage | You can | The gate |
 | --- | --- | --- |
 | **0. Prove the risky parts** | See throwaway prototypes: canvas, Function editor, debugger, SQL Server writer, For each as an [extension](platform-extensions.md), typed rows with extra columns, file merge, permission to commit, and saving a password from [a real Mac](platform-secrets.md#windows-linux-and-mac) | Each has a written answer: keep, change or drop. The tests are [below the table](#the-gate-of-stage-0) |
-| **1a. One graph, one laptop** | Draw `load-orders`, with Derive and Split steps in place of its Blueprint and Function, and without its mail. That needs SQL Server, delimited files, Stage, Sequence with *one transaction*, For each, Catch and Finally. Run it in a local worker process, kill it, resume it | After a kill, a lost reply or a stalled old worker at every commit point, a merge, a replaced window and a full reload equal one clean run. So do a plain insert and a procedure that commits by itself, or they say Unknown, which is allowed only if permission was given and no result came back, or if the SQL ended Rune's transaction. A [value saved in the load's transaction](platform-executions.md#keeping-a-value-between-executions) always agrees with the rows, even when an old commit arrives late. In source and target, only what a step changed is different |
+| **1a. One graph, one laptop** | Draw `load-orders`, with Derive and Split steps in place of its Blueprint and Function, and without its mail. That needs SQL Server, delimited files, Stage, Sequence with *one transaction*, For each, Catch and Finally. Run it in a local worker process, kill it, resume it. [Try the first 200 rows](platform-designer.md#row-previews-while-designing) up to any step | After a kill, a lost reply or a stalled old worker at every commit point, a merge, a replaced window and a full reload equal one clean run. So do a plain insert and a procedure that commits by itself, or they say Unknown, which is allowed only if permission was given and no result came back, or if the SQL ended Rune's transaction. A [value saved in the load's transaction](platform-executions.md#keeping-a-value-between-executions) always agrees with the rows, even when an old commit arrives late. In source and target, only what a step changed is different. If the target [was restored since the load](platform-executions.md#was-the-target-restored), a retry asks a person, on every version of SQL Server that Varia supports |
 | **1b. The other tools for SQL Server** | Use the other [row steps](platform-rows.md#the-everyday-row-steps), If, Switch, For, While and End, [Keep one connection](platform-containers.md#keep-one-connection), several worker processes, [Create table](platform-rows.md#create-a-table), [Read changes](platform-rows.md#reading-changes-from-sql-server), and [Check table and Compare](platform-checks.md). Copy, move and delete [files](platform-files.md#file-steps), and make folders, on disks and shares. Pause and look at values | A For each over months, on four worker processes while two are killed, loads the same rows as a clean run. A plain copy is within an agreed margin of tuned `bcp`. The connector interface also works with one slow ODBC driver. The containers, row steps and both connectors are extensions, and pass [both tests](platform-extensions.md#how-varia-uses-it-itself) that others must pass |
 | **2. Blueprints and Scripts** | Call graphs and Blueprints, use Scripts and libraries, with breakpoints in their C#. Diff and merge, test graphs with sample files, check [your own rules](platform-designer.md#your-own-rules) | An execution killed inside a called graph picks up there. Two branches change one graph and merge |
-| **3a. First server** | Install, sign in, deploy with approval, run jobs from schedules, store secrets with [one key](platform-secrets.md#one-key), be alerted by mail or webhook, send mail and start another job from a graph, read logs and the audit record, use the command line, back up, restore, upgrade. Add workers and pools, and let a worker watch the server. Daily totals of use per project are saved from here on. Password sources are extensions | A stolen database and backup give up no password without the key. After the key is changed, every password still opens. When the server is killed or hangs, the watchdog on another machine says so within the time you set. Someone new gets from nothing to a scheduled run, and is told when it fails or never starts. One small server keeps 20 simulated workers, running pieces of 50 ms, busy at least 90% of the time. 500 short jobs due in the same second all start once, while a worker and one of two server processes are killed. A For each that the target can keep up with runs at least three times as fast on four workers as on one. A restored server starts in maintenance, starts nothing by itself, and lists every load that may have run since the backup, and every password that must be typed again |
+| **3a. First server** | Install, sign in, give a release [its number](platform-servers.md#one-number-everywhere), deploy with approval, [change a connection](platform-servers.md#changing-a-setting) with one approval, run jobs from schedules, store secrets with [one key](platform-secrets.md#one-key), be alerted by mail or webhook, work through [What needs you](platform-events.md#what-needs-you), see [trends and loads](platform-operating.md#charts-late-tables-and-being-told) and save them to a file, send mail and start another job from a graph, read logs and the audit record, use the command line, back up, restore, upgrade. Add workers and pools, and let a worker watch the server. Daily totals of use per project are saved from here on. Password sources are extensions | A stolen database and backup give up no password without the key. After the key is changed, every password still opens. When the server is killed or hangs, the watchdog on another machine says so within the time you set. Two people who build at the same moment get two numbers, also while the Git host is down, and a release has the same number and contents on two servers. Someone new gets from nothing to a scheduled run, and is told when it fails or never starts. One small server keeps 20 simulated workers, running pieces of 50 ms, busy at least 90% of the time. 500 short jobs due in the same second all start once, while a worker and one of two server processes are killed. A For each that the target can keep up with runs at least three times as fast on four workers as on one. A restored server starts in maintenance, starts nothing by itself, and lists every load that may have run since the backup, and every password that must be typed again |
 | **3b. Functions** | Draw [Functions](platform-functions.md): values, variables, control flow, types, row components, breakpoints, tests, parallel loops, cleanup and dry run | A Function that counts rows, in a Data Flow inside a For each, survives a kill at any point. The total is right, or the item says Unknown. A Function that calls 50 test services is stopped halfway and cleans up, and its retry calls only the services not remembered as done |
-| **3c. More ways in and out** | In this order: move files over SFTP, FTP and FTPS, run programs and SSIS packages. Start jobs from files, webhooks and queues, let jobs [need other jobs](platform-events.md#jobs-that-need-other-jobs), [wait](platform-events.md#wait-partway-through-a-graph) partway, and use [calendars](platform-calendars.md). Import [Agent jobs](platform-agent.md). Connect to PostgreSQL, then to [web APIs](platform-web.md). Debug a remote execution. These steps, connectors and events, and Teams alerts, are extensions | An SSIS package runs once in a real SSISDB, although the worker that started it is killed. A file, a webhook that is sent twice and a callback each count once while a server process is killed. Loads into PostgreSQL pass the gate of 1a. An imported Agent job gives the same rows as the original. A Production worker refuses a debugger |
-| **4. Hosts and deployment** | A prototype of host steps with and without the runner comes first. Then targets, host steps, rollouts, the runner, artifacts sent in by your own build system, steps that wait for approval. The host tools are extensions | No host attempt is treated as over while its command may still act. 100 hosts, which can be containers, take a rolling release while one loses its connection and one reboots. Each result is correct or honestly Unknown, and nothing is left on a host that no step put there. The [speed test](platform-automation.md#why-it-can-be-faster) against a tuned Ansible has been run, and its numbers are written down, good or bad |
+| **3c. More ways in and out** | In this order: move files over SFTP, FTP and FTPS, run programs and SSIS packages. Start jobs from files, webhooks and RabbitMQ queues, let jobs [need other jobs](platform-events.md#jobs-that-need-other-jobs), [wait](platform-events.md#wait-partway-through-a-graph) partway, and use [calendars](platform-calendars.md). Import [Agent jobs](platform-agent.md). Connect to PostgreSQL, then to [web APIs](platform-web.md). Debug a remote execution. These steps, connectors and events, and Teams alerts, are extensions | An SSIS package runs once in a real SSISDB, although the worker that started it is killed. A file, a webhook that is sent twice, a message and a callback each count once while a server process is killed. Loads into PostgreSQL pass the gate of 1a. An imported Agent job gives the same rows as the original. A Production worker refuses a debugger |
+| **4. Hosts and deployment** | A prototype of host steps with and without the runner comes first. Then the [list of machines](platform-targets.md), host steps, rollouts, the runner, artifacts sent in by your own build system, steps that wait for approval. The host tools are extensions | No host attempt is treated as over while its command may still act. 100 hosts, which can be containers, take a rolling release while one loses its connection and one reboots. Each result is correct or honestly Unknown, and nothing is left on a host that no step put there. The [speed test](platform-automation.md#why-it-can-be-faster) against a tuned Ansible has been run, and its numbers are written down, good or bad |
 | **5. High availability** | Guided setup for several servers and a replicated database, with a guide for a second site. Also a warning when a chain of jobs will miss its deadline, an archive of old history, and use per project | A worker, a server and the database are each killed under load, and every secret still opens |
 | **6. Wider** | The finished [extension interfaces](platform-extensions.md), build pools for applications, SSIS conversion, BigQuery and then more connectors, and last the web version of Rune Operation | An extension written from the public interfaces and their documentation alone passes the test kit |
 
@@ -724,7 +771,8 @@ so that real nightly loads run on it early. Until Functions arrive, you write su
 - **Stop:** cleanup still runs afterwards.
 - **Shared connection:** a Script and the SQL Server connector, each loaded separately, can use one open connection and
   its transaction.
-- **Canvas:** it works with 500 steps, with dragging in and out of nested containers, and with the keyboard only.
+- **Canvas:** it works with 500 steps, with dragging in and out of nested containers, with a Data Flow in place and full
+  size, and with the keyboard only.
 - **Files:** each kind of edit to a 60-step graph changes only its own lines.
 - **Quick changes:** after a change to one expression, the graph runs again within 2 seconds, compiler start included.
 - **Extra columns:** one compiled row step takes two tables with different extra columns, and they come out with their
@@ -752,4 +800,4 @@ Airflow, Dagster, Prefect, Temporal, Kestra, Windmill, n8n, NiFi, Hop and Azure 
 | Native programs cannot load code | [Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) |
 | Webhook rules | [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md), [GitHub](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries) |
 | Unreal's pure functions run once per reader | [Epic documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/functions-in-unreal-engine) |
-| Check with a marker, merge cases, extensions in process, layout movement, namespace clash, runner size, event kills on SQLite | Tested |
+| Check with a marker, merge cases, two builds that ask Git for one number, extensions in process, layout movement, namespace clash, runner size, event kills on SQLite | Tested |

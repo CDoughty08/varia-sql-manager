@@ -27,7 +27,8 @@ rune ops push publish/ --name shop --version 2.14.0 --on rune-test/Test
   where the file sat in it. A folder sent from Windows carries no Linux rights, so you name the files that may run.
 - **Suggested limits:** 4 GB each, 100 GB together, checked before anything is sent.
 
-**Container images** stay in their registry. Varia keeps the digest, so a moved tag changes nothing.
+**Container images** stay in their registry. Varia keeps the digest, so a moved tag changes nothing. Pages show the first
+letters of the digest, and the tag it had when it arrived.
 
 ## From Test to Production
 
@@ -86,7 +87,7 @@ lost. Both the start and the cleanup must lock the version first, and only then 
 ## Which version is where
 
 The [table of projects and environments](platform-servers.md#one-server-per-environment) also lists your applications,
-such as *2.14.0 on 7 of 8*. Click one for its machines:
+each with the [group of machines](platform-targets.md) it goes to, such as *2.14.0 on 7 of 8*. Click one for its machines:
 
 | Shown | When |
 | --- | --- |
@@ -119,9 +120,11 @@ It comes from what executions saved, without an agent or polling, so facts are a
   are only counted.
 - **How long:** history as long as [execution records](platform-events.md#where-things-are-kept). The rest stays until
   settled, or until you press **Retire machine**, which also frees its versions.
+- **Who may tidy up:** an Operator marks an owed restart as done, and an Environment manager retires a machine. Both give
+  a reason.
 
-**Is it the same machine?** A page belongs to a name in the environment's [lists of targets](platform-targets.md), or to a
-connection that is used without a list. If a known name answers with a new host key, no step runs there until someone
+**Is it the same machine?** A page belongs to a name in the environment's [list of machines](platform-targets.md), or to a
+connection that is used without that list. If a known name answers with a new host key, no step runs there until someone
 [accepts the key](platform-access.md#is-it-the-right-host). **Rebuilt, or another machine?** The same screen asks this.
 *Rebuilt* clears what is installed and owed, and keeps the history. A retry of an older execution then does this machine
 from the top. To set it up again, run your graphs with [only this machine picked](platform-targets.md#run-only-on-some).

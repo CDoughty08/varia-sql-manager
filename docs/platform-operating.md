@@ -1,7 +1,7 @@
 # Running Varia Server day to day
 
-Part of the [platform proposal](platform-proposal.md). Status: for discussion. The owner settled that the audit record is
-part of the core server, and that a public API can wait, because the command line is enough for now. The rest is proposed.
+Part of the [platform proposal](platform-proposal.md). Status: for discussion. The audit record is part of the core
+server. A public API can wait, because the command line is enough for now.
 
 ## Command line
 
@@ -23,11 +23,11 @@ settings](platform-events.md#copies-in-git).
 - **If the connection drops,** it asks again with the same id, so the job cannot start twice.
 - **On hosts,** `--targets "oslo, not web-03"` picks some of them, and `--preview` [only
   looks](platform-automation.md#preview-then-apply).
-- **`build` sends the project's sources and packages to a [builder](platform-servers.md#one-server-per-environment)** and
-  saves the signed bundle that comes back.
+- **`build` gives the release [its number](platform-servers.md#one-number-everywhere).** It sends the project's sources
+  and packages to a [builder](platform-servers.md#one-server-per-environment) and saves the signed bundle that comes back.
 - **`deploy` submits a release.** Where a person must approve it, `--wait` waits for that.
-- **`approve` answers a release or a waiting step,** after a fresh sign-in in your browser. **`secret` saves a password.**
-  It asks for it and never takes it as an argument.
+- **`approve` answers a release, a changed connection or address, or a waiting step,** after a fresh sign-in in your
+  browser. **`secret` saves a password.** It asks for it and never takes it as an argument.
 - **`--json` is for scripts.** Within a main version, fields are only added.
 
 Exit codes 0 to 6 are the same as in
@@ -44,9 +44,12 @@ Exit codes 0 to 6 are the same as in
 | 12 | Not started: the job was busy or disabled, a job it needs was not done, or maintenance is on |
 | 13 | No answer from the server, outcome not known |
 
+**On the server's host,** `rune server` has the commands `install`, `update`, `restore`, `stop` and `key change`.
+
 **Signing in.** A script on a Windows domain uses the account it runs under. Any other script uses a **script account**,
 with grants like a person's and a token that [expires](platform-servers.md#signing-in). The token is read from a file or
-an environment variable. A script account cannot approve a release, answer a waiting step or save a secret.
+from the environment variable `RUNE_TOKEN`. A script account cannot approve a release, answer a waiting step or save a
+secret.
 
 ## Step logs
 
@@ -88,7 +91,13 @@ server sends, from what it has already saved, so workers need no setup.
 
 ## Charts, late tables and being told
 
-**Each job page has a chart.** One bar per execution shows its run time, colored by outcome, over a month or a year.
+**Each job page has a chart.** One bar per execution shows its run time, colored by outcome, over a month or a year. A
+step keeps its history when it is renamed, and the page says what it was called.
+
+**Trends** shows the same for all jobs together. **Loads** lists every load step with its table, its last load and its row
+counts. Both use only the history of executions, so there is no forecast, and no owner or description of a table. For a
+table, the page says *Other programs may write here too. That is not known.* Each of these pages can be saved to a file.
+Sending one by mail comes later. A view that you save stays on your own computer, and you can send somebody a link to it.
 
 **A table that was not updated in time** needs only an ordinary graph on an hourly schedule, with one [Check
 table](platform-checks.md#check-table) step with the rule `fresh ModifiedAt within="6h"`. If the check fails, the job
@@ -107,7 +116,8 @@ It covers what **people and scripts** did. What a schedule started is in the his
 
 - **Access and server:** sign-ins, refused attempts, roles, secrets saved (the name only), workers, backups
 - **Releases, jobs and settings:** every release submitted, approved or rolled back, and every save, enable and disable
-- **Executions:** start, stop, retry, steps marked done, approvals, Unknown results settled, debugging, rows viewed
+- **Executions:** start, stop, retry, steps marked done, approvals, Unknown results settled with the note, debugging, rows
+  viewed, files saved with row data, such as a report with error texts
 
 Each entry has the time, who, from where, what they did, the grant that allowed it and any reason they gave. It is saved
 together with the change. If it cannot be saved, the change does not happen. Reading the record is a right of its own.
@@ -141,11 +151,11 @@ can replace the files can replace that list too. From the first server on, Varia
 (ML-DSA-87). Every Varia program contains the public half, and that of a spare key.
 
 - **The private half is a GitHub secret** that only one job of the release workflow can read. That job signs the list and
-  does nothing else, installs no npm packages, and starts only after the owner approves it in GitHub.
+  does nothing else, installs no npm packages, and starts only after a person approves it in GitHub.
 - **The spare key stays off GitHub,** on a USB stick. If the first key leaks, the next version is signed with the spare,
   which existing installs accept. That version no longer accepts the leaked key, and brings a new spare.
-- **What this does not stop:** someone who controls the owner's GitHub account can still release a false version. Until an
-  install has the version signed with the spare, it also accepts files signed with a leaked key.
+- **What this does not stop:** someone who controls the project's GitHub account can still release a false version. Until
+  an install has the version signed with the spare, it also accepts files signed with a leaked key.
 
 How a download is checked:
 
@@ -162,6 +172,8 @@ Windows and Mac still warn about an unknown publisher. On a Mac you [allow it
 once](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 
 ### Updating
+
+The server never looks for a new version. Its page knows of one only from a desktop app that is newer.
 
 1. **Server.** Copy the file to the host and run `rune server update <file>` there. An update never starts from a web
    page. The command checks the signature, refuses an older
@@ -229,6 +241,7 @@ removes it again.
 | --- | --- |
 | **Executions unfinished in the backup.** They end as *Interrupted by a restore* | Start from the top, or leave. None picks up halfway, because the backup may lack a permission to commit. Their loads may have committed since, so look in the target first if the graph only adds rows |
 | **Data windows loaded since the backup,** which the server has forgotten | Look in the target, then mark them loaded or run them. Jobs that work on windows stay held until then |
+| **Release numbers given since the backup** | Sign in to your other servers before the first build, so that the [count](platform-servers.md#one-number-everywhere) goes on from the highest number they know |
 | **Starts due since the backup, and everything else that the workers' own records say ran,** such as a **Run now**. Rune compares them by id, because a worker's clock may be wrong. Workers that are gone or do not answer are named, because their work may be missing here | Look in the target first if the graph adds rows. Then run or leave. None starts by itself |
 | **Files and messages that look new** only because the server forgot them | Run or leave. Webhooks since the backup are gone, so ask the sender to repeat them |
 | **Passwords changed since the backup.** The old ones are back. The audit copy names them, if you keep one | Type them again |
@@ -251,10 +264,12 @@ Server, if we build that, do go back, and would be listed.
 | **Skip** | The step counts as *not chosen*, so whatever depends only on it does not run either. Varia first lists what still runs. If that includes a step that saves how far a load got, the skipped rows are never read |
 
 A Data Flow, or a Sequence marked [one transaction](platform-containers.md#one-transaction) or [keep one
-connection](platform-containers.md#keep-one-connection), is one choice as a whole. Varia asks for a reason and records it.
+connection](platform-containers.md#keep-one-connection), is one choice as a whole. In a loop you can choose it for one
+item, and it then counts for the whole Data Flow of that item. Varia asks for a reason and records it.
 
-**Wait between tries.** Beside the number of tries, type the waits: `1m, 5m, 15m`. The last one repeats. In a graph, a
-wait holds no worker and no shared limit.
+**Wait between tries.** *Retries* is 0 until you change it. Beside it, type the waits: `1m, 5m, 15m`. The last one
+repeats. In a graph, a wait holds no worker and no limit of the step. A limit on the job [stays
+held](platform-events.md#one-at-a-time), except while the execution only waits for a person.
 
 **Run part of it again.** Execution 1300 succeeded, but with the wrong exchange rates. Pick **Load rates** in it, and
 choose *only this* or *this and everything after*. A new execution starts, with `rerunOfExecutionId` pointing to 1300. It

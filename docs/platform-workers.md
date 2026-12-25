@@ -1,7 +1,7 @@
 # Workers and scale
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled that workers are part of the
-foundation, not something added later. The detail is for discussion.
+Part of the [platform proposal](platform-proposal.md). Status: workers are part of the foundation, not something added
+later. The detail is for discussion.
 
 ## One rule from the first day
 
@@ -97,8 +97,9 @@ the first scheduled run.
   join with a key that admits them to one pool, until a date. Anyone who has that key can
   add a worker that receives the pool's passwords, so store it as carefully as a password.
 - **See it.** The pool page shows what each worker runs, how full it is, and which limit is holding work back: workers, a
-  shared limit, or the target database. It judges that from the workers' own timings. Adding workers to a slow target does
-  not help, and the page says so.
+  shared limit, or the target database. It judges that from the workers' own timings: every load records how long it was
+  reading, working and waiting for the target. If somebody changes a limit, the page marks that time and compares the next
+  day with the one before. Adding workers to a slow target does not help, and the page says so.
 
 ## If the server dies
 

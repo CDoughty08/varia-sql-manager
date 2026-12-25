@@ -26,7 +26,7 @@ step orders-ok tool=sql.check id=s7c3m {
 }
 ```
 
-- **All rules run, as one `SELECT`.** A `where` line limits them.
+- **All rules run, as one `SELECT`,** over every row, never a sample. A `where` line limits them.
 - **Empty values** fail only `not-empty`. In `unique` they count as equal.
 - **Text** follows the column's collation, so `'new '` passes for `'New'` (tested), unless you choose *exact*.
 - **An empty table** passes every rule about rows. Without a `rows` rule, the step warns.

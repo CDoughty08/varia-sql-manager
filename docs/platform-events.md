@@ -1,7 +1,7 @@
 # Jobs, events and alerts
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner chose jobs and events in the control plane, in
-the style of SQL Server Agent. The detail here is for discussion.
+Part of the [platform proposal](platform-proposal.md). Status: jobs and events live in the control plane, in the style of
+SQL Server Agent. The detail here is for discussion.
 
 A **graph** says what to do. A **job** says when, with which values, and who is told. A graph never knows what started
 it, so the author and the operator can each do their work without editing the other's.
@@ -48,21 +48,23 @@ time.
 graph.
 
 - **Files:** names, sizes and modified times in a folder that you name inside one of the project's connections, never
-  outside it. A file counts once for each path, size and modified time, so `orders.csv` can come every day. Rune remembers
-  what it has counted until the file has been gone for 7 days, because a network drive that is not mounted looks like an
-  empty folder. To load a file that you put back sooner, use **Deliver again**. A folder that does not answer does not
-  count as empty. When you add or copy a file or table event, or change where it looks, you choose whether what is already
-  there counts.
+  outside it. That can be a share, SFTP, FTP or FTPS. Cloud storage follows when it has a [file
+  store](platform-files.md#sftp-ftp-and-file-stores). A file counts once for each path, size and modified time, so
+  `orders.csv` can come every day. Rune remembers what it has counted until the file has been gone for 7 days, because a
+  network drive that is not mounted looks like an empty folder. To load a file that you put back sooner, use **Deliver
+  again**. A folder that does not answer does not count as empty. When you add or copy a file or table event, or change
+  where it looks, you choose whether what is already there counts.
 - **Tables:** a table or view you name, with the column that shows what is new. You cannot type SQL here, because nobody
   approves an event. If you need a query, make a view, or let a schedule start a graph. A row that commits late, below a
   value already seen, is missed. A `rowversion` column [can avoid this](platform-executions.md#finding-what-has-changed).
   With any other column, do not count on one start per row. Let the graph find what has changed, and add a schedule that
   catches the last rows.
-- **Queues:** only that messages are waiting, and how many. The graph takes them in a loop with **Take messages**, and
-  **Complete messages** after its work is done. A queue hands an unfinished message out again after a while, so load by
-  the message's id, or rows can double. After a failed execution the event waits a minute, then twice as long each time,
-  up to an hour, so that one bad message cannot start the job without end. The event happens again only if messages still
-  wait when the job is no longer busy.
+- **Queues:** only that messages are waiting, and how many. RabbitMQ comes first, as an
+  [extension](platform-extensions.md) that proves the interface. The graph takes them in a loop with **Take messages**,
+  and **Complete messages** after its work is done. A queue hands an unfinished message out again after a while, so load
+  by the message's id, or rows can double. After a failed execution the event waits a minute, then twice as long each
+  time, up to an hour, so that one bad message cannot start the job without end. The event happens again only if messages
+  still wait when the job is no longer busy.
 
 ## Jobs
 
@@ -71,35 +73,38 @@ When work has several parts, the order is drawn in the graph.
 
 For a single script or program, *New job* offers **Run a SQL script** and **Run a program**. You fill in one form, and
 Varia makes the one-step graph in a project you pick. It is an ordinary graph, so it is released and signed like any
-other, and can grow later.
+other, and can grow later. The job is sent with that release, and both take effect together.
 
-- **Values.** The job can set each graph parameter. Otherwise the environment's value applies, then the default from the
-  project or the graph. A parameter can be a connection, picked from those the environment offers to this project, or a
-  [list of them](platform-containers.md#loops-for-big-and-wide-work). So one graph can serve twelve customer databases,
-  with twelve jobs, or with one job whose graph loops over the list. Each attached event can replace a value of the job
-  with a fixed one or with one of its own fields. Every event must fill the required ones before the job can be enabled. A
-  graph can limit the values it accepts, and the worker checks them.
+- **Values.** The job can set each graph parameter, except an [address](platform-servers.md#which-values-are-addresses).
+  Otherwise the environment's value applies, then the default from the project or the graph. A parameter can be a
+  connection, picked from those the environment offers to this project, or a [list of
+  them](platform-containers.md#loops-for-big-and-wide-work). So one graph can serve twelve customer databases, with twelve
+  jobs, or with one job whose graph loops over the list. Each attached event can replace a value of the job with a fixed
+  one or with one of its own fields. Every event must fill the required ones before the job can be enabled. A graph can
+  limit the values it accepts, with a list or with one condition in C#, and the worker checks them.
 - **Several events.** Any attached event starts the job. An event group, *all of these for the same day*, is itself an
-  event, and happens once for each day. A schedule or job counts for its planned day. For a file or webhook you say where
-  the date stands, such as in the name, because it may arrive after midnight. The event page lists days that are not
-  complete, and files that came again for a day that has already happened. Those start nothing until you press **Deliver
-  again**.
+  event, and happens once for each day. It belongs to one project, and other projects must allow the use of theirs. A
+  schedule or job counts for its planned day. For a file or webhook you say where the date stands, such as in the name,
+  because it may arrive after midnight. The event page lists days that are not complete, and files that came again for a
+  day that has already happened. Those start nothing until you press **Deliver again**.
 - **Conditions are a short form**, such as *path ends with .csv*. Logic belongs in the graph, which can end
   early as *nothing to do*.
 - **Rules:** time limit, retry and the wait between tries, what each event does when the [job is busy](#one-at-a-time),
-  which [targets](platform-targets.md#run-only-on-some) it uses, whether it
-  [only looks](platform-automation.md#preview-then-apply), what follows a [half-finished
-  load](platform-executions.md#after-a-half-finished-load), which [other jobs it needs](#jobs-that-need-other-jobs),
-  *start by* and *finish by* times, who is told.
+  which [targets](platform-targets.md#run-only-on-some) it uses, whether it [only
+  looks](platform-automation.md#preview-then-apply), what follows a [half-finished
+  load](platform-executions.md#after-a-half-finished-load), which [other jobs it needs](#jobs-that-need-other-jobs), *not
+  after* and *finish by* times, who is told.
 - **Time limit.** The form suggests 12 hours for a new job, and you can change or remove it. Time in a [Wait
   step](#wait-partway-through-a-graph), or waiting for a person, does not count, because each wait has its own limit. A
-  SQL step has no time limit unless you set one. Rune also alerts when an execution runs far longer than usual.
+  SQL step has no time limit unless you set one. Rune also alerts when an execution takes more than twice its usual time
+  and at least 5 minutes more.
 - **Automatic retry** is off for a new job. A lost worker or server does not need it, because the same execution
   [carries on](platform-workers.md#how-work-reaches-a-worker), unless a result is unknown and [the step asks a
   person](platform-recovery.md). If steps retry too, the form shows the most times one step can run, such as *up to 9
   times*.
 - **By hand.** Run now, with the values shown first, or book a single start. **Run for past days** appears only if the
-  graph reads a data window.
+  graph reads a data window. If the last step sends something out, such as a file to a partner, the form warns that they
+  get it again.
 - **No owner.** A job uses its environment's connections and worker account, so it keeps running when the person who
   made it leaves.
 
@@ -131,12 +136,12 @@ disabled. The choices are to run every one, only the latest, or none. For a plai
 busy but *only the latest* when missed, so a short server update at 02:15 does not cost you the night's load. For files,
 messages, webhooks and data windows it suggests *every one* for both.
 
-If a missed start on a plain schedule is already past its *start by* time, it does not run, and an alert says so.
+If a missed start on a plain schedule is already past its *not after* time, it does not run, and an alert says so.
 Otherwise a heavy load due at 01:30 could begin at 09:00, as people start work. The form therefore shows that time when
 you create a schedule, and suggests two hours after the planned one. You can change it, and you can choose to run it
 anyway. Files, messages, webhooks and data windows always run, because skipping one would lose data. A missed start from
 [Start job](#start-a-job-from-a-graph) is treated like a file. Each missed booked start runs too, unless it is already
-past its *start by* time. Then an alert says so.
+past its *not after* time. Then an alert says so.
 
 - **After a cancel, the new execution starts [completely fresh](platform-executions.md#after-a-half-finished-load),**
   even if the job otherwise waits for a person. The canceled one can still be retried only if the job is set to *Leave
@@ -154,14 +159,16 @@ to it.
 
 An execution that waits three days for an answer is still running, so the job stays busy. The job page says so and shows
 how many starts are waiting or were skipped. Canceling the execution withdraws the question. A **shared limit**, such as
-*at most four loads against this server*, counts across all jobs. If two jobs must not run together, give them a shared
-limit of one.
+*at most four loads against this server*, counts across all jobs. The project gives it its name, and each environment its
+number. If two jobs must not run together, give them a shared limit of one.
 
 **Waiting costs nothing.** A graph that waits for an answer or a time is saved and uses no worker. A Function that waits
 stays in its worker's memory but gives up its place there, so put long waits in a graph. A limit on a step is held only
-while the step works. A limit on a job is held until its execution ends. If that only waits for a person to settle a
-result, the job's own next start takes the limit over, but other jobs still wait. If two executions wait for each other,
-Rune fails one and says why.
+while the step works. A limit on a job is held until its execution ends, also while it waits for a file, a time or its
+next try, **except while the execution only waits for a person,** such as for an approval or to settle a result. Then it
+gives its place back, and takes one again before it goes on, after a wait if none is free. Meanwhile another job may work
+on the same thing, so the approval screen names the jobs that did. If two executions wait for each other, Rune fails one
+and says why.
 
 **If starts arrive faster than the job can finish them,** let the graph take a list. It then gets everything waiting in
 one start, up to a number you set, and loops over it, several at once if you like.
@@ -215,7 +222,7 @@ Or accept *any success in the last 30 hours*, even if a newer execution failed.
 - **Hold them while this one runs** (suggested). Once all are done, their next starts wait, and are never skipped, until
   this job has finished, automatic retries included. A half-finished load that waits for a person does not hold them.
 
-**If they are late,** the job's *start by* limit decides. The form suggests 2 hours:
+**If they are late,** the job's *not after* limit decides. The form suggests 2 hours:
 
 | At 03:30, with an alert | What happens |
 | --- | --- |
@@ -293,16 +300,33 @@ Its panel has Choices, Describe, Check and a **Look now** button.
 
 ## One place to look
 
+### What needs you
+
+**What needs you** is the only list of things to do. It is a view over alerts, waiting steps and everything that waits for
+an approval: releases, connections, addresses, built files, extensions, and saves that need [a second
+person](platform-servers.md#a-second-person). It covers every server you are signed in to, and stores nothing itself.
+
+- **The order:** first what cannot be seen, such as a server that does not answer, then whatever runs out soonest. You can
+  also sort by the newest or by project.
+- **The number in the title bar** counts what you can act on. The list also shows what waits for somebody else.
+- **[All servers](platform-servers.md#several-servers-at-once)** shows a number per environment and opens this list.
+  **[Alerts](#alerts)** is the record behind it.
+
+### From a job, a graph or a server
+
 - **Every job shows one sentence:** *Runs next at 02:15 tomorrow*, or *Will not run: disabled by Kari until Monday*, or
   *Waiting for stage_sales, which failed at 01:20*. A job also says when someone has since repeated work it relied on,
   and offers **Run now**.
 - **"Why didn't it run?"** is a question the job page answers. Each event shows what each job did with it: started,
   waiting (and for which job), replaced by the next start, not started because something was disabled, skipped (and by
-  which rule), or failed to match. A person can deliver any of them again, to one job they pick. If it already started
-  that job, Rune offers **Retry** first, because delivering again starts from the beginning.
-- **A timeline** shows what will run and what did, across jobs, so clashes are visible before they happen.
-- **From the graph,** a *Used by* panel lists the jobs that start it and the graphs that call it in each environment,
-  when each job runs next and how it last ended.
+  which rule), or failed to match. If no reason was recorded, the page says so and never guesses. A person can deliver any
+  of them again, to one job they pick. If it already started that job, Rune offers **Retry** first, because delivering
+  again starts from the beginning.
+- **A timeline** shows what will run and what did, across jobs, so clashes are visible before they happen. Dragging a
+  planned start only fills in the schedule form. Saving that form lists what moves.
+- **From the graph,** a *Used by* panel lists the jobs that start it and the graphs that call it in each environment, when
+  each job runs next and how it last ended. The file tree shows a last result only if it failed, is unknown, waits or
+  runs, and only while you are signed in to that server.
 - **A deployed graph without a job** is listed as such, so nobody assumes that deploying scheduled it.
 
 ## Enabled and disabled
@@ -327,10 +351,11 @@ that job.
   own choice is already filled in. If you set an end time, you answer when you disable it. Rune records that a file
   arrived, not a copy of it, so if a file was replaced before its start, whether the job was disabled or busy, only the
   newest one runs, once.
-- **Disabling is not an edit.** It needs no second person, because it may be 03:00. It is recorded with who and why. A
-  deploy, an undo or a copy from another environment never changes it, and copied and imported jobs arrive disabled. A job
-  that you make in the form is enabled when you save it, as in SQL Server Agent, unless you untick that or a required value
-  is still missing. The form then says so.
+- **Disabling is not an edit.** It needs no second person, because it may be 03:00, and makes no new version, but it
+  stands in the same list of changes. It is recorded with who and why. A deploy, an undo or a copy from another
+  environment never changes it, and copied and imported jobs arrive disabled. A job that you make in the form is enabled
+  when you save it, as in SQL Server Agent, unless you untick that or a required value is still missing. The form then
+  says so.
 - **It cannot be forgotten.** If a disabled job or event holds back something that was expected to run, an alert opens,
   unless there is both a reason and an end date.
 
@@ -342,12 +367,13 @@ needs](#jobs-that-need-other-jobs). It changes no job's switch, so afterwards ev
 
 ## Changing things safely
 
-Jobs and events are not part of a release, so changing a schedule never needs a deploy. They still get the same care:
+Jobs, events and [plain values](platform-servers.md#changing-a-setting) are not part of a release, so changing a schedule
+never needs a deploy. They still get the same care:
 
-- **Every save is one numbered version** of the environment's jobs and events, whether it touches one job or forty. If
-  someone else changed the same job meanwhile, Rune shows both changes instead of saving over theirs. It has who, when,
-  why and a diff. It can be undone as a whole or per job. Each execution records the version, event and release it used.
-  If the environment [requires a second person](platform-servers.md#deploying-and-who-may), they approve the save as a
+- **Every save is one numbered version** of the environment's jobs, events and plain values, whether it touches one job or
+  forty. If someone else changed the same job meanwhile, Rune shows both changes instead of saving over theirs. It has
+  who, when, why and a diff. It can be undone as a whole or per job. Each execution records the version, event and release
+  it used. If the environment [asks for a second person](platform-servers.md#a-second-person), they approve the save as a
   whole.
 - **Deploys check the jobs.** A deploy or rollback stops if a job would no longer fit, or its graph is gone, and names
   the jobs. You fix, disable or delete them in the same step, and both changes take effect together. A rollback offers
@@ -365,15 +391,15 @@ Jobs and events are not part of a release, so changing a schedule never needs a 
 ### Copies in Git
 
 [The server always owns](platform-servers.md#who-owns-what) its jobs and settings, and a file is only a copy. **Export**
-writes an environment's jobs, events, calendars, alert rules, lists of targets and settings as text files, all of them or
-the ones you pick. Secrets, access and history are never in them.
+writes an environment's jobs, events, calendars, alert rules, lists of targets, connections and values as text files in
+one style, all of them or the ones you pick. Secrets, access and history are never in them.
 
 **Import** brings them back, to the same server or a new one:
 
 - **You see every difference first** and choose what to take. The import is one version, and can be undone.
 - **It gives no extra rights.** You need the same rights as for editing by hand, and a second person approves it if the
-  environment asks for one. Changed settings go live only with the next approved release, except a [list of
-  targets](platform-targets.md), which counts from the next start.
+  environment asks for one. What is imported counts [as if it was typed](platform-servers.md#changing-a-setting): a
+  changed connection or address waits for its approval, and the rest counts from the next start.
 - **New jobs arrive disabled.** Whether a job is enabled is in the file for you to read, but an import never changes it.
 - **A job that is missing from the files is left alone** and listed. Nothing is deleted unless you choose it.
 - **If the server changed since the export,** Rune shows both changes, instead of putting the old value back silently.
@@ -401,15 +427,16 @@ the ones you pick. Secrets, access and history are never in them.
   its scheduler planned. A job that was never enabled raises no alert. If a start is skipped because the job was busy, an
   alert opens at once for a schedule that runs once a day or less often, and otherwise after three in a row.
 - **Too many waiting starts.** An alert opens when more than 100 starts wait for a job, or the oldest has waited longer
-  than you allow. Rune never drops a waiting start for either reason. One that passes its *start by* time while it waits
+  than you allow. Rune never drops a waiting start for either reason. One that passes its *not after* time while it waits
   still runs, with an alert, unless you chose to skip it. For one that waits for other jobs, [your choice
   there](#jobs-that-need-other-jobs) counts. The job's time limit and *finish by* time warn you about an execution that
   hangs.
 
 ## On your own computer
 
-There are no jobs on a laptop. You run the graph with values you type, or with a saved sample event, or with a real
-event from the server if you may see its data. To test the event itself, use a job in a development environment.
+There are no jobs on a laptop. You run the graph with values you type, or with a saved sample event, or with a real event
+from the server if you may see its data. To test the event itself, use a job in a development environment. [More about
+running there](platform-designer.md#running-on-your-own-computer).
 
 ## Schedules and webhooks in detail
 
@@ -423,9 +450,11 @@ event from the server if you may see its data. To test the event itself, use a j
 - **Answering a webhook with the result.** If only one job uses the address, the event can wait a set time for the
   execution to end, and answer with its result. If the time runs out first, it answers *accepted* and the work still runs.
   Only someone with *See row data* can turn this on, or change that event or which job it starts while it is on.
-- **Private servers.** Let only the webhook path through your own proxy, or have a schedule ask the other system.
-  Senders inside your network need neither. Later comes a small receiver outside your network that holds
-  webhooks until the server collects them.
+- **Send a signed test** sends the webhook from Varia itself. It needs the same right as **Run now**, because it starts
+  the jobs.
+- **Private servers.** Let only the webhook path through your own proxy, or have a schedule ask the other system. Senders
+  inside your network need neither. Later comes a small receiver outside your network that holds webhooks until the server
+  collects them.
 - **Webhooks out.** Notices are saved with the change that caused them, then sent at least once with a constant id and a
   signature.
 
@@ -435,12 +464,15 @@ A rule opens one alert per problem and closes it when the problem clears. A pers
 clear, such as a skipped start or a load that went in twice, is a new problem each time. Alerts with one cause, such as a
 lost worker or a late job that others need, become one notice. An alert opening is an event, so a job can respond to it.
 
+The **Alerts** page is the record: what was opened, who was told and when, and who answered. It is not a list of work,
+because that is [What needs you](#what-needs-you). The bell in the app shows only the alerts that were sent to you.
+
 **Who gets told** covers what a small team needs without another tool:
 
 - **Seen it.** Someone marks the alert as theirs, so others know it is handled.
 - **Pass it on.** If nobody responds in the time you set, it goes to the next person.
 - **Quiet it** until a set time, so a known problem cannot be forgotten.
-- **A weekly rota,** with swaps for holidays.
+- **A weekly rota,** one per environment, with swaps for holidays.
 
 Calls, texts and larger rotas stay with outside on-call tools, reached through a webhook. Mail rarely wakes anyone.
 
@@ -513,18 +545,22 @@ Cleanup runs every night from the first day. These are the values it starts with
   pointer first and then the file, so a crash there leaves only another leftover.
 - **An alert opens** if cleanup fails or falls behind. The Storage tab of the capacity page shows the use, limit, time and
   growth of each kind.
-- **On a laptop** the same rules apply to its own files. Cleanup runs when Varia starts, at most once a day.
+- **On a laptop** the same rules apply to its own files. Cleanup runs when Varia starts, at most once a day. The first
+  rows of each wire are kept there for 7 days.
 
 ## Bad rows
 
 This is your logic, not Rune's policy. Row steps have an error port carrying the row, the column, the reason and running
-counts. You can fix and retry, send elsewhere, count, ignore, or stop at any threshold you write.
+counts. You can fix and retry, send elsewhere, count, ignore, or stop at a limit that you write in C#, with `bad.Count`
+and `bad.Share`. The added columns are `ErrorStep`, `ErrorColumn`, `ErrorReason` and `ErrorValue`, and for files also
+`FileName`, `LineNumber` and `RawText`.
 
-- **Nothing connected** means an unhandled error, as in any language. The step fails, and the nearest Catch around it
-  may handle it.
+- **Nothing connected** to the error port means an unhandled error, as in any language. The step fails, and the nearest
+  Catch around it may handle it.
 - **Keeping the evidence** is a choice on each destination: *commit with the load*, or *keep even if the load fails*.
   Without the second, stopping a load at 5% bad would also roll back the table that says which rows were bad. Rows kept
-  from a failed load do not count as a finished load, so a retry writes all bad rows again. Map the [attempt
+  from a failed load do not count as a finished load, so a retry writes all bad rows again. Such a destination cannot also
+  [commit together](platform-proposal.md#the-canvas) with the load, and the panel says why. Map the [attempt
   id](platform-executions.md#retry) to a column to tell the tries apart.
 - Types, lengths and empty values are checked on the worker first. Other errors in a fast database load may name only
   the batch. **Find the row** is off until you choose it on the step. It tries the failed batch again in smaller parts

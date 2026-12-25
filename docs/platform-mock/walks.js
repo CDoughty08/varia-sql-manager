@@ -2,13 +2,11 @@
 'use strict'
 
 flow('all/night-failure', { title: 'A load fails at night, and does not fail like that again', who: 'Priya at night, Kari in the morning', text: 'Nightly orders stops at 02:19 because the warehouse is full. From the mail to the finished load, and then to a check that stops it sooner next time.', steps: [
-  { go: 'jobs/alerts?as=priya&row=fail&mail=1', do: 'At 02:19 this mail reached Priya, who is on call and pressed <b>Seen it</b> at 02:31. At 08:36 Jonas wrote that there is more room now.' },
+  { go: 'jobs/alerts?as=priya&row=fail&mail=1', do: 'The record of the alert. At 02:19 this mail reached Priya, who is on call and pressed <b>Seen it</b> at 02:31. At 08:36 Jonas wrote that there is more room now.' },
   { go: 'runs/tonight?row=orders', do: '08:42. Kari starts the day here. Each line says what happens if nobody acts, and by when.' },
   { go: 'servers/logs?q=1105', do: 'Is this the first time? No. The same error stands in the logs on 19 December, in another job. The bars show the days.', hit: 'days' },
-  { go: 'runs/execution', do: 'The execution opens at the step that failed. Before a retry, press <b>Look at the space on DWH01</b>.', hit: 'space' },
-  { go: 'insight/failed-query?q=space', do: 'The query for this error is written already. It has not run. Press <b>Execute</b>.', hit: 'run' },
-  { go: 'insight/failed-query?q=space&ran=1', do: '20 GB can still be added, and the retry needs about 90 MB. Press <b>Retry 1234 on rune-prod...</b>.', hit: 'retry' },
-  { go: 'runs/retry?restored=no', do: 'Kept work is dimmed, and what runs is marked. DWH01 was not restored. Press <b>Retry from "Merge order lines" on rune-prod</b>.', hit: 'go' },
+  { go: 'runs/execution', do: 'The execution opens at the step that failed, with what the error means. Press <b>Retry 1234 on rune-prod...</b>.', hit: 'retry' },
+  { go: 'runs/retry', do: 'Varia has looked by itself: no restore since the load, and 20 GB free in DATA. Kept work is dimmed, and what runs is marked. Press <b>Retry from "Merge order lines" on rune-prod</b>.', hit: 'go' },
   { go: 'runs/live?t=38', do: '1263 went on at SE, part 4, and is at part 6 already. Press <b>Watch it run</b>.', hit: 'play' },
   { go: 'jobs/job?case=retried', do: 'The job says it in one line: failed at 02:19, finished at 08:48. The next start is tomorrow at 02:15, as always.', hit: 'say' },
   { go: 'graph/add-step?sel=reached&tools=1&pop=add:reached&q=select sum(max_size - size) / 128 from sys.database_files&nopanel=1', do: 'So load-orders should look before it loads. Paste SQL on the canvas, and the list offers <b>Query with this SQL</b>.', hit: 'put' },
@@ -61,7 +59,7 @@ flow('all/wrong-price', { title: 'A wrong price, from the failing test to Produc
   { go: 'shell/git?ahead=1&push=no', do: 'The push is refused, because others were faster. Press <b>Pull, then push</b>.', hit: 'pullpush' },
   { go: 'servers/deploy?st=prep&bv=10000&sec=graphs', do: 'Submit it to Production. A release looks like this one, finance 41: which graphs change, and which stay identical. Press <b>Submit finance 41 to rune-prod</b>.', hit: 'submit' },
   { go: 'servers/deploy?as=jonas&sec=tests', do: 'Jonas sees the tests that ran on exactly this build.', hit: 'chk-tests' },
-  { go: 'servers/deploy?as=jonas&dlg=sign', do: 'A fresh sign-in, for this release and nothing else. Press <b>Sign in and approve finance 41</b>.', hit: 'sign' },
+  { go: 'servers/deploy?as=jonas&dlg=sign', do: 'A fresh sign-in. For 10 minutes it counts for other approvals by Jonas on rune-prod too. Press <b>Sign in and approve finance 41</b>.', hit: 'sign' },
   { go: 'servers/deploy?as=jonas&st=live', do: 'Live. Tonight Nightly orders uses it.' },
   { go: 'runs/saved-values?sel=NO&back=21', do: 'The rows with the old price are still in the table. Finish 1234 first. Then set the saved value back, and the next start reads them again.' }
 ] })
@@ -80,13 +78,13 @@ flow('all/old-release', { title: 'Fix the release that runs, while main is furth
 ] })
 
 flow('all/unknown-payment', { title: 'Did the money go out?', who: 'Priya, then Kari', text: 'The connection to the bank broke after the commit was sent. Nothing is sent again by itself, and nobody has to guess.', steps: [
-  { go: 'jobs/alerts?as=priya&row=unk', do: 'Since 04:03 the result of Post settlement is unknown. After 45 minutes the next person was told too, and nobody has taken it. Press <b>Seen it</b>.', hit: 'seen' },
+  { go: 'runs/tonight?as=priya&row=settle', do: 'Since 04:03 the result of Post settlement is unknown. After 45 minutes the next person was told too, and nobody has taken it. Press <b>Seen it</b>.', hit: 'seen' },
   { go: 'jobs/job?job=Card settlement', do: '08:42. Kari takes it over. The job waits. Tomorrow at 04:00 it starts only if this is settled.', hit: 'say' },
   { go: 'runs/start?job=settle', do: 'Run it again by hand? The button is off and says why: the old commit may still arrive.' },
   { go: 'graph/call-and-tell?sel=post', do: 'A step that moves money is set like this: no retries, and <b>Ask a person</b> if the result is unknown.' },
   { go: 'runs/unknown', do: 'What was sent, to which server, and at which millisecond. Press <b>Run it here</b> to look for the batch with your own sign-in.', hit: 'look' },
-  { go: 'runs/unknown?looked=1', do: 'One row, 1,204 payments, the same amount. Choose <b>It arrived</b>.', hit: 'arrived' },
-  { go: 'runs/unknown?looked=1&ans=yes', do: 'The canvas shows what runs next. The button says what your answer does. Press <b>Count it as posted, and go on</b>.', hit: 'settle' },
+  { go: 'runs/unknown?looked=1', do: 'One row, 1,204 payments, the same amount. The note says already where Kari looked, and it is needed. Choose <b>It arrived</b>.', hit: 'arrived' },
+  { go: 'runs/unknown?looked=1&ans=yes', do: 'The canvas shows what runs next. The button says what your answer does. Press <b>Count it as posted on rune-prod</b>.', hit: 'settle' },
   { go: 'runs/unknown?settled=1', do: 'Who said it, when and why is kept. The other steps ran, and the alert closed.' },
   { go: 'shell/fix-release?done=1', do: 'Next time nobody has to look: the step gets a query that answers the question.' },
   { go: 'runs/unknown?late=1', do: 'And with the wrong answer? If the old worker comes back at 09:16 and knows better, the execution says so, and hands you the query that finds the second batch.' }
@@ -107,13 +105,13 @@ flow('all/lost-machine', { title: 'A rollout, and one machine stops answering', 
   { go: 'hosts/run-on-some?at=d&t=web-06', do: 'The other way, if web-06 had stayed silent and was left out: later, <b>Not done</b> picks only that machine. Press <b>Run on 1 machine on rune-prod</b>.', hit: 'run' }
 ] })
 
-flow('all/one-address', { title: 'One address changes for four projects', who: 'Mateo', text: 'The mail server moves. No graph is opened: the address belongs to the environment. It goes live with a release for each project, and one approval covers them all.', steps: [
-  { go: 'shell/project-settings?sel=c:mail&as=mateo', do: 'In the project, mail is only a name. Seven graphs of finance use it, and each environment says where it leads.', hit: 'slot-mail' },
+flow('all/one-address', { title: 'One address changes for four projects', who: 'Mateo', text: 'The mail server moves. No graph is opened and no release is made: the address belongs to the environment, and one approval covers all four projects.', steps: [
+  { go: 'shell/project-settings?sel=c:mail&as=mateo', do: 'In the project, mail is only a name. Eight graphs of finance use it, and each environment says where it leads.', hit: 'slot-mail' },
   { go: 'servers/environment?as=mateo&c=mail', do: 'In Production it is one line, used by all 4 projects. Type the new server here.', hit: 'address' },
   { go: 'servers/environment?as=mateo&c=mail&c_mail_Server=smtp2.acme.example', do: 'The saved password was for the old address, so it is not sent to the new one. Type it again.', hit: 'pw' },
   { go: 'servers/environment?as=mateo&c=mail&c_mail_Server=smtp2.acme.example&c_mail_pw=x&t_mail=done', do: 'Tested from the worker that will send the mail, step by step. Press <b>Save on rune-prod...</b>.', hit: 'save' },
-  { go: 'servers/connection?as=mateo&c=mail&pend=mail&P_mail_Server=smtp2.acme.example', do: 'Saved, but the live releases still use the old address. Press <b>Submit the new mail address for 4 projects</b>.', hit: 'makerel' },
-  { go: 'servers/environment?as=mateo&c=mail&pend=mail&mk=1&P_mail_Server=smtp2.acme.example', do: 'All four are named. Only the address changes, and Jonas or Aisha approves them together.', hit: 'pend' },
+  { go: 'servers/connection?as=mateo&c=mail&pend=mail&P_mail_Server=smtp2.acme.example', do: 'Saved. The old address stays in use until somebody approves the new one. Press <b>Open what waits</b>.', hit: 'openpend' },
+  { go: 'servers/deploy?case=mail&as=jonas', do: 'What Jonas sees: one change, the four projects that use it, and their jobs. One approval covers them all, and no release is made.', hit: 'approve' },
   { go: 'jobs/who-is-told?tab=channels&as=mateo', do: 'The mails of the alerts have an address of their own, and it is still the old one. Change it too, then press <b>Send a test to me</b>.', hit: 'test' },
   { go: 'runs/execution-values?v=mail&as=mateo', do: 'Each execution keeps where its connections led. The mail of last night went through the old server.' },
   { go: 'servers/audit?q=warehouse&as=mateo', do: 'An address that changed earlier, in the audit record: who, when, before and after, and who allowed it.' }

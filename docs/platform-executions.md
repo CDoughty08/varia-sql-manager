@@ -1,14 +1,13 @@
 # Executions and retry
 
-Part of the [platform proposal](platform-proposal.md). Status: the owner settled that graphs, Blueprints and Functions
-are all callables, that a called graph runs inside the execution that calls it, that a retry is a new execution, that
-variables last for one execution and its retries, and that a job runs one execution at a time. The detail is for
-discussion.
+Part of the [platform proposal](platform-proposal.md). Status: settled are that graphs, Blueprints and Functions are all
+callables, that a called graph runs inside the execution that calls it, that a retry is a new execution, that variables
+last for one execution and its retries, and that a job runs one execution at a time. The detail is for discussion.
 
 ## One start, one execution
 
-An **execution** is one start of a graph: one number, one history, one ending. Once it has ended it never runs again.
-This page uses *execution* for the thing, as SSISDB does, and *run* only as a verb.
+An **execution** is one start of a graph: one number, one history, one ending. Once it has ended it never runs again. Each
+server counts its own executions. This page uses *execution* for the thing, as SSISDB does, and *run* only as a verb.
 
 | What happens | Execution |
 | --- | --- |
@@ -71,6 +70,9 @@ changed or runs again:
   lists it and you choose: keep what the old version wrote, or run from the top. Keeping it leaves out the new steps
   before it that write something, and keeps the old answers of the steps it used, so a later step still saves how far that
   load really got. If the fix cannot work with those old answers, run from the top.
+- **Every changed setting counts,** also one that cannot alter the rows, such as the batch size. The list then names just
+  that setting.
+- **A parameter that is new in the fixed release** gets today's value of the environment, marked as new.
 - **In a loop,** finished items are found by their key, and one whose value is different now, such as a batch with other
   rows, counts as changed. An item uses only its own value, so the rest of the list may change. If three of 200 tables
   failed, you can fix the loop and copy only those three. Without a key, the loop can only keep its old list or run from
@@ -106,12 +108,14 @@ The retry screen lists all of these first, and so does the job's form when you t
   it](platform-web.md#limits-and-failures). The visible number is never used for this, because a restored server could
   give the same number out again. You can map this *write id*, or the *attempt id* that is new for every try, to a column
   or a request header.
-- The retry screen lists each load it will skip and when that load committed. It asks whether a target was restored since
-  then, because Rune cannot see that. An automatic retry does not ask, so disable the job before you restore its target.
-  After a failover to a copy that was behind, check the target yourself. If loads are missing there, do not retry. [Set
-  the saved value back](#keeping-a-value-between-executions) if it did not go back with the target, and start the job.
-  Without such a value, load each window or file since the restore point again. If another execution has loaded the same
-  table since, the screen says so.
+- The retry screen lists each load it will skip and when that load committed. On SQL Server, Rune [checks by
+  itself](#was-the-target-restored) whether the target was restored since then, and asks a person only if it was or if
+  Rune cannot tell. An automatic retry makes the same check, and waits for a person where it would have to ask. For any
+  other target the screen always asks, and an automatic retry does not, so disable the job before you restore such a
+  target. If loads are missing in the target, do not retry. [Set the saved value
+  back](#keeping-a-value-between-executions) if it did not go back with the target, and start the job. Without such a
+  value, load each window or file since the restore point again. If another execution has loaded the same table since, the
+  screen says so.
 - Another execution or loop item may have emptied and refilled the same staging table. So put emptying, loading and
   publishing it in one [container that runs again from its start](platform-containers.md#retry-in-a-graph). Without
   that, the retry screen warns you if something else has written to that table since. An automatic retry then does not
@@ -124,10 +128,80 @@ days. Every retry gets a new one. The job's own automatic retry uses the deploye
 
 **How long.** A retry needs the Stages, which are encrypted copies of your data. Each job sets how long to keep them after
 the last execution in the chain fails or is stopped. The default is 24 hours, which suits a nightly load, and a job that
-fails on Friday night may need longer. The failure alert and the execution both show until when. Once the work has
-succeeded or can no longer be retried, the Stages are deleted, unless you keep them. They also have a [size
-limit](platform-events.md#cleanup-and-size-limits). An alert warns before a half-finished load reaches that time. After
-it, you can still retry from the top.
+fails on Friday night may need longer. The failure alert and the execution both show until when. If the next start would
+cancel the failed execution earlier, they show that time. Once the work has succeeded or can no longer be retried, the
+Stages are deleted, unless you keep them. They also have a [size limit](platform-events.md#cleanup-and-size-limits). After
+that time, you can still retry from the top. No second alert opens for it, because the cause and the repair are the same.
+
+### Was the target restored?
+
+A retry skips a load that has committed. That is wrong if the target has since gone back to a time before the load. So a
+load into SQL Server reads this for the database that holds the target table, inside its own transaction and before it
+asks for [permission to commit](platform-recovery.md#ask-before-committing):
+
+```sql
+SELECT recovery_fork_guid, last_log_backup_lsn
+FROM sys.database_recovery_status WHERE database_id = DB_ID(@database);
+```
+
+The answer goes to the Varia Server together with the request, so it is there even if the reply to the commit is lost. The
+names of the server and the database go along. Every login can read this, unless somebody took the permission `VIEW ANY
+DATABASE` away from `public`. SQL Server gives the database a new `recovery_fork_guid` with every restore, also when a
+backup is restored over the same database, and when the database goes back to a snapshot. Backups, taking the database
+offline and back, and detaching and attaching its files do not change it (tested).
+
+| Before a retry, Rune finds | Then |
+| --- | --- |
+| The same `recovery_fork_guid`, and a `last_log_backup_lsn` that is not lower | No question. The screen names the database: *No restore of Warehouse found since the load* |
+| Another one, a lower number, another server, or a value that is missing or cannot be read | A person is asked. The screen shows what `msdb` says, if it can be read: when, from which backup, and up to what time |
+
+- **Which database:** often it is the one of the connection. A three-part name or a synonym can lead to another one, so
+  Rune follows it. Behind a linked server the value counts as one that cannot be read.
+- **Procedures, views and SQL that is put together as it runs** can write to databases that Rune does not see. There it
+  reads the value of the connection's database, and the screen adds *may also have written elsewhere, not checked*. An
+  automatic retry goes on, so disable the job before you restore such another database.
+- **Only `last_log_backup_lsn` is empty:** Rune leaves it out. It is always empty in the simple recovery model, for
+  example.
+- **Another `recovery_fork_guid` does not prove that the load is gone,** because a restore can reach past it. So the
+  person looks in the target.
+- **Azure SQL Database** restores into a new database, which people then rename. There Rune notes `physical_database_name`
+  from `sys.databases` instead. A change of service level changes that too, so then Rune asks although nothing was restored.
+- **What Rune cannot see:** old database files, a disk snapshot or an old image of the machine put back, and rows that
+  somebody deleted. A lower `last_log_backup_lsn` shows the first three only sometimes. So disable the job before you put
+  a target back in such a way.
+- **A failover to a copy that was behind** should count as a restore, because Microsoft says that a forced failover starts
+  [a new recovery
+  fork](https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/failover-and-failover-modes-always-on-availability-groups).
+  Until that is tested, check the target yourself after one.
+
+Tested only on SQL Server 2025 on Windows. The rest comes from [Microsoft's
+page](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-database-recovery-status-transact-sql),
+which does not list SQL Server 2016, so that one needs a test first.
+
+### A look at a known error
+
+Each connector has a short list of common error numbers and what each one means, without any values. For some of them it
+also has **one fixed check that only reads**. When a person opens the retry, Rune runs that check on a worker, with the
+job's own connection, and shows the result and its time. It never runs by itself, and nobody can edit it.
+
+The SQL Server errors 1105 and 1101 both mean that there was no room:
+
+```text
+ Filegroup FG_LOAD at 16:57 UTC: 0 MB free in 2 files
+   load1   at its limit of 4 MB
+   load2   may not grow
+ Free on drive D:   212 GB
+```
+
+- **The files** can be read by any user of the database. On Azure SQL Database the limit of the whole database is shown
+  too.
+- **The disk** is exact only with `VIEW SERVER STATE`, or `VIEW SERVER PERFORMANCE STATE` from 2022. Without it, Rune
+  shows the free room of the drive letter where SQL Server on Windows gives it. That can be wrong for a folder that is
+  really another disk, so it says *Free on drive D:*. Otherwise it says *Free disk space: not readable with this
+  connection*.
+- **It shows the room now,** not at the time of the failure. Free room does not prove that the load fits. No free room
+  does not prove that a retry fails, because a table without a clustered index can keep the pages of the failed load and
+  use them again (tested). So the screen gives facts and promises nothing.
 
 ## Which button runs it again?
 
@@ -233,8 +307,10 @@ because the rows go to a file, save the value with a step of its own after the l
 | The load commits, but saving fails | Cannot happen | The next execution reads those rows again. Merge by key, or they double |
 | The answer to the commit is lost | Unknown. Your own check is easy: if the value is `high`, the load arrived | Unknown, and the save step waits, because nothing follows an Unknown result |
 
-- **Save after the load, in the same container.** Otherwise the save can run although the load did not, and
-  those rows are skipped. This can happen in these ways:
+- **Mark the step that saves** with `saves-progress #true`. Varia lists these steps on one page, and warns before someone
+  skips such a step or marks it as done.
+- **Save after the load, in the same container.** Otherwise the save can run although the load did not, and those rows are
+  skipped. This can happen in these ways:
   - A Catch hides the failed load, and the save follows that Catch's container.
   - A Catch hides the failed Data Flow that fills the load's Stage. The load then counts as *not chosen*, and a save that
     also follows another step still runs. If this happens to one item of a loop, the load runs with the rows of the
