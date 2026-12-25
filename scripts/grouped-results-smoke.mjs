@@ -520,11 +520,11 @@ try {
   await popoutWidth(wideWindow + 300)
   await expect.poll(available).toBe(1300)
   await checkWidth(800)
+  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).not.toMatch(/\bshow\b/)
   // A group growing from inside a toolbar already as wide as its pane (Headers appearing, a pressed choice turning bold;
   // here the Show group, which folds last, by 400 px, past what the search box can give) folds it again rather than push ⋯
   // past its clipped edge, and unfolds it when the group shrinks back.
   const grown = resultsToolbar(popout).getByRole('group', { name: 'Show', exact: true }), before = (await resultsToolbarFit(popout)).fold
-  expect(before).not.toMatch(/\bshow\b/)
   await grown.evaluate(group => { const wide = group.ownerDocument.createElement('span'); wide.dataset.smokeGrowth = ''; wide.style.cssText = 'display: inline-block; width: 400px'; group.append(wide) })
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toBe('layout tight view sort space show')
   // Compact mode hides the magnifier even after Monaco loads its more specific codicon display rule.
