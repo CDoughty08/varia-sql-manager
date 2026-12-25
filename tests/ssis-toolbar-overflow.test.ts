@@ -86,6 +86,12 @@ describe('SSIS toolbar overflow', () => {
     texts.forEach((text, index) => { Object.defineProperty(text, 'clientWidth', { get: () => room(index) }); Object.defineProperty(text, 'scrollWidth', { get: () => 100 }) })
     fitToolbar(bar)
     expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
+    // A narrow button has room where the text was.
+    bar.dataset.width = '180'
+    bar.querySelector<HTMLElement>('button')!.style.width = '40px'
+    texts[1]!.style.width = '60px'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
   })
 
   it('shows a figure whole or not at all, the last one going first', () => {
@@ -122,6 +128,28 @@ describe('SSIS toolbar overflow', () => {
     bar.dataset.width = '500'
     expect(fitToolbar(bar)).toEqual([])
     expect(gone()).toEqual([])
+  })
+
+  it('takes the last labels only once every button is folded, which gives the buttons their place back', () => {
+    const bar = toolbar(400, '<b data-overflow-label="last">Succeeded</b><i data-overflow-text="whole" style="width: 60px">95ms</i><button data-overflow-item>A</button><button data-overflow-item>B</button>')
+    const label = bar.querySelector('b')!, time = bar.querySelector('i')!
+    // The style sheet lets the time shrink only while every button is folded.
+    let room = 60
+    Object.defineProperties(time, { clientWidth: { get: () => label.hasAttribute('data-overflowed') || bar.querySelector('button:not([data-overflowed])') ? 60 : room }, scrollWidth: { get: () => 60 } })
+    const gone = () => [...bar.querySelectorAll('[data-overflowed]')].map(item => item.textContent)
+    const at = (width: number) => { bar.dataset.width = String(width); fitToolbar(bar); return gone() }
+    expect(at(360)).toEqual([])
+    expect(at(300)).toEqual(['B'])
+    expect(at(195)).toEqual(['A', 'B'])
+    // Nothing is left to fold.
+    expect(at(180)).toEqual(['Succeeded', 'A', 'B'])
+    // Without a wide label there is room for a button again.
+    label.style.width = '180px'
+    expect(at(200)).toEqual(['Succeeded', 'B'])
+    // The time would be cut, though the bar itself has room.
+    room = 50
+    label.style.width = '100px'
+    expect(at(195)).toEqual(['Succeeded', 'B'])
   })
 
   it('turns a row of choices into its list once every button is folded, which gives the buttons their place back', () => {

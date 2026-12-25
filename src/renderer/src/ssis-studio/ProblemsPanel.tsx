@@ -14,7 +14,7 @@ import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import BarChoice from './BarChoice'
-import ToolbarOverflow, { overflowFigure, overflowItem } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -134,7 +134,7 @@ export default function ProblemsPanel({
         <Segmented id={`${filterId}-severity`} label="Problem severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
       </BarChoice>
 
-      <span className="ssis-bar-sep" aria-hidden="true" />
+      <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
 
       <BarChoice label="Problem source" value={sourceFilter} options={sources} onChange={chooseSource}>
         <Segmented id={`${filterId}-source`} label="Problem source" value={sourceFilter} onChange={chooseSource} segments={sources} />

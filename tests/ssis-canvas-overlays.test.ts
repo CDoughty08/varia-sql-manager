@@ -415,20 +415,39 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-bar-choice[data-overflowed] + .ssis-bar-choice-list')).toContain('display: inline-block;')
     for (const [file, count] of [['ExecutionOutputLog', 2], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
     expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
-    // With every button folded, separators and the spacer give their room before Close or More actions is cut off, in the
-    // Data Viewers bar too (the smoke suite measures the other bars), and below the narrowest editor pane so does the state's name.
-    expect(css).toMatch(/\n:is\(\.ssis-exec-log-toolbar, \.ssis-problems-toolbar, \.ssis-dv-bar\):not\(:has\(\[data-overflow-item\]:not\(\[data-overflowed\]\)\)\) \{\n  & > \.ssis-bar-sep \{ display: none; \}\n  & > \.ssis-bar-spacer \{ min-width: 0; \}/)
+    // Separators, the spacer, the title of the Data Viewers and the label of Pause give their room before a button folds.
+    // A style that took them away only once every button is folded would leave a gap with room for a button.
+    expect(rule(':is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-dv-bar) > .ssis-bar-spacer')).toContain('min-width: 0;')
+    for (const [file, count] of [['ExecutionOutputLog', 1], ['ProblemsPanel', 1], ['DataViewerPanel', 3], ['RunBar', 1]] as const) {
+      const separators = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<span [^>]*className="ssis-bar-sep"/g)!
+      expect(separators, file).toHaveLength(count)
+      for (const separator of separators) expect(separator, file).toMatch(/\{\.\.\.overflow(?:Label\(\d\)|LastLabel)\}/)
+    }
+    for (const bar of ['ssis-dv-bar', 'ssis-exec-log-toolbar', 'ssis-problems-toolbar', 'ssis-studio-run-bar']) {
+      for (const [, body] of css.matchAll(new RegExp(`\\n[^\\n{]*\\.${bar}[^\\n{]*:not\\(:has\\(\\[data-overflow-item\\]:not[^\\n{]*\\{([^]*?)\\n\\}`, 'g'))) expect(body, bar).not.toMatch(/display: none|position: absolute/)
+    }
+    const viewers = readFileSync('src/renderer/src/ssis-studio/DataViewerPanel.tsx', 'utf8')
+    expect(viewers).toContain("<span {...overflowLabel(2)}><ReservedLabel text={isPaused ? 'Resume' : 'Pause'}")
     // The title goes for a viewer's buttons only: a bar without a viewer has none, folded or not.
-    const titleRules = [...css.matchAll(/^ *(\.ssis-dv-bar\S* > \.ssis-dv-title(?: > strong)?|\.ssis-dv-bar:has\([^{]*\.ssis-dv-title(?: > strong)?) \{ display: none; \}/gm)].map(match => match[1]!)
-    expect(titleRules).toHaveLength(2)
-    for (const selector of titleRules) expect(selector).toMatch(/^\.ssis-dv-bar:has\(\[data-overflow-item\]\)/)
-    expect(css.match(/\.ssis-dv-title(?: > strong)?\b[^{}]*\{[^}]*display: none/g)).toHaveLength(2)
+    expect(viewers).toContain('<strong {...(activeEntry ? overflowLabel(1) : {})}>Data Viewers</strong>')
+    expect(css.match(/[^\n{}]*\.ssis-dv-title(?: > strong)?\b[^{}]*\{[^}]*display: none/g)).toEqual([expect.stringContaining('.ssis-dv-bar:has([data-overflow-item]) > .ssis-dv-title {')])
+    // The row counts grow while rows arrive, and give way before anything else does.
+    expect(rule('.ssis-dv-bar > .ssis-dv-metrics')).toContain('flex-shrink: 10000;')
     expect(css).toContain('\n.ssis-dv-panel {\n  container: ssis-dv / inline-size;')
     expect(inContainer('ssis-dv (max-width: 319px)')).toMatch(/\.ssis-pill\[role="status"\] > \.reserved-label \{ position: absolute;/)
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
+    // Beside the panel's tabs the package name gives way, then the process id, and then the tabs' names, before the button that hides the panel.
+    expect(rule('.ssis-exec-output-pkg')).toContain('flex-shrink: 10000; min-width: 0;')
+    expect(rule('.ssis-exec-meta-pid')).toContain('min-width: 0; overflow: hidden; text-overflow: ellipsis;')
+    expect(inContainer('ssis-dock-head (max-width: 539px)')).toContain('.ssis-exec-meta-pid { display: none; }')
+    expect(inContainer('ssis-dock-head (max-width: 439px)')).toContain('.ssis-dock-tab > .tab-label { position: absolute;')
     // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
     expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
-    expect(rule('.ssis-dv-notice > span')).toContain('flex: 1 1 200px;')
+    expect(rule('.ssis-dv-notice > span:not(.codicon)')).toContain('flex: 1 1 200px;')
+    expect(rule('.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon)')).toContain('flex-basis: min(320px, ')
+    expect(rule('.ssis-dv-notice-actions')).toMatch(/flex-wrap: wrap;.*justify-content: flex-end;.*margin-left: auto;/)
+    const choices = viewers.slice(viewers.indexOf('className="ssis-dv-notice-actions"'))
+    for (const text of ['<Segmented ', 'Choose File &amp; Export', '<span>Cancel</span>']) expect(choices.slice(0, choices.indexOf('</div>')), text).toContain(text)
     // The iteration of a loop gives way instead of folding a button when it appears.
     expect(rule('.ssis-dv-bar > .ssis-dv-iteration')).toContain('flex-shrink: 1;')
     // The end label is right-aligned at 100%, so the label at 75% must not reach it: two labels in a quarter of the axis.
@@ -456,7 +475,7 @@ describe('designer layout rules', () => {
     // as does a figure that finds no room.
     expect(inContainer('ssis-gantt (max-width: 559px)')).toMatch(/\.ssis-gantt-source-label, \.ssis-gantt-figure-label \{ position: absolute; [^}]*clip-path: inset\(50%\)/)
     expect(bar.match(/className="ssis-gantt-figure-label"/g)).toHaveLength(3)
-    expect(rule(':is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill)[data-overflowed]')).toMatch(/display: inline !important; position: absolute; [^}]*clip-path: inset\(50%\)/)
+    expect(rule(':is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill, .ssis-run-status-chip > span)[data-overflowed]')).toMatch(/display: inline !important; position: absolute; [^}]*clip-path: inset\(50%\)/)
     expect(source.indexOf('ssis-gantt-warning-strip')).toBeGreaterThan(source.indexOf('className="ssis-gantt-rows"'))
   })
 
@@ -470,12 +489,18 @@ describe('designer layout rules', () => {
     const toggles = source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('aria-pressed=') && part.includes('ssis-run-btn'))
     expect(toggles).toHaveLength(5)
     for (const toggle of toggles) expect(toggle).toContain('<ReservedLabel ')
+    const weight = (selector: string) => /font-weight: (\d+);/.exec(rule(selector))?.[1]
+    expect(weight('.ssis-run-btn.is-pressed')).toBe('600')
+    // So does Pause in the Data Viewers bar, which becomes the primary button as Resume.
+    expect(weight(':is(.ssis-run-btn, .ssis-dv-pause) > span > .reserved-label > [data-reserve]')).toBe(weight('.ssis-run-btn.is-pressed'))
+    expect(weight('button.primary')).toBe(weight('.ssis-run-btn.is-pressed'))
     // Nor does a count that comes or goes take any: the one in the bar and the one on the tab, of the output and of the problems.
     expect(source.match(/<CornerCount /g)).toHaveLength(4)
     expect(source).not.toMatch(/ssis-sub-tab-count is-(?:err|warn)/)
     expect(rule('.ssis-corner-count')).toContain('position: absolute;')
     expect(rule('.ssis-run-btn, .ssis-dock-tab')).toContain('position: relative;')
-    expect(source).toContain('<ReservedLabel text={chip.label} options={allRunStatusLabels} />')
+    expect(source).toContain('<span {...overflowLastLabel}><ReservedLabel text={chip.label} options={allRunStatusLabels} /></span>')
+    expect(readFileSync('src/renderer/src/ssis-studio/AttachDebuggerBanner.tsx', 'utf8')).toContain('<span {...overflowLastLabel}><ReservedLabel text={ssisRunStatusLabels.paused}')
     // The time is shorter once the run is over: 95ms after 00:00.0.
     expect(rule('.ssis-run-timer > :last-child')).toContain('min-width: 7ch;')
     // Paused is a button with a border, and as wide as the chip it replaces.
@@ -483,14 +508,20 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-attach-chip')).toContain('padding: 0 calc(var(--varia-space-2) - 1px);')
   })
 
-  it('takes the labels of the Run Bar before it folds a button, Stop and the target last', () => {
+  it('takes the labels of the Run Bar before it folds a button, Run Selected, Stop and the target last', () => {
     const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
     const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=")?${label}`).exec(source)?.[1])
     expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
     expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
-    expect(['Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 4])
+    expect(['Run Selected', 'Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 3, 4])
     // Also where the badge has no count to stand in for its label (100% Native): its dot stays.
     expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label">')
+    // No button folds while it, or one that stays, still has its label, and none looks like another without it.
+    const labeled = source.slice(source.indexOf('aria-label="Local SSIS execution controls"'), source.indexOf('<ToolbarOverflow />')).split('<button').slice(1).filter(part => part.includes('{...overflowItem}'))
+    expect(labeled).toHaveLength(8)
+    for (const button of labeled) expect(button).toMatch(/<span \{\.\.\.overflowLabel\(/)
+    const icons = labeled.map(button => /<Icon name=(?:"([\w-]+)"|\{validating \? 'loading' : '([\w-]+)')/.exec(button)?.slice(1).find(Boolean))
+    expect(new Set([...icons, 'play', 'debug-stop']).size).toBe(10)
     // A button without its label still says what it does.
     for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
     expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)

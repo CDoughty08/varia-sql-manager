@@ -25,7 +25,7 @@ import Segmented from '../kit/Segmented'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import { runStatusChip, type RunStatusChip } from './run-status-labels'
-import ToolbarOverflow, { overflowFigure, overflowItem, overflowText } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowText } from './ToolbarOverflow'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
 
 export interface SsisLiveDataViewerState {
@@ -334,7 +334,8 @@ export default function DataViewerPanel({
     <div ref={barRef} className="ssis-dv-bar" role="toolbar" aria-label="Live Data Viewer controls">
       <span className="ssis-dv-title">
         <Icon name="eye" />
-        <strong>Data Viewers</strong>
+        {/* Without a viewer it has the bar to itself. */}
+        <strong {...(activeEntry ? overflowLabel(1) : {})}>Data Viewers</strong>
       </span>
 
       <div className="ssis-dv-tabs" role="tablist" aria-label="Attached Data Viewers">
@@ -357,7 +358,7 @@ export default function DataViewerPanel({
       </div>
 
       {activeEntry && <>
-        <span className="ssis-bar-sep" aria-hidden="true" />
+        <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
         <span className={`ssis-pill ${badge.tone}`} title={badge.label} role="status" aria-live="polite" data-testid="ssis-dv-status">
           <Icon name={badge.icon} />
@@ -374,7 +375,7 @@ export default function DataViewerPanel({
 
         {/* The counts grow into this space or give way, so the buttons stay where they are while rows arrive. */}
         <div className="ssis-bar-spacer" />
-        <span className="ssis-bar-sep" aria-hidden="true" />
+        <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
         <button
           type="button"
@@ -386,7 +387,7 @@ export default function DataViewerPanel({
           onClick={() => { void handleControlAction(isPaused ? 'resume' : 'pause') }}
         >
           <Icon name={isPaused ? 'play' : 'debug-pause'} />
-          <ReservedLabel text={isPaused ? 'Resume' : 'Pause'} options={['Resume', 'Pause']} />
+          <span {...overflowLabel(2)}><ReservedLabel text={isPaused ? 'Resume' : 'Pause'} options={['Resume', 'Pause']} /></span>
         </button>
 
         <button
@@ -421,7 +422,7 @@ export default function DataViewerPanel({
           <span>Detach</span>
         </button>
 
-        <span className="ssis-bar-sep" aria-hidden="true" />
+        <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
         <button
           type="button"
@@ -485,14 +486,16 @@ export default function DataViewerPanel({
       <span>
         <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{activeEntry.pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {exportFormat.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
       </span>
-      <Segmented id={`${exportId}-format`} label="Data Viewer export format" value={exportFormat} segments={exportFormats} onChange={next => setExportFormat(next as SsisDataViewerExportFormat)} />
-      <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
-        <Icon name="export" />
-        <span>Choose File &amp; Export</span>
-      </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmViewerId(null)}>
-        <span>Cancel</span>
-      </button>
+      <div className="ssis-dv-notice-actions">
+        <Segmented id={`${exportId}-format`} label="Data Viewer export format" value={exportFormat} segments={exportFormats} onChange={next => setExportFormat(next as SsisDataViewerExportFormat)} />
+        <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
+          <Icon name="export" />
+          <span>Choose File &amp; Export</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmViewerId(null)}>
+          <span>Cancel</span>
+        </button>
+      </div>
     </div>}
 
     {bannerNotice && <div className={`ssis-dv-notice is-${bannerNotice.kind}`} role={bannerNotice.kind === 'err' ? 'alert' : 'status'}>

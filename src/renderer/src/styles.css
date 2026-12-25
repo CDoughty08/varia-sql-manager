@@ -7580,7 +7580,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .reserved-label > [data-reserve] { visibility: hidden; }
 .reserved-label > [data-reserve]::after { content: attr(data-reserve); }
 button > .reserved-label > [data-reserve] { font-weight: 600; }
-.ssis-run-btn > span > .reserved-label > [data-reserve] { font-weight: 600; }
+:is(.ssis-run-btn, .ssis-dv-pause) > span > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-clean-git-status { display: inline-flex; align-items: center; margin-right: 4px; flex: none; }
 /* The design surfaces become icons while the fullest bar still fits, also with wider fonts, which leaves room for the
    buttons. Once every button that can has moved to More actions, the save state becomes a dot (its border, which forced
@@ -7617,8 +7617,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-selection-overflow-item:disabled { opacity: 0.45; cursor: default; }
 /* A toolbar button folded into its toolbar's More actions menu (ToolbarOverflow.tsx). */
 [data-overflowed] { display: none !important; }
-/* A figure that found no room is still read out. */
-:is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill)[data-overflowed] { display: inline !important; position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); }
+/* A figure that found no room, and the run's state, are still read out. */
+:is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill, .ssis-run-status-chip > span)[data-overflowed] { display: inline !important; position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
 .ssis-toolbar-overflow { display: contents; }
 .ssis-selection-overflow-item > span:not([data-icon], .ssis-selection-overflow-icon-slot) { flex: 1; min-width: 0; text-align: start; }
 .ssis-selection-overflow-check { margin-inline-start: auto; }
@@ -8636,12 +8636,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-studio-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
 .ssis-studio-run-bar::-webkit-scrollbar { display: none; }
 .ssis-run-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); gap: 4px; white-space: nowrap; flex: none; }
-/* With every button that can in More actions, the status keeps its icon and tooltip, and in half a window so does Run Package. */
+/* With every button that can in More actions, the time gives way before the target. Where the status is
+   only an icon, the time is only its figure. In half a window Run Package is an icon too. */
+.ssis-studio-run-bar > .ssis-bar-sep[data-overflowed] ~ .ssis-run-timer > [data-icon] { display: none; }
 .ssis-studio-run-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
-  & > .ssis-bar-sep, & > .ssis-run-timer > [data-icon] { display: none; }
   & > .ssis-run-timer { flex-shrink: 10000; min-width: 0; overflow: hidden; }
   & > .ssis-port-split-pill, & .ssis-port-target-btn, & .ssis-port-target-label-compact { flex-shrink: 1; min-width: 0; }
-  & > .ssis-run-status-chip > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @container ssis-designer (max-width: 299px) {
   .ssis-studio-run-bar { padding-inline: var(--varia-space-1); }
@@ -8675,9 +8675,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-attach-action-btn { height: 22px; padding: 0 9px; font-size: var(--varia-size-xs); }
 
 .ssis-exec-output-dock { flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); }
-.ssis-exec-output-bar { flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-exec-output-bar { container: ssis-dock-head / inline-size; flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-exec-output-title { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; }
-.ssis-exec-output-pkg { font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-exec-output-pkg { flex-shrink: 10000; min-width: 0; font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The button that hides the panel stays in reach: the process id goes, then the names of the tabs, which stay in their tooltips. */
+@container ssis-dock-head (max-width: 539px) { .ssis-exec-meta-pid { display: none; } }
+@container ssis-dock-head (max-width: 439px) { .ssis-dock-tab > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-exec-log-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The bars of the Output, Problems and Timeline tabs and of the Data Viewers are one row of one height, so what is under
    them starts at the same place. Buttons move to More actions before anything else gives way. */
@@ -8685,11 +8688,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > * { flex-shrink: 0; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-exec-search-box { min-width: 56px; }
-/* With every button in More actions, what only separates goes too, and once each row of choices is a list, the filters
-   and the search box share what room is left, before the view's list is cut. Follow, More actions and Close keep theirs. */
-:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-dv-bar):not(:has([data-overflow-item]:not([data-overflowed]))) {
-  & > .ssis-bar-sep { display: none; }
-  & > .ssis-bar-spacer { min-width: 0; }
+/* No wider than its row's gaps, so a button folds only where it has no room. */
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-dv-bar) > .ssis-bar-spacer { min-width: 0; }
+/* With every button in More actions, and once each row of choices is a list, the filters and the search box share what room is left, before the view's list is cut. Follow, More actions and Close keep theirs. */
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) {
   & > .ssis-problem-config-pill { flex-shrink: 10000; min-width: 0; overflow: hidden; }
   &:not(:has(> .ssis-bar-choice:not([data-overflowed]))) {
     & > .ssis-bar-choice-list, & > .ssis-exec-search-box { flex-shrink: 100; min-width: 40px; }
@@ -8718,7 +8720,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .ssis-exec-filter-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-exec-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
-.ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
+.ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
 .ssis-exec-output-body:has(> .empty-state) { display: flex; flex-direction: column; }
 /* The panel under the canvas can be a few rows high. */
@@ -10179,16 +10181,13 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   flex-shrink: 0;
 }
 .ssis-dv-bar { gap: 4px; border-bottom-color: var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
-/* The counts give way first, then buttons fold, and only then are the tabs cut below their share. */
+/* The counts give way first, then the title and the label of Pause, then buttons fold, and only then are the tabs cut below their share. */
 .ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 10000; }
 .ssis-dv-bar > .ssis-dv-iteration { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
 .ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
   & > .ssis-dv-tabs { flex-shrink: 1; min-width: 92px; }
-  & > .ssis-dv-pause > .reserved-label { display: none; }
 }
-/* The title goes only for a viewer's buttons. Without a viewer it has the bar to itself. */
-.ssis-dv-bar:has([data-overflow-item]):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-dv-title > strong { display: none; }
 @container ssis-dv (max-width: 319px) {
   .ssis-dv-bar:has([data-overflow-item]) > .ssis-dv-title { display: none; }
   .ssis-dv-bar > .ssis-pill[role="status"] > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -10240,7 +10239,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dv-notice.is-warn { background: var(--varia-banner-warningBackground); }
 .ssis-dv-notice.is-err { background: var(--varia-banner-errorBackground); }
 .ssis-dv-notice.is-ok { background: var(--varia-sideBar-background); }
-.ssis-dv-notice > span { flex: 1 1 200px; min-width: 0; }
+.ssis-dv-notice > span:not(.codicon) { flex: 1 1 200px; min-width: 0; }
+/* The choices of an export stay together: beside the text, or below it at the end where the text would be a narrow column. */
+.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon) { flex-basis: min(320px, calc(100% - var(--varia-glyph-md) - 8px)); }
+.ssis-dv-notice-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .ssis-dv-find-bar {
   display: flex;
   align-items: center;

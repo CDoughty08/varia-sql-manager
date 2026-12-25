@@ -982,7 +982,7 @@ export default function ExecutionOutputLog({
         </button>
       </>}
 
-      <span className="ssis-bar-sep" aria-hidden="true" />
+      <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
 
       <BarChoice label="Output event filters" value={filter} options={filters} onChange={next => setFilter(next as OutputFilter)}>
         <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">

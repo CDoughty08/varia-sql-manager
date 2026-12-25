@@ -1181,6 +1181,10 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     // Only problems left to drop: the oldest go but for the very first, and the newest lines stay whatever they are.
     const failing = [...Array.from({ length: 200 }, (_, i) => entry('error', i)), entry('info', 200)]
     expect(messages(boundedLog(failing, 100))).toEqual([0, ...Array.from({ length: 99 }, (_, i) => i + 102)])
+    // The newest quarter stays while errors fill the rest, so the output goes on.
+    const full = Array.from({ length: ssisExecutionLimits.maxLogEntries }, (_, i) => entry('error', i)), quarter = ssisExecutionLimits.maxLogEntries / 4
+    const lines = Array.from({ length: quarter + 100 }, (_, i) => entry('info', i, 'Copy Rows'))
+    expect(boundedLog([...full, ...lines]).slice(-quarter)).toEqual(lines.slice(-quarter))
     // The one line of a container that is still running stays, whatever the tasks in it write.
     for (const level of ['info', 'error'] as const) {
       const started = [entry('info', 0, 'Package'), entry('info', 1, 'Outer Loop'), ...Array.from({ length: 200 }, (_, i) => entry(level, i + 2))]

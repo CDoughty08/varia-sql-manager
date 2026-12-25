@@ -23,6 +23,7 @@ import {
   SSIS_TARGET_LOCAL_CP_ID,
   SSIS_TARGET_LOCAL_WINDOWS_ID,
   buildPortabilityBadge,
+  portabilityTierLabel,
   type SsisExecutionTargetsSnapshot,
   type SsisPortabilityFinding,
   type SsisPortabilityReport
@@ -735,36 +736,37 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
       const html = renderToStaticMarkup(createElement(PortabilityDrawer, {
         open: true, report: value, loading: false, packageId: 'pkg-1', onReanalyze: () => {}, onJumpToNode: () => {}, onClose: () => {}
       }))
-      return { pill: /ssis-port-tier-pill ([\w-]+)/.exec(html)?.[1], blockers: /<span>Blockers<\/span><strong>(\d+)/.exec(html)?.[1] }
+      const [, tone, text] = /ssis-port-tier-pill ([\w-]+)".*?<span>([^<]*)<\/span>/.exec(html) ?? []
+      return { pill: tone, text, blockers: /<span>Blockers<\/span><strong>(\d+)/.exec(html)?.[1] }
     }
 
     // A Windows path blocks on Linux and macOS only: ready on this target, with a note for each finding.
     const ready = report([], [...native, translated], [...paths, translated])
     expect(buildPortabilityBadge(ready, false)).toMatchObject({ label: '1 Translated', tone: 'translated' })
-    expect(pill(ready)).toEqual({ pill: 'is-translated', blockers: '0' })
+    expect(pill(ready)).toEqual({ pill: 'is-translated', text: portabilityTierLabel('translatedCrossPlatform'), blockers: '0' })
 
     // A Windows target passes over the same findings without a note.
     const silent = report([], [], paths)
     expect(buildPortabilityBadge(silent, false)).toMatchObject({ label: '100% Native', tone: 'native' })
-    expect(pill(silent)).toEqual({ pill: 'is-native', blockers: '0' })
+    expect(pill(silent)).toEqual({ pill: 'is-native', text: portabilityTierLabel('nativeCrossPlatform'), blockers: '0' })
 
     // A Windows target runs its Windows-only tasks natively, whatever the package needs elsewhere.
     const windowsOnly = finding('script', 'PORT001', 'windowsRequired')
     const elsewhere = { nativeCount: 1, translatedCount: 0, windowsRequiredCount: 1, missingDependencyCount: 0, hybridEligible: true, hybridBlockedReasons: [], overallTier: 'windowsRequired' as const }
     const windows = { ...report([], [], [windowsOnly, translated]), overallTier: 'windowsRequired' as const, summary: elsewhere }
     expect(buildPortabilityBadge(windows, false)).toMatchObject({ label: '100% Native', tone: 'native' })
-    expect(pill(windows)).toEqual({ pill: 'is-native', blockers: '0' })
+    expect(pill(windows)).toEqual({ pill: 'is-native', text: portabilityTierLabel('nativeCrossPlatform'), blockers: '0' })
 
     // Hybrid Split runs the same task in its Windows slice, which its note says by another tier.
     const hybrid = { ...windows, targetVerdict: { ...windows.targetVerdict!, targetKind: 'hybridSplit' as const, effectiveTier: 'translatedCrossPlatform' as const, infoNotes: [{ ...windowsOnly, tier: 'translatedCrossPlatform' as const }] } }
     expect(buildPortabilityBadge(hybrid, false)).toMatchObject({ label: '1 Translated', tone: 'translated' })
-    expect(pill(hybrid)).toEqual({ pill: 'is-translated', blockers: '0' })
+    expect(pill(hybrid)).toEqual({ pill: 'is-translated', text: portabilityTierLabel('translatedCrossPlatform'), blockers: '0' })
     // Without a verdict the package is judged as a whole.
     expect(buildPortabilityBadge({ ...windows, targetVerdict: undefined } as SsisPortabilityReport, false)).toMatchObject({ label: '1 Windows-Only' })
 
     const blocked = report(paths, [], paths)
     expect(buildPortabilityBadge(blocked, false)).toMatchObject({ label: '2 Blockers', tone: 'blocker' })
-    expect(pill(blocked)).toEqual({ pill: 'is-blocker', blockers: '2' })
+    expect(pill(blocked)).toEqual({ pill: 'is-blocker', text: portabilityTierLabel('missingDependency'), blockers: '2' })
   })
 
   it('guards against out-of-order portability responses in SsisStudioService', async () => {

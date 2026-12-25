@@ -25,7 +25,7 @@ import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
 import { allRunStatusLabels, runStatusChip } from './run-status-labels'
-import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowLastLabel } from './ToolbarOverflow'
 import ExecutionTimelineDock from './ExecutionTimelineDock'
 import ExecutionOutputLog, {
   formatLogTime,
@@ -362,12 +362,13 @@ export default function RunBar({
       {...overflowItem}
       className="ui-button ssis-run-btn"
       data-control-variant="secondary"
+      aria-label="Run Selected"
       disabled={subsetBlocked}
       title={subsetTitle}
       onClick={onRunSelected}
     >
-      <Icon name="play" />
-      <span>Run Selected</span>
+      <Icon name="play-circle" />
+      <span {...overflowLabel(3)}>Run Selected</span>
     </button>
 
     {/* Before the buttons that fold first, so what a run changes in the bar never moves it. */}
@@ -591,12 +592,12 @@ export default function RunBar({
       </div>, targetBtnRef.current?.ownerDocument?.body ?? document.body)}
     </div>}
 
-    <span className="ssis-bar-sep" aria-hidden="true" />
+    <span {...overflowLastLabel} className="ssis-bar-sep" aria-hidden="true" />
 
     {/* A debugger pause is the state: its chip takes the status chip's place, which stays only to be read out. */}
     <span className={debuggerBanner ? 'visually-hidden' : `ssis-pill ${chip.tone} ssis-run-status-chip`} title={chip.label} role="status" aria-live="polite">
       <Icon name={chip.icon} spin={chip.spin} />
-      <ReservedLabel text={chip.label} options={allRunStatusLabels} />
+      <span {...overflowLastLabel}><ReservedLabel text={chip.label} options={allRunStatusLabels} /></span>
     </span>
     {debuggerBanner}
 
@@ -773,6 +774,7 @@ export function ExecutionOutputDock({
 
   const jumpToOutputNode = onJumpToOutputNode ?? onSelectPerfNode
 
+  const hostPids = `Host PID ${ssisHostPid}${scriptProxyPid !== undefined ? ` · Proxy PID ${scriptProxyPid}` : ''}`
   return <ResizableDock
     as="section"
     side="bottom"
@@ -798,6 +800,7 @@ export function ExecutionOutputDock({
           type="button"
           role="tab"
           aria-selected={currentTab === 'output'}
+          title="Build & Execution Output"
           className={`ssis-dock-tab${currentTab === 'output' ? ' is-active' : ''}`}
           onClick={() => selectTab('output')}
         >
@@ -809,6 +812,7 @@ export function ExecutionOutputDock({
           type="button"
           role="tab"
           aria-selected={currentTab === 'problems'}
+          title="Problems"
           className={`ssis-dock-tab${currentTab === 'problems' ? ' is-active' : ''}`}
           onClick={() => selectTab('problems')}
         >
@@ -820,6 +824,7 @@ export function ExecutionOutputDock({
           type="button"
           role="tab"
           aria-selected={currentTab === 'timeline'}
+          title="Timeline"
           className={`ssis-dock-tab${currentTab === 'timeline' ? ' is-active' : ''}`}
           onClick={() => selectTab('timeline')}
         >
@@ -834,9 +839,7 @@ export function ExecutionOutputDock({
 
       <div className="ssis-bar-spacer" />
 
-      {currentTab === 'output' && ssisHostPid !== undefined && <span className="ssis-exec-meta-pid">
-        Host PID {ssisHostPid}{scriptProxyPid !== undefined ? ` · Proxy PID ${scriptProxyPid}` : ''}
-      </span>}
+      {currentTab === 'output' && ssisHostPid !== undefined && <span className="ssis-exec-meta-pid" title={hostPids}>{hostPids}</span>}
 
       <button
         type="button"
