@@ -519,7 +519,7 @@ try {
   // the editor keeps room of its own beside it.
   await popoutWidth(wideWindow + 440)
   await expect.poll(available).toBe(1440)
-  await checkWidth(1000)
+  await checkWidth(940)
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).not.toMatch(/\bshow\b/)
   // While a group is left to fold, the rows show whole beside it too.
   expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed · [\d,]+ rows?/)
