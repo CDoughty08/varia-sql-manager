@@ -1479,8 +1479,8 @@ try {
       await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
       if (tab) await expect.poll(async () => {
         const [panel, hide] = await Promise.all([dock.boundingBox(), dock.getByRole('button', { name: 'Hide Build & Execution Output', exact: true }).boundingBox()])
-        return Boolean(panel && hide && hide.x + hide.width <= panel.x + panel.width)
-      }, { message: `Hide dock at ${width} px` }).toBe(true)
+        return panel && hide ? Math.round(hide.x + hide.width - panel.x - panel.width) : Infinity
+      }, { message: `How far Hide dock is past a panel of ${width} px` }).toBeLessThanOrEqual(0)
     }
     // Wider, the Timeline has room for all of its buttons.
     await expect(bar.getByRole('button', { name: 'More actions', exact: true })).toBeVisible()
