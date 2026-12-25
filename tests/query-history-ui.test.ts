@@ -668,11 +668,13 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(container.querySelectorAll('[role="option"]')).toHaveLength(3)
 
     // Filter by BigQuery
-    const bqBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'BigQuery')!
-    expect(bqBtn.closest('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('Filter by provider')
-    await act(async () => { bqBtn.click(); await Promise.resolve() })
+    const engine = container.querySelector<HTMLSelectElement>('select[aria-label="Filter by engine"]')!
+    expect([...engine.options].map(option => option.textContent)).toEqual(['All engines', 'SQL Server', 'BigQuery'])
+    await act(async () => { engine.value = 'bigquery'; engine.dispatchEvent(new Event('change', { bubbles: true })); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
     expect(container.textContent).toContain('analytics-prod')
+    // A long name is cut in the details line, so each part has its own tooltip.
+    expect([...container.querySelectorAll('.qh-detail-target > *')].map(part => part.getAttribute('title'))).toEqual(['analytics-prod', 'analytics'])
 
     // Reset and filter by Pinned
     const resetBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Reset')!
@@ -680,6 +682,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await act(async () => { resetBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(3))
     expect(resetBtn.disabled).toBe(true)
+    expect(engine.value).toBe('')
 
     const pinnedBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'Pinned')!
     await act(async () => { pinnedBtn.click(); await Promise.resolve() })

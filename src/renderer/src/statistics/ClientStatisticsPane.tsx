@@ -36,11 +36,11 @@ export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
   const canReset = !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !running && !busy && runs.length > 0
   return <div className="client-statistics">
     <div className="client-statistics-tools">
-      <label>Execution <select aria-label="Statistics execution" value={selected?.queryId ?? ''} disabled={!runs.length} onChange={event => service.select(tabId, event.target.value)}>
+      <label>Execution <select className="ui-field" aria-label="Statistics execution" value={selected?.queryId ?? ''} disabled={!runs.length} onChange={event => service.select(tabId, event.target.value)}>
         {!runs.length && <option value="">No samples</option>}
         {runs.map(run => <option key={run.queryId} value={run.queryId}>Run {run.sequence} · {statusWords[run.status]} · {run.server ? run.server + ' / ' : ''}{run.database} · context {run.scope}{run.livePlan ? ' · live plan' : run.actualPlan ? ' · actual plan' : ''}</option>)}
       </select></label>
-      <button type="button" disabled={!canReset} onClick={() => void commands.execute('query.resetClientStatistics', resetArgs, 'toolbar')}>Reset Statistics</button>
+      <button type="button" className="ui-button" disabled={!canReset} onClick={() => void commands.execute('query.resetClientStatistics', resetArgs, 'toolbar')}>Reset Statistics</button>
     </div>
     {!selected ? <p>Turn on Include Client Statistics in the Query menu or toolbar, then execute a query.</p>
       : selected.status === 'running' ? <p role="status">Collecting statistics. The sample appears when execution ends.</p> : <>

@@ -1,7 +1,7 @@
 import type { ResultColumn } from '../../../shared/contracts'
 import { clampSplitWidth } from '../kit/resizable-split'
 import { gridLimits as g } from '../grid/constants'
-import { formatJson, formatXml } from './doc-format'
+import { formatJson, formatXml, type Formatted, type FormatRefusal } from './doc-format'
 import { formatCount, plural } from './status'
 import type { ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
@@ -104,11 +104,20 @@ export function previewSizeText(column: Pick<ResultColumn, 'wire'>, raw: { reado
 }
 
 /** Pretty-prints JSON or XML when requested and within bounds; returns `{ text, formatted: false }` otherwise. */
-export function formatPreviewContent(text: string, language: ResolvedPreviewLanguage, truncated: boolean): { readonly text: string; readonly formatted: boolean } {
-  if (truncated || text.length === 0 || text.length > g.formattedChars) return { text, formatted: false }
+export function formatPreviewContent(text: string, language: ResolvedPreviewLanguage, truncated: boolean): Formatted {
+  if (truncated || text.length === 0) return { text, formatted: false }
   if (language === 'json') return formatJson(text)
   if (language === 'xml') return formatXml(text)
   return { text, formatted: false }
+}
+
+/** Why the shown value has no Pretty view, for the button that is off. */
+export function unformattedReason(raw: { readonly text: string; readonly truncated: boolean }, language: ResolvedPreviewLanguage, refused: FormatRefusal | undefined): string {
+  if (language !== 'json' && language !== 'xml') return 'Only JSON and XML values can be formatted'
+  if (raw.truncated) return 'A truncated value cannot be formatted'
+  if (refused === 'size' || raw.text.length > g.formattedChars) return 'Too large to format'
+  if (refused === 'depth') return 'Nested too deeply to format'
+  return raw.text.length === 0 ? 'Nothing to format' : `Not valid ${language === 'json' ? 'JSON' : 'XML'}, so it cannot be formatted`
 }
 
 /** Sanitizes NUL bytes for clipboard writes (Windows CF_UNICODETEXT truncates at the first NUL), leaving every line break and tab verbatim. */

@@ -5795,10 +5795,10 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .pin-baseline-meta, .pin-baseline-hint { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .compare-target-body { display: flex; flex-direction: column; align-items: stretch; gap: 1px; flex: 1 1 auto; min-width: 0; }
 .compare-target-name { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.compare-target-line { display: flex; align-items: baseline; gap: var(--varia-space-2); min-width: 0; }
+/* Only for a result with a number or a badge: its rows are at the end of the name's line. */
 .compare-target-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.compare-target small { margin-left: auto; flex-shrink: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
-/* A named result's number, beside its name; its rows stay at the row's end. */
-.compare-target small.compare-target-number { margin-left: 0; }
+.compare-target small { flex-shrink: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .compare-chip { flex-shrink: 0; padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 .compare-sides { display: flex; align-items: center; gap: var(--varia-space-1); }
 .compare-side { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
@@ -15310,7 +15310,11 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qh-error-popover-text { margin: 0 0 var(--varia-space-2); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-editorWidget-foreground); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
 .qh-filters { background: var(--varia-panel-background); }
 .qh-search-box { flex: 1 0 180px; min-width: 140px; max-width: 320px; }
-.qh-filter-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); flex-shrink: 0; }
+.qh-filter-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); flex-shrink: 0; text-overflow: ellipsis; }
+/* The strip never shrinks what it holds, so a long name is cut here, whole in its tooltip. */
+.qh-filter-select, .qh-detail-target > * { max-width: 160px; }
+.qh-detail-target { display: inline-flex; gap: var(--varia-space-1); }
+.qh-detail-target > * { overflow: hidden; text-overflow: ellipsis; }
 .qh-filter-select:disabled { opacity: 0.5; }
 .qh-body { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .qh-split { flex: 1 1 auto; min-width: 0; min-height: 0; }

@@ -3,12 +3,13 @@ import { onUnexpectedError } from '../core/errors'
 import { gridLimits as g } from '../grid/constants'
 import { PreviewPool } from './PreviewPool'
 import type { PreviewLanguage } from './cell-preview'
+import type { FormatRefusal } from './doc-format'
 import type { CellValue, ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
 import type { CellCapLimits } from './status'
 
 export interface TargetCell { readonly entry: EntryKey; readonly row: number; readonly column: number }
-export interface PrettyCache { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean }
+export interface PrettyCache { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean; readonly refused?: FormatRefusal }
 export interface PinnedSnapshot {
   readonly base: ResultHandle
   readonly revision: number

@@ -529,12 +529,11 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
                 return <label key={target.entry.key} className={picker.target === target.entry.key ? 'compare-target picked' : 'compare-target'}>
                   <input type="radio" name={ids + 'target'} checked={picker.target === target.entry.key} onChange={() => compare.pick(tabId, target.entry.key)} />
                   <span className="compare-target-body">
-                    <span className="compare-target-name" {...number ? { title: `${entryName(target.entry)} · ${number}` } : {}}>{entryName(target.entry)}</span>
-                    <span className="compare-target-meta">
+                    <span className="compare-target-line"><span className="compare-target-name" {...number ? { title: `${entryName(target.entry)} · ${number}` } : {}}>{entryName(target.entry)}</span><small>{rows(target.entry)}</small></span>
+                    {(number || paired < all) && <span className="compare-target-meta">
                       {number && <small className="compare-target-number">{number}</small>}
                       {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
-                      <small>{rows(target.entry)}</small>
-                    </span>
+                    </span>}
                   </span>
                 </label>
               })}
@@ -557,11 +556,8 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
                   </div> : <label className="compare-target-radio">
                     <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
                     <span className="compare-target-body">
-                      <span className="compare-target-name" title={baseline.label}>{baseline.label}</span>
-                      <span className="compare-target-meta">
-                        {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
-                        <small>{formatCount(baseline.rows)} {baseline.rows === 1 ? 'row' : 'rows'}</small>
-                      </span>
+                      <span className="compare-target-line"><span className="compare-target-name" title={baseline.label}>{baseline.label}</span><small>{formatCount(baseline.rows)} {baseline.rows === 1 ? 'row' : 'rows'}</small></span>
+                      {paired < all && <span className="compare-target-meta"><span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span></span>}
                     </span>
                   </label>}
                   <span className="compare-target-actions">
@@ -592,11 +588,8 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
                 return <label key={target.id} className={picker.target === target.id ? 'compare-target picked' : 'compare-target'}>
                   <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
                   <span className="compare-target-body">
-                    <span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span>
-                    <span className="compare-target-meta">
-                      {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
-                      <small>{rows(target.entry)}</small>
-                    </span>
+                    <span className="compare-target-line"><span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span><small>{rows(target.entry)}</small></span>
+                    {paired < all && <span className="compare-target-meta"><span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span></span>}
                   </span>
                 </label>
               })}

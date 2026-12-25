@@ -22,7 +22,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
   detectPreviewLanguage, formatPreviewContent,
-  inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
+  inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, unformattedReason, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import { PreviewSlot } from './PreviewPool'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
@@ -527,7 +527,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     if (!format || !currentLoaded || !handle || row === undefined || column === undefined) return
     if (rawText.length <= previewWorkerThreshold) {
       const pretty = formatPreviewContent(rawText, format, false)
-      slot.accept({ ...currentLoaded, pretty: { lang: format, text: pretty.formatted ? pretty.text : '', formatted: pretty.formatted } })
+      slot.accept({ ...currentLoaded, pretty: { lang: format, text: pretty.formatted ? pretty.text : '', formatted: pretty.formatted, refused: pretty.refused } })
       return
     }
     return slot.read(signal => handle.getCell(row, column, { format, signal }), hold, format)
@@ -705,7 +705,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       </div>
       <div className="cell-preview-actions">
         <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
-          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : 'Value cannot be pretty-printed' },
+          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty?.lang === resolvedLang ? pretty.refused : undefined) : undefined },
           { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
         ]} />
         <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>

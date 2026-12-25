@@ -224,6 +224,9 @@
 - **Narrow panels name their cell:** the head of a narrow side panel shows which result or cell it is about before its own title.
 - **Amber only for warnings:** the line under a Pivot's or highlighted grid, and notices such as "Copied", are plain text unless something is cut, partial or out of date.
 - **Steadier multi-server summaries:** every server's card shows its state in the same place, whatever the length of its name, and the summary, the output toolbar and the status bar agree on the rows a run changed.
+- **Cell Preview says why it cannot format a value:** when **Pretty** is off, its tooltip gives the reason: the formatted value would be too large, it is nested too deeply, it was truncated, it is not valid JSON or XML, or it is another kind of value. The language list keeps one width, so **Pretty** and **Raw** stay put as you move from cell to cell.
+- **Query History's filters fit:** engines are now a list instead of three buttons, so every filter and **Reset** fits beside Object Explorer in a 1440-pixel window. A long server name is shortened, with the whole name in its tooltip, and no longer pushes the other filters or **Error details** out of view.
+- **Tidier result tools:** in **Compare**, a result's row count is on the same line as its name. The run list and **Reset Statistics** in **Client Statistics** are as tall as the lists in the query toolbar.
 - **Comparisons name both sides:** the comparison toolbar keeps the two result names and the match rule readable, and shortens or folds away its other controls first.
 
 - **Smoother work with large values:** Cell Preview, and tabs opened from a cell, fill a value of many thousands of lines without pausing, moving sideways or wrapping again each time its line numbers gain a digit. Closing or switching to a tab with results takes less time before the editor responds.

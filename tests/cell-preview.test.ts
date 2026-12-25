@@ -7,7 +7,7 @@ import { gridLimits as grid } from '../src/renderer/src/grid/constants'
 import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, unformattedReason } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
@@ -225,6 +225,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     }),
     notify,
     raw: () => act(() => { raw().click() }),
+    prettyTitle: () => container.querySelector<HTMLButtonElement>('.segmented-option[data-value="pretty"]')!.title,
     canPin: () => !button('Pin Cell Preview').disabled,
     facts: () => container.querySelector('.profile-facts')?.textContent,
     stats: () => container.querySelector('.cell-preview-stat')?.textContent,
@@ -239,6 +240,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     answer: (index: number, text: string, truncated = false) => act(async () => {
       asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated, error: false })
     }),
+    refuse: (index: number, text: string, refused?: 'size' | 'depth') => act(async () => { asked[index].resolve({ text, formatted: false, isNull: false, truncated: false, error: false, refused }) }),
     load: () => act(() => {
       const load = button('Load Cell Preview')
       load.focus()
@@ -280,6 +282,22 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
 describe('CellPreviewPanel remounts', () => {
   const defaults = { language: 'auto', raw: false, wrap: true, whitespace: false }
   const customized = { language: 'json', raw: true, wrap: false, whitespace: true }
+
+  it('says why a value has no Pretty view: its size, its nesting, its text or its kind', async () => {
+    const large = JSON.stringify({ value: 'x'.repeat(previewWorkerThreshold) })
+    for (const [refused, title] of [['size', 'Too large to format'], ['depth', 'Nested too deeply to format'], [undefined, 'Not valid JSON, so it cannot be formatted']] as const) {
+      const panel = previewFixture()
+      panel.render(true)
+      await panel.answer(0, large)
+      expect(panel.prettyTitle()).toBe('Formatting…')
+      await panel.refuse(1, large, refused)
+      expect(panel.prettyTitle()).toBe(title)
+      panel.unmount()
+    }
+    expect(unformattedReason({ text: 'plain', truncated: false }, 'plaintext', undefined)).toBe('Only JSON and XML values can be formatted')
+    expect(unformattedReason({ text: '{"a":', truncated: true }, 'json', undefined)).toBe('A truncated value cannot be formatted')
+    expect(unformattedReason({ text: ' '.repeat(grid.formattedChars + 1), truncated: false }, 'xml', undefined)).toBe('Too large to format')
+  })
 
   it('restores the frozen value and options across a sort, then unpins to the latest selection', async () => {
     const panel = previewFixture()

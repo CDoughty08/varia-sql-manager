@@ -24,6 +24,16 @@ describe('shared control styles', () => {
     expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
   })
+  it('cuts a long name in Query History, so one connection cannot push the filters or Error details out of the row', () => {
+    const names = '.qh-filter-select, .qh-detail-target > *'
+    expect([value(names, 'max-width'), value('.qh-filter-select', 'text-overflow'), value('.qh-detail-target > *', 'text-overflow'), value('.qh-detail-target > *', 'overflow')]).toEqual(['160px', 'ellipsis', 'ellipsis', 'hidden'])
+  })
+  it('gives the list and button of Client Statistics the shared control height', () => {
+    const pane = readFileSync('src/renderer/src/statistics/ClientStatisticsPane.tsx', 'utf8')
+    expect(pane).toContain('<select className="ui-field" aria-label="Statistics execution"')
+    expect(pane).toMatch(/<button type="button" className="ui-button"[^\n]*Reset Statistics/)
+    expect(base.filter(({ selector }) => /\.client-statistics-tools.*(?:select|button)/.test(selector))).toEqual([])
+  })
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
     expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
     // Prose for reading is a step larger than the controls.

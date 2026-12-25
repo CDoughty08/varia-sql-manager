@@ -216,7 +216,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Once open, Cell preview follows the active cell as you move through the grid unless **Pin** is active. Its bar shows the
   column's SQL type, line count and UTF-8 byte size (a binary value's stored bytes instead, "3 B" for `0x02FF00`; "first
   64 KB" when Varia keeps only the start), stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
-  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
+  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
   Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down instead of covering it, and counts the matches
   unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
