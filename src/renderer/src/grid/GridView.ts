@@ -3221,9 +3221,11 @@ export class GridView {
     else target.removeAttribute('aria-sort')
   }
 
-  /** What a column's header needs for its text: the name, and the gap and type after it when types are shown. */
+  /** What a column's header needs for its text: the name with a comparison's marks, and the gap and type after it when types are shown. */
   private headerTextWidth(column: number): number {
-    const name = this.headerWidth(columnTitle(this.descriptor.columns[column].name))
+    let name = this.headerWidth(columnTitle(this.descriptor.columns[column].name))
+    if (this.diff && this.o.diffKeys?.[column]) name += this.headerWidth('⚷') + g.headerMarkGap
+    if (this.diff && this.o.diffChanged?.[column]) name += this.headerWidth('•') + g.headerMarkGap
     return this.showTypes ? name + g.typeGap + this.typeWidth(this.types[column]) : name
   }
 

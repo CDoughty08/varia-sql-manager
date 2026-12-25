@@ -2036,11 +2036,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0 var(--varia-space-1); }
   .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
   .output-toolbar > .output-tools { grid-area: 1 / 3; }
-  /* The status keeps one place, between the views and the output's buttons, whichever view shows. */
-  .output-panel > .output-toolbar > .output-status { min-width: 0; grid-area: 1 / 2; }
+  /* The status goes between the views and the output's buttons while the results tools have the second row; in the other
+     views it has that row, beside Plan history, and so room for every fact. */
+  .output-panel > .output-toolbar > .output-status { min-width: 0; grid-area: 2 / 1 / auto / -1; }
+  .output-panel > .output-toolbar:has(> .results-toolbar) > .output-status { grid-area: 1 / 2; }
+  .output-panel > .output-toolbar:has(> button) > .output-status { grid-area: 2 / 2 / auto / -1; }
   .output-toolbar > .output-spacer { display: none; }
-  /* Plan history, the one button of the Execution plan view. */
-  .output-toolbar > button { grid-area: 2 / 1 / auto / -1; justify-self: start; }
+  /* Plan history, the one button of the Execution plan view: its column is as wide as it, under the views. */
+  .output-panel > .output-toolbar:has(> button) { grid-template-columns: max-content minmax(0, 1fr) auto; }
+  .output-toolbar:has(> button) > .output-views { grid-area: 1 / 1 / auto / span 2; }
+  .output-toolbar > button { grid-area: 2 / 1; justify-self: start; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
 }
 /* Operations over whole results (OperationStrip, ResultOperations): the toolbar's strip with its meter and Cancel, the

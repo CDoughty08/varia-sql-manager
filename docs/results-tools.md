@@ -657,7 +657,8 @@ tools) first, already in a window of the default size, then **Results as Tabs**.
 Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Choose Columns**,
 **Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
 finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second
-row, while the outcome stays in the first between the view tabs and the output's buttons, so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
+row, while the outcome stays in the first between the view tabs and the output's buttons (in **Messages** and **Execution
+plan**, which have no such tools, the summary has the second row), so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
 pane's Pivot builder drops its explanations so **Build Pivot** stays visible.
 
 Use **⋯** to reach folded tools, including **Results as Tabs**, **Choose Columns…** and
