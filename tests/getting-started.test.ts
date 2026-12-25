@@ -263,7 +263,10 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(cpExecHtml).toContain('dts-facade/')
 
       const runHtml = render(enabled, createElement(SsisRunAndGanttVisual))
-      expect(runHtml).toContain('Pause at Start')
+      // As the app shows it: one Paused chip, and red only for what failed, which this run did not.
+      expect(runHtml).toContain('Paused</span>')
+      expect(runHtml).not.toContain('PID')
+      expect(runHtml).not.toContain('is-critical')
       expect(runHtml).toContain('Live Data Viewer')
       expect(runHtml).toContain('+42% vs avg')
 
