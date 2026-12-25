@@ -1419,7 +1419,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(reserved(empty)).toContain('Errors (2000)')
     expect(reserved(full)).toEqual(reserved(empty))
     expect(empty.textContent).not.toContain('left out')
-    const list = (host: HTMLElement) => host.querySelector<HTMLElement>('.ssis-bar-choice-list')!.style.width
+    const list = (host: HTMLElement) => host.querySelector<HTMLElement>('.ssis-bar-choice-list[aria-label="Output event filters"]')!.style.width
     expect(list(empty)).toContain(`${'Row Counts (2000)'.length}ch`)
     expect(list(full)).toBe(list(empty))
     // A note of the panel's own, without the time, level and source of a message.

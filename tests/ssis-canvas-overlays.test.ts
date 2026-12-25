@@ -336,8 +336,9 @@ describe('designer layout rules', () => {
     expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-designer-bar > .ssis-bar-sep')
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-studio-run-bar { padding-inline: var(--varia-space-1); }')
-    // The timer is there from the start, so the narrowest bars need its room.
-    expect(inContainer('ssis-designer (max-width: 299px)')).toMatch(/\.ssis-studio-run-bar > \.ssis-run-timer \{ position: absolute;/)
+    // The timer is there from the start: with every button folded it gives way before More actions does, whatever the width.
+    expect(css).toMatch(/\.ssis-studio-run-bar:not\([^{]*\{[^@]*& > \.ssis-run-timer \{ flex-shrink: 10000; min-width: 0; overflow: hidden; \}/)
+    expect(readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')).toMatch(/\{\.\.\.overflowFigure\}\s*className="ssis-run-timer"/)
     expect(inContainer('ssis-designer (max-width: 239px)')).toMatch(/\[aria-label="Toggle SSIS Toolbox"\] \{ display: none; \}\s*\.ssis-bar-spacer \{ min-width: 0; \}\s*\.ssis-studio-run-bar > \.ssis-run-status-chip:not\(\.ssis-attach-chip\) \{ position: absolute;/)
     expect(toolboxHasRoom(239)).toBe(false)
   })
@@ -385,8 +386,10 @@ describe('designer layout rules', () => {
 
   it('keeps every filter, row count and time label of those bars whole in a narrow pane', () => {
     expect(rule('.ssis-bar-choice[data-overflowed] + .ssis-bar-choice-list')).toContain('display: inline-block;')
-    for (const [file, count] of [['ExecutionOutputLog', 1], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
+    for (const [file, count] of [['ExecutionOutputLog', 2], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
     expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
+    // Once all of that is not enough, a state's name goes before Close or More actions does (the smoke suite measures the bars).
+    expect(inContainer('ssis-dv (max-width: 319px)')).toMatch(/\.ssis-pill\[role="status"\] > \.reserved-label \{ position: absolute;/)
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
     // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
     expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
@@ -418,7 +421,7 @@ describe('designer layout rules', () => {
     // as does a figure that finds no room.
     expect(inContainer('ssis-gantt (max-width: 559px)')).toMatch(/\.ssis-gantt-source-label, \.ssis-gantt-figure-label \{ position: absolute; [^}]*clip-path: inset\(50%\)/)
     expect(bar.match(/className="ssis-gantt-figure-label"/g)).toHaveLength(3)
-    expect(rule('.ssis-gantt-kpi[data-overflowed]')).toMatch(/display: inline !important; position: absolute; [^}]*clip-path: inset\(50%\)/)
+    expect(rule(':is(.ssis-gantt-kpi, .ssis-run-timer, .ssis-problem-config-pill)[data-overflowed]')).toMatch(/display: inline !important; position: absolute; [^}]*clip-path: inset\(50%\)/)
     expect(source.indexOf('ssis-gantt-warning-strip')).toBeGreaterThan(source.indexOf('className="ssis-gantt-rows"'))
   })
 
@@ -451,6 +454,8 @@ describe('designer layout rules', () => {
     expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
     expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
     expect(['Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 4])
+    // Also where the badge has no count to stand in for its label (100% Native): its dot stays.
+    expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label">')
     // A button without its label still says what it does.
     for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
     expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)

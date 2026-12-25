@@ -25,7 +25,7 @@ import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
 import { allRunStatusLabels, runStatusChip } from './run-status-labels'
-import ToolbarOverflow, { overflowItem, overflowLabel } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
 import ExecutionTimelineDock from './ExecutionTimelineDock'
 import ExecutionOutputLog, {
   formatLogTime,
@@ -461,7 +461,7 @@ export default function RunBar({
         {effectivePortabilityLoading && !effectivePortabilityReport
           ? <Icon name="loading" spin />
           : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} aria-hidden="true" />}
-        <span {...(portabilityBadge.compactCount ? overflowLabel(4) : {})} className="ssis-port-badge-label">{portabilityBadge.label}</span>
+        <span {...overflowLabel(4)} className="ssis-port-badge-label">{portabilityBadge.label}</span>
         {portabilityBadge.compactCount && <span className="ssis-port-badge-compact-count">{portabilityBadge.compactCount}</span>}
       </button>}
 
@@ -600,7 +600,9 @@ export default function RunBar({
     </span>
     {debuggerBanner}
 
+    {/* Stays to be read out where the narrowest bars have no room for it. */}
     <span
+      {...overflowFigure}
       className="ssis-run-timer"
       aria-label="Execution elapsed time"
       data-testid="ssis-run-elapsed"

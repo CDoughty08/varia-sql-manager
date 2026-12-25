@@ -422,6 +422,13 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     const count = el.querySelector('[aria-label="Problems"] .ssis-sub-tab-count')!
     expect([count.textContent, count.className, count.getAttribute('title')]).toEqual(['1', 'ssis-sub-tab-count is-err', '1 error, 1 warning, 1 info'])
     expect(el.querySelector('[aria-label="Build & Execution Output"] .ssis-sub-tab-count')).toBeNull()
+    // Over the corner of an icon, a longer number would cover the label.
+    const many = mountUi(createElement(RunBar, {
+      status: 'idle', selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 100, warningCount: 0, problemErrorCount: 99,
+      onRunPackage: () => {}, onRunSelected: () => {}, onTogglePauseAtStart: () => {}, onStop: () => {}, onToggleOutput: () => {}, onToggleProblems
+    }))
+    const shown = (label: string) => { const badge = many.querySelector(`[aria-label="${label}"] .ssis-sub-tab-count`)!; return [badge.textContent, badge.getAttribute('title')] }
+    expect([shown('Problems'), shown('Build & Execution Output')]).toEqual([['99', '99 errors'], ['99+', '100 errors']])
 
     // Validate Package must NEVER auto-run on mount!
     expect(onValidate).not.toHaveBeenCalled()

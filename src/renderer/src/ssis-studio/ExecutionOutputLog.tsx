@@ -648,6 +648,11 @@ const GROUP_HEADER_HEIGHT_PX = 28
 const VIRTUAL_OVERSCAN_ROWS = 20
 const VIRTUALIZE_THRESHOLD_ROWS = 80
 
+const viewModes = [
+  { value: 'grouped', label: 'Grouped', title: 'Group streaming events by Executable / Task with status, duration, and row counts' },
+  { value: 'flat', label: 'Flat', title: 'Show flat chronological event stream' }
+] as const satisfies readonly { readonly value: OutputViewMode; readonly label: string; readonly title: string }[]
+
 export default function ExecutionOutputLog({
   status,
   packageName,
@@ -948,10 +953,9 @@ export default function ExecutionOutputLog({
 
   return <div className="ssis-exec-log-view">
     <div className="ssis-exec-log-toolbar" role="toolbar" aria-label="Execution output controls">
-      <Segmented id={modeId} label="Output view mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={[
-        { value: 'grouped', label: 'Grouped', title: 'Group streaming events by Executable / Task with status, duration, and row counts' },
-        { value: 'flat', label: 'Flat', title: 'Show flat chronological event stream' }
-      ]} />
+      <BarChoice label="Output view mode" value={viewMode} options={viewModes} onChange={next => setViewMode(next as OutputViewMode)}>
+        <Segmented id={modeId} label="Output view mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={viewModes} />
+      </BarChoice>
 
       {viewMode === 'grouped' && <>
         <button

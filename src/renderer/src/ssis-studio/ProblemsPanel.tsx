@@ -14,7 +14,7 @@ import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import BarChoice from './BarChoice'
-import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -142,7 +142,7 @@ export default function ProblemsPanel({
 
       <div className="ssis-bar-spacer" />
 
-      {configLoaded && <span className="ssis-pill neutral ssis-problem-config-pill" title="Custom .varia/linter.json rules active">
+      {configLoaded && <span {...overflowFigure} className="ssis-pill neutral ssis-problem-config-pill" title="Custom .varia/linter.json rules active">
         linter.json
       </span>}
 

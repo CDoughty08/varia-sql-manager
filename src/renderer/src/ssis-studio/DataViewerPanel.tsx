@@ -359,7 +359,7 @@ export default function DataViewerPanel({
       {activeEntry && <>
         <span className="ssis-bar-sep" aria-hidden="true" />
 
-        <span className={`ssis-pill ${badge.tone}`} role="status" aria-live="polite" data-testid="ssis-dv-status">
+        <span className={`ssis-pill ${badge.tone}`} title={badge.label} role="status" aria-live="polite" data-testid="ssis-dv-status">
           <Icon name={badge.icon} />
           <ReservedLabel text={badge.label} options={allViewerLabels} />
         </span>

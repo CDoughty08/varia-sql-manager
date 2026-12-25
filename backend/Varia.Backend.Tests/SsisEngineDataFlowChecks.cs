@@ -1871,6 +1871,19 @@ internal static class SsisEngineDataFlowChecks
             check(stopReached && stopStates.Count(s => s == "released") == 1 && stopStates[^1] == "released" && !stopStates.Contains("detached"),
                 "Stopping a run releases its Data Viewers with their final counts instead of reporting them as detached");
 
+            // Each path's rows are in the log before the finish of its data flow, however that ended.
+            static bool LogsRowsBeforeFinish(CapturingTelemetrySink captured, string outcome)
+            {
+                var log = captured.Events.Where(e => e.Source == "DF_Viewer").ToList();
+                var rowsAt = log.FindIndex(e => e.Level == "rows" && e.Message.StartsWith("Src to Cnt: ", StringComparison.Ordinal));
+                return rowsAt >= 0 && log.FindIndex(e => e.Message.StartsWith($"Finished 'DF_Viewer' ({outcome}", StringComparison.Ordinal)) > rowsAt;
+            }
+            await File.WriteAllTextAsync(srcCsv, "1,a\r\n2,b\r\n3,c\r\n4,d\r\n5,e\r\nnot a number,f\r\n", Encoding.UTF8);
+            var failSink = new CapturingTelemetrySink();
+            var failRes = await new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions { TelemetrySink = failSink });
+            check(LogsRowsBeforeFinish(stopSink, "canceled"), "The execution log has the rows of each path of a data flow that was stopped");
+            check(!failRes.Succeeded && LogsRowsBeforeFinish(failSink, "failed"), "The execution log has the rows of each path of a data flow that failed");
+
             // A component that fails after a viewer's path ended releases every viewer; the finished one has nothing to add.
             List<string> StatesOf(Action<NativeDataViewerSession> act)
             {

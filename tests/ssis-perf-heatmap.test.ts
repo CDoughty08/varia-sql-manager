@@ -724,16 +724,31 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(rowsCollapsed.length).toBe(1)
   })
 
-  it('labels each mark of a very short run differently', () => {
-    const host = mount(createElement(ExecutionTimelineDock, {
-      snapshot: buildLocalPerfSnapshot({
-        packageId: 'p', packageName: 'P', runId: 'r', status: 'succeeded', elapsedMs: 1, spansTruncated: false, totalSpanCount: 1,
-        spans: [{ spanId: 'a#1', nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }],
-        nodeStats: [{ nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', minStartMs: 0, maxEndMs: 1, totalDurationMs: 1, executionCount: 1 }]
-      }),
-      heatMapEnabled: true
-    }))
-    expect([...host.querySelectorAll('.ssis-gantt-tick')].map(tick => tick.textContent)).toEqual(['0ms', '0.25ms', '0.5ms', '0.75ms', '1ms'])
+  it('labels each mark of a very short run differently, and marks an axis with long labels', () => {
+    const axis = (ms: number) => {
+      const host = mount(createElement(ExecutionTimelineDock, {
+        snapshot: buildLocalPerfSnapshot({
+          packageId: 'p', packageName: 'P', runId: 'r', status: 'succeeded', elapsedMs: ms, spansTruncated: false, totalSpanCount: 1,
+          spans: [{ spanId: 'a#1', nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', startedAtMs: 0, endedAtMs: ms, durationMs: ms, iterationIndex: 1 }],
+          nodeStats: [{ nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', minStartMs: 0, maxEndMs: ms, totalDurationMs: ms, executionCount: 1 }]
+        }),
+        heatMapEnabled: true
+      }))
+      return { labels: [...host.querySelectorAll('.ssis-gantt-tick')].map(tick => tick.textContent), long: host.querySelector('.ssis-gantt-ruler-track')!.classList.contains('has-long-ticks') }
+    }
+    expect(axis(1)).toEqual({ labels: ['0ms', '0.25ms', '0.5ms', '0.75ms', '1ms'], long: false })
+    // The style sheet leaves out the 75% label sooner on this one, where it would reach the end label.
+    const minutes = axis(750_000)
+    expect(Math.max(...minutes.labels.map(label => label!.length))).toBeGreaterThan(6)
+    expect(minutes.long).toBe(true)
+  })
+
+  it('shows the state of an imported run with the icon and color of that state', () => {
+    const state = (status: string) => {
+      const pill = mount(createElement(ExecutionTimelineDock, { snapshot: { ...makeSampleSsisDbSnapshot(), status, statusLabel: status } })).querySelector('[data-testid="ssis-gantt-status"]')!
+      return [pill.className, pill.querySelector('[data-icon]')?.getAttribute('data-icon')]
+    }
+    expect(['succeeded', 'failed', 'running', 'canceled'].map(state)).toEqual([['ssis-pill ok', 'pass'], ['ssis-pill err', 'error'], ['ssis-pill accent', 'pulse'], ['ssis-pill neutral', 'circle-slash']])
   })
 
   it('says that the figures of a stopped long run are partial when its totals never arrived', () => {
