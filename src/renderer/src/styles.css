@@ -1402,8 +1402,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab[data-dirty]:hover .dirty-dot, .query-tab[data-dirty]:has(.tab-close:focus-visible) .dirty-dot { opacity: 0; }
 .query-tab[data-dirty]:hover .tab-close .codicon, .query-tab[data-dirty] .tab-close:focus-visible .codicon { visibility: visible; }
 /* SSMS's query window status bar: the run's state, then server (version), login (SPID), database, time and rows. The
-   login gives way first when the bar is narrow; the tooltip holds the whole text. A value's document names its kind. */
-.query-status-bar { position: relative; display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
+   server gives way first when the bar is narrow; the tooltip holds the whole text. A value's document names its kind. */
+.query-status-bar { container-type: inline-size; position: relative; display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
 .query-status-bar[data-tone="value"] { background: none; color: var(--varia-breadcrumb-foreground); padding: 0 20px; }
 .query-status-bar[data-tone="executing"] { background: var(--varia-queryStatusBar-executingBackground); color: var(--varia-queryStatusBar-executingForeground); }
 .query-status-bar[data-tone="error"] { background: var(--varia-queryStatusBar-errorBackground); color: var(--varia-queryStatusBar-errorForeground); }
@@ -1417,12 +1417,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-status-bar .query-status-segment + .query-status-segment::before { content: '|'; margin: 0 10px; opacity: 0.55; }
 .query-status .query-status-segment ~ .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .query-status[data-compact="true"] .query-status-server { font-weight: 600; }
-/* Short of room, the login gives way first, then the server, then the database (each whole in the bar's tooltip); the
-   time and rows keep their size. The weights are a million apart, so none loses the fraction of a pixel that would already
-   end it in an ellipsis before its turn. */
+/* Short of room, the server gives way first, but keeps a start of its name to read, then the login, then the database
+   (each whole in the bar's tooltip); the time and rows keep their size. The weights are a million apart, so none loses the
+   fraction of a pixel that would already end it in an ellipsis before its turn. */
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.query-status-server { flex-shrink: 1e6; }
-.query-status-login { flex-shrink: 1e12; }
+/* As a flex item's automatic minimum, the width counts only for a longer name; that minimum needs `clip`, not `hidden`. */
+.query-status-server { flex: 0 1e12 max-content; width: min(14em, 20cqi); min-width: auto; overflow: clip; }
+.query-status-login { flex-shrink: 1e6; }
 /* The separator after the login, in the middle of the room a session id of three digits still needs, so the database stays
    put when the first run opens a session. Short of room, this blank gives way before any text. */
 .status-spid-room { display: grid; justify-content: center; justify-items: center; flex-shrink: 1e18; min-width: calc(12px + 0.2em); overflow: hidden; white-space: pre; }

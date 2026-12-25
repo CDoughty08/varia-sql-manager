@@ -393,6 +393,8 @@ try {
   expect(await layout()).toEqual({ inside: true, whole: ['login', 'database'], page: true })
   await connectAndRun(longDatabase)
   expect(await layout()).toEqual({ inside: true, whole: [], page: true })
+  // Even beside both, a start of the server's name is there to read.
+  await expect(queryFact(page, 'server')).not.toHaveAttribute('data-squeezed')
   await queryBar().screenshot({ path: resolve('artifacts', 'files-query-status-small.png') })
   console.log('Files checks: in a small window the server, then the login and database, give way in the status bar, inside it.')
 
