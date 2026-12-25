@@ -4,7 +4,7 @@
 
 ### New and improved
 
-- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row Size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
 - **Resize the messages under your results** by dragging the divider above them. Double-click it to return to automatic sizing. Each query tab keeps its own height.
 
 ### Fixes
@@ -181,7 +181,7 @@
 
 - **A results toolbar that holds still:** Running a query again keeps **Results** and its toolbar in place, disabled until
   the first rows arrive, instead of taking them away and bringing them back. Typing in the results search no longer
-  pushes the other tools sideways. A short search text stays whole beside its count, and long counts are shortened
+  pushes the other tools sideways. A short search text stays whole beside its count, and long totals are shortened
   (`1 of 103K`, `1 of 8` for columns), with the whole count in the tooltip.
 - **Steadier columns on a re-run:** When a query returns the same columns again, its grid opens at the widths the last
   run needed, so the headers no longer jump when the first rows arrive.
@@ -202,8 +202,9 @@
   row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
 - **Headers and result tabs keep what matters:** A pinned or sorting column ends its type in an ellipsis instead of cutting
   it mid-word, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.
-- **One name for each results tool:** The toolbar, its **More** menu, the grid's menu and the command palette now use the
-  same names, such as **Row Size** and **Pivot Results**. The grid's menu fits a small window: **Copy Raw** moved into
+- **One name for the main results tools:** **Cell Preview Panel**, **Column Profile**, **Row Size**, **Pivot Results**,
+  **Compare Results**, **Choose Columns** and **Results as Tabs** now read the same in the toolbar, the menus and the
+  command palette. The grid's menu fits a small window: **Copy Raw** moved into
   **Copy Special**, and the display switches moved into **View**. BigQuery items no longer show for SQL Server results.
 - **Clearer results icons:** **Close Results**, **Hide output** and **Choose Columns** each have an icon of their own, so
   the X only closes a result's tab. **Highlight** in the grid's menu shows each color beside its name on Windows and Linux.

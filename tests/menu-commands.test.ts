@@ -1182,7 +1182,7 @@ describe('Query Output commands', () => {
     }
     expect(builder().source).toBe(key(1))
     expect([0, 1, 2, 3, 4].map(place => commands.isEnabled('output.compareWithPrevious', on('grid', { place })))).toEqual([false, true, false, false, false])
-    // Compare… is offered for a Table another Table shares a column with, never for a Pivot, a plan set or a comparison;
+    // Compare Results… is offered for a Table another Table shares a column with, never for a Pivot, a plan set or a comparison;
     // it opens the popover on the menu's grid, beside that grid (the toolbar passes its button as the anchor).
     expect([0, 1, 2, 3, 4].map(place => commands.isEnabled('output.compare', on('grid', { place })))).toEqual([true, true, false, false, false])
     expect(await commands.execute('output.compare', on('grid', { place: 0 }), 'menu')).toBe(true)
@@ -1199,7 +1199,7 @@ describe('Query Output commands', () => {
     expect(await commands.execute('output.compare', { tabId: tab.id, anchor: {} as Element }, 'toolbar')).toBe(true)
     expect(compare.getSnapshot().pickers[tab.id]).toMatchObject({ active: key(0), anchor: 'toolbar' })
     active.mockReturnValue(null)
-    // Pivot… closes it.
+    // Pivot Results… closes it.
     expect(await commands.execute('output.pivot', on('grid', { place: 0 }), 'menu')).toBe(true)
     expect(compare.getSnapshot().pickers[tab.id]).toBeUndefined()
     // The toolbar names its tab: a grid focused in another tab is not the one it acts on.

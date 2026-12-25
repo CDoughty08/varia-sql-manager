@@ -2321,11 +2321,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-ch:has(> .rg-cs.busy) { padding-right: 0; }
 /* Beside the pin or a busy sort the type gives way first, in an ellipsis, and the name only once the type is gone. The
    gap between them is an indent, which gives way with the type as a margin would not. */
-.rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) { display: flex; }
+.rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) { display: flex; align-items: baseline; }
 .rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) > :is(.rg-cn, .rg-ct) { overflow: hidden; text-overflow: ellipsis; }
 .rg-ch:is(.is-pinned, :has(> .rg-cs.busy)) > .rg-ct { flex-shrink: 1e6; margin-left: 0; text-indent: 6px; }
 .rg-ch.is-pinned.rg-ch-num { justify-content: flex-end; }
-.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf { position: static; flex: none; }
+.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf { position: static; flex: none; align-self: flex-start; }
 .rg-ch:not(.rg-ch-num) > .rg-cs.busy, .rg-ch-num:has(> .rg-cs.busy) > .rg-cn { margin-left: auto; }
 /* A header's sort button, over the header's right end on the header's own background; unsorted, only while hovered. */
 .rg-cs { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 1px; height: 21px; padding: 0 3px; background: inherit; color: var(--varia-resultsGrid-headerDescriptionForeground); visibility: hidden; cursor: pointer; }
@@ -2702,7 +2702,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-compare-bar [aria-disabled="true"] { opacity: 0.5; cursor: default; }
 .rg-compare-bar button:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 @media (forced-colors: active) { .rg-compare-exact[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; } .rg-compare-bar [aria-disabled="true"] { color: GrayText; opacity: 1; } }
-/* The comparison toolbar's Match, Rows, chips, Profile and Save; a narrow pane folds them away in order (comparisonFolds),
+/* The comparison toolbar's Match, Rows, chips, Column Profile and Save; a narrow pane folds them away in order (comparisonFolds),
    into More results tools; the chips first shrink to their sign and count. */
 .rg-compare-match { flex-shrink: 1; display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 200px; height: 22px; overflow: hidden; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-activeForeground); font: inherit; }
 .rg-compare-match > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

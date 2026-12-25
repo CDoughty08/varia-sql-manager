@@ -89,6 +89,22 @@ describe('query output', () => {
     results.begin(a, 'third')
     expect(views()).toEqual(['messages', 'messages'])
   })
+  it('holds no earlier Results view for Parse, which returns none, or a discarding run, which has a view of its own', () => {
+    const { results, output, a } = fixture()
+    const showResults = (queryId: string) => {
+      results.begin(a, queryId)
+      results.finish(a, queryId, { summary: summaryOf([descriptor(1)]) })
+      expect(output.get(a).view).toBe('results')
+    }
+    showResults('first')
+    results.begin(a, 'parse', undefined, { parseOnly: true })
+    expect([output.get(a).view, ...output.get(a).available]).toEqual(['messages', 'messages'])
+    expect(results.getSnapshot()[a].heldViews).toBeUndefined()
+    showResults('second')
+    results.begin(a, 'discarding', undefined, { discard: true })
+    expect(output.get(a).available).toEqual(['results', 'messages'])
+    expect(results.getSnapshot()[a].heldViews).toBeUndefined()
+  })
   it('uses live defaults for untouched flags and opens a clicked cell only in its own query', async () => {
     const { commands, documents, settings, results, context, a, b } = fixture()
     await commands.execute('output.toggleRowSize', { tabId: a }, 'toolbar')

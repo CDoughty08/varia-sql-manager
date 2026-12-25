@@ -567,8 +567,8 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
 
 /**
  * The results toolbar, in the Results panel's head beside its views: what it changes applies to every grid in the run. It
- * holds search, progressive-disclosure White space and Sort text by popovers, and the Column Profile, Row Size, Pivot, Compare,
- * Transposed, Tabs, Close Results and ⋯ tools. The controls follow the ARIA toolbar pattern: one Tab stop, Left and Right
+ * holds search, progressive-disclosure White space and Sort text by popovers, and the Column Profile, Row Size, Pivot Results,
+ * Compare Results, Transposed, Results as Tabs, Close Results and ⋯ tools. The controls follow the ARIA toolbar pattern: one Tab stop, Left and Right
  * (Home, End) move between them; the search box is a Tab stop of its own.
  */
 export default function ResultsToolbar({ tabId }: { tabId: string }) {

@@ -68,8 +68,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
   **Choose Columns…**, **Unpin All Columns**, and **Show All Columns**.
 - **View** (grid menu) holds the switches for what the grids show: **Show Spaces and Tabs**, **Show All White Space**,
-  **Cell Preview Panel**, **Column Profile** and **Row Size**. A tool has the same name in the toolbar, both menus and the
-  palette.
+  **Cell Preview Panel**, **Column Profile** and **Row Size**. Those last three, **Pivot Results**, **Compare Results**,
+  **Choose Columns** and **Results as Tabs** have one name wherever they appear: the toolbar, the menus and the palette.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
   BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
@@ -161,7 +161,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
-  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Counts of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), a text of up to eight letters shows whole before its count, and while a new text is searched the last count stays, dimmed.
+  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Totals of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), a text of up to eight letters shows whole before its count, and while a new text is searched the last count stays, dimmed.
 - When several grids are loading, they take turns reading rows. Visible rows take priority over reading
   ahead, so you can start reviewing one grid while the others are still loading. If the visible grids
   repeatedly fill the shared cache before all their rows appear, the affected grid pauses those reads.
@@ -718,7 +718,7 @@ none. The status bar's **Results discarded** opens Options at the setting.
 
 ## Multi-server Summary, Combined and Messages
 
-Multi-server and Cross-Engine runs add a **Summary** view (in both Tabs and Stacked layouts, including pure-DDL/DML runs), an automatic **Combined (`k/N`)** derived grid with a prepended `_server` column (supporting Sort, Filter, Search, Column Profile, Pivot, Transpose, Copy and Save Results As, with **Rebuild** / **Close** notices when a source server's result closes), rolled-back preview banners on cancelled/rolled-back coordinated transactions, **Compare…** pairing directly from Summary or Combined, and a sibling server filter bar above Messages that stays out of **Ctrl+A**. See [Multi-server and Cross-Engine queries](multi-server-query.md#composited-results-combined-compare-and-messages).
+Multi-server and Cross-Engine runs add a **Summary** view (in both Tabs and Stacked layouts, including pure-DDL/DML runs), an automatic **Combined (`k/N`)** derived grid with a prepended `_server` column (supporting Sort, Filter, Search, Column Profile, Pivot, Transpose, Copy and Save Results As, with **Rebuild** / **Close** notices when a source server's result closes), rolled-back preview banners on cancelled/rolled-back coordinated transactions, **Compare Results…** pairing directly from Summary or Combined, and a sibling server filter bar above Messages that stays out of **Ctrl+A**. See [Multi-server and Cross-Engine queries](multi-server-query.md#composited-results-combined-compare-and-messages).
 
 ## Reading Messages
 

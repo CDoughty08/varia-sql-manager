@@ -28,7 +28,7 @@ const chipSigns: Readonly<Record<Exclude<DiffKindName, 'same'>, string>> = { add
 
 /**
  * How the comparison toolbar gives way in a narrow pane, in order (plan: Narrow panes): the chips shrink to their sign and
- * count, then Exact text, Layout, Rows, Match, the sides, Profile and Save fold away; each is in ⋯ More results tools
+ * count, then Exact text, Layout, Rows, Match, the sides, Column Profile and Save fold away; each is in ⋯ More results tools
  * (Exact Text, One Row per Entry, Changes Only, Match Rows By…, Swap Sides, Go to Old Result, Go to New Result, Column
  * Profile, Save Results As…). The title and the chips never fold.
  */
@@ -37,7 +37,7 @@ type FoldGroup = typeof comparisonFolds[number]
 
 /**
  * A comparison's toolbar, above its grid: its title, its sides (each a link to that input, ⇄ swapping them), Match, Rows,
- * Layout and Exact text, the chips that filter by kind, Profile and Save; under it, its notices. Each control that runs
+ * Layout and Exact text, the chips that filter by kind, Column Profile and Save; under it, its notices. Each control that runs
  * the comparison again replaces it in place (CompareService.replace); while an input is closed they are unavailable and
  * say why (D10), as are the notices' buttons. A polite live region reads what each new or changed comparison found.
  */

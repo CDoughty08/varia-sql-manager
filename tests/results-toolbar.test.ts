@@ -72,7 +72,20 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(items().filter(item => bigQuery.includes(item.id))).toEqual([])
     const document = f.documents.get(f.tab.id)!
     vi.spyOn(f.documents, 'get').mockReturnValue({ ...document, provider: 'bigquery' })
-    expect(items().filter(item => bigQuery.includes(item.id)).map(item => item.id)).toEqual(bigQuery)
+    const offered = () => items().filter(item => bigQuery.includes(item.id)).map(item => item.id)
+    expect(offered()).toEqual(bigQuery)
+    // A SQL Server query that also runs on BigQuery, and one whose selected result is windowed in BigQuery, keep them too.
+    vi.mocked(f.documents.get).mockReturnValue({ ...document, multiTargets: [{ provider: 'bigquery' }] } as never)
+    expect(offered()).toEqual(bigQuery)
+    vi.mocked(f.documents.get).mockRestore()
+    expect(offered()).toEqual([])
+    const windowed = descriptor(2, { residence: 'remote' })
+    await act(async () => {
+      f.results.begin(f.tab.id, 'q2')
+      f.resultClient.emit('q2', { type: 'resultSet.opened', descriptor: windowed })
+      await f.results.finish(f.tab.id, 'q2', { summary: summaryOf([windowed]) })
+    })
+    expect(offered()).toEqual(bigQuery)
   })
   it('draws Close Results and Choose Columns with icons of their own', async () => {
     const { container } = await setupToolbar()

@@ -278,7 +278,7 @@ export type CarryHighlights = (tabId: string, key: EntryKey, o: { readonly prune
  * groups, which the grid shows unified like git: each change as its old row (−) and its new one (+) with the differing
  * cells marked, around them a row of unchanged context. It copied its cells, so it outlives its inputs.
  *
- * Compare… opens a popover (`open`) on a Table: the Table is the new side and the one picked the old, which the popover can
+ * Compare Results… opens a popover (`open`) on a Table: the Table is the new side and the one picked the old, which the popover can
  * swap. Compare with Previous Result compares a Table with the nearest earlier one at once. Both start through
  * `comparePair`: one comparison per pair and exact-text choice at a time (asking again while it runs does nothing), at most
  * `derivedLimits.parallel` at once across the workbench (`DerivedJobs`, shared with Pivot builds, which retries a busy refusal), and
@@ -785,7 +785,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
 
   /** Whether Compare with Previous Result is offered for a grid's set: it has a previous Table. */
   canCompare(tabId: string, key: EntryKey): boolean { return this.previousOf(tabId, key) !== undefined }
-  /** Whether Compare… is offered for a grid's set (or from Summary / Combined in a multi-server run):
+  /** Whether Compare Results… is offered for a grid's set (or from Summary / Combined in a multi-server run):
    *  enabled when comparable against another result in this tab, a pinned baseline, or an open result in another tab. */
   canPick(tabId: string, key?: EntryKey): boolean {
     const tab = this.results.getSnapshot()[tabId]

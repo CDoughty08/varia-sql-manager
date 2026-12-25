@@ -66,6 +66,10 @@ describe('results toolbar in a narrow pane', () => {
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     const header = '.rg-ch:is(.is-pinned, :has(> .rg-cs.busy))'
     expect(value(header, 'display')).toBe('flex')
+    // The type stays on the name's baseline, as in every other header, with the pin and a busy sort centered beside them.
+    expect(value(header, 'align-items')).toBe('baseline')
+    expect([value('.rg-cp', 'align-self'), value('.rg-cp', 'flex')]).toEqual(['center', 'none'])
+    expect(value('.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf', 'align-self')).toBe('flex-start')
     expect(value(`${header} > :is(.rg-cn, .rg-ct)`, 'text-overflow')).toBe('ellipsis')
     // Any weight that is not far greater takes a fraction of a pixel from the other, which already ends it in an ellipsis.
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)

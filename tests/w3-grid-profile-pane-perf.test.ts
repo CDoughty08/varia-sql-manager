@@ -187,6 +187,13 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(roCreates - createsBefore).toBe(0)
     expect(roObserves - observesBefore).toBe(0)
     expect(scrollReads).toBe(0)
+
+    // A longer run summary asks for more room without resizing anything: the toolbar folds again by itself.
+    expect(toolbar.dataset.fold).toBe('')
+    headW = 400; statusW = 96
+    status.setAttribute('data-room', 'Completed with errors on 3 of 12 servers')
+    await vi.waitFor(() => expect(toolbar.dataset.fold).toBe('export layout tight view sort space show'))
+    expect(scrollReads).toBe(0)
   })
 
   it('H24 ResultsTabs: rAF-throttles scroll measurement and batches geometry reads before data-clip-* writes', async () => {

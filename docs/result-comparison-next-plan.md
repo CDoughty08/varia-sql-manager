@@ -2280,7 +2280,7 @@ would leave out the sort, and "Rows" is already the toolbar's All rows / Changes
 
 ### UX (deferred design)
 
-- Compare… offers a Pivot's other Pivots (built, same run) as candidates, and a Pivot compares only with a Pivot.
+- Compare Results… offers a Pivot's other Pivots (built, same run) as candidates, and a Pivot compares only with a Pivot.
 - Rows match by the Pivots' row groups as a composite key: the shipped Key columns mode, passed by the renderer from each
   Pivot's build settings, ⚷ on those headers.
 - Column groups pair by name ("2025 · Sum of amount"). Figures compare by value: decimal sums exactly, float averages

@@ -41,6 +41,7 @@ const fallbackRow = 22
 /** The list's top padding, which the rows start below. */
 const padOf = (element: HTMLElement) => parseFloat((element.ownerDocument.defaultView ?? window).getComputedStyle(element).paddingTop) || 0
 const shown = (value: DistinctValue) => value.text === '' ? '(empty)' : value.text
+const choosingAmong = (offered: number, total: number) => `Choosing among the first ${formatCount(offered)} of ${formatCount(total)} values. Search to find others.`
 const message = (failure: unknown, fallback: string) => failure instanceof Error ? failure.message : fallback
 
 /** What a row of the checklist's listbox needs to be one of its options: its id (the listbox's active descendant), its
@@ -579,6 +580,12 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const note = !summary ? '' : [known.current, `${formatCount(ticks.checked)} ticked${selectedRows > 1 ? `, ${formatCount(selectedRows)} selected` : ''}.`,
     summary.complete ? '' : 'Values in rows still arriving will be shown.', summary.approximate ? 'Long values were compared by their first characters.' : '', sourceNote ?? ''].filter(Boolean).join(' ')
   const empty = !!summary && total === 0 && !showNull
+  // Equals and Between offer one window of the values. The note that says so keeps its place, unseen, while a search leaves
+  // no more than a window, so nothing under the list moves as you type.
+  const cut = !!choices && choices.total > choices.values.length
+  const choiceNote = useRef('')
+  if (cut) choiceNote.current = choosingAmong(choices.values.length, choices.total)
+  else if (!choiceNote.current && summary && summary.distinct > wire.distinct.maxWindow) choiceNote.current = choosingAmong(wire.distinct.maxWindow, summary.distinct)
   const listRows = nullRows + valueRows
 
   /** Makes `row` the active row and scrolls the list by the least that shows it. */
@@ -769,7 +776,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
       {(condition === 'equals' || condition === 'notEquals') && valueSelect('Value', first, setFirst)}
       {condition === 'between' && <>{valueSelect('Lowest value', first, setFirst)}{valueSelect('Highest value', second, setSecond)}</>}
     </div>
-    {choosing && choices && choices.total > choices.values.length && <p className="column-filter-note">Choosing among the first {formatCount(choices.values.length)} of {formatCount(choices.total)} values. Search to find others.</p>}
+    {choosing && choiceNote.current && <p className="column-filter-note column-filter-choices" style={cut ? undefined : { visibility: 'hidden' }}>{choiceNote.current}</p>}
     {ranged && choosing && <p className="column-filter-note">The column's range limits the values listed. Clear filter to choose others.</p>}
     <div className="column-filter-actions">
       {filtered && <button type="button" onClick={clear}>Clear filter</button>}

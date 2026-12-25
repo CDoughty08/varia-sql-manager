@@ -45,7 +45,7 @@ nothing touches the grid's paint path.
   at least 500 ms to avoid flicker (`operationShowDelayMs` and `operationMinShownMs`).
 - **Sort Text By** re-sorts affected in-memory grids in that query tab. The progress panel lists active
   operations separately. A filter chip shows its progress alongside the ring.
-- **Profile**, **Pivot** and **Compare** share the progress panel. Profile and Pivot also use the grid’s bar.
+- **Column Profile**, **Pivot Results** and **Compare Results** share the progress panel. Column Profile and Pivot Results also use the grid’s bar.
   The previous Pivot stays readable while the builder’s fields are unavailable and Build turns into Cancel.
   A new comparison shows progress in place of its rows.
 - **Copy** and **Save** show rows processed in the progress panel. A new Copy replaces a running one.

@@ -432,6 +432,36 @@ describe('column filter popover', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('keeps the place of the note on the choices of Equals while a search leaves few enough to offer them all', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture()
+      await view.settle()
+      const answered = vi.mocked(view.list.read).getMockImplementation()!
+      vi.mocked(view.list.read).mockImplementation(async o => o.search ? { total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true } : answered(o))
+      const note = () => { const line = view.dialog().querySelector<HTMLElement>('.column-filter-choices'); return line && [line.textContent, line.style.visibility] }
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const type = async (text: string) => {
+        await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, text); search.dispatchEvent(new Event('input', { bubbles: true })) })
+        await act(async () => { vi.advanceTimersByTime(250) })
+        await view.settle()
+      }
+      const condition = view.dialog().querySelector<HTMLSelectElement>('select[aria-label="Condition"]')!
+      expect(note()).toBeNull()
+      act(() => { condition.value = 'equals'; condition.dispatchEvent(new Event('change', { bubbles: true })) })
+      // Its place is held from the start, before the choices are read.
+      expect(note()?.[1]).toBe('hidden')
+      await view.settle()
+      const said = expect.stringMatching(/^Choosing among the first [\d,]+ of 10,000 values\./)
+      expect(note()).toEqual([said, ''])
+      await type('zz')
+      expect(note()).toEqual([said, 'hidden'])
+      await type('')
+      expect(note()).toEqual([said, ''])
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
   it('says inside the list that its values could not be read', async () => {
     const view = fixture({ fails: new Error('The result was closed.') })
     await view.settle()
