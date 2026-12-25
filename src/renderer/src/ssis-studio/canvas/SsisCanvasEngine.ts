@@ -30,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isLowCanvas, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -261,8 +261,8 @@ export class SsisCanvasEngine {
   private lastSize?: { readonly width: number; readonly height: number }
   private runRevealPending = false
   private runActive = false
-  /** The user's own view, or the fitted one, and the canvas size it was for, while the camera differs only to show what they follow. */
-  private roomier?: { readonly camera: CanvasCamera; readonly width: number; readonly height: number }
+  /** The user's own view, or the fitted one, and the canvas size it was for, while the camera differs only to show what they follow. `run`: a package ran since. */
+  private roomier?: { readonly camera: CanvasCamera; readonly width: number; readonly height: number; readonly run?: boolean }
   /** The canvas a restored `roomier` was left in, until its diagram is loaded and the camera adjusted to the canvas as it is now. */
   private restoredFrom?: { readonly width: number; readonly height: number }
 
@@ -463,6 +463,7 @@ export class SsisCanvasEngine {
   /** Says whether the package runs. To be set before a pane the run opens takes room from the canvas. */
   setRunActive(active: boolean): void {
     this.runActive = active
+    if (active && this.roomier) this.roomier = { ...this.roomier, run: true }
   }
 
   updateDataFlow(
@@ -573,9 +574,8 @@ export class SsisCanvasEngine {
     return this.options.overlays?.() ?? { top: this.options.fitTopInset ?? 0 }
   }
 
-  /** The content as a low canvas fits it, where the margin of the scene's bounds would cost most of the size. */
+  /** The content without most of the margin of the scene's bounds, which would cost a low canvas much of its size. */
   private tightBounds(): Rect {
-    if (!isLowCanvas(this.height)) return this.contentBounds()
     const { dataFlow, scene } = this.options
     const items = dataFlow
       ? [...dataFlow.scene.components, ...dataFlow.scene.paths.map(path => path.bounds), ...pathPillRoom(dataFlow.scene), ...(dataFlow.scene.annotations ?? [])]
@@ -639,13 +639,14 @@ export class SsisCanvasEngine {
 
   /**
    * What to keep in view from a canvas that had this camera and size: what the user follows and, while the package runs and
-   * after that until the view it took is given back, what the run is about. In a Control Flow that is each task and container
+   * after that until the view it took is given back, what the run is about. The same goes for a view whose reason is gone, such as
+   * a cleared selection. In a Control Flow that is each task and container
    * that was in view, as any of them may run next. In a Data Flow with nothing followed it is all components and row counts.
    */
   private keptItems(camera: CanvasCamera, size: { readonly width: number; readonly height: number }): readonly Rect[] {
-    const followed = this.followedItems(), { dataFlow, scene, nodeExecutionStatuses } = this.options
+    const followed = this.followedItems(), { dataFlow, scene } = this.options
     if (dataFlow) return followed.length === 0 && (this.runActive || this.roomier) ? [...dataFlow.scene.components, ...pathPillRoom(dataFlow.scene)] : followed
-    if (!this.runActive && !(this.roomier && nodeExecutionStatuses && Object.keys(nodeExecutionStatuses).length > 0)) return followed
+    if (!this.runActive && !(this.roomier && (this.roomier.run || followed.length === 0))) return followed
     // A container only when all of it was: a larger one never fits, and would keep its tasks from being shown.
     return [...followed, ...scene.nodes.filter(node => !followed.includes(node) && cutShare(node, camera, size) <= (node.isContainer && !node.collapsed ? 0.01 : 0.5))]
   }
@@ -668,7 +669,7 @@ export class SsisCanvasEngine {
     if (this.dragging() || (this.width >= before.width && this.height >= before.height)) return false
     const next = this.keptCamera(this.camera, before)
     if (!next) return false
-    this.roomier ??= { camera: this.camera, ...before }
+    this.roomier ??= { camera: this.camera, ...before, run: this.runActive }
     this.moveCamera(next, true, false)
     return true
   }
@@ -718,7 +719,7 @@ export class SsisCanvasEngine {
   private reveal(items: readonly Rect[]): void {
     const size = { width: this.width, height: this.height }, next = computeRevealItemsCamera(items, this.camera, size, this.overlays())
     if (!next) return
-    if (this.camera.fit) this.roomier = { camera: this.camera, ...size }
+    if (this.camera.fit) this.roomier = { camera: this.camera, ...size, run: this.runActive }
     this.moveCamera(next, true, false)
   }
 
@@ -751,7 +752,7 @@ export class SsisCanvasEngine {
   }
 
   private takeRoomier({ roomier }: CanvasCamera): void {
-    this.roomier = roomier && { camera: roomier.camera, width: roomier.width, height: roomier.height }
+    this.roomier = roomier && { camera: roomier.camera, width: roomier.width, height: roomier.height, run: roomier.run }
     this.restoredFrom = roomier && { width: roomier.now.width, height: roomier.now.height }
   }
 

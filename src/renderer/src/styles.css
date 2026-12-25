@@ -10185,10 +10185,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
 .ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
   & > .ssis-dv-tabs { flex-shrink: 1; min-width: 92px; }
-  & > .ssis-dv-title > strong, & > .ssis-dv-pause > .reserved-label { display: none; }
+  & > .ssis-dv-pause > .reserved-label { display: none; }
 }
+/* The title goes only for a viewer's buttons. Without a viewer it has the bar to itself. */
+.ssis-dv-bar:has([data-overflow-item]):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-dv-title > strong { display: none; }
 @container ssis-dv (max-width: 319px) {
-  .ssis-dv-bar > .ssis-dv-title { display: none; }
+  .ssis-dv-bar:has([data-overflow-item]) > .ssis-dv-title { display: none; }
   .ssis-dv-bar > .ssis-pill[role="status"] > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .ssis-dv-title {

@@ -41,6 +41,33 @@ describe('zoom to fit and the minimap', () => {
   })
 })
 
+describe('zoom to fit and the zoom buttons', () => {
+  const content = { x: 40, y: 40, width: 560, height: 326 }, bounds = { x: 0, y: 0, width: 640, height: 406 }
+  const buttons = (height: number) => ({ x: 0, y: height - nav.height, ...nav })
+  const plain = (width: number, height: number) => computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET }, content)
+  const fitted = (width: number, height: number, over = {}) => computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, nav, ...over }, content)
+
+  it('moves content clear of them, and makes it smaller only where it has to', () => {
+    const [low, before] = [fitted(414, 208), plain(414, 208)]
+    expect(meets(onScreen(content, before), buttons(208))).toBe(true)
+    expect(meets(onScreen(content, low), buttons(208))).toBe(false)
+    expect(onScreen(content, low).y).toBeGreaterThanOrEqual(CANVAS_TOP_INSET)
+    expect(low.scale).toBe(before.scale)
+    // Its margin was over them, and nothing else.
+    expect(fitted(1200, 700)).toEqual(plain(1200, 700))
+    for (const [width, height] of [[605, 408], [700, 330]] as const) {
+      const camera = fitted(width, height, { minimap }), shown = onScreen(content, camera)
+      expect(meets(shown, buttons(height)), `${width}x${height}`).toBe(false)
+      expect(meets(shown, corner(width, height)), `${width}x${height}`).toBe(false)
+    }
+  })
+
+  it('stays large where they would cost most of the size', () => {
+    const wide = { x: 0, y: 0, width: 360, height: 1200 }
+    expect(computeFitCamera(wide, 200, 200, { top: CANVAS_TOP_INSET, nav: { width: 190, height: 120 } }, wide)).toEqual(computeFitCamera(wide, 200, 200, { top: CANVAS_TOP_INSET }, wide))
+  })
+})
+
 describe('zoom to fit in a low canvas', () => {
   // Two components side by side with a run's row count above them, in the strip an open output and Data Viewer leave.
   const content = { x: 40, y: 20, width: 560, height: 104 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
@@ -391,6 +418,11 @@ describe('designer layout rules', () => {
     // With every button folded, separators and the spacer give their room before Close or More actions is cut off, in the
     // Data Viewers bar too (the smoke suite measures the other bars), and below the narrowest editor pane so does the state's name.
     expect(css).toMatch(/\n:is\(\.ssis-exec-log-toolbar, \.ssis-problems-toolbar, \.ssis-dv-bar\):not\(:has\(\[data-overflow-item\]:not\(\[data-overflowed\]\)\)\) \{\n  & > \.ssis-bar-sep \{ display: none; \}\n  & > \.ssis-bar-spacer \{ min-width: 0; \}/)
+    // The title goes for a viewer's buttons only: a bar without a viewer has none, folded or not.
+    const titleRules = [...css.matchAll(/^ *(\.ssis-dv-bar\S* > \.ssis-dv-title(?: > strong)?|\.ssis-dv-bar:has\([^{]*\.ssis-dv-title(?: > strong)?) \{ display: none; \}/gm)].map(match => match[1]!)
+    expect(titleRules).toHaveLength(2)
+    for (const selector of titleRules) expect(selector).toMatch(/^\.ssis-dv-bar:has\(\[data-overflow-item\]\)/)
+    expect(css.match(/\.ssis-dv-title(?: > strong)?\b[^{}]*\{[^}]*display: none/g)).toHaveLength(2)
     expect(css).toContain('\n.ssis-dv-panel {\n  container: ssis-dv / inline-size;')
     expect(inContainer('ssis-dv (max-width: 319px)')).toMatch(/\.ssis-pill\[role="status"\] > \.reserved-label \{ position: absolute;/)
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')

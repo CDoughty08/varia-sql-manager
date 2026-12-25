@@ -445,6 +445,17 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(onToggleProblems).toHaveBeenCalledTimes(1)
   })
 
+  it('counts the messages of a package that has only info ones on the Problems tab', () => {
+    const info = (code: string) => ({ code, severity: 'info', source: 'linter', message: 'A note.' }) as unknown as SsisDiagnosticItem
+    const noop = () => {}
+    const el = mountUi(createElement(ExecutionOutputDock, {
+      open: true, activeTab: 'output', status: 'idle', packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, linterDiagnostics: [info('SSIS001'), info('SSIS002')], validationDiagnostics: [info('SSIS003')], onClear: noop, onClose: noop
+    }))
+    const count = [...el.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.includes('Problems'))!.querySelector('.ssis-sub-tab-count')
+    expect(count?.textContent).toBe('3')
+    expect(count?.getAttribute('title')).toBe('3 info')
+  })
+
   it('renders unified ProblemsPanel inside ExecutionOutputDock with severity/source filters and click-to-jump', () => {
     const onJump = vi.fn()
     const onRefreshLint = vi.fn()

@@ -10,9 +10,9 @@ export interface CanvasCamera extends Camera {
   readonly fit?: Size & { readonly bounds: Rect }
   /**
    * Present while the camera differs from the user's own view, or the fitted one, only to show what they follow: that view,
-   * the canvas size it was for, and the canvas size and content this camera is for.
+   * the canvas size it was for, whether a run had a part in it, and the canvas size and content this camera is for.
    */
-  readonly roomier?: Size & { readonly camera: CanvasCamera; readonly now: Size & { readonly bounds: Rect } }
+  readonly roomier?: Size & { readonly camera: CanvasCamera; readonly run?: boolean; readonly now: Size & { readonly bounds: Rect } }
 }
 
 export interface CanvasOverlays {
@@ -70,13 +70,17 @@ const topRoom = (overlays: CanvasOverlays, height: number) => isLowCanvas(height
 
 /**
  * The zoom-to-fit camera under the selection bar. Content that would run under the minimap is fitted beside it or above
- * it instead, whichever leaves it larger. A low canvas keeps clear of the bar only while it shows, and of the zoom buttons
- * where that costs little size; there `content`, without the margin `bounds` has, is what is fitted, and it stays readable.
+ * it instead, whichever leaves it larger, and `content`, which is `bounds` without its margin, is kept out from under the
+ * zoom buttons where that costs little size. A low canvas keeps clear of the bar only while it shows; there `content` is
+ * what is fitted, and it stays readable.
  */
 export function computeFitCamera(bounds: Rect, width: number, height: number, overlays: CanvasOverlays = { top: 0 }, content = bounds): Camera {
   const top = topRoom(overlays, height)
   if (isLowCanvas(height)) return fitLow(content, width, height, top, overlays.nav)
-  const { minimap } = overlays
+  return clearOfNav(fitBesideMinimap(bounds, width, height, top, overlays.minimap), content, { width, height }, overlays)
+}
+
+function fitBesideMinimap(bounds: Rect, width: number, height: number, top: number, minimap: Size | undefined): Camera {
   const whole = fitWithin(bounds, width, height, { top })
   if (!minimap) return whole
   const right = whole.x + (bounds.x + bounds.width) * whole.scale, bottom = whole.y + (bounds.y + bounds.height) * whole.scale
@@ -87,6 +91,32 @@ export function computeFitCamera(bounds: Rect, width: number, height: number, ov
   // Equally large: the one that moves the content less.
   const moved = (camera: Camera) => Math.hypot(camera.x - whole.x, camera.y - whole.y)
   return moved(beside) <= moved(above) ? beside : above
+}
+
+/** Smaller is better than half covered by the zoom buttons, within reason. */
+const LEAST_CLEAR_SHARE = 0.6
+
+/** `camera`, or where it has `content` under the zoom buttons, the largest and then nearest one that shows all of it. */
+function clearOfNav(camera: Camera, content: Rect, viewport: Size, overlays: CanvasOverlays): Camera {
+  const { width, height } = viewport, { minimap, nav } = overlays, top = topRoom(overlays, height)
+  if (!nav || overlap(placed(content, camera), navRect(nav, height)) === 0) return camera
+  let best: Camera | undefined
+  const moved = (view: Camera) => Math.hypot(view.x - camera.x, view.y - camera.y)
+  for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav.width]) for (const bottom of [0, nav.height, minimap?.height ?? 0]) {
+    const roomX = width - left - right, roomY = height - top - bottom
+    const scale = Math.min(camera.scale, roomX / content.width, roomY / content.height)
+    if (scale < Math.max(0.2, camera.scale * LEAST_CLEAR_SHARE)) continue
+    const next = {
+      scale,
+      x: Math.round(left + (roomX - content.width * scale) / 2 - content.x * scale),
+      y: Math.round(top + (roomY - content.height * scale) / 2 - content.y * scale)
+    }
+    // Rounding may leave part of a pixel behind an edge.
+    const box = placed(content, next)
+    if (hiddenArea(box, viewport, overlays) > box.width + box.height) continue
+    if (!best || next.scale > best.scale + 0.001 || (next.scale > best.scale - 0.001 && moved(next) < moved(best))) best = next
+  }
+  return best ?? camera
 }
 
 /** `content` comes with the little margin it needs here, so all of the room is used. */
@@ -105,8 +135,7 @@ function fitLow(content: Rect, width: number, height: number, top: number, nav: 
   const whole = beside(0)
   if (!nav || whole.x + content.x * whole.scale >= nav.width || whole.y + (content.y + content.height) * whole.scale <= height - nav.height) return whole
   const clear = beside(nav.width)
-  // Smaller is better than half covered, within reason.
-  return clear.scale >= whole.scale * 0.6 ? clear : whole
+  return clear.scale >= whole.scale * LEAST_CLEAR_SHARE ? clear : whole
 }
 
 /** Whether a canvas that is now `width` by `height` should zoom to fit again: nobody has panned, zoomed or changed its content since it last did. */
@@ -142,20 +171,27 @@ function overlap(a: Rect, b: Rect): number {
   return Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
 }
 
-/** How far to move [start, start + size] so it lies in [low, high]; what is too long to fit starts at `low`. */
-function shiftInto(start: number, size: number, low: number, high: number): number {
-  if (start < low || size > high - low) return low - start
+/**
+ * How far to move [start, start + size] so it lies in [from, to] with these margins. They shrink where that makes it fit;
+ * what is too long even then starts at its margin.
+ */
+function shiftInto(start: number, size: number, from: number, to: number, before: number, after: number): number {
+  const spare = to - from - size, share = spare < 0 ? 1 : Math.min(1, spare / (before + after))
+  const low = from + before * share, high = to - after * share
+  if (start < low || spare < 0) return low - start
   return Math.min(0, high - start - size)
 }
 
 const placed = (rect: Rect, camera: Camera): Rect => ({ x: camera.x + rect.x * camera.scale, y: camera.y + rect.y * camera.scale, width: rect.width * camera.scale, height: rect.height * camera.scale })
+
+const navRect = (nav: Size, height: number): Rect => ({ x: 0, y: height - nav.height, ...nav })
 
 /** How much of `box` cannot be seen: outside the canvas, or behind the selection bar, the minimap or the zoom buttons. */
 function hiddenArea(box: Rect, { width, height }: Size, overlays: CanvasOverlays): number {
   const { minimap, nav } = overlays, top = topRoom(overlays, height)
   return box.width * box.height - overlap(box, { x: 0, y: top, width, height: height - top })
     + (minimap ? overlap(box, { x: width - minimap.width, y: height - minimap.height, ...minimap }) : 0)
-    + (nav ? overlap(box, { x: 0, y: height - nav.height, ...nav }) : 0)
+    + (nav ? overlap(box, navRect(nav, height)) : 0)
 }
 
 /**
@@ -171,8 +207,8 @@ export function computeRevealCamera(rect: Rect, camera: CanvasCamera, viewport: 
   let best: { readonly covered: number; readonly distance: number; readonly dx: number; readonly dy: number } | undefined
   // Each corner is avoided by staying beside it or above it, or needs no avoiding when the box ends up clear of it anyway.
   for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav?.width ?? 0]) for (const bottom of [0, minimap?.height ?? 0, nav?.height ?? 0]) {
-    const dx = shiftInto(box.x, box.width, left + REVEAL_MARGIN, width - right - REVEAL_MARGIN)
-    const dy = shiftInto(box.y, box.height, top + REVEAL_MARGIN / 2, height - bottom - REVEAL_MARGIN)
+    const dx = shiftInto(box.x, box.width, left, width - right, REVEAL_MARGIN, REVEAL_MARGIN)
+    const dy = shiftInto(box.y, box.height, top, height - bottom, REVEAL_MARGIN / 2, REVEAL_MARGIN)
     const moved: Rect = { ...box, x: box.x + dx, y: box.y + dy }
     const covered = hiddenArea(moved, viewport, overlays)
     const distance = Math.abs(dx) + Math.abs(dy)
@@ -227,10 +263,15 @@ export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, 
   if (!mostly.some(item => hiddenShare([item], target, now, overlays) > cutBefore(item) + 0.01)) return panned
   // Items that only just reached into the canvas may take the names of the others below what can be read.
   for (const group of [seen, mostly]) {
-    const bounds = unionRect(group)!
-    const fitted = computeFitCamera({ x: bounds.x - 8, y: bounds.y - 8, width: bounds.width + 16, height: bounds.height + 16 }, now.width, now.height, overlays)
-    const readable = fitted.scale >= Math.min(MIN_READABLE_SCALE, camera.scale) && fitted.scale < camera.scale
-    if (readable && hiddenShare(seen, fitted, now, overlays) < hidden) return fitted
+    const tight = unionRect(group)!, bounds = { x: tight.x - 8, y: tight.y - 8, width: tight.width + 16, height: tight.height + 16 }
+    // Clear of the zoom buttons, or, where that leaves the names too small to read, as clear of them as a pan can get.
+    for (const around of [overlays, { ...overlays, nav: undefined }]) {
+      const fitted = computeFitCamera(bounds, now.width, now.height, around, isLowCanvas(now.height) ? bounds : tight)
+      if (fitted.scale < Math.min(MIN_READABLE_SCALE, camera.scale) || fitted.scale >= camera.scale) continue
+      const shown = computeRevealItemsCamera(seen, fitted, now, overlays)
+      const best = shown && hiddenShare(seen, shown, now, overlays) < hiddenShare(seen, fitted, now, overlays) ? shown : fitted
+      if (hiddenShare(seen, best, now, overlays) < hidden) return best
+    }
   }
   return panned
 }

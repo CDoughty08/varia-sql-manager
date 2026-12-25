@@ -254,6 +254,14 @@ describe('a run of the package designer', () => {
     expect(await width(50)).toBeGreaterThan(short * 1.5)
   })
 
+  it('says under the rows of a viewer how many are missing, and that it shows only the first', async () => {
+    const live = { ...viewer, state: 'completed', columns: [{ name: 'C', dataType: 'DT_I4', lineageId: '1' }], rows: [['1'], ['2']], totalRowsSeen: 60_000, rowsSampled: 2, rowsCapped: true, omittedRows: 3 }
+    const { host } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('succeeded'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: live } } } })
+    const strip = await vi.waitFor(() => host.querySelector<HTMLElement>('.ssis-dv-body .rg-strip') ?? expect.fail(host.querySelector('.ssis-dv-body')?.innerHTML ?? 'No viewer'))
+    expect(strip.textContent).toContain('3 rows could not be shown')
+    expect(strip.textContent).toContain('Showing the first')
+  })
+
   it('says in the output how many older messages were left out', async () => {
     const { host, press, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution: async () => ({ supported: true, runId: 'run-1' }) } })
     await press('Run Package')

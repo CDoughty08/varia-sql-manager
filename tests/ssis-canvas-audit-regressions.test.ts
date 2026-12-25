@@ -842,6 +842,65 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  /** The For Loop with two tasks and the task after it, where the auto-layout puts them, in a canvas with the zoom buttons. */
+  const loopCanvas = async (size: { width: number; height: number }) => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { get: () => size.width })
+    Object.defineProperty(root, 'clientHeight', { get: () => size.height })
+    const child = (id: string, name: string) => ({ ...makeTask(id, name), refId: `Package\\Loop\\${name}` })
+    const loop = { ...makeTask('loop', 'Loop'), kind: 'ForLoop' as const, isContainer: true, executables: [child('t1', 'Init'), child('t2', 'Score')] }
+    const at = (x: number, y: number, width = 228, height = 64) => ({ x, y, width, height })
+    const scene = buildControlFlowScene([loop, makeTask('t3', 'Finalize')], [], { nodes: {
+      'Package\\Loop': at(60, 60, 560, 186), 'Package\\Loop\\Init': at(84, 142), 'Package\\Loop\\Score': at(368, 142), 'Package\\Finalize': at(60, 322)
+    }, annotations: [] })
+    const overlays = { top: 48, nav: { width: 229, height: 42 } }
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', overlays: () => overlays, onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const resized = (height: number) => { size.height = height; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    const hidden = () => ['t1', 't2', 't3'].filter(id => !areClear([scene.nodeById.get(id)!], engine.getCamera(), size, overlays))
+    resized(size.height)
+    return { engine, scene, resized, hidden, dispose: () => { engine.dispose(); raf.mockRestore() } }
+  }
+
+  it.each(['fitted', 'zoomed'])('hides no task under the zoom buttons as a run opens the output in a small window, with a %s diagram', async view => {
+    const { engine, resized, hidden, dispose } = await loopCanvas({ width: 414, height: 495 })
+    if (view === 'zoomed') engine.setCamera({ x: 0, y: 60, scale: 0.59 }, true)
+    const own = engine.getCamera()
+    expect(hidden()).toEqual([])
+    engine.setRunActive(true)
+    engine.revealNextRunningTask()
+    resized(208)
+    expect(hidden()).toEqual([])
+    if (view === 'zoomed') expect(engine.getCamera().scale).toBeGreaterThanOrEqual(0.35)
+    engine.setRunActive(false)
+    resized(495)
+    expect(engine.getCamera()).toEqual(own)
+    dispose()
+  })
+
+  it.each(['a run that started no task', 'a selection that was cleared'])('zooms back in as a canvas grows part of the way after %s', async reason => {
+    const { engine, scene, resized, hidden, dispose } = await loopCanvas({ width: 605, height: 695 }), run = reason.startsWith('a run')
+    engine.setCamera({ x: 0, y: 60, scale: 0.98 }, true)
+    const select = (...ids: string[]) => engine.update(scene, new Set(ids), new Set(), 'select')
+    if (run) engine.setRunActive(true)
+    else select('t1', 't2', 't3')
+    resized(300)
+    const small = engine.getCamera().scale
+    expect(small).toBeLessThan(0.9)
+    // The view has to come back also while something is selected, with all tasks the run had in view.
+    if (run) { engine.setRunActive(false); select('t1') } else select()
+    resized(420)
+    expect(engine.getCamera().scale).toBeGreaterThan(small)
+    expect(hidden()).toEqual([])
+    resized(695)
+    expect(engine.getCamera().scale).toBe(0.98)
+    dispose()
+  })
+
   it('keeps a fitted diagram fitted through a run in a low canvas, and fits it again after a task it had to bring into view', async () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')
@@ -1235,6 +1294,21 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(shown()).toBe(true)
     resized(before)
     expect(engine.getCamera()).toEqual(start)
+    dispose()
+  })
+
+  it('draws the labels of two paths between the same components clear of each other', async () => {
+    perfHooks.texts.length = 0
+    const { engine, sceneAt, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 })
+    const parts = sceneAt(200).components
+    const paths = ['p1', 'p2'].map(id => ({ id, refId: id, name: id, sourceComponentId: '1', targetComponentId: '2', isErrorOutput: false, carriedLineageIds: [] }) as unknown as SsisDataFlowPathDto)
+    const scene = buildDataFlowScene(parts.map(part => part.component), paths, { nodes: Object.fromEntries(parts.map(part => [part.component.refId, { x: part.x, y: part.y, width: part.width, height: part.height }])), annotations: [] })
+    engine.updateDataFlow(scene, new Set(), new Set(), null, null, 'select', { p1: { rows: 60_000, active: false }, p2: { rows: 70_000, active: false } } as never)
+    const { boxes, texts } = draw()
+    const pill = (label: string) => { const { x, y } = texts.find(item => item.text === label)!.position; return boxes.find(box => box.height === 18 && x > box.x && x < box.x + box.width && y >= box.y && y <= box.y + box.height)! }
+    const one = pill('60,000 rows'), two = pill('70,000 rows')
+    expect(Math.min(one.x + one.width, two.x + two.width), 'one above the other').toBeGreaterThan(Math.max(one.x, two.x))
+    expect(one.y + one.height <= two.y || two.y + two.height <= one.y, JSON.stringify([one, two])).toBe(true)
     dispose()
   })
 
