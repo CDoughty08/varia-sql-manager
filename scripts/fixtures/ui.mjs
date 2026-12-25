@@ -29,6 +29,7 @@ export const part = {
   // Shell
   titleBar: '.title-bar',
   titleBarContent: '.title-bar-content',
+  titleBarLeft: '.title-bar-left',
   titleBarCaption: '.title-bar-caption',
   titleBarMenus: '.title-bar-menus',
   /** The Varia mark at the title bar's start. */
@@ -534,6 +535,35 @@ export async function expectEditorShown(page, { timeout = 30000 } = {}) {
 }
 /** The header's search box (the command centre). */
 export const searchBox = page => titleBar(page).getByRole('button', { name: 'Search', exact: true })
+/**
+ * The title bar's parts that lie over each other or past its end, now and, with `mac`, in macOS's form of it (the document's
+ * name, no menus) at every width down to `mac`: only a real Mac draws that one, and its folds depend on the width alone.
+ */
+export const titleBarOverlaps = (page, mac) => titleBar(page).evaluate((bar, { part, mac }) => {
+  const content = bar.querySelector(part.titleBarContent), left = bar.querySelector(part.titleBarLeft)
+  const measure = () => {
+    const end = content.getBoundingClientRect()
+    const shown = [...content.querySelectorAll(`${part.titleBarMenus}, ${part.titleBarCaption}, [role="tablist"], button[aria-label="Search"], [role="toolbar"]`)]
+      .filter(item => item.checkVisibility({ visibilityProperty: true })).map(item => ({ name: item.getAttribute('aria-label') ?? 'Caption', box: item.getBoundingClientRect() }))
+    return shown.filter(({ box }, index) => box.right > (shown[index + 1]?.box.left ?? end.right) + 0.5).map(({ name }) => `${name} at ${Math.round(end.width)}`)
+  }
+  if (!mac) return measure()
+  const { platform, overlay } = bar.dataset, menus = bar.querySelector(part.titleBarMenus), own = bar.querySelector(part.titleBarCaption)
+  const caption = own ?? Object.assign(document.createElement('span'), { className: part.titleBarCaption.slice(1), textContent: 'A query with a long name.sql - server - Varia SQL Manager' })
+  try {
+    Object.assign(bar.dataset, { platform: 'darwin', overlay: 'false' })
+    if (menus) menus.style.display = 'none'
+    if (!own) left.querySelector(part.titleBarBrand).after(caption)
+    const found = measure()
+    for (let width = Math.floor(content.getBoundingClientRect().width); width >= mac; width -= 5) { content.style.width = `${width}px`; found.push(...measure()) }
+    return found
+  } finally {
+    content.style.width = ''
+    if (menus) menus.style.display = ''
+    if (!own) caption.remove()
+    Object.assign(bar.dataset, { platform, overlay })
+  }
+}, { part, mac })
 /** The status bar's Object Explorer segment (renames, scripting, notices), a live region. */
 export const statusSegment = page => statusBar(page).locator(part.statusSegment)
 export const editorStatus = page => statusBar(page).locator(part.editorStatus)

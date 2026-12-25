@@ -674,6 +674,11 @@ try {
       return Math.max(0, Math.round(bell.x + bell.width - bar.x - bar.width))
     }).toBe(0)
     await expect(restricted).toBeVisible()
+    // A squeezed panel cuts its title short before the buttons beside it.
+    expect(await page.getByRole('toolbar', { name: 'Properties toolbar', exact: true }).evaluate(bar => {
+      const title = bar.querySelector('strong'), { left, width } = title.getBoundingClientRect()
+      return left + (getComputedStyle(title).overflowX === 'visible' ? title.scrollWidth : width) <= bar.querySelector('button').getBoundingClientRect().left
+    })).toBe(true)
   }
   await zoom(0)
   await resizeContent(application, page, 1600, 1000)

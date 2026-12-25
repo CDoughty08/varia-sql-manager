@@ -8,6 +8,8 @@ The window status bar groups connection facts, editor state, SQL language/analys
 - **Caret & file:** line/column/character position (`Go to Line`), `INS`/`OVR` toggle, line endings (`CRLF`/`LF`), encoding, and read-only lock.
 - **SQL language & analysis:** condenses IntelliSense availability and SQL analysis/BigQuery dry-run status into one clickable status chip (for example `SQL: Paused`, `SQL: Off`, `SQL: no issues`, or `SQL: 1 error, 1 warning`) whose tooltip combines both details and whose click opens the relevant IntelliSense / analysis page in Tools › Options. Screen readers continue to receive polite live-region announcements for IntelliSense and query-issue changes.
 
+In a narrow main window, as in a small one zoomed in, the bar gives way in steps: first the character position, line endings and encoding; then the words of the large-query warning; then `INS` and the login with its SPID; and last the words of the SQL chip. The chips keep their icons, `OVR` and the read-only lock stay, and so do the database, the memory figure and the notification bell. A query's own window has its [own rule](editor-groups.md#popouts).
+
 ## Memory meters
 
 The Memory control sits at the bottom right of the status bar. Its blue ring shows the Search Indexer’s budget usage, its violet ring shows Results budget usage, and its label shows the live combined memory total in tabular figures (for example `147 MB`, or `Memory` when `0 MB` is used or figures are unavailable).

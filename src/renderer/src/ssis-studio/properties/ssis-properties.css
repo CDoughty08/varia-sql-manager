@@ -581,6 +581,13 @@
   gap: var(--varia-space-1);
   padding: 0 var(--varia-space-2);
   border-bottom: 1px solid var(--varia-panel-border);
+  container: ssis-props-header / inline-size;
+}
+
+/* Squeezed below the panel's least width: the room goes to its title. */
+@container ssis-props-header (max-width: 180px) {
+  .ssis-props-header-title > [data-icon], .ssis-props-header > .ssis-toolbar-grow { display: none; }
+  .ssis-props-header-title { flex: 1; }
 }
 
 .ssis-pane-package {
@@ -590,6 +597,12 @@
   white-space: nowrap;
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
+}
+
+.ssis-props-header-lines > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ssis-props-header-lines {

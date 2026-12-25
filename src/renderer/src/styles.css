@@ -7351,7 +7351,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* A small window zoomed in: what no longer fits beside the menus folds away, or it would lie under the window's own buttons.
-   First the toolbars' buttons, all of them in the menus too, then the ends of the workspaces' names. macOS has no menus here. */
+   First the toolbars' buttons, all of them in the menus too, then the ends of the workspaces' names. */
 @container title-bar (max-width: 739px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
 @container title-bar (max-width: 659px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
 @container title-bar (max-width: 599px) {
@@ -7367,6 +7367,18 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 @container title-bar (max-width: 509px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="1"] { display: none; } }
 @container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="2"] { display: none; } }
 @container title-bar (max-width: 389px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions > .header-toolbar { display: none; } }
+
+/* macOS has its menus outside the window, so the same parts fit in a narrower title bar. The document's name, which its tab
+   has too, goes before it is cut to nothing. The widths leave out the room of the window's buttons. Without the switcher the name alone gives all the room needed. */
+@container title-bar (max-width: 559px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] .title-bar-caption { display: none; } }
+@container title-bar (max-width: 489px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 419px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 369px) {
+  .title-bar[data-platform="darwin"] .workspace-switch-name { position: relative; display: inline-grid; }
+  .title-bar[data-platform="darwin"] .workspace-switch-name > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .title-bar[data-platform="darwin"] .workspace-switch-name::before { content: attr(data-short) / ''; }
+  .title-bar[data-platform="darwin"] .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+}
 
 /* Both Dockview roots stay mounted at full size; the inactive one uses visibility: hidden + pointer-events: none + inert, never display: none. */
 .workspace-stack { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden; }
@@ -7927,6 +7939,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* The name is cut only when every action that can has moved to More actions, and before the bar has to scroll. */
 .ssis-variables-dock .ssis-dock-title-group { display: contents; }
 .ssis-variables-dock .ssis-dock-title-group > * { flex: none; }
+/* With no package open the title is alone, and cut before the buttons. */
+.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-variables-dock .ssis-dock-title-group > * + * { margin-left: calc(var(--varia-space-1) - var(--varia-space-2)); }
 .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { min-width: 48px; }
 .ssis-dock-bar:not(:has([data-overflow-item]:not([data-overflowed]))) .ssis-dock-title-group > .ssis-dock-pkg-name { flex-shrink: 1; }

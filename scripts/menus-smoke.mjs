@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, notificationBell, notificationCount, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, statusBell, submitConnect, titleBar, toastStack, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, notificationBell, notificationCount, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, statusBell, submitConnect, titleBar, titleBarOverlaps, toastStack, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -423,6 +423,7 @@ try {
     await rezoom('View', 'Zoom In')
     await expect.poll(zoomLevel).toBe(level)
     await expect.poll(covered).toEqual([])
+    await expect.poll(() => titleBarOverlaps(page)).toEqual([])
   }
   const fit = () => page.evaluate(() => { const { scrollWidth, scrollHeight } = document.documentElement; return [innerWidth, innerWidth - scrollWidth, innerHeight - scrollHeight] })
   await expect.poll(async () => (await fit())[0]).toBeLessThan(720)
@@ -438,7 +439,10 @@ try {
     await rezoom('View', 'Zoom In')
     await expect.poll(zoomLevel).toBe(level)
     await expect.poll(covered).toEqual([])
+    await expect.poll(() => titleBarOverlaps(page)).toEqual([])
     await expect.poll(pushedOut).toEqual([0, 0])
+    // From here down to the width of the largest zoom.
+    if (level === 2.5) expect(await titleBarOverlaps(page, 410)).toEqual([])
     // The first buttons stay; the others are in the menus.
     if (level === 3) {
       await expect(toolbarButton(page, 'New query')).toBeVisible()
@@ -450,6 +454,7 @@ try {
   await switcher(false)
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' })).toHaveCount(0)
   await expect.poll(covered).toEqual([])
+  expect(await titleBarOverlaps(page, 410)).toEqual([])
   await expect(toolbarButton(page, 'New query')).toBeVisible()
   await expect(toolbarButton(page, 'Save All')).toBeHidden()
   await switcher(true)

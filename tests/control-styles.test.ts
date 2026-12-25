@@ -47,11 +47,18 @@ describe('shared control styles', () => {
   it('folds the title bar\'s toolbar with and without the workspace switcher, and the status bar before anything pushes the memory figure and the bell out', () => {
     const folds = rules.flatMap(({ selector, at, declarations }) => {
       const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = / \.title-bar-actions (\[data-fold="[12]"\]|> \.header-toolbar)$/.exec(selector)?.[1]
-      return width && part && declarations.some(({ property, value }) => property === 'display' && value === 'none') ? [[selector.includes('[data-has-switcher]') ? 'with' : 'without', part, Number(width)] as const] : []
+      return width && part && !selector.includes('.title-bar[data-platform="darwin"]') && declarations.some(({ property, value }) => property === 'display' && value === 'none') ? [[selector.includes('[data-has-switcher]') ? 'with' : 'without', part, Number(width)] as const] : []
     })
     const widths = (kind: string) => ['[data-fold="1"]', '[data-fold="2"]', '> .header-toolbar'].map(part => folds.find(fold => fold[0] === kind && fold[1] === part)?.[2] ?? 0)
     // What the menus, the search box and the buttons still shown need beside each other, without and with the switcher.
     for (const [kind, needs] of [['without', [479, 414, 358]], ['with', [707, 642, 442]]] as const) widths(kind).forEach((width, index) => expect(width, `${kind} ${index}`).toBeGreaterThanOrEqual(needs[index]!))
+    // macOS has no menus there: its document's name goes first, then the same buttons, then the ends of the workspaces' names.
+    const mac = rules.flatMap(({ selector, at, declarations }) => {
+      const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = /^\.title-bar\[data-platform="darwin"\].* (\.title-bar-caption|\[data-fold="[12]"\]|\.workspace-switch-name > \.tab-label)$/.exec(selector)?.[1]
+      return width && part && declarations.some(({ property, value }) => property === 'display' && value === 'none' || property === 'position' && value === 'absolute') ? [[part, Number(width)] as const] : []
+    })
+    expect(mac.map(([part]) => part)).toEqual(['.title-bar-caption', '[data-fold="1"]', '[data-fold="2"]', '.workspace-switch-name > .tab-label'])
+    for (const [index, need] of [483, 459, 394, 338].entries()) expect(mac[index]![1], mac[index]![0]).toBeGreaterThanOrEqual(need)
     // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
     const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
     expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
@@ -60,6 +67,12 @@ describe('shared control styles', () => {
     const segment = '.status-bar > .ssis-status-segment'
     expect(['flex-shrink', 'min-width', 'overflow'].map(property => value(segment, property))).toEqual(['1', '0', 'hidden'])
     expect([value('.status-bar > .ssis-status-solution', 'flex-shrink'), value('.ssis-status-solution-name', 'flex-shrink'), value('.ssis-status-text, .ssis-status-solution-name', 'text-overflow')]).toEqual(['100000', '100000', 'ellipsis'])
+  })
+
+  it('cuts the title of a squeezed SSIS Studio panel before the buttons beside it', () => {
+    for (const title of ['.ssis-props-header-lines > strong', '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child']) expect([value(title, 'overflow'), value(title, 'text-overflow')], title).toEqual(['hidden', 'ellipsis'])
+    // A flex item keeps its text's width unless told otherwise.
+    expect([value('.ssis-props-header-title', 'min-width'), value('.ssis-props-header-lines', 'min-width'), value('.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child', 'min-width')]).toEqual(['0', '0', '0'])
   })
 
   it('keeps the room of the bell\'s count and of the switcher\'s before there is anything to count', () => {
