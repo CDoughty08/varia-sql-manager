@@ -341,7 +341,9 @@ try {
   await node('Advanced').click()
   await field('Stop the script at the first batch that raises an error').check()
   await field('Stop the script at the first batch that raises an error').focus()
-  await expect(optionsForm(dialog())).toContainText('Next execution')
+  // Every setting of the page waits for it, so it is said once, beside the title and not on a row.
+  await expect(optionsPage(dialog()).getByText('Next execution', { exact: true })).toHaveCount(1)
+  await expect(optionsForm(dialog())).not.toContainText('Next execution')
   await expect(optionsDescription(dialog())).toContainText('Applies to the next execution.')
   await expect(optionsDescription(dialog())).not.toContainText('SSMS')
   await showPage('Text Editor', 'Transact-SQL')
