@@ -316,11 +316,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       const stopParams = deps.parameters.onDidChangeParameters(tabId => {
         const entry = this.entries.get(tabId)
         if (!entry) return
-        const checking = checkingAfter(this.documentState(entry))
-        this.reset(entry)
-        if (!this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
-        if (checking.last) this.put(entry.id, checking)
-        this.scheduleDiagnostics(entry)
+        const diagnoses = this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')
+        this.reset(entry, diagnoses ? this.awaitingValues(entry) : undefined)
+        if (diagnoses) this.scheduleDiagnostics(entry)
       })
       this.subscriptions.push(() => stopParams.dispose())
     }
@@ -629,7 +627,20 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     }
   }
 
-  private reset(entry: Entry): void {
+  /** The chip while a parameter's value is typed, until the dry run after the pause: still asking for parameters while they
+   *  cannot be sent, else estimating again. A chip not shown yet stays away. */
+  private awaitingValues(entry: Entry): EstimateState | undefined {
+    const state = this.documentState(entry)
+    if (state?.phase === 'parameters') {
+      const text = this.documentSql(entry)
+      const built = typeof text === 'object' ? this.deps.parameters?.buildForSql(entry.id, text.sql, { startLine: text.line, startColumn: 1 }, 'observe') : undefined
+      if (built && !built.ok) return state
+    }
+    return state && checkingAfter(state)
+  }
+
+  /** `state` is what the chip shows meanwhile. */
+  private reset(entry: Entry, state?: EstimateState): void {
     // A new binding or target invalidates both the preview and the estimate it would restore on release.
     entry.previewSeq = (entry.previewSeq ?? 0) + 1
     entry.previewActive = false
@@ -642,7 +653,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.again = false
     entry.estimated = undefined
     this.clearMarkers(entry)
-    this.put(entry.id, undefined)
+    this.put(entry.id, state)
   }
 
   private edited(entry: Entry): void {
@@ -671,18 +682,26 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   private diagnose(entry: Entry): void {
     if (this.disposed || this.entries.get(entry.id) !== entry || entry.model.isDisposed()) return
     if (entry.running) { entry.again = true; return }
+    const text = this.documentSql(entry)
+    if (!text) { this.clearMarkers(entry); this.put(entry.id, undefined); return }
+    if (text === 'long') { this.tooLong(entry); return }
+    this.hold(entry, this.dryRun(entry, text.sql, { line: text.line, column: 1 }))
+  }
+
+  /** The GoogleSQL the document's own dry run sends and the line it starts on, `'long'` past what a dry run takes, or undefined
+   *  with none. */
+  private documentSql(entry: Entry): { readonly sql: string; readonly line: number } | 'long' | undefined {
     const document = this.deps.documents.get(entry.id)
+    let sql = '', line = 1
     if (document?.multiMode === 'cross' && document.crossView === 'file') {
       const parsed = this.deps.documents.getCrossEngineScripts?.(entry.id)
-      if (!parsed?.ok || !parsed.bigquery.trim()) { this.clearMarkers(entry); this.put(entry.id, undefined); return }
-      if (parsed.bigquery.length > dryRunLimits.characters) { this.clearMarkers(entry); this.put(entry.id, { phase: 'unavailable', message: `Dry runs are limited to ${dryRunLimits.characters.toLocaleString()} characters.` }); return }
-      this.hold(entry, this.dryRun(entry, parsed.bigquery, { line: parsed.bigQueryStartLine, column: 1 }))
-      return
-    }
-    const sql = entry.model.getValue()
-    if (!sql.trim()) { this.clearMarkers(entry); this.put(entry.id, undefined); return }
-    if (sql.length > dryRunLimits.characters) { this.clearMarkers(entry); this.put(entry.id, { phase: 'unavailable', message: `Dry runs are limited to ${dryRunLimits.characters.toLocaleString()} characters.` }); return }
-    this.hold(entry, this.dryRun(entry, sql, { line: 1, column: 1 }))
+      if (parsed?.ok) { sql = parsed.bigquery; line = parsed.bigQueryStartLine }
+    } else sql = entry.model.getValue()
+    return !sql.trim() ? undefined : sql.length > dryRunLimits.characters ? 'long' : { sql, line }
+  }
+  private tooLong(entry: Entry): void {
+    this.clearMarkers(entry)
+    this.put(entry.id, { phase: 'unavailable', message: `Dry runs are limited to ${dryRunLimits.characters.toLocaleString()} characters.` })
   }
 
   /** Records a dry run as the tab's one in flight (Execute's too), and runs the diagnostics one an edit asked for meanwhile. */
@@ -875,7 +894,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       entry.estimated = { sql, dataset, paramSig, result: estimate }
     }
     if (!estimate) {
-      if (sql.length > dryRunLimits.characters) { this.stopWaiting(entry); return true }
+      // No dry run follows, so neither "checking" nor an older text's figure stands.
+      if (sql.length > dryRunLimits.characters) { this.tooLong(entry); return true }
       entry.revision++
     }
     // The revision of the text Execute runs, read before any await: an edit while the dry run is out is newer.

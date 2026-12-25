@@ -17,7 +17,7 @@ import {
   storageRatioSegments
 } from '../src/renderer/src/explorer/bigquery-properties-format'
 import { BigQueryPropertiesService, bigQueryPreviewOutcome, bigQueryPreviewReadFailure } from '../src/renderer/src/explorer/BigQueryPropertiesService'
-import BigQueryPropertiesTab from '../src/renderer/src/explorer/BigQueryPropertiesTab'
+import BigQueryPropertiesTab, { BigQueryInspectorBody } from '../src/renderer/src/explorer/BigQueryPropertiesTab'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
 import { descriptor } from './fixtures/results'
@@ -921,6 +921,19 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(pendingRoot.querySelector('[role="tabpanel"] .skeleton')).not.toBeNull()
       for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) {
         expect([kind, isBigQueryTabAvailable('storage', kind), isBigQueryTabAvailable('columns', kind), isBigQueryTabAvailable('labels', kind)]).toEqual([kind, kind === 'bqTable', true, false])
+      }
+
+      // What only the answer tells (storage, labels) comes after them, so none of them moves whatever arrives.
+      const labels = [{ key: 'team', value: 'ops' }], stored = { ...richViewProps, storage: { rows: 5, logicalBytes: 2048 }, labels }
+      for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) {
+        const tabsOf = (value?: BigQueryProperties) => {
+          const view = { ...bigQueryProperties.view(viewId)!, kind, loading: !value, value }
+          const root = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryInspectorBody, { controller: { view } as never, idPrefix: `order-${kind}-${!!value}`, surface: 'full' }) }))
+          return [...root.querySelectorAll<HTMLElement>('[role="tab"]')].map(item => item.dataset.inspectorTab)
+        }
+        const before = tabsOf(), after = tabsOf(stored)
+        expect([kind, after.slice(0, before.length)]).toEqual([kind, before])
+        expect(after).toEqual(expect.arrayContaining(['storage', 'columns', 'labels']))
       }
 
       // Pending view: clicking Definition shows loading metadata, NOT Load DDL.

@@ -313,37 +313,16 @@
 
 #### Google BigQuery
 
-- **Job History keeps its place:** Questions about canceling or re-running a job, what came of them, failed refreshes, and the custom range's From and To now show over the page or in notifications, so the job list no longer jumps while you use it. In a narrow tab the buttons at the top show only their icons.
-- **No false "no jobs" message:** Job History says it is reading jobs until your scope, range, and filters have been read, and says so, with **Resume** beside it, if you paused it before that.
-- **Full-width query plans:** A BigQuery plan opened from Job History fills its tab instead of leaving part of it empty.
-- **Job details open where you can read them:** Job details under a BigQuery query's messages open below the job's header instead of behind it, in a short window too.
-- **Run and Cancel stay in view:** The dialog for running a query on several servers or projects scrolls its choices in a small window and keeps its buttons on screen.
-- **Steady Cross-Engine typing:** The read-only guard and file warnings now show under the editor, so the line you are typing stays put.
-- **Stopping a load is not an error:** Stop during Load into memory leaves a note in Messages and keeps your results on screen.
-- **Buttons stay put beside the estimate:** Session and Read-Only no longer move as a BigQuery estimate changes, and the last figure stays, dimmed, while a new one is on its way.
-- **Rows on their way look like it:** Rows of a windowed BigQuery result that are still being read show placeholder bars instead of empty cells.
-- **Plainer Preview Rows note:** Preview Rows says it shows the first 1,000 rows of the table instead of warning about a query option.
-- **Job menus on the first right-click:** A quick right-click on a job in Job History offers its actions at once instead of graying them out.
-- **Slot Timeline key:** The header of a BigQuery plan's Slot Timeline shows which line is which, in colors the phases do not use for the pending and completed lines. Axis labels are no longer cut, and the hover text is the same small size as in other charts.
-- **Room for the BigQuery job card:** The job's card under Messages fits a short pane, and Job details opens as tall as the pane allows.
-- **The whole run's cost:** The cost prompt of a Cross-Engine run totals every BigQuery project, not only those over their threshold.
-- **Level Cross-Engine editors:** The servers above each Cross-Engine editor stay on one row, with the ones that do not fit behind a +N button, so both editors start on the same line.
-- **Calmer query parameters:** Parameters you have not filled in yet are marked Unset, and only the one that stops a run turns red. Buttons now read Empty string and Empty array.
-- **Connection errors where you typed:** In the BigQuery connection form, a project or an Advanced value that cannot be used says why in red, right under its field.
-- **Steady BigQuery Properties:** The tabs and the figures' row are in place from the start, so Preview Rows no longer moves as the properties arrive. Labels is now the last tab.
-- **A first query that runs on BigQuery:** Connecting the untouched first-launch query to BigQuery gives you a GoogleSQL sample instead of a warning about Transact-SQL.
-- **Tidier job details:** A job's error in Job History is the size of the text around it, and a one-line query no longer gets a scrollbar.
-- **Column names stay in the profile:** A column with a long STRUCT or ARRAY type keeps its name in Column Profile, and the cards no longer scroll sideways. Point at the type to read all of it.
-- **A steady Time Travel dialog:** The time you type stays in place when it is wrong or corrected, and choosing another action no longer moves the dialog.
-- **Plain words about cost:** Saving results to a BigQuery table, loading a sample and profiling a windowed result say in short, whole sentences what they do and what is free.
-- **Clearer job questions:** The questions about your own jobs say when they started, such as "Cancel job …, started 7 minutes ago?"
-- **Amber means rows are missing:** The notes that a result is windowed in BigQuery, or loading into memory, are now in the normal text color.
-- **Honest disconnect question:** Disconnecting while a BigQuery job runs says that you choose next whether to cancel it or leave it running, instead of saying it will be canceled.
-- **One way to write a job:** Job History's list and details, and a finished query's job card, write dates and durations the same way, and a value a job does not have is an empty cell instead of NULL.
-- **Readable figures:** Lines in Messages wrap between words, so a price is never split, Today's BigQuery Spend keeps its total on one line, and a query plan's spill warning gives its size in MiB or GiB.
-- **Clearer cost hints:** The Cost Hygiene badge and its list are amber only when a partition filter is missing, and table and column names are drawn as code.
-- **A status bar that says Running:** While a query runs on several servers or projects, the status bar no longer says Ready.
-- **A button that looks like one:** Switch to Split view, above a Cross-Engine file, now has a border.
+- **Job History keeps its place:** Questions about canceling or re-running a job, what came of them, failed refreshes, and the custom range's From and To show over the page or in notifications, so the job list no longer jumps while you use it. It says it is reading jobs, or paused with **Resume** beside it, instead of "no jobs" before your scope, range and filters have been read. A quick right-click on a job offers its actions at once, questions about your own jobs say when they started, and in a narrow tab the buttons at the top show only their icons.
+- **Tidier job details:** Job History, its details and a finished query's job card write dates and durations the same way, a value a job does not have is an empty cell instead of NULL, an error is the size of the text around it, and a one-line query no longer gets a scrollbar. Under a query's messages, the job's card fits a short pane and Job details opens below its header instead of behind it. Lines in Messages wrap between words, so a price is never split, and Today's BigQuery Spend keeps its total on one line.
+- **Steadier Cross-Engine tabs:** The read-only guard and file warnings show under the editor, so your text is no longer pushed down, and the line you are typing stays in view above them. The servers above each editor stay on one row, with the ones that do not fit behind a **+N** button, so both editors start on the same line. The cost prompt totals every BigQuery project of the run, not only those over their threshold, and **Switch to Split view** now has a border.
+- **Run dialog that fits a small window:** The dialog for running a query on several servers or projects scrolls its choices and keeps its buttons, the total BigQuery cost and a warning about projects over their limit on screen. While such a query runs, the status bar no longer says Ready.
+- **Estimates that stay put:** Session and Read-Only no longer move as a BigQuery estimate changes, and the last figure stays, dimmed, while a new one is on its way. The estimate also stays in place while you type a parameter's value. The Cost Hygiene badge and its list are amber only when a partition filter is missing, and table and column names are drawn as code.
+- **Clearer windowed results:** Rows still being read show placeholder bars instead of empty cells, and amber is kept for results with rows missing: the notes that a result is windowed or loading are in the normal text color. **Stop** during Load into memory leaves a note in Messages and keeps your results on screen. Preview Rows says it shows the first 1,000 rows of the table instead of warning about a query option. A column with a long STRUCT or ARRAY type keeps its name in Column Profile; point at the type to read all of it.
+- **Plain words about cost:** Saving results to a BigQuery table, loading a sample and profiling a windowed result say in short, whole sentences what they do and what is free. When the table you save to already exists, the message names the choices as the dialog does.
+- **Readable query plans:** A BigQuery plan opened from Job History fills its tab. The Slot Timeline's header shows which line is which, in colors the phases do not use for the pending and completed lines, its axis labels are no longer cut, and its hover text is the same small size as in other charts. A spill warning gives its size in MiB or GiB.
+- **Easier connections and parameters:** In the BigQuery connection form, a project or an Advanced value that cannot be used says why in red, right under its field. Connecting the untouched first-launch query to BigQuery gives you a GoogleSQL sample instead of a warning about Transact-SQL. Parameters you have not filled in yet are marked **Unset**, only the one that stops a run turns red, and the buttons read **Empty string** and **Empty array**. Disconnecting while a BigQuery job runs says that you choose next whether to cancel it or leave it running.
+- **Steady Properties and Time Travel:** In a BigQuery object's Properties, the tabs and the figures' row are in place from the start, also for views, materialized views and external tables, so nothing moves as the properties arrive. Labels is now the last tab. In the Time Travel dialog the time you type stays in place when it is wrong or corrected, and choosing another action no longer moves the dialog.
 
 #### Options, palette and help
 

@@ -1135,6 +1135,8 @@ export class GridView {
     this.disposed = true
     this.cancelPaint()
     this.cancelMeasure()
+    // The root is the shell's too: the next view on it waits out its own placeholder delay.
+    this.root.classList.remove('rg-waiting')
     for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
     const alive = (GridView.alive.get(this.o.entry) ?? 1) - 1
     if (alive > 0) GridView.alive.set(this.o.entry, alive); else GridView.alive.delete(this.o.entry)

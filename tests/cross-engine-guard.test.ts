@@ -16,6 +16,7 @@ import CrossEngineEditor, {
   crossEngineGuardOwner,
   evaluateCrossEngineGuard,
   formatGuardSummary,
+  layoutKeepingCaret,
   toGuardMarkers,
   visibleTargetChips
 } from '../src/renderer/src/CrossEngineEditor'
@@ -1868,7 +1869,9 @@ describe('Round 3 Editor Surfaces regressions', () => {
     // A disconnected server's chip needs more room, and one that fits alone needs no room for "+N".
     expect([visibleTargetChips([false, false, false], 400), visibleTargetChips([true, false, false], 400), visibleTargetChips([false], 212), visibleTargetChips([false], 100)]).toEqual([2, 1, 1, 0])
     const { connections, documents, mount } = uiFixture(), width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320)
-    cleanups.push(() => { width.mockRestore() })
+    const resized = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resized.add(callback) } observe() {} unobserve() {} disconnect() {} })
+    cleanups.push(() => { width.mockRestore(); vi.unstubAllGlobals() })
     for (const [id, name] of [['sql-1', 'SQL One'], ['sql-2', 'SQL Two'], ['sql-3', 'SQL Three']] as const) addSqlConnection(connections, id, name, { database: 'SalesDB' })
     const tab = documents.openMultiQuery({
       mode: 'cross', sql: 'SELECT 1;', bigQuerySql: 'SELECT 1;',
@@ -1883,6 +1886,32 @@ describe('Round 3 Editor Surfaces regressions', () => {
     for (const said of ['SQL Two · SalesDB', 'SQL Three · SalesDB', '(disconnected)']) expect([more.getAttribute('aria-label'), more.title].map(text => text!.includes(said))).toEqual([true, true])
     await act(async () => { more.click() })
     expect(asked).toHaveBeenCalledTimes(1)
+    // A chip with the focus that folds hands it to the picker beside it.
+    const remove = pane.querySelector<HTMLButtonElement>('button[aria-label="Remove SQL One"]')!
+    await act(async () => { remove.focus() })
+    width.mockReturnValue(110)
+    await act(async () => { resized.forEach(callback => callback()) })
+    expect([remove.isConnected, more.textContent]).toEqual([false, '+4'])
+    expect(document.activeElement).toBe(pane.querySelector('.cross-engine-add-btn:not(.cross-engine-more-btn)'))
+  })
+
+  it('keeps the caret\'s line in view when a strip takes the editor\'s last lines, and scrolls for nothing else', () => {
+    const line = 18
+    const editorAt = (caret: number, room: () => number) => {
+      let height = 180, top = 0
+      const instance = {
+        getPosition: () => ({ lineNumber: caret, column: 1 }), getScrolledVisiblePosition: () => ({ top: (caret - 1) * line - top, left: 0, height: line }),
+        getLayoutInfo: () => ({ height, horizontalScrollbarHeight: 0 }), getScrollTop: () => top, setScrollTop: vi.fn((next: number) => { top = next }), layout: () => { height = room() }
+      }
+      layoutKeepingCaret(instance as never)
+      return { top, scrolls: instance.setScrollTop.mock.calls.length }
+    }
+    // Ten lines fit. A 54 px strip leaves seven: the last line's caret is brought just above it.
+    expect(editorAt(10, () => 126)).toEqual({ top: 54, scrolls: 1 })
+    expect(editorAt(3, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    // Scrolled out of view before the strip came, or the strip going away.
+    expect(editorAt(12, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    expect(editorAt(10, () => 234)).toEqual({ top: 0, scrolls: 0 })
   })
 
   it('Finding 6: moves focus to next/previous chip remove button or add button after removing a chip', async () => {

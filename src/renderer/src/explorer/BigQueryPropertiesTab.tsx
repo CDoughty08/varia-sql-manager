@@ -36,7 +36,7 @@ import {
   allStructPaths, awaitedBigQueryKpis, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis, bigQueryLifecycleFacts,
   bigQueryOverviewFacts, bigQueryStorageFacts, bigQueryVitalsStorageFacts, countSchemaStats, flatColumnsToLocalTable,
   flattenSchemaRows, formatBigQuerySubtitle, hasColumnsTab, hasDefinitionTab, hasParametersTab, isBigQueryTabAvailable,
-  routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, supportsPreviewTab,
+  routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, storageLeads, supportsPreviewTab,
   type BigQueryPropertiesTabId
 } from './bigquery-properties-format'
 import { bigQueryPreviewReadFailure, type BigQueryPropertiesView } from './BigQueryPropertiesService'
@@ -662,6 +662,7 @@ export function BigQueryInspectorBody({
   const gridPreset: LocalGridPreset = surface === 'full' ? 'page' : 'card'
   const objectKey = `${view.connectionId}:${view.kind}:${view.project}:${view.dataset}:${view.name}`
 
+  const storage: InspectorTab[] = isBigQueryTabAvailable('storage', view.kind, value) ? [{ id: 'storage', title: 'Storage & Layout', layout: 'flow', content: value ? <StoragePane key={objectKey} value={value} /> : <AwaitedPane view={view} /> }] : []
   const tabs: InspectorTab[] = [
     { id: 'overview', title: 'Overview', layout: 'flow', content: <OverviewPane key={objectKey} view={view} onFollow={live ? controller.onFollow : undefined} /> },
     ...!anonymousTemp && hasDefinitionTab(view.kind) ? [{
@@ -670,7 +671,7 @@ export function BigQueryInspectorBody({
       layout: 'fill' as const,
       content: <DefinitionPane key={objectKey} controller={controller} connection={connection} live={live} inEditorPane={surface === 'full'} beforeOpenQuery={beforeScript} />
     }] : [],
-    ...isBigQueryTabAvailable('storage', view.kind, value) ? [{ id: 'storage', title: 'Storage & Layout', layout: 'flow' as const, content: value ? <StoragePane key={objectKey} value={value} /> : <AwaitedPane view={view} /> }] : [],
+    ...storageLeads(view.kind) ? storage : [],
     ...isBigQueryTabAvailable('columns', view.kind, value) ? [{
       id: 'columns',
       title: 'Columns',
@@ -680,6 +681,7 @@ export function BigQueryInspectorBody({
       countLabel: columnCount !== undefined ? `${formatCount(columnCount)} ${plural(columnCount, 'column')}` : undefined,
       content: value ? <ColumnsPane key={objectKey} view={view} value={value} preset={gridPreset} /> : <AwaitedPane view={view} />
     }] : [],
+    ...storageLeads(view.kind) ? [] : storage,
     ...value && hasParametersTab(value) ? [{
       id: 'parameters',
       title: 'Parameters',
@@ -746,7 +748,8 @@ export function BigQueryInspectorBody({
 
 /**
  * BigQuery's Properties tab: unified `ObjectInspectorFrame` (`surface="full"`) presenting structured free metadata
- * across canonical tabs (Overview, Definition, Storage & Layout, Columns, Parameters, Preview Rows, Labels),
+ * across canonical tabs (Overview, Definition, Storage & Layout, Columns, Parameters, Preview Rows, Labels; Storage & Layout after Columns on views
+ * and external tables),
  * Hero KPIs, and a collapsible/resizable Vitals rail. Zero billed SQL runs automatically.
  */
 export default function BigQueryPropertiesTab({ documentId }: { readonly documentId: string }) {

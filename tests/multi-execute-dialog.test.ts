@@ -441,6 +441,9 @@ describe('MultiExecuteDialog', () => {
     expect(rows[2]!.textContent).toContain('lower bound')
     expect(form().querySelector('.multi-exec-cost-summary')?.textContent).toContain('Total: 21.00 GiB')
     expect(form().querySelector('.multi-exec-cost-summary')?.textContent).toContain('on demand')
+    // The total and what is over a limit stay in view: neither is in the part that scrolls.
+    expect(form().querySelector('.multi-exec-scroll .multi-exec-cost-summary')).toBeNull()
+    expect(document.getElementById(form().getAttribute('aria-describedby')!)?.textContent).toBe('1 project over maximum bytes billed')
 
     // Verify cancellation on unmount while dry runs are in flight.
     unmount()

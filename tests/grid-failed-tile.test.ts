@@ -64,7 +64,9 @@ it('get their bars while frames that move nothing keep coming, as a load into me
   const progress = setInterval(() => { frames++; grid.view.invalidate() }, 50)
   try { await vi.waitFor(() => expect(grid.root.classList.contains('rg-waiting')).toBe(true), { timeout: 5000 }) } finally { clearInterval(progress) }
   expect(frames).toBeGreaterThan(2)
+  // The root outlives the view (Transpose mounts another on it), whose own reads are waited out from the start.
   grid.view.dispose()
+  expect(grid.root.classList.contains('rg-waiting')).toBe(false)
 })
 
 describe('a failed tile under the active cell', () => {

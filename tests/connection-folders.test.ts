@@ -698,6 +698,19 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   }
 
+  it('the Disconnect prompt carries a remembered answer about running BigQuery jobs, and none while Varia asks', async () => {
+    const view = await folderOfServers(1, [1])
+    try {
+      for (const [remembered, jobs] of [['ask', undefined], ['leave', 'leave'], ['cancel', 'cancel']] as const) {
+        await view.settings.choose('queryExecution.bigQuery.closeRunningJob', remembered)
+        const disconnecting = view.run('explorer.disconnectFolder')
+        await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+        expect([remembered, view.disconnectPrompts.getSnapshot()!.jobs]).toEqual([remembered, jobs])
+        view.answer('cancel')
+        await disconnecting
+      }
+    } finally { view.dispose() }
+  })
   it('Disconnect Folder ends the reconnects Connect Folder started, answered, running or still queued', async () => {
     const view = await folderOfServers(4, [1]), answer = deferred<void>()
     try {

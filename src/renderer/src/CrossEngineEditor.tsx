@@ -110,6 +110,24 @@ export interface CrossEngineEditorProps {
   readonly onOpenInSingleEngine?: (dialect: ProviderId, sql: string) => void
 }
 
+/** Lays the editor out in the room it now has. A strip that came under it takes its last lines: the caret's line, if it was in
+ *  view, is brought back just above the strip, so what is typed is never typed out of sight. */
+export function layoutKeepingCaret(instance: editor.IStandaloneCodeEditor | undefined): void {
+  if (!instance?.layout) return
+  /** How far the caret's line runs past the last one drawn whole; undefined with the line out of view. */
+  const past = () => {
+    const position = instance.getPosition?.(), place = position && instance.getScrolledVisiblePosition?.(position)
+    if (!place || place.top < 0) return undefined
+    const { height, horizontalScrollbarHeight } = instance.getLayoutInfo()
+    return place.top + place.height - (height - horizontalScrollbarHeight)
+  }
+  const before = past()
+  instance.layout()
+  if (before === undefined || before > 0) return
+  const covered = past()
+  if (covered !== undefined && covered > 0) instance.setScrollTop(instance.getScrollTop() + covered, 1)
+}
+
 /** Moves a persistent Monaco slot element without detaching it when Chromium's atomic `moveBefore` is available. */
 function moveSlotElement(target: HTMLElement, slot: HTMLElement): void {
   if (slot.parentElement === target && target.lastElementChild === slot) return
@@ -314,12 +332,12 @@ function CrossEngineEditorBody({
   }, [crossView, tabId, workbench, documents, monaco])
 
   // Lay out mounted Monaco instances synchronously on Split <-> File or horizontal <-> vertical stack changes, and when a
-  // guard or parse strip comes or goes: on a tab just shown it takes its height from a slot after the editors were
+  // strip under them comes, goes or may wrap to another line: on a tab just shown it takes its height from a slot after the editors were
   // measured (docs/architecture.md, "A shown tab's editor finds its slot at its final size").
-  const strips = `${guard.sqlViolations.length > 0}|${guard.bqViolations.length > 0}|${!!guard.parseError}`
+  const strips = [formatGuardSummary(guard.sqlViolations), formatGuardSummary(guard.bqViolations), guard.parseError, switchError?.reason].join('|')
   useLayoutEffect(() => {
-    documents.editorOf(tabId, 'primary')?.layout?.()
-    secondaryEditorRef.current?.instance.layout?.()
+    layoutKeepingCaret(documents.editorOf(tabId, 'primary'))
+    layoutKeepingCaret(secondaryEditorRef.current?.instance)
   }, [crossView, stacked, strips, tabId, documents])
 
   useEffect(() => {

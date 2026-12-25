@@ -978,8 +978,9 @@ on the **Definition** tab for a view, materialized view or routine; F12 opens th
 Search Objects index, as completion does, so a name the index has not read yet finds nothing.
 
 Sections appear in canonical order, omitting tabs that do not apply to the object. The ones its kind always has (Storage &
-Layout for a native table, Columns for any table or view) and the figures' row are there while the metadata is read, so
-nothing moves as it arrives:
+Layout for a native table, Columns for any table or view) and the figures' row are there while the metadata is read, and a
+tab known only once it is read comes after them (Storage & Layout follows Columns on a view, materialized view or external
+table, and Labels is last), so no tab moves as it arrives:
 
 - **Overview** (`flow`): Identity & Lifecycle facts (`FactGrid` with click-to-copy, plus clickable Dataset and Base table
   jump-links in Peek), signal-first Capabilities & Flags (`CapabilityChips` with `Notable (n/m) ↔ All`), and Description.
@@ -1170,7 +1171,7 @@ Moving the caret, switching tabs, closing the plan tab or disconnecting while th
 
 - **`bigquery.copyToTable` (metadata lane, free copy job):** Materializes an unexpired BigQuery query result directly into a permanent table using `jobs.insert` (`configuration.copy`) without re-running the query or billing query bytes. The renderer passes only an owned windowed result (`resultId` + `generation`, verified by main) or a completed `jobId` (including in-memory `SCRIPT` child results resolved from `childTables`, resolved authoritatively via `jobs.get`); arbitrary raw source table paths are never accepted. When the grid only kept a subset of rows (`MaxRows < TotalRows`), the dialog notes that the copy operates on the full query destination table.
 - **Hard guards & polling:** Enforces the tab's Read-Only lock (`readOnly` → `READ_ONLY_VIOLATION`, so an explicitly unlocked tab on a default-Read-Only connection can still save), verifies the anonymous destination table has not expired (`REMOTE_EXPIRED`), rejects top-level multi-statement `SCRIPT` jobs lacking a single destination table, and verifies via `datasets.get` that the destination dataset's location matches the source result's location (`LOCATION_MISMATCH`) before inserting the copy job. Polls `jobs.get` with `fields=status,jobReference` and exponential backoff (`250 ms` up to `3 s`), stopping inside the request deadline margin without cancelling a slow copy job (returning `TIMEOUT` naming the copy `jobId` so the user can check Job History; ambiguous insert failures and `CopyInsertTimeout` likewise name `jobId`). Maps permission errors clearly to `bigquery.tables.create` and `bigquery.tables.updateData`.
-- **Overwrite confirmation & notifications:** Choosing `WRITE_TRUNCATE` requires explicit destructive-overwrite confirmation bound to the exact destination (resetting if project, dataset, or table changes), with an extra Production banner requiring the qualified destination `project.dataset.table` on `Production`-tagged connections. Copy execution lives in `SaveToTableService`, so closing the dialog mid-copy with Cancel or Escape still delivers the final completion or error notification.
+- **Overwrite confirmation & notifications:** Choosing **Overwrite table** (`WRITE_TRUNCATE`) requires explicit destructive-overwrite confirmation bound to the exact destination (resetting if project, dataset, or table changes), with an extra Production banner requiring the qualified destination `project.dataset.table` on `Production`-tagged connections. Copy execution lives in `SaveToTableService`, so closing the dialog mid-copy with Cancel or Escape still delivers the final completion or error notification.
 
 ## Time Travel Helper (`FOR SYSTEM_TIME AS OF`)
 

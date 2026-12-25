@@ -195,6 +195,21 @@ describe('Live filter recompute & UI interaction regressions', () => {
     await press(host.querySelector('.bq-jobs-status'), 'Resume')
     expect([handle.paused.at(-1), line(), focus.mock.calls]).toEqual([false, 'Reading jobs…', [[id]]])
 
+    // Pressing elsewhere answers no and leaves the focus where the press puts it; a question withdrawn while it has the focus
+    // hands it to the jobs.
+    const ask = (confirm?: object) => act(async () => { (service as unknown as { patch(id: string, change: object): void }).patch(id, { confirm }); await settled() })
+    const question = { action: 'cancel', job: { jobId: 'job_1' }, question: 'Cancel job job_1?' }
+    const refocused = vi.fn()
+    ;(service as unknown as { options: { focus(id: string): void } }).options.focus = refocused
+    await ask(question)
+    await act(async () => { host.querySelector<HTMLInputElement>('input')!.focus(); service.answerConfirm(id, false, false); await settled() })
+    expect([service.get(id)?.confirm, refocused.mock.calls]).toEqual([undefined, []])
+    await ask(question)
+    await act(async () => { document.querySelector<HTMLButtonElement>('.bq-jobs-confirm [data-autofocus]')!.focus(); await settled() })
+    focus.mockClear()
+    await ask()
+    expect(focus.mock.calls).toEqual([[id]])
+
     // A question goes with its page: hidden, it is answered no and the job runs on.
     await sample()
     const answer = vi.spyOn(service, 'answerConfirm')

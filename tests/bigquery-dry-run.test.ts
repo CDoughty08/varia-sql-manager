@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
-import { costPrompt, errorPosition, gibibytes, pricedBytes, type BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
+import { costPrompt, dryRunLimits, errorPosition, gibibytes, pricedBytes, type BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
 import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
@@ -539,6 +539,30 @@ describe('matching BigQuery query hint evidence', () => {
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps a chip that asks for parameters while their values are typed, then estimates', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, id = f.tab.id
+    f.model.edit('SELECT @region, @b')
+    f.tick()
+    await f.settle()
+    const asks = f.service.getSnapshot().get(id)
+    expect(asks).toMatchObject({ phase: 'parameters', unset: true })
+    const seen: unknown[] = []
+    onTestFinished(f.service.subscribe(() => { seen.push(f.service.getSnapshot().get(id)?.phase) }))
+    for (const value of ['E', 'EU']) owner.updateBinding(id, 'named:region', { value })
+    expect(f.service.getSnapshot().get(id)).toBe(asks)
+    f.tick()
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toMatchObject({ phase: 'parameters', unset: true })
+    // The last value makes the query one that can be estimated.
+    owner.updateBinding(id, 'named:b', { value: 'x' })
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'checking' })
+    f.replies.push(ok({ bytesProcessed: 10 }))
+    f.tick()
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: 10 })
+    expect(seen).not.toContain(undefined)
+  })
+
   it('drops the cached preview across a type change and back, even with diagnostics switched off', async () => {
     const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT ?'
     const id = f.tab.id
@@ -1046,6 +1070,26 @@ describe('dry-run diagnostics', () => {
     await f.service['deps'].settings.choose('textEditor.googleSql.dryRunDiagnostics', false)
     await f.settle()
     expect(chip()).toBeUndefined()
+  })
+  it('says that a query too long for a dry run has no estimate when it is executed, rather than estimating on or showing an older figure', async () => {
+    for (const estimating of [true, false]) {
+      const f = fixture(), chip = () => f.service.getSnapshot().get(f.tab.id), long = `SELECT 1 -- ${'x'.repeat(dryRunLimits.characters)}`
+      f.model.edit('SELECT 1 AS a')
+      f.replies.push(estimate(5))
+      f.tick()
+      await f.settle()
+      if (estimating) { f.model.edit('SELECT 2 AS b'); f.tick(); await f.settle() }
+      f.model.edit(long)
+      f.pending.shift()?.resolve(estimate(6))
+      await f.settle()
+      expect(chip()?.phase).toBe(estimating ? 'checking' : 'estimate')
+      const calls = f.api.bigQueryDryRun.mock.calls.length
+      expect(await f.service.beforeExecute(f.tab.id, long)).toBe(true)
+      f.tick()
+      await f.settle()
+      expect(chip()).toEqual({ phase: 'unavailable', message: expect.stringContaining('Dry runs are limited to') })
+      expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(calls)
+    }
   })
   it('draws the last figure dimmed while it estimates again, and says so', () => {
     const settings = { 'queryExecution.bigQuery.costPrompt': true, 'queryExecution.bigQuery.costThreshold': 10, 'queryExecution.bigQuery.showCost': 'bytes' } as const

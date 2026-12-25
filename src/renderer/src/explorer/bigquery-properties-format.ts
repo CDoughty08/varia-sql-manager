@@ -331,13 +331,17 @@ export function supportsPreviewTab(kind: BigQueryPropertyKind): boolean {
   return kind === 'bqTable'
 }
 
+/** Whether Storage & Layout stands before Columns: only where the kind always has it. Another kind's is known only once it is
+ *  read, so it comes after Columns, which then stays where it is. */
+export const storageLeads = (kind: BigQueryPropertyKind): boolean => kind === 'bqTable'
+
 /** Whether a given canonical tab id is currently available for this object and properties payload. Before the first read answers, the
  *  tabs its kind always has are. */
 export function isBigQueryTabAvailable(tab: BigQueryPropertiesTabId, kind: BigQueryPropertyKind, value?: BigQueryProperties): boolean {
   switch (tab) {
     case 'overview': return true
     case 'definition': return hasDefinitionTab(kind)
-    case 'storage': return value ? hasStorageOrLayout(value) : kind === 'bqTable'
+    case 'storage': return value ? hasStorageOrLayout(value) : storageLeads(kind)
     case 'columns': return value ? hasColumnsTab(value) : (bigQueryTablePropertyKinds as readonly string[]).includes(kind)
     case 'parameters': return hasParametersTab(value)
     case 'labels': return !!(value?.labels && value.labels.length > 0)
