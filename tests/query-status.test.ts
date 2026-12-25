@@ -631,6 +631,12 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(shrink('.query-status-login')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-database'))
     // The server stops at a start of its name, or at the whole of a shorter one.
     expect(value('.query-status-server', 'min-width')).toBe('calc-size(max-content, min(size, 10em, 10cqi))')
+    // Where the login is left out, that start would only take the database's room.
+    const without = (rule: (typeof rules)[number], end: string) => `${rule.at.join()} ${rule.selector.slice(0, rule.selector.indexOf(end))}`
+    const hidden = rules.filter(rule => rule.selector.includes('.query-status-server + .query-status-login,') && rule.declarations.some(d => d.property === 'display' && d.value === 'none')).map(rule => without(rule, ' :is('))
+    const lifted = rules.filter(rule => rule.selector.endsWith(' .query-status-server') && rule.declarations.some(d => d.property === 'min-width' && d.value === '0')).map(rule => without(rule, ' .query-status-server'))
+    expect(hidden).toHaveLength(4)
+    expect(lifted).toEqual(hidden)
     // The run's state gives way after them, with an ellipsis.
     expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
     expect(value('.query-status .query-status-state', 'min-width')).toBe('0')

@@ -1529,7 +1529,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-status[data-compact="true"] .query-status-server { font-weight: 600; }
 /* Short of room, the server gives way first, but keeps a start of its name to read, then the login, then the database
    (each whole in the bar's tooltip); the time and rows keep their size. The weights are a million apart, so none loses the
-   fraction of a pixel that would already end it in an ellipsis before its turn. */
+   fraction of a pixel that would already end it in an ellipsis before its turn. Where a narrow bar leaves the login out, the
+   server gives up that start too, so the database stays. */
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .query-status-server { flex-shrink: 1e12; min-width: calc-size(max-content, min(size, 10em, 10cqi)); }
 .query-status-login { flex-shrink: 1e6; }
@@ -3216,6 +3217,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 620px) { .status-bar:not(.query-popout-footer) .editor-status-size-warning > [data-icon] + span { display: none; } }
 @media (max-width: 560px) {
   .status-bar:not(.query-popout-footer) :is(.editor-status-mode[aria-pressed="false"], .query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer) .query-status-server { min-width: 0; }
   .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar:not(.query-popout-footer) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
 }
@@ -3228,16 +3230,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 620px) {
   .status-bar:has(.query-txn-status-chip, > .status-environment) :is(.query-txn-chip-word, .editor-status-character, .editor-status-mode[aria-pressed="false"], .editor-status-sql > [data-icon] + span) { display: none; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
 }
 @media (max-width: 520px) {
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .editor-status-position { display: none; }
 }
 @media (max-width: 480px) {
   .query-popout-footer :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .query-popout-footer .query-status-server { min-width: 0; }
   .query-popout-footer .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
 }
 @media (max-width: 460px) {
