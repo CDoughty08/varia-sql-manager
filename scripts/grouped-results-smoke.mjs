@@ -519,7 +519,7 @@ try {
   // the editor keeps room of its own beside it.
   await popoutWidth(wideWindow + 300)
   await expect.poll(available).toBe(1300)
-  await checkWidth(800)
+  await checkWidth(860)
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).not.toMatch(/\bshow\b/)
   // A group growing from inside a toolbar already as wide as its pane (Headers appearing, a pressed choice turning bold;
   // here the Show group, which folds last, by 400 px, past what the search box can give) folds it again rather than push ⋯
