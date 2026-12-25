@@ -47,6 +47,7 @@ export interface TabParameterRow {
   readonly binding: BigQueryParameterBinding
   /** True when the parameter was auto-discovered from SQL and has not yet been given a value by the user. */
   readonly unset: boolean
+  /** Why the value cannot be sent. An unset parameter has none until it stops an Execute. */
   readonly error?: string
   readonly invalidItemIndex?: number
 }
@@ -58,6 +59,8 @@ export interface TabBigQueryParametersState {
   /** Zero-based start of the rendered window in a document larger than the per-query limit. */
   readonly rowOffset: number
   readonly count: number
+  /** How many of `rows` have no value yet. */
+  readonly unsetCount: number
   readonly hasErrors: boolean
   readonly error?: string
   /** Tab-level error (mixed mode, >128 parameters, or >262,144 total value chars) shown in the popover banner. */
@@ -122,6 +125,8 @@ interface TabEntry {
   openRequestSeq: number
   openRequestKey?: string
   openRequestError?: string
+  /** The unset parameter that stopped the last Execute, until it has a value. */
+  refusedKey?: string
   rowOffset: number
   consumedOpenSeq: number
 }
@@ -305,7 +310,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     const nameError = item.name.length > bigQueryParameterLimits.maxNameChars
       ? `Parameter name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`
       : undefined
-    const issue = nameError ? { error: nameError } : unset ? { error: `Parameter @${item.name} has no value` } : validateRowParameter(wire)
+    const issue = nameError ? { error: nameError } : !unset ? validateRowParameter(wire) : key === entry.refusedKey ? { error: `Parameter @${item.name} has no value` } : undefined
     rows.push({ key, label: `@${item.name}`, name: item.name, binding, unset, ...issue })
   }
   const positionalStart = Math.max(0, rowOffset - extracted.named.length)
@@ -316,7 +321,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     const unset = !isBigQueryBindingSet(binding)
     const wire = toWireParameter({ binding })
     if (!unset) totalValueChars += wireValueChars(wire)
-    const issue = unset ? { error: `Positional parameter #${item.index + 1} has no value` } : validateRowParameter(wire)
+    const issue = !unset ? validateRowParameter(wire) : key === entry.refusedKey ? { error: `Positional parameter #${item.index + 1} has no value` } : undefined
     rows.push({ key, label: item.label, index: item.index, binding, unset, ...issue })
   }
   const countError = totalCount > maxRows
@@ -334,6 +339,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     rows,
     rowOffset,
     count: totalCount,
+    unsetCount: rows.reduce((count, row) => count + (row.unset ? 1 : 0), 0),
     hasErrors: Boolean(error),
     ...error ? { error } : {},
     ...globalError ? { globalError } : {},
@@ -520,6 +526,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         if (nextTargetKey !== undefined) entry.targetKey = nextTargetKey
         if (targetChanged && hadBindings) {
           entry.openRequestError = undefined
+          entry.refusedKey = undefined
           entry.bindings.clear()
           changed = true
           clearedTabs.push(doc.id)
@@ -532,6 +539,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           entry.timer = undefined
         }
         entry.openRequestError = undefined
+        entry.refusedKey = undefined
         entry.model = model
         entry.revision = ++this.sequence
         const id = doc.id
@@ -618,6 +626,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       next = { ...next, allowEmptyArray: false }
     }
     entry.openRequestError = undefined
+    if (key === entry.refusedKey && isBigQueryBindingSet(next)) entry.refusedKey = undefined
     entry.bindings.set(key, next)
     entry.revision = ++this.sequence
     this.publishEntry(entry)
@@ -629,6 +638,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     const entry = this.entries.get(tabId)
     if (!entry) return
     entry.openRequestError = undefined
+    entry.refusedKey = undefined
     entry.bindings.clear()
     entry.revision = ++this.sequence
     this.publishEntry(entry)
@@ -651,6 +661,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     entry.openRequestSeq++
     entry.openRequestKey = parameterKey
     entry.openRequestError = error
+    entry.refusedKey = parameterKey
     // A selection can be valid even when the full document exceeds the per-query limit.
     // Locate its page once per request, never scanning the document on each edit to a value.
     entry.rowOffset = 0

@@ -12,8 +12,8 @@ import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
 
 /**
- * One item of an open menu, frozen while the menu is open. `key` is stable across resolutions (the native item id, a
- * dynamic item's id, or `sep:<n>`); `mnemonic` indexes the underlined character of `title`, or is -1. A submenu is
+ * One item of an open menu, frozen (`MenuController.refreshContext` replaces the items whole). `key` is stable
+ * across resolutions (the native item id, a dynamic item's id, or `sep:<n>`); `mnemonic` indexes the underlined character of `title`, or is -1. A submenu is
  * enabled while something in it is; a disabled one shows greyed and does not open, as SSMS greys a verb an object does
  * not support. The Script submenu carries its title key for native menus, which show catalogue titles only.
  */

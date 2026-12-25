@@ -77,6 +77,8 @@ export interface MenuServiceOptions {
   readonly menubarRect?: (id: MenubarId) => Rect | undefined
   /** What context menus are for; without it, no context menu opens. */
   readonly targets?: MenuTargetService
+  /** For a target whose facts are still being read as its menu opens: the target with them, once they are (undefined when they could not be). */
+  readonly settled?: (target: MenuTarget) => Promise<MenuTarget | undefined> | undefined
   /** The query editor's caret line, scrolled into view: a keyboard-opened editor menu opens below it. */
   readonly editorCaret?: () => Rect | undefined
   /** Whether `element` is inside the topmost open dialog, where text fields keep their menu. */
@@ -436,6 +438,8 @@ export class MenuService implements Disposable {
     if (this.controller.view.source !== 'context') return false
     if (mark) { mark.setAttribute('data-menu-target', ''); this.marked = mark }
     this.menuFor.set(mark)
+    const { id } = this.controller.view.levels[0]
+    if (target) void this.options.settled?.(target)?.then(read => { if (read) this.controller.refreshContext(id, this.resolve(menu, read, surface)) }).catch(onUnexpectedError)
     return true
   }
   /** Main shows the menu at the pointer, or below what a keyboard-opened menu is for; if it cannot, `fallback` does. */

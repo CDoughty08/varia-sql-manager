@@ -13,6 +13,7 @@ import DialogFooter from '../kit/DialogFooter'
 import StatusPill from '../kit/StatusPill'
 import { useDialogWindow } from '../popouts/DialogWindow'
 import { useQueryPromptFocus } from '../query-prompt-focus'
+import { formatCount, plural } from '../results/status'
 import { runModePromptNoticeKey } from '../services/cost-prompt-notices'
 import { isIncompleteWarningEnabled, promptTurnLockFor } from '../services/bigquery-cost-prompt'
 import {
@@ -477,6 +478,13 @@ export function MultiExecuteDialogModal({
     || (costSummary?.incompleteWarnings ?? 0) > 0
     || (costSummary?.errorCount ?? 0) > 0
 
+  const projects = (count: number) => `${formatCount(count)} ${plural(count, 'project')}`
+  const overBudget = costSummary?.capWarnings
+    ? <StatusPill tone="critical" size="small" label={`${projects(costSummary.capWarnings)} over maximum bytes billed`} />
+    : costSummary?.thresholdWarnings
+      ? <StatusPill tone="warning" size="small" label={`${projects(costSummary.thresholdWarnings)} over the cost threshold`} />
+      : undefined
+
   const submitChoice = () => {
     if (estimatingBigQuery) return
     const effectiveMode = txDisabled ? 'fireAndForget' : mode
@@ -701,20 +709,7 @@ export function MultiExecuteDialogModal({
           )}
 
           {isBigQuery && costSummary && (
-            <section className="multi-exec-cost" aria-label="Estimated BigQuery Cost">
-              <div className="multi-exec-cost-head">
-                <strong>Estimated BigQuery Cost</strong>
-                <span className="multi-exec-cost-summary">
-                  {costSummary.estimating > 0
-                    ? `Estimating ${request.targets.length - costSummary.estimating} of ${request.targets.length} projects…`
-                    : costSummary.doneCount > 0
-                      ? `${costSummary.doneCount < liveTargets.length ? `Total (${costSummary.doneCount} of ${liveTargets.length} estimated)` : 'Total'}: ${formatBytes(costSummary.totalBytes)}${livePrices ? ` (about ${formatDollars(costSummary.totalBytes)} on demand)` : ''}`
-                      : costSummary.fakedCount > 0
-                        ? 'Emulator (estimates unavailable)'
-                        : 'Estimates unavailable'}
-                </span>
-              </div>
-
+            <section className="multi-exec-cost" aria-label="Cost by project">
               <ul className="multi-exec-cost-list">
                 {liveTargets.map(target => (
                   <CostTargetRow
@@ -734,8 +729,24 @@ export function MultiExecuteDialogModal({
           )}
         </div>
 
+        {/* Outside what scrolls, so what the run costs is in view beside Run however small the window. */}
+        {isBigQuery && costSummary && (
+          <div className="multi-exec-cost-head" role="group" aria-label="Estimated BigQuery Cost">
+            <strong>Estimated BigQuery Cost</strong>
+            <span className="multi-exec-cost-summary">
+              {costSummary.estimating > 0
+                ? `Estimating ${request.targets.length - costSummary.estimating} of ${request.targets.length} projects…`
+                : costSummary.doneCount > 0
+                  ? `${costSummary.doneCount < liveTargets.length ? `Total (${costSummary.doneCount} of ${liveTargets.length} estimated)` : 'Total'}: ${formatBytes(costSummary.totalBytes)}${livePrices ? ` (about ${formatDollars(costSummary.totalBytes)} on demand)` : ''}`
+                  : costSummary.fakedCount > 0
+                    ? 'Emulator (estimates unavailable)'
+                    : 'Estimates unavailable'}
+            </span>
+          </div>
+        )}
+
         <DialogFooter
-          status={<span id={descId} className="sub-dialog-status">Prompted on every multi-target execute.</span>}
+          status={<span id={descId} className="sub-dialog-status">{overBudget ?? 'Prompted on every multi-target execute.'}</span>}
           trailing={
             <>
               <button type="submit" disabled={estimatingBigQuery} title={estimatingBigQuery ? 'Waiting for BigQuery dry-run cost estimates to finish.' : undefined} className={hasProd && isMutation ? 'primary multi-exec-submit-prod' : 'primary'}>

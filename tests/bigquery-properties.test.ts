@@ -13,11 +13,11 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import {
   activeLogicalBytes, allStructPaths, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis,
   bigQueryStorageFacts, bigQueryVitalsStorageFacts, compressionRatio, countSchemaStats, flattenSchemaRows,
-  formatBigQueryType, hasStorageOrLayout, partitionColumnName, routineArgumentsToLocalTable, schemaRowsToLocalTable, shortPartitionLabel,
+  formatBigQueryType, hasStorageOrLayout, isBigQueryTabAvailable, partitionColumnName, routineArgumentsToLocalTable, schemaRowsToLocalTable, shortPartitionLabel,
   storageRatioSegments
 } from '../src/renderer/src/explorer/bigquery-properties-format'
 import { BigQueryPropertiesService, bigQueryPreviewOutcome, bigQueryPreviewReadFailure } from '../src/renderer/src/explorer/BigQueryPropertiesService'
-import BigQueryPropertiesTab from '../src/renderer/src/explorer/BigQueryPropertiesTab'
+import BigQueryPropertiesTab, { BigQueryInspectorBody } from '../src/renderer/src/explorer/BigQueryPropertiesTab'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
 import { descriptor } from './fixtures/results'
@@ -328,13 +328,15 @@ describe('BigQueryPropertiesService', () => {
     expect(service.open(datasetNode, 'labels')).toBe(dsId)
     expect(service.view(dsId)?.activeTab).toBe('labels')
 
-    // Promoting onto an already-open failed tab does not switch to an unrendered data-dependent tab.
+    // Promoting onto an already-open failed tab switches only to a tab it draws.
     const failedNode = node('bqTable', { label: 'broken', ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'broken' } } })
     const failedId = service.open(failedNode)!
     replies[2].resolve({ ok: false, error: 'Not found' })
     await Promise.resolve(); await Promise.resolve()
-    expect(service.open(failedNode, 'columns')).toBe(failedId)
+    expect(service.open(failedNode, 'labels')).toBe(failedId)
     expect(service.view(failedId)?.activeTab).toBe('overview')
+    expect(service.open(failedNode, 'columns')).toBe(failedId)
+    expect(service.view(failedId)?.activeTab).toBe('columns')
 
     // Never runs billed DDL or Preview Rows automatically on open.
     expect(api.scriptObjects).not.toHaveBeenCalled()
@@ -489,7 +491,7 @@ describe('BigQueryPropertiesService', () => {
       connectionId: 'bq-1',
       preview: { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
     }))
-    expect(results.begin).toHaveBeenCalledWith(expect.any(String), expect.any(String), undefined, { bare: true })
+    expect(results.begin).toHaveBeenCalledWith(expect.any(String), expect.any(String), undefined, { bare: true, preview: true })
     expect(service.view(id)?.preview).toEqual({ status: 'loading' })
 
     executeReplies[0].resolve({
@@ -673,7 +675,7 @@ describe('BigQueryPropertiesTab UI', () => {
 
       // Canonical tab order for a rich native table.
       const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      expect(tabs.map(t => t.dataset.inspectorTab)).toEqual(['overview', 'definition', 'storage', 'columns', 'labels', 'preview'])
+      expect(tabs.map(t => t.dataset.inspectorTab)).toEqual(['overview', 'definition', 'storage', 'columns', 'preview', 'labels'])
 
       // Arrowing across tabs to Preview Rows moves focus without loading Preview Rows!
       act(() => { tabs[0].focus() })
@@ -709,7 +711,7 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.textContent).toContain('10 rows (6 top-level)')
 
       // Labels tab renders chips with copy support.
-      act(() => { tabs[4].click() })
+      act(() => { tabs[5].click() })
       expect(el.querySelectorAll('.bq-label-chip')).toHaveLength(2)
       const copyDomain = el.querySelector<HTMLButtonElement>('button[aria-label="Copy label domain"]')!
       await act(async () => { copyDomain.click(); await Promise.resolve() })
@@ -908,6 +910,32 @@ describe('BigQueryPropertiesTab UI', () => {
           createElement(BigQueryPropertiesTab, { documentId: tbl2 })
         )
       }))
+      // The tabs its kind always has, and the figures' row, are there before the read answers, so nothing moves as it does.
+      const pendingRoot = el.querySelector(`[data-bigquery-properties="${viewId}"]`)!
+      const shownTabs = (root: Element) => [...root.querySelectorAll<HTMLElement>('[role="tab"]')].map(item => item.dataset.inspectorTab)
+      expect(shownTabs(pendingRoot)).toEqual(['overview', 'definition', 'columns'])
+      expect([...pendingRoot.querySelectorAll('.inspector-kpi-strip dt')].map(item => item.textContent)).toEqual(['Columns', 'Location'])
+      expect(pendingRoot.querySelectorAll('.inspector-kpi-wait')).toHaveLength(2)
+      expect(pendingRoot.querySelector('[data-inspector-tab="columns"] .inspector-tab-count')?.hasAttribute('data-room')).toBe(true)
+      act(() => { pendingRoot.querySelector<HTMLButtonElement>('[data-inspector-tab="columns"]')!.click() })
+      expect(pendingRoot.querySelector('[role="tabpanel"] .skeleton')).not.toBeNull()
+      for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) {
+        expect([kind, isBigQueryTabAvailable('storage', kind), isBigQueryTabAvailable('columns', kind), isBigQueryTabAvailable('labels', kind)]).toEqual([kind, kind === 'bqTable', true, false])
+      }
+
+      // What only the answer tells (storage, labels) comes after them, so none of them moves whatever arrives.
+      const labels = [{ key: 'team', value: 'ops' }], stored = { ...richViewProps, storage: { rows: 5, logicalBytes: 2048 }, labels }
+      for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) {
+        const tabsOf = (value?: BigQueryProperties) => {
+          const view = { ...bigQueryProperties.view(viewId)!, kind, loading: !value, value }
+          const root = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryInspectorBody, { controller: { view } as never, idPrefix: `order-${kind}-${!!value}`, surface: 'full' }) }))
+          return [...root.querySelectorAll<HTMLElement>('[role="tab"]')].map(item => item.dataset.inspectorTab)
+        }
+        const before = tabsOf(), after = tabsOf(stored)
+        expect([kind, after.slice(0, before.length)]).toEqual([kind, before])
+        expect(after).toEqual(expect.arrayContaining(['storage', 'columns', 'labels']))
+      }
+
       // Pending view: clicking Definition shows loading metadata, NOT Load DDL.
       const viewRoot = el.querySelector(`[data-bigquery-properties="${viewId}"]`)!
       const viewDefTab = viewRoot.querySelector<HTMLButtonElement>('[data-inspector-tab="definition"]')!

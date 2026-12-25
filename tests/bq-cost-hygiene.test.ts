@@ -301,6 +301,8 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
     expect(partHint.message).toContain('requires a partition filter')
     const starHint = hints.find(h => h.code === 'select-star-wide')!
     expect(starHint.starLabel).toBe('*')
+    // Quick Fix is the editor's; the badge's list has a button instead.
+    expect([starHint.detail.includes('Quick Fix'), starHint.editorDetail]).toEqual([false, 'Use Quick Fix to expand.'])
     const clusterHint = hints.find(h => h.code === 'clustering-prefix')!
     expect(clusterHint.column).toBe('region')
     expect(clusterHint.leadingColumn).toBe('tenant_id')
@@ -1121,10 +1123,9 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     }
     const params = new BigQueryParameterService(docService as never, { debounceMs: 0 })
 
-    // 1. Unset @email returns ok: false in BOTH buildState and buildForSql!
-    expect(params.stateFor('tab-u')?.hasErrors).toBe(true)
-    expect(params.stateFor('tab-u')?.rows[0].unset).toBe(true)
-    expect(params.stateFor('tab-u')?.rows[0].error).toBe('Parameter @email has no value')
+    // 1. Unset @email returns ok: false from buildForSql, and is no error before it stops a run.
+    expect(params.stateFor('tab-u')).toMatchObject({ hasErrors: false, unsetCount: 1, rows: [{ unset: true }] })
+    expect(params.stateFor('tab-u')?.rows[0].error).toBeUndefined()
     expect(params.buildForSql('tab-u', sqlText)).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset', parameterKey: 'named:email' })
 
     const executeMock = vi.fn(async () => ({
@@ -1430,7 +1431,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(costHtml).toContain('<button')
     expect(costHtml).toContain('aria-label="Cost hygiene: 1 hint"')
 
-    // ParameterPopover accessible name includes issue count when unset/invalid!
+    // ParameterPopover accessible name says how many have no value, which is no issue yet.
     const model = { getValue: () => 'SELECT @a, @b', isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
     const docs = {
       get: () => ({ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
@@ -1443,7 +1444,8 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
       workbench: { bigQueryParameters: params } as never,
       children: createElement(ParameterPopover, { tabId: 'tab-1' })
     }))
-    expect(paramHtml).toContain('aria-label="Parameters (2) (2 issues)"')
+    expect(paramHtml).toContain('aria-label="Parameters (2) (2 unset)"')
+    expect(paramHtml).not.toContain('data-has-errors')
     params.dispose()
   })
 
@@ -1556,6 +1558,34 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     await service.refreshTab('tab-noop')
     expect(setMarkers).toHaveBeenCalledTimes(1)
     expect(publishes).toHaveBeenCalledTimes(1)
+    service.dispose()
+  })
+
+  it('tells of the Quick Fix in the marker of a wide SELECT *, where the editor offers it', async () => {
+    const setMarkers = vi.fn(), sql = 'SELECT * FROM analytics.events'
+    const document = { id: 'tab-star', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }
+    const model = {
+      uri: { toString: () => 'file:///tab-star.sql' }, getValue: () => sql, getVersionId: () => 1, isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} }), getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 })
+    }
+    const service = new BigQueryCostHygieneService({
+      api: {
+        languageLookup: async () => ({ ok: true, value: { index: 'ready', answers: [{
+          state: 'ready', path: ['proj', 'analytics', 'events'], object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB },
+          items: Array.from({ length: 40 }, (_, index) => ({ name: `c${index}`, kind: 'bqColumn' as const })), truncated: false
+        }] } })
+      },
+      documents: {
+        get: () => document as never, getModel: () => model as never, getSnapshot: () => ({ documents: [document] }) as never,
+        subscribe: () => () => {}, revealLine: () => true, revision: () => 1
+      },
+      connections: { get: () => ({ id: 'conn-1', generation: 1, server: 'proj', providerId: 'bigquery', options: { provider: 'bigquery', project: 'proj' } }) as never, isLive: () => true, subscribe: () => () => {} },
+      settings: { get: k => defaultSettings[k], subscribe: () => () => {} },
+      monaco: { MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 } as never, editor: { setModelMarkers: setMarkers, getEditors: () => [] } as never } as never
+    })
+    await service.refreshTab('tab-star')
+    const markers = setMarkers.mock.calls.at(-1)![2] as { code: string; message: string }[]
+    expect(markers.find(marker => marker.code === 'select-star-wide')?.message).toMatch(/ Use Quick Fix to expand\.$/)
     service.dispose()
   })
 
@@ -2038,7 +2068,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(estState).toEqual({ phase: 'parameters', unset: true, message: 'Set the query parameters to estimate.' })
     const chip = costChip(estState!, defaultSettings)
     expect(chip.tone).toBe('neutral')
-    expect(chip.label).toBe('Set parameters to estimate')
+    expect(chip.label).toBe('Set parameters')
     expect(chip.title).not.toContain('from a free dry run')
     const unsetStatus = cost.status('tab-unset-cost')
     expect(unsetStatus).toEqual({ label: 'BigQuery: parameters needed', detail: 'Set the query parameters to estimate.' })

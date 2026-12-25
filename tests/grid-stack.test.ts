@@ -187,6 +187,17 @@ describe('stacked result sets', () => {
     for (let index = 0; index < 1000; index++) mountedRange(layout, index * step, 600)
     expect((cpuNow() - started) / 1000).toBeLessThan(2)
   })
+  it('draw a cell still being read as a bar while a read is slow, and a failed one as nothing', () => {
+    const rules = stylesheetRules().filter(rule => /\.is-load/.test(rule.selector)), base = rules.find(rule => rule.selector === '.rg-waiting .rg-c.is-load:not(.is-err)::before')!
+    const value = (property: string) => base.declarations.find(item => item.property === property)?.value
+    expect([value('background-color'), value('position')]).toEqual(['var(--varia-skeleton-background)', 'absolute'])
+    // Over the cell's own layers, so a selected or highlighted cell's bar stands out as any other's (theme-contrast.test.ts).
+    for (const layer of ['sel', 'hit', 'hl', 'tint']) expect(value('background-image')).toContain(`linear-gradient(var(--rg-${layer}, transparent)`)
+    expect(rules.find(rule => rule.at.includes('@media (forced-colors: active)') && rule.selector.includes('.is-sel'))?.declarations.map(item => item.value)).toEqual(['HighlightText'])
+    // Only under the view's class: a box in every cell scrolled past makes wide results' frames slow.
+    expect(rules.every(rule => rule.selector.startsWith('.rg-waiting ') && rule.selector.includes(':not(.is-err)'))).toBe(true)
+    expect(rules.some(rule => rule.at.includes('@media (forced-colors: active)') && rule.declarations.some(item => item.property === 'background-color' && item.value === 'CanvasText'))).toBe(true)
+  })
   it('size captions, strips and the type gap in styles.css as the layout counts them', () => {
     const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector && !rule.at.length && rule.declarations.some(item => item.property === property))
       ?.declarations.find(item => item.property === property)?.value

@@ -324,7 +324,7 @@ internal sealed partial class SqlService
                 // The source released while the last rows came: nothing owns the new result (the catch releases it).
                 if (set.IsReleased) throw Unavailable(args.ResultId);
                 events.Closed(derived);
-                messages.Add(SampleSentence(derived, window.TotalRows) + " Its first rows were read with tabledata.list, which is free and runs no job.");
+                messages.Add(SampleSentence(derived, window.TotalRows) + " Its first rows were read free of charge, without a job.");
             }
             else
             {
@@ -649,7 +649,7 @@ internal sealed partial class SqlService
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var set = store.Find(args.ResultId) ?? throw Unavailable(args.ResultId);
         if (set.Remote is not { Source: BigQueryWindow window })
-            throw new RequestException("INVALID_PARAMS", "Push-down column profiling is only available for windowed BigQuery results.");
+            throw new RequestException("INVALID_PARAMS", "This column profile is only available for windowed BigQuery results.");
         if (window.Connection != connection)
             throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
         return bigQuery.WindowedProfileAsync(

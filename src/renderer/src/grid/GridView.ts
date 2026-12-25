@@ -36,6 +36,7 @@ import { diffSuffixOf, visibleColumnCount, type DiffSuffix } from './hidden-colu
 import { buildColumnViewLayout, effectivePinnedCount, MappedColumnAxis, mapSelectionToDescriptor, mapSelectionToDisplay, pinnedWidthCap, remapDrawnSelectionForLayout, type ColumnLayoutState, type ColumnViewLayout } from './column-layout'
 import { displayText } from '../../../shared/ipc/wire/cells'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
+import { motion } from '../../../shared/theme/metrics'
 
 /** The rows a grid draws: those available, and while a load into memory is open, the rows it showed before it. */
 export function drawnRowCount(snapshot: ResultSnapshot): number {
@@ -453,6 +454,12 @@ export class GridView {
   private ariaLabel = ''
   private ariaTimer: ReturnType<typeof setTimeout> | undefined
   private orderTimer: ReturnType<typeof setTimeout> | undefined
+  /** The frame drew a cell still being read; the timer runs from the first such frame at this place to the bars (`rg-waiting`). */
+  private unread = false
+  private waiting = false
+  private waitTimer: ReturnType<typeof setTimeout> | undefined
+  private waitRow = -1
+  private waitColumn = -1
   private scrollSettleAt = 0
   /** Retries after a busy results port, cleared on dispose. */
   private readonly retries = new Set<ReturnType<typeof setTimeout>>()
@@ -1121,12 +1128,15 @@ export class GridView {
     this.outerReveal = undefined
     if (this.ariaTimer !== undefined) { clearTimeout(this.ariaTimer); this.ariaTimer = undefined }
     if (this.orderTimer !== undefined) { clearTimeout(this.orderTimer); this.orderTimer = undefined }
+    if (this.waitTimer !== undefined) { clearTimeout(this.waitTimer); this.waitTimer = undefined }
   }
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
     this.cancelPaint()
     this.cancelMeasure()
+    // The root is the shell's too: the next view on it waits out its own placeholder delay.
+    this.root.classList.remove('rg-waiting')
     for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
     const alive = (GridView.alive.get(this.o.entry) ?? 1) - 1
     if (alive > 0) GridView.alive.set(this.o.entry, alive); else GridView.alive.delete(this.o.entry)
@@ -2524,7 +2534,9 @@ export class GridView {
     const slots = Math.min(drawnRows, bodyRows + 1 + 2 * overscan.rows)
     if (this.pools(slots, Math.max(1, visibleColumns))) columnsMoved = true
     if (this.syncPinnedPools(nextPinnedCount)) columnsMoved = true
+    this.unread = false
     this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
+    this.markWaiting(range)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))
     this.aria(snapshot.state, rows)
     this.report(model, this.o.outerScroll && !this.rotated ? viewport.top : virtualTop, drawnRows, this.o.outerScroll && !this.rotated ? viewport.height : height)
@@ -2645,6 +2657,24 @@ export class GridView {
     if (!slot || slot.tone === 0) return undefined
     const tone = rowTones[slot.tone - 1]
     return diffLabels[tone] ?? this.o.toneLabel?.(tone as LiveTone)
+  }
+
+  /** Cells still being read get their bars once the grid has stayed in one place for the placeholder delay, by one class on
+   *  the root: a bar in every cell scrolled past would lay out hundreds of boxes a frame, for reads that are quick. A frame that
+   *  moves nothing (a load's progress) leaves the timer running. */
+  private markWaiting({ firstRow, firstColumn }: VisibleRange): void {
+    const stayed = firstRow === this.waitRow && firstColumn === this.waitColumn
+    this.waitRow = firstRow
+    this.waitColumn = firstColumn
+    if (this.waitTimer !== undefined && !(this.unread && stayed)) { clearTimeout(this.waitTimer); this.waitTimer = undefined }
+    if (!this.unread) { if (this.waiting) { this.waiting = false; this.root.classList.remove('rg-waiting') } return }
+    if (this.waiting || this.waitTimer !== undefined) return
+    this.waitTimer = setTimeout(() => {
+      this.waitTimer = undefined
+      if (this.disposed || !this.unread) return
+      this.waiting = true
+      this.root.classList.add('rg-waiting')
+    }, motion.delay.ms)
   }
 
   /**
@@ -2902,6 +2932,7 @@ export class GridView {
       bits = LOAD
       // A tile whose read failed (the strip offers Retry) is not loading: LOAD with ERR names it as not loaded.
       if (this.data.failed(tileKey(Math.floor(sourceRow / this.tiles.rows), Math.floor(sourceColumn / this.tiles.columns)))) bits |= ERR
+      else this.unread = true
     }
     else {
       const index = (sourceRow - window.first) * (window.colEnd - window.colStart) + sourceColumn - window.colStart

@@ -750,6 +750,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
         await Promise.resolve(); await Promise.resolve()
       })
       expect(api.execute).toHaveBeenCalledWith(expect.objectContaining({ preview: { project: 'varia-alpha', dataset: 'sales', table: 'orders' } }))
+      expect(results.begin).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), undefined, { bare: true, preview: true })
 
       // Open as Tab promotes BigQuery Peek directly into unified BigQueryPropertiesTab on the matching tab (no duplicate Peek tab).
       act(() => { peek.selectTab('columns') })

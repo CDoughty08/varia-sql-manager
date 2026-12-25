@@ -577,7 +577,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const explorerLongRuns = explorer.useLongRuns(longRuns)
   const disconnectPrompts = new DisconnectPromptService()
   const disconnectCoordinator = createDisconnectCoordinator({
-    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts,
+    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts, closeRunningJob: () => settings.get('queryExecution.bigQuery.closeRunningJob'),
     detached: (targetId, handle) => targets.detached(targetId, handle),
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
@@ -766,7 +766,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const menuTargets = new MenuTargetService({ commandEnabled: () => true })
   const jobCategories = new JobCategoriesService({ api })
   const followCategories = followJobCategories(explorer, connections, jobCategories)
-  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, targets: menuTargets })
+  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined })
   const sqlLanguage = { refreshCache: vi.fn(async (_id?: string) => true) }
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }

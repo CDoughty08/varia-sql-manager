@@ -267,7 +267,7 @@ describe('states kit styles and colors', () => {
     }
     expect(computed([...onChip, ':focus-visible'], true).get('outline-color')).toBe('HighlightText')
     // The live dot opts out too, and its pulse ring is the theme's green, so the dot holds still.
-    expect(valueOf('.live-dot, .skeleton-row::before', 'forced-color-adjust', forced)).toBe('none')
+    expect(valueOf('.live-dot, .skeleton-row::before, .inspector-kpi-wait::before', 'forced-color-adjust', forced)).toBe('none')
     expect(rules.find(rule => rule.at[0] === '@keyframes varia-pulse')?.declarations.some(({ value }) => value.includes('var(--varia-'))).toBe(true)
     expect(valueOf('.live-pill[data-state="live"] .live-dot', 'animation', forced)).toBe('none')
   })

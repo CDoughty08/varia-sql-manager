@@ -13,7 +13,7 @@ export interface FakeLiveHandle extends LiveHandle {
   readonly paused: boolean[]
   refreshes: number
   disposed: boolean
-  /** When true, `deliver()` does not auto-advance `appliedSeq` (lets tests simulate stale in-flight samples). */
+  /** When true, `deliver()` does not auto-advance `appliedSeq` or `sampledSeq` (lets tests simulate stale in-flight samples). */
   holdArgsApplied: boolean
   /** Explicitly sets `appliedSeq` for a probe (simulating backend ack of cleared filters/args). */
   applyArgs(probe: LiveProbeId, seq?: number): void
@@ -28,7 +28,7 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
   const listeners = new Set<() => void>(), ticks = new Set<(tick: AppliedTick) => void>()
   let snapshot: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: spec.connectionId }
   let argsSeq = 0
-  const applied = new Map<LiveProbeId, number>()
+  const applied = new Map<LiveProbeId, number>(), sampled = new Map<LiveProbeId, number>()
   const handle: FakeLiveHandle = {
     id: crypto.randomUUID(), source: spec.source as LiveSourceId, ownerKey: owner.key, spec, owner, args: [], probes: [], paused: [], refreshes: 0, disposed: false, holdArgsApplied: false, tables: new Map(),
     getSnapshot: () => snapshot,
@@ -37,7 +37,7 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
     applyArgs: (probe, seq = argsSeq) => { applied.set(probe, seq) },
     deliver: tick => {
       if (!handle.holdArgsApplied) {
-        for (const sample of tick.samples) applied.set(sample.probe, argsSeq)
+        for (const sample of tick.samples) { applied.set(sample.probe, argsSeq); if (!sample.resorted) sampled.set(sample.probe, argsSeq) }
       }
       for (const listener of [...ticks]) listener({ subscriptionId: snapshot.subscriptionId ?? 'sub', tick })
     },
@@ -57,6 +57,7 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
     ring: () => undefined,
     table: (probe, index = 0) => handle.tables.get(`${probe}:${index}`),
     argsState: probe => ({ seq: argsSeq, appliedSeq: applied.get(probe) ?? 0 }),
+    sampledSeq: probe => sampled.get(probe) ?? 0,
     onTick: listener => { ticks.add(listener); return { dispose: () => { ticks.delete(listener) } } },
     onRings: () => ({ dispose: () => {} }),
     dispose: () => { handle.disposed = true }

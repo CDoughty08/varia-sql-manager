@@ -680,7 +680,7 @@ describe('forced colors', () => {
   })
 
   it('keeps the keys and swatches that carry a color, and tells run outcomes apart by the pattern the chart draws', () => {
-    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
+    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend', '.bq-timeline-key'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
     // Wherever a connection's color shows, not in the query bar alone.
     expect(forced.some(({ selector, declarations }) => selectorParts(selector).includes('.connection-swatch') && declarations.some(({ property }) => property === 'forced-color-adjust'))).toBe(true)
     const outcomes = Object.keys(outcomePattern).map(outcome => JSON.stringify(forced.find(({ selector }) => selector.startsWith(':is(.agent-job-history-legend') && selector.includes(`"${outcome}"`))?.declarations.filter(({ property }) => property !== 'box-shadow')))
@@ -749,5 +749,39 @@ describe('forced colors', () => {
     expect(colors.accent).not.toBe(colors.border)
     // The survivor's badge has the fill of its card, so only its outline shows it.
     expect(colors.survivorBorder).not.toBe(colors.survivorBg)
+  })
+
+  it('draws a refused value in the error color under its field, a warning in its own, and Peek\'s notes at the size of the facts', () => {
+    expect(value('.field-note[data-tone="error"]', 'color')).toBe('var(--varia-errorForeground)')
+    expect(value('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
+    expect([value('.peek-note', 'font-size'), value('.peek-note', 'line-height')]).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
+    // The job's SQL is as tall as its text there, not as the pane, so one line needs no scrollbar.
+    const definition = base.findIndex(rule => rule.selector === '.peek-definition'), sql = base.findIndex(rule => rule.selector === '.bq-jobs-sql')
+    expect([value('.bq-jobs-sql', 'min-height'), definition >= 0 && sql > definition]).toEqual(['0', true])
+  })
+
+  it('draws the File view\'s Switch to Split view as a bordered button, high contrast included', () => {
+    expect([value('.cross-engine-switch-btn', 'border-color'), value('.cross-engine-switch-btn', 'height')]).toEqual(['currentColor', value('.cross-engine-guard-next, .cross-engine-guard-open', 'height')])
+    expect(having('.cross-engine-switch-btn', 'border-color', 'CanvasText')).toBe(true)
+  })
+
+  it('keeps the day\'s BigQuery total on one line, and the cost hygiene badge, its icons and its popover in one tone', () => {
+    expect([value('.bigquery-spend-total', 'flex'), value('.bigquery-spend-total', 'white-space')]).toEqual(['none', 'nowrap'])
+    expect(value('.bigquery-hygiene-trigger[data-tone="warning"] > .bigquery-hygiene-badge', 'border-color')).toBe(value('.state-chip-popover[data-tone="warning"]', 'border-color'))
+    expect(value('.bigquery-hygiene-item[data-tone="warning"] .bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsWarningIcon-foreground)')
+    expect(value('.bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsInfoIcon-foreground)')
+  })
+
+  it('spaces the cost prompt\'s blocks, and draws a grid\'s plain strip as a description', () => {
+    expect([value('.bigquery-cost-copy', 'display'), value('.bigquery-cost-copy', 'flex-direction'), value('.bigquery-cost-copy', 'gap')]).toEqual(['flex', 'column', 'var(--varia-space-2)'])
+    // The rule above holds the prompt's text only while the prompt draws it in that box.
+    expect(readFileSync('src/renderer/src/BigQueryCostPrompt.tsx', 'utf8')).toContain('className="bigquery-cost-copy"')
+    expect([value('.rg-strip.plain', 'color'), value('.rg-strip', 'color')]).toEqual(['var(--varia-descriptionForeground)', 'var(--varia-resultsGrid-truncationForeground)'])
+  })
+
+  it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
+    expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
+    // The widths CrossEngineEditor counts with.
+    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['104px', '184px'])
   })
 })

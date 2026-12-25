@@ -194,7 +194,7 @@ export function BigQueryConnectFields({ options, keyFileName, locked, lists, onC
             : account.state === 'failed' ? <p className="field-note" data-tone="warning"><Icon name="warning" /><span>{account.error} <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void lists.checkAccount()}>Check again</button></span></p> : null}
     </div></NoteSpace></div>
     <div className="property-row"><label htmlFor="connect-bq-project">Project</label><div className="property-input-action"><input className="ui-field" id="connect-bq-project" list="bq-projects" required maxLength={bigQueryLimits.project} disabled={locked} value={options.project} placeholder="Billing project id" spellCheck={false} autoComplete="off" {...projectProblem ? { 'aria-invalid': true, 'aria-describedby': 'connect-bq-project-note' } : {}} onChange={event => onChange({ project: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load projects" title="Load the projects this account can see" disabled={locked || lists.projectsBusy || !ready} onClick={() => void lists.loadProjects()}><Icon name={lists.projectsBusy ? 'loading' : 'refresh'} spin={lists.projectsBusy} /></button></div><datalist id="bq-projects">{lists.projects.map(project => <option key={project.id} value={project.id} label={project.friendlyName} />)}</datalist></div>
-    <div className="property-row connect-note-row"><span /><NoteSpace notes={projectNotes}><LoadStatus id="connect-bq-project-note" note={projectProblem ? { text: projectProblem, failed: true } : lists.projectsBusy ? { text: projectsLoading } : lists.projectsNote} /></NoteSpace></div>
+    <div className="property-row connect-note-row"><span /><NoteSpace notes={projectNotes}><LoadStatus id="connect-bq-project-note" note={projectProblem ? { text: projectProblem, invalid: true } : lists.projectsBusy ? { text: projectsLoading } : lists.projectsNote} /></NoteSpace></div>
     <div className="property-row"><label htmlFor="connect-bq-location">Location</label><select className="ui-field" id="connect-bq-location" value={options.location ?? ''} disabled={locked} onChange={event => onChange({ location: event.target.value || undefined })}><option value="">Automatic (from the dataset)</option>{locations.map(location => <option key={location} value={location}>{location}</option>)}</select></div>
     <div className="property-row"><label htmlFor="connect-bq-dataset">Default dataset</label><div className="property-input-action"><input className="ui-field" id="connect-bq-dataset" list="bq-datasets" maxLength={bigQueryLimits.dataset} disabled={locked} value={options.dataset ?? ''} placeholder="<none>" spellCheck={false} autoComplete="off" onFocus={() => { if (!lists.datasetsCurrent()) void lists.loadDatasets() }} onChange={event => onChange({ dataset: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load datasets" title="Load this project's datasets" disabled={locked || lists.datasetsBusy || !bigQueryReady(options)} onClick={() => void lists.loadDatasets()}><Icon name={lists.datasetsBusy ? 'loading' : 'refresh'} spin={lists.datasetsBusy} /></button></div><datalist id="bq-datasets">{lists.datasets.map(value => <option key={value.name} value={value.name} label={value.location} />)}</datalist></div>
     <div className="property-row connect-note-row"><span /><NoteSpace notes={datasetNotes}><LoadStatus note={lists.datasetsBusy ? { text: datasetsLoading } : dataset?.location && !options.location ? { ...lists.datasetsNote, text: [lists.datasetsNote.text, datasetPlace(dataset.location)].filter(Boolean).join(' ') } : lists.datasetsNote} /></NoteSpace></div>
@@ -228,6 +228,19 @@ export function bigQueryAdvancedValidationError(draft: BigQueryAdvancedDraft): s
   return ''
 }
 
+const bytesNote = 'Every query on this connection is sent with this cap, and BigQuery fails a query that would bill more, at no charge. Empty means no limit.'
+const thresholdNote = 'Overrides the threshold in Tools › Options › Query Execution › BigQuery › Cost for this connection. Empty uses the Options threshold.'
+const impersonateNote = 'Needs the Service Account Token Creator role on that account.'
+const errorsOf = (...results: readonly { ok: boolean; error?: string }[]): RoomFor[] => results.flatMap(result => result.error ? [[result.error, 'icon'] as const] : [])
+const bytesErrors = errorsOf(joinBytes('-', 'GiB'), joinBytes('0', 'GiB')), thresholdErrors = errorsOf(parseCostThreshold('-'))
+
+/** The line under an Advanced field: what the field does, or why its value cannot be used, in room kept for both. */
+function AdvancedNote({ id, note, errors, error, errorId }: { readonly id: string; readonly note: string; readonly errors: readonly RoomFor[]; readonly error: string; readonly errorId?: string }) {
+  return <div className="property-row connect-note-row"><span /><NoteSpace notes={[note, ...errors]}>
+    {error ? <p key="error" className="field-note" id={errorId ?? id} role="alert" data-tone="error"><Icon name="error" />{error}</p> : <p key="note" className="field-note" id={id}>{note}</p>}
+  </NoteSpace></div>
+}
+
 /** BigQuery's inline Advanced Properties tab panel: cost cap, prompt and threshold, and impersonation. */
 export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold, defaultCostThreshold, locked, errorId, draft, onDraftChange, onChange }: {
   options: BigQueryConnectionOptions
@@ -236,7 +249,7 @@ export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold,
   savedCostThreshold?: number
   defaultCostThreshold: number
   locked?: boolean
-  /** Where the dialog says the first value it cannot use (`bigQueryAdvancedValidationError`), which its field names too. */
+  /** The id the dialog's disabled buttons name for why they are off: the first field's error while this tab shows it. */
   errorId: string
   draft: BigQueryAdvancedDraft
   onDraftChange(draft: BigQueryAdvancedDraft): void
@@ -247,7 +260,9 @@ export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold,
   const impersonateError = impersonateTrimmed && !serviceAccountSchema.safeParse(impersonateTrimmed).success ? impersonateFormatError : ''
   const thresholdResult = parseCostThreshold(draft.threshold ?? '')
   const thresholdText = draft.threshold ?? String(shownCostThreshold(options, savedCostThreshold) ?? '')
-  const describedBy = (note: string, shown: boolean) => shown ? `${errorId} ${note}` : note
+  const bytesError = bytesResult.ok ? '' : bytesResult.error, thresholdError = thresholdResult.ok ? '' : thresholdResult.error
+  const firstError = bytesError ? 'bytes' : thresholdError ? 'threshold' : impersonateError ? 'impersonate' : undefined
+  const describedBy = (field: typeof firstError, note: string) => field === firstError ? errorId : note
   const asking = (options.costPrompt ?? savedCostPrompt) !== false
 
   const modified = !!draft.amount.trim() || !!impersonateTrimmed || !!thresholdText.trim() || !asking
@@ -280,16 +295,16 @@ export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold,
       <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !modified} onClick={resetAll}>Reset</button>
     </div>
     <fieldset className="property-section"><legend>Cost</legend><div className="property-grid">
-      <div className="property-row"><label htmlFor="bq-max-bytes">Maximum bytes billed</label><div className="property-input-action"><input className="ui-field" id="bq-max-bytes" inputMode="decimal" maxLength={24} disabled={locked} placeholder="No limit" value={draft.amount} aria-invalid={!bytesResult.ok || undefined} aria-describedby={describedBy('bq-max-bytes-note', !bytesResult.ok)} onChange={event => updateBytes(event.target.value, draft.unit)} /><select className="ui-field bq-unit" aria-label="Maximum bytes billed unit" disabled={locked} value={draft.unit} onChange={event => updateBytes(draft.amount, event.target.value as ByteUnit)}>{byteUnits.map(([name]) => <option key={name} value={name}>{name}</option>)}</select></div></div>
-      <div className="property-row connect-note-row"><span /><p className="field-note" id="bq-max-bytes-note">Every query on this connection is sent with this cap, and BigQuery fails a query that would bill more, at no charge. Empty means no limit.</p></div>
+      <div className="property-row"><label htmlFor="bq-max-bytes">Maximum bytes billed</label><div className="property-input-action"><input className="ui-field" id="bq-max-bytes" inputMode="decimal" maxLength={24} disabled={locked} placeholder="No limit" value={draft.amount} aria-invalid={!bytesResult.ok || undefined} aria-describedby={describedBy('bytes', 'bq-max-bytes-note')} onChange={event => updateBytes(event.target.value, draft.unit)} /><select className="ui-field bq-unit" aria-label="Maximum bytes billed unit" disabled={locked} value={draft.unit} onChange={event => updateBytes(draft.amount, event.target.value as ByteUnit)}>{byteUnits.map(([name]) => <option key={name} value={name}>{name}</option>)}</select></div></div>
+      <AdvancedNote id="bq-max-bytes-note" note={bytesNote} errors={bytesErrors} error={bytesError} errorId={firstError === 'bytes' ? errorId : undefined} />
       <div className="property-row"><span /><label className="checkbox-label"><input type="checkbox" checked={asking} disabled={locked} aria-describedby="bq-cost-prompt-note" onChange={event => onChange({ costPrompt: advancedCostPrompt(options, savedCostPrompt, event.target.checked) })} /><span>Ask before running a query over the cost threshold</span></label></div>
       <div className="property-row connect-note-row"><span /><p className="field-note" id="bq-cost-prompt-note">Choosing "Don't ask again" in the prompt clears this.</p></div>
-      <div className="property-row"><label htmlFor="bq-cost-threshold">Prompt above</label><div className="property-input-action"><input className="ui-field" id="bq-cost-threshold" inputMode="numeric" maxLength={9} disabled={locked} placeholder={`Options default (${defaultCostThreshold.toLocaleString('en-US')} GiB)`} value={thresholdText} aria-invalid={!thresholdResult.ok || undefined} aria-describedby={describedBy('bq-cost-threshold-note', bytesResult.ok && !thresholdResult.ok)} onChange={event => updateThreshold(event.target.value)} /><span className="bq-unit-label" aria-hidden="true">GiB</span></div></div>
-      <div className="property-row connect-note-row"><span /><p className="field-note" id="bq-cost-threshold-note">Overrides the threshold in Tools › Options › Query Execution › BigQuery › Cost for this connection. Empty uses the Options threshold.</p></div>
+      <div className="property-row"><label htmlFor="bq-cost-threshold">Prompt above</label><div className="property-input-action"><input className="ui-field" id="bq-cost-threshold" inputMode="numeric" maxLength={9} disabled={locked} placeholder={`Options default (${defaultCostThreshold.toLocaleString('en-US')} GiB)`} value={thresholdText} aria-invalid={!thresholdResult.ok || undefined} aria-describedby={describedBy('threshold', 'bq-cost-threshold-note')} onChange={event => updateThreshold(event.target.value)} /><span className="bq-unit-label" aria-hidden="true">GiB</span></div></div>
+      <AdvancedNote id="bq-cost-threshold-note" note={thresholdNote} errors={thresholdErrors} error={thresholdError} errorId={firstError === 'threshold' ? errorId : undefined} />
     </div></fieldset>
     <fieldset className="property-section"><legend>Identity</legend><div className="property-grid">
-      <div className="property-row"><label htmlFor="bq-impersonate">Impersonate service account</label><input className="ui-field" id="bq-impersonate" type="email" maxLength={bigQueryLimits.serviceAccount} disabled={locked} spellCheck={false} placeholder="name@project.iam.gserviceaccount.com" value={draft.impersonate} aria-invalid={!!impersonateError || undefined} aria-describedby={describedBy('bq-impersonate-note', bytesResult.ok && thresholdResult.ok && !!impersonateError)} onChange={event => updateImpersonate(event.target.value)} /></div>
-      <div className="property-row connect-note-row"><span /><p className="field-note" id="bq-impersonate-note">Needs the Service Account Token Creator role on that account.</p></div>
+      <div className="property-row"><label htmlFor="bq-impersonate">Impersonate service account</label><input className="ui-field" id="bq-impersonate" type="email" maxLength={bigQueryLimits.serviceAccount} disabled={locked} spellCheck={false} placeholder="name@project.iam.gserviceaccount.com" value={draft.impersonate} aria-invalid={!!impersonateError || undefined} aria-describedby={describedBy('impersonate', 'bq-impersonate-note')} onChange={event => updateImpersonate(event.target.value)} /></div>
+      <AdvancedNote id="bq-impersonate-note" note={impersonateNote} errors={[[impersonateFormatError, 'icon']]} error={impersonateError} errorId={firstError === 'impersonate' ? errorId : undefined} />
     </div></fieldset>
   </div>
 }

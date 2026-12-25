@@ -47,6 +47,14 @@ const source: ColumnFilterSource = { columnValues: () => new Promise(() => {}), 
 const spec = { entry: 'e1', resultNumber: 1, resultCount: 1 } as never
 
 describe('GridShell', () => {
+  it('draws a fact about the rows as a description, and only missing rows as a warning', () => {
+    const strip = (plain?: boolean) => createElement(GridShell, { rootProps: {}, mountKey: 'k', mount: create => { create(spec); return () => {} }, strip: { text: 'About the rows', ...plain ? { plain } : {} } })
+    const { container, show } = render(strip(true))
+    expect(container.querySelector('.rg-strip')!.className).toBe('rg-strip plain')
+    show(strip())
+    expect(container.querySelector('.rg-strip')!.className).toBe('rg-strip')
+  })
+
   it('builds its view once per mount key, and cleans up what it built when the key changes', () => {
     const cleanups: string[] = []
     const props = (key: string): ShellProps => ({ rootProps: { 'aria-label': 'Grid' }, mountKey: key, mount: create => { create(spec); return () => cleanups.push(key) } })

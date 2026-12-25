@@ -176,6 +176,9 @@ export interface LiveHandle extends ExternalStore<LiveSnapshot>, Disposable {
   /** The latest setArgs sequence number (`seq`) and the highest one already reflected in `probe`'s table (`appliedSeq`),
    *  so a pane can tell whether the rows on screen predate a filter change without clearing on an unrelated in-flight tick. */
   argsState?(probe: LiveProbeId): { readonly seq: number; readonly appliedSeq: number }
+  /** The highest setArgs sequence number a sample of `probe` has answered, one that stored no table included: whether a sample's
+   *  status values are of the args the view asks for now. */
+  sampledSeq?(probe: LiveProbeId): number
   /** Each applied tick, synchronously, before it is acknowledged. */
   onTick(listener: (tick: AppliedTick) => void): Disposable
   /** The service resized this view's rings (the history setting, the memory all views share, an interval change), which
@@ -559,6 +562,7 @@ class Handle implements LiveHandle {
   private argsAckSeq = 0
   private argsInFlightSeq = 0
   private readonly probeArgsApplied = new Map<LiveProbeId, number>()
+  private readonly probeArgsSampled = new Map<LiveProbeId, number>()
   private refreshOnArgs = false
   private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
@@ -859,6 +863,7 @@ class Handle implements LiveHandle {
           ...entry.diff ? { diff: entry.diff } : {}, ...entry.tracked ? { tracked: { ...entry.tracked, ...keys ? { keys } : {} } } : {}, ...entry.departed ? { departed: entry.departed } : {}
         })
       }
+      if (!sample.resorted) this.probeArgsSampled.set(sample.probe, this.argsAckSeq)
       if (sample.tables?.length || sample.append?.length) {
         const applied = sample.resorted && this.argsInFlightSeq > 0 ? this.argsInFlightSeq : this.argsAckSeq
         if (applied > (this.probeArgsApplied.get(sample.probe) ?? 0)) this.probeArgsApplied.set(sample.probe, applied)
@@ -1372,6 +1377,7 @@ class Handle implements LiveHandle {
   argsState(probe: LiveProbeId): { readonly seq: number; readonly appliedSeq: number } {
     return { seq: this.argsSeq, appliedSeq: this.probeArgsApplied.get(probe) ?? 0 }
   }
+  sampledSeq(probe: LiveProbeId): number { return this.probeArgsSampled.get(probe) ?? 0 }
 
   onTick(listener: (tick: AppliedTick) => void): Disposable {
     this.tickListeners.add(listener)

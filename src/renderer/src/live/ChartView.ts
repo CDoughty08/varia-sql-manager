@@ -131,6 +131,8 @@ const areaAlpha = 0.14
 /** The window over the ring as it is now: its times, its samples, and whether its times read as "ago" from the newest
  *  sample (a live window whose newest sample is current) or as clock times. Independent of the canvas's size. */
 interface Span { readonly start: number; readonly span: number; readonly first: number; readonly count: number; readonly relative: boolean; readonly elapsed: boolean }
+/** Between a value axis's labels and the plot, and between the labels and the canvas's edge, which would cut their first digit. */
+const axisGap = 6, axisInset = 4
 /** A span and the plot area for the canvas's size. */
 interface Layout extends Span { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly min: number; readonly max: number }
 interface Crosshair { readonly time: number; readonly from: 'pointer' | 'key' | 'link' }
@@ -611,7 +613,7 @@ export class ChartView implements Disposable {
     if (labels === 'axes') {
       top = typeScale.xs.size / 2 + 2
       bottom = height - typeScale.xs.line - 2
-      left = Math.ceil(Math.max(...axisLabels(min, max, this.scale.unit).map(label => context.measureText(label).width))) + 6
+      left = Math.ceil(Math.max(...axisLabels(min, max, this.scale.unit).map(label => context.measureText(label).width))) + axisGap + axisInset
       // The median's label has a margin of its own at its line's end, so it covers no bar; a chart too narrow for one leaves it out.
       const label = this.bars?.medianLabel
       const labelRight = label ? right - Math.ceil(context.measureText(label).width) - 6 : right
@@ -722,7 +724,7 @@ export class ChartView implements Disposable {
     context.textAlign = 'right'
     context.textBaseline = 'middle'
     const at = [layout.max, (layout.min + layout.max) / 2, layout.min]
-    axisLabels(layout.min, layout.max, this.scale.unit).forEach((label, index) => context.fillText(label, layout.left - 6, y(at[index])))
+    axisLabels(layout.min, layout.max, this.scale.unit).forEach((label, index) => context.fillText(label, layout.left - axisGap, y(at[index])))
   }
 
   private drawLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {

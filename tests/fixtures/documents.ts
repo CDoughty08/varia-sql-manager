@@ -23,7 +23,7 @@ export class TestModel {
   private version = 1
   /** pushEOL and pushEditOperations join one undo step until pushStackElement closes it, as in Monaco. */
   private open = false
-  constructor(value: string, readonly uri: string, public language = 'sql') { this.history = [{ value, alternative: 1 }] }
+  constructor(value: string, readonly uri: string, public language = 'sql') { this.history = [{ value, alternative: 1 }]; if (value.includes('\r\n')) this.eol = '\r\n' }
   getLanguageId(): string { return this.language }
   getValue(): string { return this.history[this.index].value }
   getValueLength(): number { return this.getValue().length }
@@ -95,6 +95,14 @@ export class TestModel {
     this.emit()
   }
   updateOptions(options: Record<string, unknown>): void { Object.assign(this.options, options) }
+  /** Monaco's setValue: the new text with its own line ending, and nothing to undo. */
+  setValue(value: string): void {
+    this.eol = value.includes('\r\n') ? '\r\n' : '\n'
+    this.history = [{ value, alternative: ++this.version }]
+    this.index = 0
+    this.open = false
+    this.emit()
+  }
   edit(value: string): void {
     this.history = this.history.slice(0, this.index + 1)
     this.history.push({ value, alternative: ++this.version })

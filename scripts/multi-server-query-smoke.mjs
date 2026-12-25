@@ -11,7 +11,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
   expectEditorShown, explorerMultiBar, explorerTree, part, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
-  multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, serverTypeChoice, submitConnect, toolbarButton,
+  multiTargetTrigger, outputView, placesDuring, queryBarButton, quickInputBox, resultTab, serverTypeChoice, submitConnect, toolbarButton,
   queryCostPrompt
 } from './fixtures/ui.mjs'
 
@@ -362,7 +362,15 @@ try {
   await expect(bqDialog).toBeVisible()
   await expect(bqDialog).toContainText('Estimated BigQuery Cost')
   await expect(bqDialog).toContainText('Exceeds cost threshold')
-  await expect(bqDialog.getByRole('button', { name: /Run on 2 Projects/ })).toBeEnabled()
+  const runBoth = bqDialog.getByRole('button', { name: /Run on 2 Projects/ })
+  await expect(runBoth).toBeEnabled()
+  // In a small window its body scrolls, and what the run costs, Run and Cancel stay in view.
+  await resizeContent(application, page, 1024, 700)
+  await expect(runBoth).toBeInViewport({ ratio: 1 })
+  await expect(bqDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(bqDialog.getByText(/^Total: /)).toBeInViewport({ ratio: 1 })
+  await expect(bqDialog.getByText(/over the cost threshold$/)).toBeInViewport({ ratio: 1 })
+  await resizeContent(application, page, 1360, 860)
   await page.keyboard.press('Escape')
   await expect(bqDialog).toHaveCount(0)
 
@@ -395,12 +403,26 @@ try {
 
   // Layer 2 Read-Only Guard blocks DELETE with zero IPC sent and logs READ_ONLY_VIOLATION.
   const callsBeforeBlocked = await application.evaluate(() => globalThis.__multiSmokeCalls.length)
-  await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Canceled';", sqlPane)
   const guardStrip = crossEngineGuardStrip(sqlPane)
-  await expect(guardStrip).toBeVisible()
+  // The strip comes under the editor: the first line stays where it is.
+  expect(await placesDuring(sqlPane.locator('.monaco-editor[role="code"]').first(), async () => {
+    await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Canceled';", sqlPane)
+    await expect(guardStrip).toBeVisible()
+  })).toHaveLength(1)
   await expect(guardStrip).toContainText('Read-only guard')
   await expect(guardStrip.getByRole('button', { name: 'Next blocked', exact: true })).toBeVisible()
   await expect(guardStrip.getByRole('button', { name: 'Open in SQL Server tab', exact: true })).toBeVisible()
+  // It takes the editor's last lines, and the line being typed there comes up above it.
+  await setEditorValue('SELECT 1;' + '\n'.repeat(80), sqlPane)
+  await expect(guardStrip).toHaveCount(0)
+  await page.keyboard.insertText('DELETE FROM dbo.Orders;')
+  await expect(guardStrip).toBeVisible()
+  await expect(async () => {
+    const caret = await sqlPane.locator('.monaco-editor[role="code"] .cursors-layer .cursor').first().boundingBox(), strip = await guardStrip.boundingBox()
+    expect(caret && strip && caret.y + caret.height <= strip.y + 1).toBe(true)
+  }).toPass({ timeout: 15000 })
+  await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Canceled';", sqlPane)
+  await expect(guardStrip).toBeVisible()
   await queryBarButton(page, 'Execute').click()
   await expect(messages(page)).toContainText('READ_ONLY_VIOLATION')
   await expect(outputPosition(page)).toHaveCount(0)

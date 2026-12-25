@@ -1,7 +1,7 @@
 // Opt-in push-down column profiling view for windowed BigQuery results (docs/bigquery.md):
 // Step 1 runs a debounced (350 ms), cancellable free dryRun estimate (`bigquery.windowedProfile`, dryRun: true) showing
 // bytes processed, estimated cost, the 32-column cap, and any complex columns restricted to NULL counts.
-// Step 2 executes the billed push-down aggregate query only after explicit user confirmation ("Run Push-Down Profile"),
+// Step 2 executes the billed push-down aggregate query only after explicit user confirmation ("Run Profile"),
 // pinned to `approvedMaxBytesBilled`, cancellable via Stop or result release/re-execute/tab close (never on pane hide),
 // cached outside the view across pane switches and narrowing column selections, and recorded in Today's Spend.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
@@ -232,7 +232,7 @@ export default function WindowedProfileView({
         if (activeDryRunIdRef.current === requestId) activeDryRunIdRef.current = undefined
         if (seq !== dryRunSeqRef.current || !mountedRef.current) return
         setEstimating(false)
-        setError(err instanceof Error ? err.message : 'Failed to estimate push-down profile cost.')
+        setError(err instanceof Error ? err.message : 'The profile could not be estimated.')
       })
     }
 
@@ -257,7 +257,7 @@ export default function WindowedProfileView({
   }, [api, cacheKey, connectionId, resultId, generation, cappedColumns, cappedKey, initialEstimate, initialResult, dryRunDebounceMs, reestimateTick])
 
   // Step 2: Explicit opt-in billed execution, pinned to the dry-run estimate's approvedMaxBytesBilled.
-  // The panel's explicit "Run Push-Down Profile" click with the visible byte/cost estimate is the user's opt-in cost approval.
+  // The panel's explicit "Run Profile" click with the visible byte/cost estimate is the user's opt-in cost approval.
   const runProfile = useCallback(async () => {
     if (!connectionId || !api?.bigQueryWindowedProfile || !estimate || cappedColumns.length === 0 || billedRunning || hasInFlightWindowedProfile(cacheKey)) return
     const runColumns = [...cappedColumns]
@@ -315,7 +315,7 @@ export default function WindowedProfileView({
         failureMessage = res.error
       }
     } catch (err) {
-      failureMessage = err instanceof Error ? err.message : 'Push-down profile failed.'
+      failureMessage = err instanceof Error ? err.message : 'The profile could not be read.'
     } finally {
       if (failureMessage !== undefined && !flightEntry.released) {
         writeWindowedProfileCache(cacheKey, { error: { columnsKey: runColumnsKey, message: failureMessage } })
@@ -326,8 +326,8 @@ export default function WindowedProfileView({
           workbench?.notifications?.notify({
             severity: isCancelled ? 'warning' : 'error',
             message: isCancelled
-              ? `Push-down column profile canceled: ${failureMessage}`
-              : `Push-down column profile failed: ${failureMessage}`
+              ? `Column profile canceled: ${failureMessage}`
+              : `Column profile failed: ${failureMessage}`
           })
         }
       }
@@ -402,7 +402,7 @@ export default function WindowedProfileView({
       className="profile-card" data-column={col.column} tabIndex={col.column === tabStop ? 0 : -1} aria-label={col.name} aria-describedby={cardHintId}
       onFocus={() => setFocusedCol(col.column)}
       onClick={() => onPickColumn(col.column)}>
-      <div className="profile-card-title"><b>{col.name}</b><span>{col.type}</span></div>
+      <div className="profile-card-title"><b>{col.name}</b><span className="profile-type" title={col.type}>{col.type}</span></div>
       <dl className="profile-figures">
         <div><dt>Non-null</dt><dd>{formatCount(col.nonNullCount)}</dd></div>
         <div><dt>Nulls</dt><dd>{`${formatCount(col.nullCount)} (${nullPct})`}</dd></div>
@@ -418,22 +418,22 @@ export default function WindowedProfileView({
     <div className="bq-windowed-profile-banner">
       <div className="bq-windowed-profile-title">
         <Icon name="bigquery" />
-        <strong>Windowed BigQuery Result — Push-Down Profile</strong>
+        <strong>Profile in BigQuery</strong>
       </div>
       <p className="bq-windowed-profile-desc">
-        Rows remain in BigQuery. Push-down profiling runs a billed aggregate query over the full unexpired query destination table (capped at {bigQueryWindowedProfileLimits.maxColumns} columns).
-        {showsFullTableNote && ` Profiles all ${formatCount(effectiveTotalRows!)} destination rows (grid displays ${formatCount(keptRows!)}).`}
+        The rows stay in BigQuery. Profiling runs a billed query over the whole result (at most {bigQueryWindowedProfileLimits.maxColumns} columns).
+        {showsFullTableNote && ` It covers all ${formatCount(effectiveTotalRows!)} rows (the grid shows ${formatCount(keptRows!)}).`}
       </p>
 
       {!connectionId && (
-        <div className="bq-windowed-profile-status">Reconnect this tab to BigQuery to run push-down column profiling.</div>
+        <div className="bq-windowed-profile-status">Reconnect this tab to BigQuery to profile its columns.</div>
       )}
 
       {estimating && <div className="bq-windowed-profile-status">Estimating bytes processed (free dry run)…</div>}
 
       {billedRunning && (
         <div className="bq-profile-actions bq-profile-running-bar" role="status">
-          <span>Running push-down profile query…</span>
+          <span>Running the profile query…</span>
           <button type="button" className="profile-strip-action" disabled={stopping} onClick={stopProfile}>
             {stopping ? 'Stopping…' : 'Stop'}
           </button>
@@ -453,7 +453,7 @@ export default function WindowedProfileView({
           )}
           <div className="bq-profile-actions">
             <button type="button" className="bq-profile-run-btn" disabled={billedRunning || !connectionId} onClick={() => void runProfile()}>
-              {billedRunning ? 'Running Push-Down Profile…' : 'Run Push-Down Profile'}
+              {billedRunning ? 'Running Profile…' : 'Run Profile'}
             </button>
           </div>
         </div>

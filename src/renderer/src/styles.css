@@ -1230,7 +1230,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .peek-scroll { flex: 1; min-height: 0; overflow: auto; }
 .peek-definition { margin: 0; padding: var(--varia-space-1) var(--varia-space-3) var(--varia-space-3); min-height: 100%; font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-mono); white-space: pre; tab-size: 4; user-select: text; }
 .peek-definition:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
-.peek-note { margin: var(--varia-space-2) var(--varia-space-3); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.peek-note { margin: var(--varia-space-2) var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .peek-note.error { color: var(--varia-errorForeground); }
 .peek-group { margin: var(--varia-space-2) var(--varia-space-3) var(--varia-space-0); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .peek-properties-pane:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -1829,7 +1829,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .document-prompt-layer .dialog-footer > .sub-dialog-status { flex: 1 0 auto; max-width: 100%; }
 .document-prompt-layer > .connection-modal.sub-dialog.bigquery-cost-prompt-multi { width: min(500px, 100%); }
 .document-prompt-layer > .connection-modal.sub-dialog.safety-guard-dialog { width: min(560px, 100%); }
-.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, 100%); max-height: none; }
+/* Run Mode is long: its body scrolls inside the query, so the total cost and Run stay in view; under 280 px the layer scrolls instead. */
+.document-prompt-layer:has(> .multi-execute-dialog) { grid-template-rows: minmax(min(100%, 280px), 1fr); }
+.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, 100%); max-height: 100%; }
 /* A popover the query's output opened outside it waits hidden while the query asks (useQueryPromptFocus). */
 [data-prompt-aside] { visibility: hidden !important; }
 .query-split { display: flex; flex-direction: column; height: 100%; width: 100%; --sash: 5px; --output-min: var(--varia-bar); }
@@ -2121,6 +2123,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .profile-card.current::after { opacity: 0.6; }
 .profile-card-title { display: flex; gap: 8px; justify-content: space-between; min-width: 0; }
 .profile-card-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }
+/* A long type (STRUCT<…>) is cut, with the whole of it in its tooltip, so the name always shows. */
+.profile-card-title > .profile-type { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .profile-card-title span, .profile-caption, .profile-pending { color: var(--varia-descriptionForeground); white-space: nowrap; }
 .profile-figures { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; margin: 3px 0 0; }
 .profile-figures > div { display: contents; }
@@ -2545,6 +2549,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A live value outgrows its column between one look and the next, so a cut one says so. */
 .rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
 .rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
+/* A row still being read: a bar where its value will be, once the read has been slow (GridView's markWaiting). A read that
+   failed has the strip instead. The bar takes the cell's layers too, or a selection's or highlight's fill would hide it. */
+.rg-waiting .rg-c.is-load:not(.is-err)::before { content: ''; position: absolute; top: calc(50% - 4px); left: 6px; width: min(60%, 160px); height: 8px; border-radius: var(--varia-radius-sm); background-color: var(--varia-skeleton-background);
+  background-image: linear-gradient(var(--rg-sel, transparent), var(--rg-sel, transparent)), linear-gradient(var(--rg-hit, transparent), var(--rg-hit, transparent)), linear-gradient(var(--rg-hl, transparent), var(--rg-hl, transparent)), linear-gradient(var(--rg-tint, transparent), var(--rg-tint, transparent)); }
+.rg-waiting .rg-c.is-load.is-num:not(.is-err)::before { left: auto; right: 6px; }
 .rg-c.is-null { color: var(--varia-resultsGrid-nullForeground); background-color: var(--varia-resultsGrid-nullBackground); font-style: italic; }
 /* The ellipsis hides the text under it, so it is opaque: the grid's colour under the cell's own layers. */
 .rg-c.is-trunc::after { content: '…'; position: absolute; top: 0; right: 0; padding: 0 3px; color: var(--varia-resultsGrid-truncationForeground); background-color: var(--varia-resultsGrid-background);
@@ -2601,6 +2610,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* One line (gridLimits.stripHeight), cut short with the sentence in its tooltip, so a set sized to its rows counts it exactly. An
    error strip wraps instead, keeping Retry in view; it comes after the set was sized. */
 .rg-strip { flex-shrink: 0; padding: 4px 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--varia-size-xs)/16px var(--varia-font-ui); color: var(--varia-resultsGrid-truncationForeground); border-top: 1px solid var(--varia-panel-border); }
+.rg-strip.plain { color: var(--varia-descriptionForeground); }
 .rg-strip.error { white-space: normal; color: var(--varia-errorForeground); }
 /* A card or fitted page is sized to its rows and one strip line (LocalGrid): its own error (Could not copy the rows: ...) stays on that
    line, the sentence in its tooltip; a grid failure's strip still wraps to keep Retry in view. */
@@ -2727,7 +2737,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .messages { flex: 1; min-height: 0; overflow: auto; padding: 10px 20px; color: var(--varia-resultsMessages-foreground); }
 .messages:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .messages.messages-monaco { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.messages-editor-host { position: relative; flex: 1 1 0; min-height: 96px; min-width: 0; }
+.messages-editor-host, .messages-job-dock { --dock-log: clamp(56px, 25%, 96px); }
+.messages-editor-host { position: relative; flex: 1 1 0; min-height: var(--dock-log); min-width: 0; }
 .messages-strip .messages.messages-monaco { padding: 0; }
 .messages-strip .messages-editor-host { min-height: 44px; }
 .messages-strip .messages[data-has-jobs] .messages-editor-host { min-height: 20px; }
@@ -2753,7 +2764,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .monaco-message-source-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); border-color: var(--varia-resultsGrid-linkForeground); }
 .monaco-message-source-link:disabled { opacity: 0.45; cursor: not-allowed; }
 .monaco-message-source-link:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
-.messages-job-dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 58%; overflow: hidden; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+/* The log keeps --dock-log (logKeepsPx in MessagesView.tsx) and the splitter stops there too. Up to it one job's card is whole
+   in a short pane, and open job details take the room the pane has. */
+.messages-job-dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: max(58%, min(152px, 100% - var(--dock-log))); overflow: clip; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+.messages-job-dock:has(.bq-job-details) { max-height: calc(100% - var(--dock-log)); }
 .messages-job-dock[data-compact] { max-height: 52%; }
 .messages-job-dock[data-collapsed] { flex: 0 0 auto; max-height: none; }
 .messages-job-dock-splitter { position: absolute; top: 0; left: 0; right: 0; height: 5px; z-index: 3; cursor: row-resize; touch-action: none; background: transparent; }
@@ -2796,6 +2810,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* BigQuery Job Summary Card anchored in Messages: surfaces temporary/named destination tables and collapsible Console-parity Job Information. */
 .bq-job-card { margin-top: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-quickInputTitle-background); overflow: clip; user-select: none; }
 .bq-job-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); position: sticky; top: 0; z-index: 2; background: var(--varia-quickInputTitle-background); }
+.bq-job-card-head[data-scrolls] { position: static; }
 .bq-job-card[data-has-body] > .bq-job-card-head { border-bottom: 1px solid var(--varia-panel-border); margin-bottom: -1px; }
 .bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); flex: 1 1 320px; min-width: 0; font-size: var(--varia-size-xs); }
 .bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
@@ -3481,10 +3496,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { label.checkbox-label:has(input:disabled) { color: GrayText; } }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
-/* A warning reads in its own color, wherever it is; its icon leads the first line. */
+/* A warning or an error reads in its own color, wherever it is; its icon leads the first line. */
 .field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
-.field-note[data-tone="warning"]:has(> [data-icon]) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
-.field-note[data-tone="warning"] > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
+.field-note[data-tone="error"] { color: var(--varia-errorForeground); }
+.field-note:is([data-tone="warning"], [data-tone="error"]):has(> [data-icon]) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.field-note:is([data-tone="warning"], [data-tone="error"]) > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
 .connect-failure { display: flex; flex-direction: column; gap: var(--varia-space-1); scroll-margin-bottom: var(--varia-space-3); }
@@ -3996,6 +4012,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .server-file-picker .sub-dialog-body { flex: 1; min-height: 0; }
 .server-file-picker .object-dialog-message { margin: 0; }
 .bigquery-cost-prompt .sub-dialog-body { gap: var(--varia-space-2); }
+.bigquery-cost-copy { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
+.bigquery-cost-copy > .field-note { margin: 0; }
 .load-sample-dialog { width: min(480px, calc(100vw - 40px)); }
 .load-sample-dialog .property-row { grid-template-columns: 96px minmax(0, 1fr); }
 .load-sample-rows { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; color: var(--varia-dialog-descriptionForeground); }
@@ -4262,7 +4280,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   /* Kept out of forcing, an on chip and the live dot must set every colour they show, hovered and focused too. */
   .chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .chip[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
-  .live-dot, .skeleton-row::before { forced-color-adjust: none; background: CanvasText; }
+  .live-dot, .skeleton-row::before, .inspector-kpi-wait::before { forced-color-adjust: none; background: CanvasText; }
+  .rg-waiting .rg-c.is-load:not(.is-err)::before { forced-color-adjust: none; background-color: CanvasText; background-image: none; }
+  .rg-waiting .rg-c.is-load.is-sel:not(.is-err)::before { background-color: HighlightText; }
+  .bq-timeline-key { forced-color-adjust: none; }
   /* The pulse ring is the theme colour, so the dot holds still: its word still says it is live. */
   .live-pill[data-state="live"] .live-dot { animation: none; }
   /* On a selected row a pill follows the row's text. */
@@ -4386,9 +4407,22 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .ssis-tile[aria-pressed="true"] .tile *, .ssis-tile[aria-pressed="true"] .tile[data-tone] * { color: inherit; }
   .ssis-tile[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
-/* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
-.bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.bq-jobs-status > p { margin: 0; }
+/* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid.
+   Its header keeps room for a failed refresh: narrower, its verbs are icons, then its controls take a row of their own. */
+@container (max-width: 1120px) {
+  .document-frame[data-bq-jobs] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-bq-jobs] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container (max-width: 800px) {
+  .document-frame[data-bq-jobs] .document-header { flex-wrap: wrap; }
+  .document-frame[data-bq-jobs] .document-actions { flex: 1 1 100%; margin-left: 0; }
+  /* After the verbs, in the room they leave: a failed refresh moves neither them nor the page under them. */
+  .document-frame[data-bq-jobs] .document-actions > .stale-badge { order: 1; flex: 1 1 0; box-sizing: border-box; min-width: 0; max-width: max-content; overflow: hidden; }
+  .document-frame[data-bq-jobs] .document-actions > .stale-badge > span:not(.codicon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+.bq-jobs-status { display: flex; flex: none; align-items: center; min-height: var(--varia-line-sm); gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status > .link-button { flex: none; line-height: inherit; }
+.bq-jobs-status > p { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bq-jobs-meter { flex: 0 0 96px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-list-hoverBackground); overflow: hidden; }
 .bq-jobs-meter > i { display: block; height: 100%; background: var(--varia-list-highlightForeground); }
 @media (forced-colors: active) { .bq-jobs-meter > i { background: Highlight; forced-color-adjust: none; } }
@@ -4403,7 +4437,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .bq-jobs-facts > div { display: contents; }
 .bq-jobs-facts dt { color: var(--varia-descriptionForeground); }
 .bq-jobs-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.bq-jobs-sql { max-height: 40vh; overflow: auto; }
+.bq-jobs-sql { min-height: 0; max-height: 40vh; overflow: auto; }
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
@@ -4414,7 +4448,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Started from Varia: the filter labels' size, colour and baseline beside them. */
 .bq-jobs .ssis-filter-fields > .checkbox-label { gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
-.bq-jobs .ssis-filter-field input[type="datetime-local"] { width: auto; }
+.bq-jobs-range input { width: auto; height: var(--varia-control); }
+.state-chip-popover.bq-jobs-range { display: flex; flex-direction: column; align-items: flex-end; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
 .message-job-line { display: flex; align-items: center; gap: var(--varia-space-2); }
@@ -6060,6 +6095,9 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 /* A value alone takes the room of both columns, not the gap before a second one too. */
 .inspector-kpi-value[data-reserve] > :only-child { grid-column: 1 / -1; }
+.inspector-kpi-wait { position: relative; display: inline-block; width: 6ch; }
+/* As a page's placeholder rows: held back, so a quick read shows none. */
+.inspector-kpi-wait::before { content: ''; position: absolute; top: calc(50% - 4px); left: 0; width: 100%; height: 8px; border-radius: var(--varia-radius-sm); background: var(--varia-skeleton-background); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }
 .inspector-kpi-sub { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* Horizontal tab bar with edge fade, contextual steppers and +N jump menu. No CSS scroll-behavior: smooth on the strip. */
 .inspector-tab-bar { position: relative; flex: none; display: flex; align-items: stretch; min-width: 0; border-top: 1px solid var(--varia-panel-border); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
@@ -6082,6 +6120,7 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .tab-label { display: inline-grid; }
 .tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
+.inspector-tab-count[data-room] { min-width: 2ch; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
 /* The dot of an edit before the words, the problem mark and the key's digit after them, all in the tab's own padding: none moves its words or the
    tabs after it as it comes and goes, and the first tab, whose words start close to the pane's edge, has room for each. */
@@ -7039,25 +7078,30 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-panes[data-layout="vertical"] > .cross-engine-pane + .cross-engine-pane { border-top: 1px solid var(--varia-editorGroup-border); }
 .cross-engine-pane-header { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); min-height: 28px; padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .cross-engine-pane.is-active > .cross-engine-pane-header { box-shadow: inset 0 -1px 0 var(--varia-focusBorder); }
-.cross-engine-chips { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.cross-engine-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 240px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+/* One row in both panes, whatever each holds: names shorten down to these widths, then chips fold into +N (visibleTargetChips). */
+.cross-engine-chips { display: flex; flex: 1 1 0; align-items: center; gap: var(--varia-space-1); min-width: 0; }
+.cross-engine-chip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 104px; max-width: 240px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+/* Keeps the word Disconnected whole beside a readable start of the name. */
+.cross-engine-chip:not([data-live]) { min-width: 184px; }
 .cross-engine-chip-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .cross-engine-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.cross-engine-chip-db { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
-.cross-engine-chip-offline { padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
-.cross-engine-chip-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
+.cross-engine-chip-db { flex-shrink: 99; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
+.cross-engine-chip-offline { flex: none; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
+.cross-engine-chip-remove { display: inline-flex; flex: none; align-items: center; justify-content: center; margin-inline-start: auto; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
 .cross-engine-chip-remove:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
-.cross-engine-add-btn { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; }
+.cross-engine-add-btn { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; }
 .cross-engine-add-btn:hover:not(:disabled) { border-style: solid; border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
+.cross-engine-more-btn { border-style: solid; padding: 0 var(--varia-space-1); font-variant-numeric: tabular-nums; }
 .cross-engine-add-btn.is-empty { border-style: solid; border-color: var(--varia-warningForeground); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
 .cross-engine-dialect-tag { margin-left: auto; flex: none; padding: 0 var(--varia-space-2); height: 18px; line-height: 18px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .cross-engine-editor-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .cross-engine-editor-slot { flex: 1 1 auto; min-width: 0; min-height: 0; height: auto; }
 .cross-engine-file-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .cross-engine-info-strip { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); }
-.cross-engine-info-strip.is-warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.cross-engine-info-strip.is-warning { border-top: 1px solid var(--varia-panel-border); border-bottom: 0; background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .cross-engine-switch-btn, .cross-engine-strip-dismiss { margin-left: auto; flex: none; }
-.cross-engine-guard-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-errorForeground); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); }
+.cross-engine-switch-btn { height: 22px; min-height: 0; border-color: currentColor; color: inherit; font-size: var(--varia-size-xs); }
+.cross-engine-guard-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-errorForeground); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); }
 .cross-engine-guard-icon { flex: none; }
 .cross-engine-guard-text { flex: 1 1 200px; min-width: 0; }
 .cross-engine-guard-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: auto; flex: none; }
@@ -7094,7 +7138,7 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .multi-exec-options { display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-1); }
 .multi-exec-options .checkbox-label { font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; }
 .multi-exec-cost { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); }
-.multi-exec-cost-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); }
+.multi-exec-cost-head { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); }
 .multi-exec-cost-summary { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .multi-exec-cost-list { display: flex; flex-direction: column; gap: var(--varia-space-1); list-style: none; margin: 0; padding: 0; }
 .multi-exec-cost-row { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); }
@@ -7227,7 +7271,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .rs-stmt-btn:focus-visible, .rs-stmt-select:focus-visible, .messages-filter-pill:focus-visible, .messages-filter-select:focus-visible, .multi-grid-notice-btn:focus-visible, .multi-target-link:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 
 @media (forced-colors: active) {
-  .multi-target-trigger, .multi-target-popover, .multi-target-row, .multi-target-apply-btn, .multi-target-reconnect, .cross-engine-chip, .cross-engine-guard-next, .cross-engine-guard-open, .multi-exec-mode-card, .multi-target-card, .multi-summary-banner, .multi-notice, .multi-grid-notice, .messages-filter-pill, .multi-phase-pill { border-color: CanvasText; }
+  .multi-target-trigger, .multi-target-popover, .multi-target-row, .multi-target-apply-btn, .multi-target-reconnect, .cross-engine-chip, .cross-engine-switch-btn, .cross-engine-guard-next, .cross-engine-guard-open, .multi-exec-mode-card, .multi-target-card, .multi-summary-banner, .multi-notice, .multi-grid-notice, .messages-filter-pill, .multi-phase-pill { border-color: CanvasText; }
   .multi-target-trigger[data-open], .multi-exec-mode-card.is-picked { border-color: Highlight; }
   button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cross-engine-stack-btn[aria-pressed="true"], button.ui-button.cross-engine-view-btn[aria-pressed="true"]:hover:not(:disabled), button.ui-button.cross-engine-stack-btn[aria-pressed="true"]:hover:not(:disabled), button.rs-stmt-btn[aria-pressed="true"], button.rs-stmt-btn[aria-pressed="true"]:hover:not(:disabled), button.rt-stmt-tab[aria-selected="true"], button.rt-stmt-tab[aria-selected="true"]:hover:not(:disabled), button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   button.messages-filter-pill[aria-pressed="true"] .messages-filter-err { background: HighlightText; color: Highlight; }
@@ -15757,7 +15801,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 /* ── BigQuery Query Parameters, Cost Hygiene & Today's Spend (QOL-23) ── */
 .bigquery-params-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); white-space: nowrap; }
 .bigquery-params-chip[data-has-errors] { border-color: var(--varia-notificationsError-border); color: var(--varia-errorForeground); }
-.bigquery-params-chip-warn { color: var(--varia-errorForeground); }
 .state-chip-popover.bigquery-params-popover { width: min(440px, calc(100vw - 16px)); max-width: min(440px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-params-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-params-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -15767,7 +15810,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-mixed-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-notificationsError-border); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); line-height: var(--varia-line-sm); }
 .bigquery-params-list { display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 320px; overflow-y: auto; padding-right: 2px; }
 .bigquery-params-row { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
-.bigquery-params-row[data-unset] { border-style: dashed; }
 .bigquery-params-row[data-invalid] { border-color: var(--varia-notificationsError-border); }
 .bigquery-params-row-top { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .bigquery-params-name, .bigquery-params-row-error { overflow-wrap: anywhere; }
@@ -15777,7 +15819,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--varia-descriptionForeground); cursor: pointer; user-select: none; }
 .bigquery-params-value-row { display: flex; align-items: center; gap: var(--varia-space-1); }
 .bigquery-params-input { width: 100%; height: var(--varia-control); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
-.bigquery-params-set-empty { flex: none; padding: 0 var(--varia-space-2); height: var(--varia-control); font-family: var(--varia-font-mono); }
+.bigquery-params-set-empty { flex: none; padding: 0 var(--varia-space-2); height: var(--varia-control); }
 .bigquery-params-array { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .bigquery-params-array-items { display: flex; flex-direction: column; gap: 4px; }
 .bigquery-params-array-item, .bigquery-params-array-add { display: flex; align-items: center; gap: var(--varia-space-1); }
@@ -15785,9 +15827,16 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-row-error { color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .bigquery-params-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-2); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
-.bigquery-cost-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; max-width: 24em; }
+/* One width whatever the estimate says and whether there are hints, whose badge stays at its end: nothing after it moves. */
+.bigquery-cost-group { display: inline-flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); flex: 0 1 auto; width: 18.5em; min-width: 0; }
+.bigquery-cost-group > .bigquery-hygiene-trigger { flex: none; margin-inline-start: auto; }
+.bigquery-cost-chip[data-stale] .status-pill { background: transparent; color: var(--varia-descriptionForeground); }
 .bigquery-hygiene-trigger { display: inline-flex; align-items: center; padding: 0; border: none; background: transparent; cursor: pointer; }
+/* The badge is the button's whole look: a chip's hover and open fill would show through and around it. */
+.state-chip-trigger.bigquery-hygiene-trigger:is(:hover, [aria-expanded="true"]) { background: transparent; }
+.state-chip-trigger.bigquery-hygiene-trigger:hover { filter: brightness(1.06); }
 .bigquery-hygiene-badge { display: inline-flex; align-items: center; gap: 3px; height: var(--varia-row); padding: 0 6px; border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.bigquery-hygiene-trigger[data-tone="warning"] > .bigquery-hygiene-badge { border-color: var(--varia-notificationsWarning-border); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-popover.bigquery-hygiene-popover { width: min(440px, calc(100vw - 16px)); max-width: min(440px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-hygiene-head > span { color: var(--varia-descriptionForeground); }
@@ -15796,10 +15845,12 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-hygiene-list { display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 360px; overflow-y: auto; }
 .bigquery-hygiene-item { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .bigquery-hygiene-item-main { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
-.bigquery-hygiene-item-icon { margin-top: 2px; flex: none; color: var(--varia-chip-activeForeground); }
+.bigquery-hygiene-item-icon { margin-top: 2px; flex: none; color: var(--varia-notificationsInfoIcon-foreground); }
+.bigquery-hygiene-item[data-tone="warning"] .bigquery-hygiene-item-icon { color: var(--varia-notificationsWarningIcon-foreground); }
 .bigquery-hygiene-item-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .bigquery-hygiene-item-msg { color: var(--varia-foreground); font-weight: 500; overflow-wrap: anywhere; }
 .bigquery-hygiene-item-detail { color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
+.bigquery-hygiene-item code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-item-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
 .bigquery-hygiene-foot { display: flex; justify-content: flex-end; padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
@@ -15809,7 +15860,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .state-chip-popover.bigquery-spend-popover { width: min(400px, calc(100vw - 16px)); max-width: min(400px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-spend-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--varia-space-2); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-spend-date { color: var(--varia-descriptionForeground); margin-top: 2px; }
-.bigquery-spend-total { display: flex; flex-direction: column; align-items: flex-end; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
+.bigquery-spend-total { display: flex; flex: none; flex-direction: column; align-items: flex-end; white-space: nowrap; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
 .bigquery-spend-total > span { color: var(--varia-descriptionForeground); }
 .bigquery-spend-note { display: flex; align-items: center; gap: var(--varia-space-1); padding: 4px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); }
 .bigquery-spend-jobs { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
@@ -15825,7 +15876,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-spend-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-2); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
 /* ── QOL-24: BigQuery Query Plan Viewer, Save to Table, Time Travel, Windowed Profile ── */
-.bq-plan-viewer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-panel-background); color: var(--varia-foreground); overflow: hidden; }
+.bq-plan-viewer { display: flex; flex: 1 1 auto; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--varia-panel-background); color: var(--varia-foreground); overflow: hidden; }
 .bq-plan-toolbar { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); flex-wrap: wrap; min-height: 32px; }
 .bq-plan-summary { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; flex-wrap: wrap; font-size: var(--varia-size-xs); }
 .bq-plan-job-id { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--varia-foreground); }
@@ -15862,6 +15913,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-plan-timeline[data-collapsed] .bq-plan-timeline-stats > :not(:last-child) { display: none; }
 .bq-plan-timeline-toggle { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); cursor: pointer; padding: 2px 4px; }
 .bq-plan-timeline-stats { display: flex; align-items: center; gap: var(--varia-space-3); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.bq-timeline-key { display: inline-block; width: 12px; height: 3px; margin-inline-end: var(--varia-space-1); border-radius: var(--varia-radius-sm); vertical-align: middle; }
 .bq-plan-timeline-stats strong { color: var(--varia-foreground); }
 .bq-plan-timeline-chart { position: relative; height: 132px; width: 100%; background: var(--varia-panel-background); }
 .bq-plan-timeline-canvas { display: block; width: 100%; height: 100%; }
@@ -15905,7 +15957,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-plan-child-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; flex: none; }
 
 .connection-modal.sub-dialog.bq-save-table-dialog, .connection-modal.sub-dialog.bq-time-travel-dialog { width: min(540px, calc(100vw - 48px)); }
-.bq-save-table-dialog .sub-dialog-body { min-height: 0; overflow: auto; }
+/* Held at its top rather than centered, where its tallest form (a clone at a custom time) about centers: what a choice adds comes in below. */
+.connection-modal.sub-dialog.bq-time-travel-dialog { --bq-tt-top: max(20px, calc(50vh - 260px)); align-self: start; margin-top: var(--bq-tt-top); max-height: calc(100vh - var(--bq-tt-top) - 20px); }
+:is(.bq-save-table-dialog, .bq-time-travel-dialog) .sub-dialog-body { min-height: 0; overflow: auto; }
 .bq-truncate-warning { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--varia-warningForeground); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); }
 .bq-truncate-warning .checkbox-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .bq-truncate-warning .checkbox-label > input[type="checkbox"] { margin: 0; flex: none; }
@@ -15913,14 +15967,14 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-truncate-warning-head { min-width: 0; display: flex; align-items: center; gap: 6px; }
 .bq-truncate-warning p { margin: 0; line-height: 1.4; }
 .bq-truncate-prod-confirm { min-width: 0; display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-.bq-dialog-error { color: var(--varia-errorForeground); }
 
 .bq-tt-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .bq-tt-preset { height: 24px; padding: 0 8px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); cursor: pointer; }
 .bq-tt-preset:hover { border-color: var(--varia-focusBorder); }
 .bq-tt-preset.active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .bq-tt-preview-wrap { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-.bq-tt-preview { margin: 0; padding: 8px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; }
+.bq-tt-preview { margin: 0; padding: 8px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; word-break: break-word; height: 112px; overflow: auto; }
+.bq-tt-error { min-height: calc(var(--varia-size-xs) * 1.6); }
 
 .bq-windowed-profile { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .bq-windowed-profile-banner { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); }

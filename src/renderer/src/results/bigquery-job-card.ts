@@ -1,5 +1,5 @@
 import { formatBytes, formatDollars, formatSlotTime } from '../../../shared/bigquery/cost'
-import { qualifiedJobId } from '../../../shared/bigquery/history'
+import { jobTimeText, qualifiedJobId } from '../../../shared/bigquery/history'
 import { bigQueryPath } from '../../../shared/bigquery/names'
 import { jobLimits } from '../../../shared/bigquery/jobs'
 import type { BigQueryDestinationTable, BigQueryJobSummary } from '../../../shared/contracts'
@@ -101,7 +101,7 @@ export function tempTableExpiry(job: Pick<BigQueryJobSummary, 'endedAt' | 'creat
   if (anchor === undefined || anchor < minWallEpochMs) return undefined
   const expiresAt = anchor + jobLimits.lifetimeMs
   const remaining = expiresAt - nowMs
-  const expiryText = new Date(expiresAt).toLocaleString()
+  const expiryText = jobTimeText(expiresAt)
   if (remaining <= 0) {
     const agoMinutes = Math.max(1, Math.round(-remaining / 60_000))
     const ago = agoMinutes < 60 ? `${agoMinutes}m ago` : `${Math.round(agoMinutes / 60)}h ago`
@@ -135,7 +135,7 @@ export interface JobDetailFact {
   readonly mono?: boolean
 }
 
-const formatTimestamp = (ms?: number): string | undefined => ms !== undefined && ms >= minWallEpochMs ? new Date(ms).toLocaleString() : undefined
+const formatTimestamp = (ms?: number): string | undefined => ms !== undefined && ms >= minWallEpochMs ? jobTimeText(ms) : undefined
 
 /** Structured Job Information facts (BigQuery Console parity) derived from the finished `BigQueryJobSummary`. */
 export function jobDetailFacts(job: BigQueryJobSummary, prices: boolean, elapsedMs?: number): JobDetailFact[] {
