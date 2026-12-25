@@ -1473,8 +1473,8 @@ try {
   const barHosts = [[cpRunBar, cpRunBar.locator('..')], ...[['Build & Execution Output', 'Execution output controls'], ['Problems', 'Problems controls'], ['Timeline', 'Timeline controls']].map(([tab, name]) => [dock.getByRole('toolbar', { name }), dock, tab])]
   for (const [bar, host, tab] of barHosts) {
     if (tab) await dockViews.getByRole('tab', { name: tab }).click()
-    // At 460 px the tabs are just wide enough to keep their names.
-    for (const width of tab ? [460, 320, 240] : [320, 240]) {
+    // At 500 px the tabs are just wide enough to keep their names.
+    for (const width of tab ? [500, 320, 240] : [320, 240]) {
       await host.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
       await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
       if (tab) await expect.poll(async () => {

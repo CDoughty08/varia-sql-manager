@@ -445,7 +445,7 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-exec-output-pkg')).toContain('flex-shrink: 10000; min-width: 0;')
     expect(rule('.ssis-exec-meta-pid')).toContain('min-width: 0; overflow: hidden; text-overflow: ellipsis;')
     expect(inContainer('ssis-dock-head (max-width: 539px)')).toContain('.ssis-exec-meta-pid { display: none; }')
-    expect(inContainer('ssis-dock-head (max-width: 439px)')).toContain('.ssis-dock-tab > .tab-label { position: absolute;')
+    expect(inContainer('ssis-dock-head (max-width: 479px)')).toContain('.ssis-dock-tab > .tab-label { position: absolute;')
     // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
     expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
     expect(rule('.ssis-dv-notice > span:not(.codicon)')).toContain('flex: 1 1 200px;')
