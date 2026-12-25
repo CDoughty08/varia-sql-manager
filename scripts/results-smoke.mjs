@@ -3326,6 +3326,8 @@ try {
   // 14e2. The toolbar holds still: while a query runs again its tools wait in place, disabled, a text typed in the search
   // box moves nothing after it. Its two menus work from the keyboard
   // (a real browser refuses the focus to a menu not placed yet, which the vitest checks cannot show).
+  // The toolbar folds tools into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
+  await resize(1440, 900)
   const toolPlaces = () => resultsToolbar(page).getByRole('button').filter({ visible: true }).evaluateAll(buttons => buttons.filter(button => button.getAttribute('aria-label') !== 'Clear search')
     .map(button => { const box = button.getBoundingClientRect(); return `${button.getAttribute('aria-label')} ${Math.round(box.left)} ${Math.round(box.width)}` }))
   const pivotTool = resultsToolbar(page).getByRole('button', { name: 'Pivot Results', exact: true })
@@ -3393,14 +3395,14 @@ try {
   expect((await resultsToolbarFit(page)).fold).toContain('tight')
   // Transposed adds the long Headers label: Export and Tabs fold for it, and it is cut short, before the outcome loses a word.
   const transposeTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
-  await resize(...fullSize)
+  await resize(1440, 900)
   await transposeTool.click()
   await expect(resultsToolbar(page).getByRole('button', { name: /^Headers/ })).toBeVisible()
   for (const width of [1440, 1280]) {
     await resize(width, 900)
     await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors(?!…)/) })
   }
-  await resize(...fullSize)
+  await resize(1440, 900)
   await transposeTool.click()
   await expect(transposeTool).toHaveAttribute('aria-pressed', 'false')
   await resize(1200, 900)
