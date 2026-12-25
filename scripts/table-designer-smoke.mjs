@@ -215,7 +215,7 @@ try {
     await expect(designer().getByRole('status')).toHaveText('Saving the table…')
     await stop.click()
     // A Stop is the person's own: read politely, not as an error.
-    await expect(toastMessage(stopped)).toHaveText('The save was stopped. SQL Server rolled back the table; nothing was created.')
+    await expect(toastMessage(stopped)).toHaveText('dbo.Held: The save was stopped. SQL Server rolled back the table; nothing was created.')
   })
   expect(gridPlaces, 'nothing moves the column grid while a save runs, stops and says so').toHaveLength(1)
   await expect(toastAnnouncer(page, true)).toHaveText('')

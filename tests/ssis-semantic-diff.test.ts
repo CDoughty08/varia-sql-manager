@@ -1374,7 +1374,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
           dispose: () => { teardownOrder.push(v) }
         }),
         setModelLanguage: vi.fn(),
-        createDiffEditor: vi.fn(() => ({
+        createDiffEditor: vi.fn((_host: unknown, _options: unknown) => ({
           createViewModel: () => viewModel,
           getModifiedEditor: () => modifiedPane().editor,
           setModel,
@@ -1436,5 +1436,26 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
 
     act(() => { activeRoots.pop()!.unmount() })
     expect(teardownOrder).toEqual(['detach', 'editor.dispose', 'view.dispose', 'SELECT 1', 'SELECT 2'])
+
+    // Until a layout is chosen the room decides, and the switch names it; a chosen one stays at any width.
+    let width = 231, resized: (() => void) | undefined
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    vi.stubGlobal('ResizeObserver', class { constructor(run: () => void) { const before = resized; resized = () => { before?.(); run() } } observe() {} disconnect() {} })
+    const narrow = mount(field(true))
+    const layoutSwitch = narrow.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')!
+    const resizeTo = (next: number) => { width = next; act(() => { resized!() }) }
+    expect(fakeMonaco.editor.createDiffEditor).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ renderSideBySide: false }))
+    expect(layoutSwitch.textContent).toBe('Inline')
+    resizeTo(1200)
+    expect(layoutSwitch.textContent).toBe('Side-by-Side')
+    resizeTo(231)
+    expect(layoutSwitch.textContent).toBe('Inline')
+    act(() => { layoutSwitch.click() })
+    resizeTo(180)
+    expect(layoutSwitch.textContent).toBe('Side-by-Side')
+    expect(updateOptionsSpy).toHaveBeenLastCalledWith({ renderSideBySide: true })
+    act(() => { activeRoots.pop()!.unmount() })
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 })

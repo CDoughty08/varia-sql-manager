@@ -60,6 +60,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(between.slice(between.indexOf('/>') + 2).trim()).toBe('')
     const css = read('src', 'renderer', 'src', 'styles.css')
     expect(css).toMatch(/\n\.table-designer-status \{[^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/)
+    // The state's label shrinks rather than running past a narrow group's edge.
+    expect(css).toMatch(/\n\.state-chip-trigger\.table-designer-chip \{ flex: 0 1 auto;/)
+    expect(css).toMatch(/\n\.table-designer-chip > span:last-child \{[^}]*overflow: hidden; text-overflow: ellipsis;/)
   })
 
   it('mounts no flow-level QuerySizeWarning above Monaco in EditorArea.tsx', () => {

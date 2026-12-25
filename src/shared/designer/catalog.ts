@@ -206,6 +206,9 @@ export const designerStrings = {
   stoppedUnknown: 'The save was stopped, but SQL Server did not confirm it in time, so whether the table was created is unknown. Refresh Object Explorer to check.',
   disconnected: 'The server was disconnected. Reconnect it to save this table.',
   saving: 'Wait for the table to be saved, or stop it first.',
+  savingContext: 'Saving a new table',
+  scriptingContext: 'Generating a change script',
+  readingContext: 'Reading the database for a table design',
   noColumns: 'Add at least one column before saving the table.',
   loadFailed: 'The table designer could not read the database.'
 } as const

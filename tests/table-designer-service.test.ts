@@ -341,8 +341,8 @@ describe('table designer', () => {
     expect(await designers.save(id)).toBe(false)
     expect(state().error).toBe(designerStrings.disconnected)
   })
-  it('names its table in an error met behind another tab, and takes the error with it when it closes', async () => {
-    const { designers, documents, notifications, connections, id, api } = designer()
+  it('names its table in every error, in front or behind another tab, and takes the error with it when it closes', async () => {
+    const { designers, documents, notifications, connections, connect, id, api } = designer()
     await settled()
     designers.setCell(id, 0, 'name', 'Id')
     api.executeObjectAction.mockReturnValueOnce(new Promise(() => {}))
@@ -355,6 +355,13 @@ describe('table designer', () => {
     expect(errors()).toEqual([`dbo.Orders: ${unknownOutcomeMessage}`])
     designers.closed(id)
     expect(errors()).toEqual([])
+    // One raised in front stays when the person moves on, beside another designer's.
+    connect(connectionInfo('c2'))
+    const [first, second] = [designers.open(tables('c2')), designers.open(tables('c2'))]
+    await settled()
+    for (const one of [first, second]) { documents.activate(one); expect(await designers.save(one)).toBe(false) }
+    expect(errors()).toEqual([first, second].map(one => `dbo.${designers.get(one)!.name}: ${designerStrings.noColumns}`))
+    expect(new Set(errors()).size).toBe(2)
   })
   it('shows an error again after it was dismissed, and forgets one that was', async () => {
     const { designers, notifications, id, state } = designer()
@@ -362,7 +369,7 @@ describe('table designer', () => {
     const shown = () => notifications.getSnapshot().visible
     for (let turn = 0; turn < 2; turn++) {
       expect(await designers.save(id)).toBe(false)
-      expect(shown().map(toast => toast.message)).toEqual([designerStrings.noColumns])
+      expect(shown().map(toast => toast.message)).toEqual([`dbo.${state().name}: ${designerStrings.noColumns}`])
       notifications.dismiss(shown()[0].id)
       expect([shown(), state().error]).toEqual([[], undefined])
     }
@@ -756,7 +763,7 @@ describe('table designer', () => {
     expect(f2.designers.get(restoredDoc.id)?.model?.schemas).toContain('archive')
     expect(f2.designers.get(restoredDoc.id)?.rows).toHaveLength(2)
     expect(f2.designers.get(restoredDoc.id)?.notice).toBeUndefined()
-    expect(f2.notifications.getSnapshot().visible).toMatchObject([{ severity: 'info', message: keptDesignerText.reconnected }])
+    expect(f2.notifications.getSnapshot().visible).toMatchObject([{ severity: 'info', message: keptDesignerText.reconnected('sales.Orders') }])
     expect(f2.designers.get(restoredDoc.id)?.restored).toBeUndefined()
 
     // WIP drafts with inline validation errors (over-128-char column name, invalid data type) still persist and restore cleanly.

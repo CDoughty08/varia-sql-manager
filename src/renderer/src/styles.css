@@ -3799,7 +3799,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* What is running and the design's state keep to the toolbar's right end, in its height: the grid below never moves. */
 .table-designer-status { flex: 0 1 auto; min-width: 0; margin-inline: auto var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .table-designer-toolbar > .ui-button { flex: none; }
-.table-designer-chip { font-size: var(--varia-size-sm); }
+.table-designer-status:empty { margin-right: 0; }
+/* In the narrowest editor group the label gives up its end; the icon, its tooltip and its popover still say why. */
+.state-chip-trigger.table-designer-chip { flex: 0 1 auto; min-width: 24px; font-size: var(--varia-size-sm); }
+.table-designer-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .table-designer-chip-detail { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .table-designer-problem { flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: safe center; padding: var(--varia-space-4); overflow: auto; }
 .table-designer-main { flex: 1; min-height: 0; display: flex; }
@@ -14674,9 +14677,10 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 /* Object / Schema Diff document (QOL-14): fixed-height toolbar & metadata headers above Monaco Diff Editor. */
 .object-diff-document { container: object-diff / inline-size; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: clip; }
-.object-diff-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-editorGroup-border); font-size: var(--varia-size-xs); overflow: hidden; }
-.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
-.object-diff-toolbar-actions { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.scroll-strip.object-diff-toolbar { height: var(--varia-bar); background: var(--varia-toolbar-background); border-bottom-color: var(--varia-editorGroup-border); font-size: var(--varia-size-xs); }
+.object-diff-toolbar .scroll-strip-content { justify-content: space-between; padding: 0 var(--varia-space-2); }
+.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); }
+.object-diff-toolbar-actions { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-diff-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); white-space: nowrap; cursor: pointer; }
 .object-diff-btn:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
 .object-diff-btn:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -14701,7 +14705,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-headers[data-layout="inline"] .object-diff-side-object { flex: 0 1 auto; min-width: 0; }
 /* A narrow comparison shows its verbs as icons, and which side the two that open a query are for. */
 @container object-diff (max-width: 900px) {
-  .object-diff-btn { position: relative; }
+  .object-diff-btn { position: relative; padding: 0 4px; }
   .object-diff-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }

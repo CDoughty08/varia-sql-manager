@@ -9,9 +9,10 @@ import TableDesigner from '../src/renderer/src/designer/TableDesigner'
 import { TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { designerStrings, tablePropertySpecs } from '../src/shared/designer/catalog'
+import { keptDesignerText } from '../src/shared/designer/kept'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
 import { stylesheetRules } from './fixtures/css-rules'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -104,13 +105,13 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
       fixture.api.executeObjectAction.mockResolvedValueOnce(reply)
       await act(async () => { const saving = fixture.designers.save(id); fixture.designers.answerName(id, 'Orders'); await saving })
     }
-    const shown = () => fixture.notifications.getSnapshot().visible.map(({ severity, message, autoHide }) => ({ severity, message, autoHide }))
+    const shown = () => fixture.notifications.getSnapshot().visible.map(({ severity, message, autoHide, report }) => ({ severity, message, autoHide, code: report?.code }))
     // Also when the backend could not confirm in time that SQL Server ended it: that one waits to be read.
-    for (const [reply, message, autoHide] of [[answered('CANCELLED'), designerStrings.stopped, true], [{ ok: false, error: 'Canceled.', code: 'CANCELLED' }, designerStrings.stoppedUnknown, false]] as const) {
+    for (const [reply, message, autoHide] of [[answered('CANCELLED'), `dbo.Orders: ${designerStrings.stopped}`, true], [{ ok: false, error: 'Canceled.', code: 'CANCELLED' }, `dbo.Orders: ${designerStrings.stoppedUnknown}`, false]] as const) {
       await save(reply)
-      expect(shown()).toEqual([{ severity: 'warning', message, autoHide }])
+      expect(shown()).toEqual([{ severity: 'warning', message, autoHide, code: 'CANCELLED' }])
       await save(answered('SQL_ERROR'))
-      expect(shown()).toEqual([{ severity: 'error', message: 'No.', autoHide: false }])
+      expect(shown()).toEqual([{ severity: 'error', message: 'dbo.Orders: No.', autoHide: false, code: 'SQL_ERROR' }])
     }
     await act(async () => { fixture.designers.setCell(id, 0, 'name', 'OrderId') })
     expect([shown(), state().error]).toEqual([[], undefined])
@@ -134,6 +135,27 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     expect(fixture.notifications.getSnapshot().visible).toMatchObject([{ severity: 'success', message: designerStrings.saved('dbo.Orders') }])
     await act(async () => { button(designerStrings.savedChip)!.click() })
     expect(document.querySelector('.state-chip-popover')?.textContent).toBe(designerStrings.savedDetail('dbo.Orders'))
+  })
+
+  it('says on the toolbar that a kept design waits for its server, and names each design that is ready once it connects', async () => {
+    const { fixture, id } = await mountDesigner(['Id'])
+    const targetId = '00000000-0000-4000-8000-000000000077', handle = '00000000-0000-4000-8000-000000000102'
+    const kept = ['Orders', 'Items'].map(name => {
+      fixture.designers.setTableProperty(id, 'tableName', name)
+      return fixture.designers.reopenKept({ name, state: fixture.documents.keepCustom(id)!, targetId }).id
+    })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(TableDesigner, { documentId: kept[0] }) })) })
+    const chip = () => [...host.querySelectorAll<HTMLButtonElement>('.table-designer-toolbar button')].find(item => item.textContent === designerStrings.restoredChip)
+    await act(async () => { chip()!.click() })
+    expect(document.querySelector('.state-chip-popover')?.textContent).toBe(keptDesignerText.restored(fixture.designers.get(kept[0])!.server))
+    await act(async () => {
+      const attempt = fixture.connections.beginConnect(connectionOptions, 1, targetId)!
+      fixture.connections.accept(connectionInfo(handle, 1), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt)
+      fixture.targets.attachTarget(targetId, handle, false)
+      await settled()
+    })
+    expect([chip(), document.querySelector('.state-chip-popover')]).toEqual([undefined, null])
+    expect(fixture.notifications.getSnapshot().visible.map(toast => toast.message)).toEqual(['dbo.Orders', 'dbo.Items'].map(keptDesignerText.reconnected))
   })
 
   it('says in the grid\'s own place that the database could not be read', async () => {

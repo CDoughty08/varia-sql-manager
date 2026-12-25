@@ -1207,9 +1207,8 @@ describe('ObjectDiffService actions & error handling', () => {
 })
 
 describe('Object diff layout', () => {
-  it('fits its toolbar by showing icons in a narrow pane, and keeps the headers one height in both layouts', () => {
+  it('shows its toolbar as icons in a narrow pane, and keeps the headers one height in both layouts', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(css).toMatch(/\n\.object-diff-toolbar \{[^}]*overflow: hidden; \}/)
     expect(css).toMatch(/\n\.object-diff-document \{ container: object-diff \/ inline-size;/)
     expect(css).toMatch(/\n@container object-diff \(max-width: 900px\) \{[^@]*\n {2}\.object-diff-wide \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\);/)
     expect(css).toMatch(/\n\.object-diff-headers\[data-layout="split"\] \{ grid-template-columns: minmax\(0, var\(--object-diff-left, calc\(\(100% - 30px\) \/ 2\)\)\) minmax\(0, 1fr\); \}/)
@@ -1317,6 +1316,9 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
 
     expect(createDiffEditor).toHaveBeenCalledTimes(1)
     expect(createDiffEditor).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ selectionClipboard: false, useInlineViewWhenSpaceIsLimited: false }))
+    // Every action and the status sit in the scrolling strip, so a pane narrower than the icons still reaches them all.
+    const strip = container.querySelector('.object-diff-toolbar[role="toolbar"] > .scroll-strip-viewport > .scroll-strip-content')!
+    expect([strip.querySelectorAll('button').length, !!strip.querySelector('.object-diff-toolbar-status')]).toEqual([7, true])
     // Each header covers its own editor, also after the divider moves; inline, they are one header over the one editor.
     const headers = container.querySelector<HTMLElement>('.object-diff-headers')!
     const split = () => [headers.dataset.layout, headers.style.getPropertyValue('--object-diff-left')]

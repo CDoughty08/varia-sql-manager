@@ -1,6 +1,6 @@
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import { actionLimits, unknownOutcomeMessage } from '../../../shared/actions/catalog.ts'
-import type { ActionExecuteResult } from '../../../shared/actions/schema.ts'
+import type { ActionError, ActionExecuteResult } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { defaultNewType, defaultTableName, designerCaption, designerStrings, typeSpec } from '../../../shared/designer/catalog.ts'
 import { decodeKeptDesignerState, encodeKeptDesignerState, keptDesignerText, type KeptDesignerRow } from '../../../shared/designer/kept.ts'
@@ -12,7 +12,7 @@ import type { ExplorerNodeRef, ObjectRef } from '../../../shared/explorer/refs.t
 import { ident } from '../../../shared/explorer/schema.ts'
 import type { DesignerContextState, DesignerKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
-import type { NotificationService } from '../core/notifications'
+import type { NotificationService, ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { pressButton } from '../grid/selection'
@@ -98,6 +98,9 @@ export interface TableDesignerServiceOptions extends CustomDocumentTargetOptions
 /** One notification per designer: a new outcome takes the place of the last one. */
 export const designerNoticeKey = (id: string) => `tableDesigner:${id}`
 const error = (result: ApiResult<unknown>) => result.ok ? undefined : result.error
+/** What Copy details says of a request that failed, beside its sentence. */
+const failureReport = (result: ApiResult<{ readonly error?: ActionError }>, context: string): ToastInput['report'] =>
+  result.ok ? { ...result.value.error ? { code: result.value.error.code } : {}, context } : { ...result.code ? { code: result.code } : {}, ...result.details ? { details: result.details } : {}, context }
 
 /**
  * SSMS's Table Designer for a new table (New › Table…), one per document tab. The design lives here, in the renderer, so a
@@ -392,7 +395,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     // A disconnect while it ran has already said the outcome is unknown.
     if (this.disposed || !this.get(id) || request?.dropped) return false
     if (this.connectionOf(id) !== connectionId || !this.live(id)) {
-      this.patch(id, { phase: 'ready', error: unknownOutcomeMessage })
+      this.patch(id, { phase: 'ready', error: unknownOutcomeMessage }, failureReport(result, designerStrings.savingContext))
       return false
     }
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
@@ -415,7 +418,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     // The preflight's refusal of a column (a name the catalog collation finds used twice) makes its name cell current.
     const row = value?.error?.column === undefined ? -1 : state.rows.indexOf(TableDesignerService.columnRows(state)[value.error.column])
     this.show(id)
-    this.patch(id, { phase: 'ready', error: message, ...row >= 0 ? { current: { row, column: 'name' as const } } : {} })
+    this.patch(id, { phase: 'ready', error: message, ...row >= 0 ? { current: { row, column: 'name' as const } } : {} }, failureReport(result, designerStrings.savingContext))
     if (row >= 0) this.options.focus?.(id)
     return false
   }
@@ -448,7 +451,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       return
     }
     const text = result.ok ? result.value.text : undefined
-    if (text === undefined) { this.patch(id, { scripting: false, error: (result.ok ? result.value.error?.message : error(result)) ?? 'No script was produced.' }); return }
+    if (text === undefined) { this.patch(id, { scripting: false, error: (result.ok ? result.value.error?.message : error(result)) ?? 'No script was produced.' }, failureReport(result, designerStrings.scriptingContext)); return }
     this.patch(id, { scripting: false, prompt: { kind: 'script', text, warnings: result.ok ? result.value.warnings : [] } })
   }
   private dropScript(id: string): void {
@@ -657,16 +660,18 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     this.patch(id, { ...patch, revision: state.revision + 1, dirty: true, error: undefined })
     this.options.documents.setDirty(id, true)
   }
-  private patch(id: string, patch: Partial<DesignerState>): void {
+  /** `report` is what Copy details adds to a failed request's error. */
+  private patch(id: string, patch: Partial<DesignerState>, report?: ToastInput['report']): void {
     const state = this.get(id)
     if (!state || this.disposed) return
     const next = { ...state, ...patch } as DesignerState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
-    if ('error' in patch) this.noticeError(state, next)
+    if ('error' in patch) this.noticeError(state, next, report)
   }
-  /** An error shows as a notification, over the grid rather than above it, for as long as it stands. */
-  private noticeError(before: DesignerState, now: DesignerState): void {
+  /** An error shows as a notification, over the grid rather than above it, for as long as it stands. It always names its table:
+   *  it stays when the person moves to another tab, and several can wait. */
+  private noticeError(before: DesignerState, now: DesignerState, report?: ToastInput['report']): void {
     const key = designerNoticeKey(now.id)
     // The page says itself why it has no design to show.
     if (now.error === undefined || now.phase === 'loadFailed') {
@@ -675,10 +680,9 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     }
     // A Stop is the person's own, not a failure; only one whose outcome is known may leave by itself.
     const stopped = now.error === designerStrings.stopped
-    const active = this.options.documents.getSnapshot().activeId === now.id
     this.options.notices.notify({
       severity: stopped || now.error === designerStrings.stoppedUnknown ? 'warning' : 'error', key, autoHide: stopped,
-      message: active ? now.error : `${now.schema}.${now.name}: ${now.error}`, onDismiss: () => this.dismissError(now.id)
+      message: `${now.schema}.${now.name}: ${now.error}`, ...report ? { report } : {}, onDismiss: () => this.dismissError(now.id)
     })
   }
   private put(state: DesignerState): void {
@@ -756,7 +760,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (!current || current.phase !== 'ready') return
     const model = result.ok ? result.value.tableDesigner : undefined
     if (!model) {
-      this.patch(id, { error: (result.ok ? result.value.error?.message : error(result)) ?? designerStrings.loadFailed })
+      this.patch(id, { error: (result.ok ? result.value.error?.message : error(result)) ?? designerStrings.loadFailed }, failureReport(result, designerStrings.readingContext))
       return
     }
     const bandChanged = current.model?.band !== model.band
@@ -764,7 +768,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       ? current.rows.map(row => row.name === '' && row.typeText === '' ? row : { ...row, ...this.typed(row.typeText, model.band) })
       : current.rows
     this.patch(id, { model, rows, restored: undefined, error: undefined, notice: undefined })
-    this.options.notices.notify({ severity: 'info', key: designerNoticeKey(id), message: keptDesignerText.reconnected })
+    this.options.notices.notify({ severity: 'info', key: designerNoticeKey(id), message: keptDesignerText.reconnected(`${current.schema}.${current.name}`) })
     this.rereadOn.delete(id)
   }
   /** A server that disconnects: a running save's outcome is unknown, and its request is cancelled in the backend. */

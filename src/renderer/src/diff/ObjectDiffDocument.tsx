@@ -8,6 +8,7 @@ import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
+import ScrollStrip from '../kit/ScrollStrip'
 import StatusPill from '../kit/StatusPill'
 import { settingsDocumentOptions } from '../services/documents'
 import { markWhenItFits, ownDiffEditor } from './own-diff-editor'
@@ -307,7 +308,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
 
   return (
     <div className="object-diff-document" data-object-diff={documentId}>
-      <div className="object-diff-toolbar" role="toolbar" aria-label="Object diff actions">
+      <ScrollStrip className="object-diff-toolbar" label="Object diff actions">
         <div className="object-diff-toolbar-status">
           {busy && <StatusPill size="small" tone="running" label={view.refreshing ? 'Refreshing…' : 'Loading…'} />}
           {!busy && view.status === 'cancelled' && <StatusPill size="small" tone="neutral" label="Canceled" />}
@@ -399,7 +400,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             <span className="object-diff-wide">Copy Diff</span>
           </button>
         </div>
-      </div>
+      </ScrollStrip>
 
       <div className="object-diff-headers" data-layout={view.sideBySide ? 'split' : 'inline'} ref={headersRef}>
         <SideMetadataHeader side={view.left} roleLabel="Left" />
