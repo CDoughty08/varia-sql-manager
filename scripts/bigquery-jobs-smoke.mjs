@@ -638,7 +638,7 @@ try {
   // In the smallest window Job details show under the jobs' own bar, which stays, and closing them brings the card's header back.
   await resizeContent(app, page, 1024, 700)
   await outputView(page, /^Messages/).click()
-  const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job ·/ })
+  const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job\b/ })
   await jobCard.getByRole('button', { name: 'Job details' }).click()
   await expect(jobCard.getByText('Job ID', { exact: true })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
