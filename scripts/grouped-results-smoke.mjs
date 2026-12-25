@@ -515,7 +515,10 @@ try {
   expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed( with errors)?( · [\d,]+ rows?)?/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
-  // The summary keeps its room, so the Show group is whole only in a wider pane.
+  // The summary keeps its room, so the Show group is whole only in a wider pane, and
+  // the editor keeps room of its own beside it.
+  await popoutWidth(wideWindow + 300)
+  await expect.poll(available).toBe(1300)
   await checkWidth(800)
   // A group growing from inside a toolbar already as wide as its pane (Headers appearing, a pressed choice turning bold;
   // here the Show group, which folds last, by 400 px, past what the search box can give) folds it again rather than push ⋯
@@ -530,6 +533,8 @@ try {
   await expect(moreResultsTools(popout)).toBeInViewport({ ratio: 1 })
   await resultsToolbar(popout).evaluate(tools => tools.querySelector('[data-smoke-growth]').remove())
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toBe(before)
+  await popoutWidth(wideWindow)
+  await expect.poll(available).toBe(1000)
   await checkWidth(600)
   await moreResultsTools(popout).click()
   await expect(resultsToolsMenu(popout)).toBeVisible()
