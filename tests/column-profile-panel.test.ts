@@ -829,6 +829,25 @@ describe('column profile selection peek', () => {
     } finally { reveal.mockRestore() }
   })
 
+  it('shows a card as little scrolled as it takes, a card too tall from its top, and scrolls nothing already in place', () => {
+    const scroller = document.createElement('div'), card = document.createElement('div')
+    const scrolls: number[] = []
+    let at = 0
+    Object.defineProperties(scroller, { clientHeight: { value: 100 }, scrollTop: { get: () => at, set: (top: number) => { scrolls.push(at = top) } }, scrollTo: { value: undefined } })
+    const place = (top: number, height: number) => Object.defineProperties(card, { offsetTop: { value: top, configurable: true }, offsetHeight: { value: height, configurable: true } })
+    const reveal = () => { scrolls.length = 0; profileMotion.revealCard(card, scroller); return [...scrolls] }
+    place(206, 50)
+    expect(reveal()).toEqual([162])
+    expect(reveal()).toEqual([])
+    place(206, 120)
+    expect(reveal()).toEqual([200])
+    expect(reveal()).toEqual([])
+    // The first card of a short pane: a scroll here closed the menu opened after the panel.
+    at = 0
+    place(6, 94)
+    expect(reveal()).toEqual([])
+  })
+
   it('lists only the selected columns with Selected Columns Only, follows the selection there, and Show all turns it off', async () => {
     const view = fixture(6)
     view.panel.select(columns('e1', 1, 2))
