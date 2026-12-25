@@ -1154,7 +1154,10 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     log(2, 1, 'error', 'Task')
     for (let sent = 0; sent < limit * 2; sent += 500) log(3 + sent, 500, 'info', 'Task')
     const state = studio.getSnapshot().executionsByPackage['pkg']!
+    studio.clearExecutionOutput('pkg')
+    const cleared = studio.getSnapshot().executionsByPackage['pkg']!
     studio.dispose()
+    expect(cleared).toMatchObject({ logs: [], trimmedCount: 0, errorCount: 0 })
     expect(state.logs).toHaveLength(limit)
     expect(state.logs.slice(0, 2).map(entry => entry.message)).toEqual(['Outer Loop 1', 'Task 2'])
     expect(state.logs.at(-1)!.message).toBe(`Task ${limit * 2 + 2}`)

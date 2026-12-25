@@ -218,8 +218,9 @@ export const ssisPerfLoadRunSchema = z.object({
 export function formatPerfDuration(ms: number): string {
   const safe = Math.max(0, Math.round(ms))
   if (safe < 1000) return `${safe}ms`
-  if (safe < 60_000) return `${(safe / 1000).toFixed(safe >= 10_000 ? 1 : 2)}s`
-  const totalSec = Math.floor(safe / 1000)
+  // Each unit begins where the one before would round up to it: 9,996 ms is 10.0s, and 59,960 ms is 1m 0s.
+  if (safe < 59_950) return `${(safe / 1000).toFixed(safe >= 9_995 ? 1 : 2)}s`
+  const totalSec = Math.max(60, Math.floor(safe / 1000))
   const mins = Math.floor(totalSec / 60)
   const secs = totalSec % 60
   if (mins < 60) return `${mins}m ${secs}s`
@@ -873,10 +874,10 @@ export function buildLocalPerfSnapshot(input: {
   const warnings: string[] = []
   if (input.partialTotals) {
     if (input.spansTruncated || input.nodeStats.some(n => n.executionCount > 1)) {
-      warnings.push(`This run ended before its totals arrived. Counts and durations are partial: they cover only the first ${input.spans.length.toLocaleString()} task runs seen live.`)
+      warnings.push(`This run ended before its totals arrived. Counts and durations are partial, for the first ${input.spans.length.toLocaleString()} task runs only.`)
     }
   } else if (input.spansTruncated) {
-    warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed). The first ${ssisPerfLimits.maxSpans.toLocaleString()} are shown; the counts and durations of each task remain exact, but Peak Parallelism covers only the spans shown.`)
+    warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${input.totalSpanCount.toLocaleString()} spans shown. Counts and durations are exact; Peak Parallelism covers only the spans shown.`)
   }
 
   return {
@@ -1405,7 +1406,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
 
   const warnings: string[] = []
   if (spansTruncated) {
-    warnings.push(`Live execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown, and counts and durations cover only those until the run ends.`)
+    warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${totalSpanCount.toLocaleString()} spans shown. Counts and durations cover only those until the run ends.`)
   }
 
   return {

@@ -8680,10 +8680,11 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar { flex: none; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; height: 34px; min-width: 0; padding: 0 var(--varia-space-2); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > * { flex-shrink: 0; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
-:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary):not(:has([data-overflow-item]:not([data-overflowed]))) {
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-exec-search-box { min-width: 56px; }
+/* The Timeline's figures grow during a run, so they give way before a button folds: buttons that went by them would come
+   and go. The last figures go first, so the ones that stay can be read. */
+.ssis-gantt-summary {
   & > .ssis-gantt-kpi { flex-shrink: 1; min-width: 0; }
-  & > .ssis-exec-search-box { min-width: 56px; }
-  /* The last numbers go first, so the ones that stay can be read. */
   & > .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 100; }
   & > .ssis-gantt-kpi ~ .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 10000; }
 }
@@ -11225,6 +11226,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   font-weight: 700;
 }
 .ssis-gantt-dock {
+  container: ssis-gantt / inline-size;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -11236,20 +11238,6 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-gantt-summary { font-size: var(--varia-size-xs); }
 .ssis-gantt-source-badge {
   font-weight: 600;
-}
-.ssis-gantt-live-badge {
-  font-weight: 700;
-  border: 1px solid var(--varia-focusBorder);
-}
-@keyframes ssis-gantt-live-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-.ssis-gantt-live-badge > .codicon {
-  animation: ssis-gantt-live-pulse var(--varia-motion-pulse) ease-in-out infinite;
-}
-:root.varia-reduced-motion .ssis-gantt-live-badge > .codicon {
-  animation: none;
 }
 .ssis-gantt-kpi {
   overflow: hidden;
@@ -11263,6 +11251,16 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   color: var(--varia-settings-headerForeground);
   font-family: var(--varia-font-mono);
 }
+/* As wide as they get ("12m 59s", "12m 59s (100%)"), so a figure that grows moves nothing after it. */
+.ssis-gantt-kpi strong.is-duration { display: inline-block; min-width: 7ch; }
+.ssis-gantt-share { display: inline-block; min-width: 14ch; }
+/* By the panel's width alone, never by its figures, so a run changes no button. The Run Bar shows the same icons. */
+@container ssis-gantt (max-width: 1099px) {
+  .ssis-gantt-wide-label { display: none; }
+}
+@container ssis-gantt (max-width: 559px) {
+  .ssis-gantt-filter-label { display: none; }
+}
 .ssis-gantt-warning-strip {
   flex: none;
   display: flex;
@@ -11271,7 +11269,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   padding: 4px 10px;
   background: var(--varia-banner-warningBackground);
   color: var(--varia-banner-warningForeground);
-  border-bottom: 1px solid var(--varia-panel-border);
+  border-top: 1px solid var(--varia-panel-border);
   font-size: var(--varia-size-xs);
 }
 .ssis-gantt-warning-list {

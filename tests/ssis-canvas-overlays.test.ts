@@ -346,7 +346,7 @@ describe('designer layout rules', () => {
     for (const [file, bar, folding] of [
       ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand all groups', 'Collapse all groups', 'Copy visible execution output', 'Clear execution output']],
       ['ProblemsPanel', 'ssis-problems-toolbar', ['Re-lint', "'Validate'}", 'Clear live validation results']],
-      ['ExecutionTimelineDock', 'ssis-gantt-summary', ['>Critical Path<', '>Heat Map<', '>Import<', 'Clear performance telemetry']],
+      ['ExecutionTimelineDock', 'ssis-gantt-summary', ['aria-label="Critical Path"', 'aria-label="Heat Map"', 'aria-label="Import SSISDB Run"', 'aria-label="Clear performance telemetry"']],
       ['DataViewerPanel', 'ssis-dv-bar', ['>Next Buffer<', '>Detach<', 'Find in Data Viewer"', '>Transpose<', "'Export'}"]]
     ] as const) {
       const source = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8'), from = source.indexOf(`className="${bar}"`)
@@ -371,6 +371,23 @@ describe('designer layout rules', () => {
     expect(inContainer('ssis-gantt-ruler (max-width: 359px)')).toContain('.ssis-gantt-tick:nth-child(4) { display: none; }')
     expect(inContainer('ssis-gantt-ruler (max-width: 439px)')).toContain('.has-long-ticks > .ssis-gantt-tick:nth-child(4) { display: none; }')
     expect(inContainer('ssis-gantt-ruler (max-width: 259px)')).toContain('.ssis-gantt-tick:nth-child(2) { display: none; }')
+  })
+
+  it('changes no button of the Timeline bar during a run, and moves no row for its note', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/ExecutionTimelineDock.tsx', 'utf8')
+    const bar = source.slice(source.indexOf('className="ssis-gantt-summary"'), source.indexOf('className="ssis-gantt-ruler-row"'))
+    expect(bar).toContain('<ReservedLabel text={snapshot.statusLabel} options={allRunStatusLabels} />')
+    // All that comes, goes or grows is a figure, which gives way before a button does, whatever else is folded.
+    const conditional = bar.slice(0, bar.indexOf('ssis-bar-spacer')).split(/&& <span\s+/).slice(1)
+    expect(conditional).toHaveLength(2)
+    for (const part of conditional) expect(part.startsWith('{...overflowFigure}')).toBe(true)
+    expect(bar.match(/\{\.\.\.overflowFigure\}\s*className="(?:ssis-pill warn )?ssis-gantt-kpi"/g)).toHaveLength(5)
+    expect(css).toMatch(/\n\.ssis-gantt-summary \{\n  & > \.ssis-gantt-kpi \{ flex-shrink: 1; min-width: 0; \}/)
+    expect(rule('.ssis-gantt-kpi strong.is-duration')).toContain('min-width: 7ch;')
+    expect(rule('.ssis-gantt-share')).toContain('min-width: 14ch;')
+    expect(css).toContain('\n.ssis-gantt-dock {\n  container: ssis-gantt / inline-size;')
+    for (const [width, label] of [[1099, 'wide'], [559, 'filter']] as const) expect(inContainer(`ssis-gantt (max-width: ${width}px)`)).toContain(`.ssis-gantt-${label}-label { display: none; }`)
+    expect(source.indexOf('ssis-gantt-warning-strip')).toBeGreaterThan(source.indexOf('className="ssis-gantt-rows"'))
   })
 
   it('starts a run without folding a button of the Run Bar', () => {

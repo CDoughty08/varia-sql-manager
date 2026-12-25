@@ -30,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, isLowCanvas, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, isLowCanvas, isOnCanvas, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -260,7 +260,7 @@ export class SsisCanvasEngine {
 
   private lastSize?: { readonly width: number; readonly height: number }
   private runRevealPending = false
-  /** The camera to go back to once the canvas has this size again, while it is zoomed out only because a pane opened. */
+  /** The user's own view, or the fitted one, and the canvas size it was for, while the camera differs only to show what they follow. */
   private roomier?: { readonly camera: CanvasCamera; readonly width: number; readonly height: number }
 
   constructor(private readonly options: SsisCanvasOptions) {
@@ -345,7 +345,7 @@ export class SsisCanvasEngine {
           return false
         }
         if (this.refit()) return false
-        if (this.zoomBackIn() || (before && this.keepInView(before))) return false
+        if (before && (before.width !== width || before.height !== height) && (this.roomier ? this.keepRoomier(this.roomier, before) : this.keepInView(before))) return false
         this.options.onCameraChanged({ ...this.camera }, width, height, false)
       },
       onInitialized: () => {
@@ -625,12 +625,31 @@ export class SsisCanvasEngine {
     return true
   }
 
-  /** Gives the user's own view back when the pane that needed the room has closed. */
-  private zoomBackIn(): boolean {
-    const roomier = this.roomier
-    if (!roomier || this.dragging() || this.width < roomier.width || this.height < roomier.height) return false
-    this.roomier = undefined
-    this.moveCamera(roomier.camera, true, false)
+  /**
+   * Gives the view from before back where the canvas has room for it. In a canvas still smaller, the camera is worked out
+   * from that view again, not from the current one, so a size it passes through on the way leaves it no smaller.
+   */
+  private keepRoomier(roomier: NonNullable<SsisCanvasEngine['roomier']>, before: { readonly width: number; readonly height: number }): boolean {
+    if (this.dragging()) return false
+    const now = { width: this.width, height: this.height }
+    if (needsRefit(roomier.camera.fit, this.contentBounds(), now.width, now.height)) {
+      this.roomier = undefined
+      this.zoomToFit(false)
+      const running = unionRect(this.runningTasks())
+      if (running) this.reveal(running)
+      return true
+    }
+    // What came into view only since then is to stay there.
+    const items = this.followedItems(), added = unionRect(items.filter(item => isOnCanvas(item, this.camera, before) && !isOnCanvas(item, roomier.camera, roomier)))
+    const camera = (added && computeRevealCamera(added, roomier.camera, roomier, this.overlays())) ?? roomier.camera
+    if (now.width >= roomier.width && now.height >= roomier.height) {
+      this.roomier = undefined
+      this.moveCamera(camera, true, false)
+      return true
+    }
+    if (!items.some(item => isOnCanvas(item, camera, roomier))) return false
+    this.roomier = { ...roomier, camera }
+    this.moveCamera(computeKeepInViewCamera(items, camera, roomier, now, this.overlays()) ?? camera, true, false)
     return true
   }
 
@@ -639,8 +658,14 @@ export class SsisCanvasEngine {
     const running = this.runningTasks(), bounds = unionRect(running)
     if (!bounds) return
     if (running.some(node => !node.isContainer || node.collapsed)) this.runRevealPending = false
-    const next = computeRevealCamera(bounds, this.camera, { width: this.width, height: this.height }, this.overlays())
-    if (next) this.moveCamera(next, true, false)
+    this.reveal(bounds)
+  }
+
+  private reveal(bounds: Rect): void {
+    const size = { width: this.width, height: this.height }, next = computeRevealCamera(bounds, this.camera, size, this.overlays())
+    if (!next) return
+    if (this.camera.fit) this.roomier = { camera: this.camera, ...size }
+    this.moveCamera(next, true, false)
   }
 
   private overlays(): CanvasOverlays {

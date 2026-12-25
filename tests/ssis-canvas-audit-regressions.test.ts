@@ -777,6 +777,68 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it('keeps a fitted diagram fitted through a run in a low canvas, and fits it again after a task it had to bring into view', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    let height = 800
+    Object.defineProperty(root, 'clientWidth', { value: 1000 })
+    Object.defineProperty(root, 'clientHeight', { get: () => height })
+    const open = async (count: number) => {
+      height = 800
+      const ids = Array.from({ length: count }, (_, index) => `t${index}`)
+      const scene = buildControlFlowScene(ids.map(id => makeTask(id, id)), [], { nodes: Object.fromEntries(ids.map((id, index) => [`Package\\${id}`, { x: 300, y: 100 + 124 * index, width: 228, height: 64 }])), annotations: [] })
+      const engine = new SsisCanvasEngine({
+        root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', overlays: () => ({ top: 48 }), onSelectNodes() {}, onSelectConstraint() {},
+        onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+      })
+      await Promise.resolve()
+      const resized = (next: number) => { height = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+      const update = (statuses?: Record<string, 'running' | 'succeeded'>, selected: string[] = []) => engine.update(scene, new Set(selected), new Set(), 'select', statuses)
+      const shows = (index: number) => { const { y, scale } = engine.getCamera(), top = y + (100 + 124 * index) * scale; return top >= 0 && top + 64 * scale <= height }
+      resized(800)
+      return { engine, resized, update, shows }
+    }
+    for (const [count, low] of [[2, 126], [3, 126], [3, 160]] as const) {
+      const { engine, resized, update } = await open(count), opened = engine.getCamera()
+      engine.revealNextRunningTask()
+      resized(low)
+      const fitted = engine.getCamera()
+      expect(fitted.fit).toMatchObject({ height: low })
+      update({ t0: 'running' })
+      expect(engine.getCamera(), `${count} tasks in ${low} px`).toEqual(fitted)
+      update({ t0: 'succeeded' })
+      resized(800)
+      expect(engine.getCamera()).toEqual(opened)
+      engine.dispose()
+    }
+    // Fitted no smaller than names can be read, so the last task is out of view until it runs.
+    const { engine, resized, update, shows } = await open(12), opened = engine.getCamera()
+    resized(126)
+    expect(shows(11)).toBe(false)
+    engine.revealNextRunningTask()
+    update({ t11: 'running' })
+    expect(shows(11)).toBe(true)
+    resized(140)
+    expect(shows(11)).toBe(true)
+    update({ t11: 'succeeded' })
+    resized(800)
+    expect(engine.getCamera()).toEqual(opened)
+
+    // A view of the user's own comes back too, moved only as far as the task that runs now needs.
+    const own = { x: 0, y: 0, scale: 1 }
+    engine.setCamera(own, true)
+    update({}, ['t0', 't3'])
+    resized(300)
+    expect(engine.getCamera().scale).toBeLessThan(1)
+    engine.revealNextRunningTask()
+    update({ t11: 'running' }, ['t0', 't3'])
+    resized(800)
+    expect(engine.getCamera().scale).toBe(1)
+    expect(shows(11)).toBe(true)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it.each(['Control Flow', 'Data Flow'])('fits a %s you come back to after the pane changed size', async kind => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')
@@ -1051,6 +1113,31 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     engine.setCamera({ x: 5, y: 45, scale: 0.4 }, true)
     resized(500)
     expect(engine.getCamera()).toEqual({ x: 5, y: 45, scale: 0.4 })
+    dispose()
+  })
+
+  it('is no smaller after a size the canvas only passes through', async () => {
+    const start = { x: 10, y: 60, scale: 0.93 }, size = { width: 605, height: 374 }
+    const { engine, sceneAt, resized, dispose } = await dataFlowCanvas(64, size, start)
+    const scene = sceneAt(100), items = [...scene.components, ...pathPillRoom(scene)]
+    const show = (selected: string[]) => engine.updateDataFlow(scene, new Set(selected), new Set(), null, null, 'select', undefined, undefined, new Set(['p1']))
+    const to = (width: number, height: number) => { size.width = width; resized(height); return engine.getCamera() }
+    show([])
+    to(605, 374)
+    engine.setCamera(start, true)
+    const direct = to(486, 174)
+    engine.setCamera(start, true)
+    to(605, 374)
+    engine.setCamera(start, true)
+    expect(to(261, 174).scale).toBeLessThan(0.5)
+    expect(to(486, 174)).toEqual(direct)
+    const closed = to(486, 461)
+    expect(closed.scale).toBeGreaterThan(0.7)
+    for (const item of items) {
+      expect(closed.x + item.x * closed.scale).toBeGreaterThanOrEqual(0)
+      expect(closed.x + (item.x + item.width) * closed.scale).toBeLessThanOrEqual(486)
+    }
+    expect(to(605, 461)).toEqual(start)
     dispose()
   })
 

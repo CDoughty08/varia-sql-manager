@@ -153,12 +153,14 @@ function hiddenArea(box: Rect, { width, height }: Size, overlays: CanvasOverlays
 
 /**
  * The camera that shows `rect` with the least movement and the same zoom, clear of the selection bar, the minimap and the
- * zoom buttons. Null when it already is, or when there is no room to judge.
+ * zoom buttons. Null when it already is, or when there is no room to judge. A camera that still fits the diagram to this
+ * canvas stays unless `rect` is hidden: moving it for a margin of a few pixels would end the fit.
  */
-export function computeRevealCamera(rect: Rect, camera: Camera, viewport: Size, overlays: CanvasOverlays): Camera | null {
+export function computeRevealCamera(rect: Rect, camera: CanvasCamera, viewport: Size, overlays: CanvasOverlays): Camera | null {
   const { width, height } = viewport
   if (width <= 0 || height <= 0) return null
   const box = placed(rect, camera), { minimap, nav } = overlays, top = topRoom(overlays, height)
+  if (camera.fit?.width === width && camera.fit.height === height && hiddenArea(box, viewport, overlays) < box.width * box.height * 0.01) return null
   let best: { readonly covered: number; readonly distance: number; readonly dx: number; readonly dy: number } | undefined
   // Each corner is avoided by staying beside it or above it, or needs no avoiding when the box ends up clear of it anyway.
   for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav?.width ?? 0]) for (const bottom of [0, minimap?.height ?? 0, nav?.height ?? 0]) {
@@ -180,7 +182,7 @@ export function computeRevealCamera(rect: Rect, camera: Camera, viewport: Size, 
  */
 export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, before: Size, now: Size, overlays: CanvasOverlays): Camera | null {
   const whole: Rect = { x: 0, y: 0, ...before }
-  const seen = items.filter(item => overlap(placed(item, camera), whole) > 0), bounds = unionRect(seen)
+  const seen = items.filter(item => isOnCanvas(item, camera, before)), bounds = unionRect(seen)
   if (!bounds || now.width <= 0 || now.height <= 0) return null
   const panned = computeRevealCamera(bounds, camera, now, overlays)
   const box = placed(bounds, camera), size = seen.reduce((sum, item) => sum + item.width * item.height, 0)
@@ -193,6 +195,9 @@ export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, 
   const readable = fitted.scale >= Math.min(MIN_READABLE_SCALE, camera.scale) && fitted.scale < camera.scale
   return readable && hidden(fitted) < hidden(panned ?? camera) ? fitted : panned
 }
+
+/** Whether any of `item` is on a canvas of this size. */
+export const isOnCanvas = (item: Rect, camera: Camera, size: Size): boolean => overlap(placed(item, camera), { x: 0, y: 0, ...size }) > 0
 
 /** The smallest rectangle around the given ones, or null for none. */
 export function unionRect(rects: readonly Rect[]): Rect | null {

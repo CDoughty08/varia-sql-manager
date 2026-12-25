@@ -521,8 +521,9 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(bar('failed')).toEqual(idle)
   })
 
-  it('shows a finished run under a second in milliseconds, as the Timeline and the log do', () => {
-    expect([formatRunTime(95, true), formatRunTime(95, false), formatRunTime(1420, true)]).toEqual(['95ms', '00:00.0', '00:01.4'])
+  it('shows the time of a finished run as the Timeline and the log do', () => {
+    expect([95, 5_860, 20_960, 125_000].map(ms => formatRunTime(ms, true))).toEqual(['95ms', '5.86s', '21.0s', '2m 5s'])
+    expect([95, 20_960].map(ms => formatRunTime(ms, false))).toEqual(['00:00.0', '00:20.9'])
     const noop = () => {}
     const time = (status: 'idle' | 'cancelled', elapsedMs?: number) => mountUi(createElement(RunBar, {
       status, elapsedMs, selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
@@ -1283,7 +1284,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(body.scrollTop).toBe(900)
   })
 
-  it('goes on following while groups open and close, until the user scrolls up', () => {
+  it('goes on following while groups open and close, until the user scrolls up or takes the scroll bar', () => {
     const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: sampleEntries(), errorCount: 1, warningCount: 1, droppedCount: 0, perfSnapshot: samplePerfSnapshot(), onClear: vi.fn() }))
     const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
     const followBtn = () => host.querySelector('button.ssis-exec-follow-btn') as HTMLButtonElement
@@ -1301,6 +1302,16 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(followBtn().getAttribute('aria-pressed')).toBe('true')
     act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true })) })
     expect(followBtn().getAttribute('aria-pressed')).toBe('false')
+    // While the log grows a drag of the scroll bar looks like a group closing, so the press on it counts.
+    act(() => { followBtn().click() })
+    Object.defineProperty(body, 'clientWidth', { value: 500, configurable: true })
+    const press = (target: Element, offsetX: number) => {
+      const event = new MouseEvent('pointerdown', { bubbles: true })
+      Object.defineProperty(event, 'offsetX', { value: offsetX })
+      act(() => { target.dispatchEvent(event) })
+      return followBtn().getAttribute('aria-pressed')
+    }
+    expect([press(body, 300), press(body.firstElementChild!, 505), press(body, 505)]).toEqual(['true', 'true', 'false'])
   })
 
   it('keeps the Output bar the same while the log fills, and says how much of a long run was left out', () => {

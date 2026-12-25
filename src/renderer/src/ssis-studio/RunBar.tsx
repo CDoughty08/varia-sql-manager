@@ -140,9 +140,9 @@ export function formatElapsed(ms: number): string {
   return `${pad2(mins)}:${pad2(secs)}.${tenths}`
 }
 
-/** The Run Bar's time: a clock while the package runs, and for a finished run under a second the milliseconds the clock would round to 00:00.0. */
+/** The Run Bar's time: a clock while the package runs, then the duration as the Timeline and the output give it. */
 export function formatRunTime(ms: number, finished: boolean): string {
-  return finished && ms < 1000 ? formatPerfDuration(ms) : formatElapsed(ms)
+  return finished ? formatPerfDuration(ms) : formatElapsed(ms)
 }
 
 export default function RunBar({
