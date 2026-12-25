@@ -106,7 +106,7 @@ describe('query.parse command, service, and QueryBar', () => {
   it('registers Ctrl+F5 / Option+Cmd+F5 on SQL Server only and shows Parse in QueryBar', () => {
     const descriptor = commandDescriptor('query.parse')
     expect(descriptor.title).toBe('Parse')
-    expect(descriptor.icon).toBe('check')
+    expect(descriptor.icon).toBe('parse')
     expect(descriptor.keybindings).toEqual([{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }])
     expect(descriptor.providers).toBeUndefined()
 
