@@ -161,6 +161,8 @@ describe('Connect dialog: BigQuery fields', () => {
     expect(savedCostPrompt([{ options: saved }], cleared)).toBe(false)
     expect(bigQueryFormShape(cleared, 'inherit', savedCostPrompt([{ options: saved }], cleared))).toBe(bigQueryFormShape(saved, 'inherit'))
     expect(savedCostPrompt([{ options: saved }], { ...unnamed, dataset: '  ' })).toBe(false)
+    // A Custom environment still blank is no other connection.
+    expect(savedCostPrompt([{ options: saved }], { ...cleared, environment: ' ' })).toBe(false)
     expect(accountText({ kind: 'user', account: 'ada@example.com' })).toBe('Signed in to gcloud as ada@example.com')
     expect(accountText({ kind: 'serviceAccount', account: 'reader@varia-alpha.iam.gserviceaccount.com', impersonated: 'etl@varia-alpha.iam.gserviceaccount.com' }))
       .toBe('Service account reader@varia-alpha.iam.gserviceaccount.com, acting as etl@varia-alpha.iam.gserviceaccount.com')

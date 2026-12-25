@@ -140,6 +140,11 @@ function serverEnvOf(conn: LiveConnection): string | undefined {
   return conn.environment ?? conn.options.environment
 }
 
+/** What a list shows: its choice, or its first option while the choice is not among them. */
+function shownLabel(options: readonly { readonly value: string; readonly label: string }[], value: string): string | undefined {
+  return (options.find(option => option.value === value) ?? options[0])?.label
+}
+
 export function buildSyncOperationsForItems(
   queued: readonly QueuedCellSync[],
   localProjectName: string,
@@ -1313,6 +1318,22 @@ export default function EnvMatrixTab({
     return [...inFolder, ...otherFolders]
   }, [pickerCatalog, pickerFolder])
 
+  const pickerConnOptions = sqlConnections.map(conn => {
+    const envLabel = serverEnvOf(conn)
+    return { value: conn.id, label: `${serverLabelOf(conn)}${envLabel ? ` [${envLabel}]` : ''}` }
+  })
+  const pickerFolderOptions = pickerCatalog?.folders.length
+    ? pickerCatalog.folders.map(f => ({ value: f.name, label: f.name }))
+    : [{ value: '', label: pickerLoading ? 'Loading…' : '(No folders)' }]
+  const pickerEnvOptions = pickerEnvsForFolder.length === 0
+    ? [{ value: '', label: '(No environments)' }]
+    : pickerEnvsForFolder.map(e => {
+      const crossFolder = e.folderName.toLowerCase() !== pickerFolder.toLowerCase()
+      return { value: `${e.folderName}/${e.environmentName}`, label: `${crossFolder ? `${e.folderName} / ` : ''}${e.environmentName} (${e.variableCount})` }
+    })
+  const pickerProjectOptions = [projectName, ...(pickerFolderObj?.projects ?? []).map(p => p.name).filter(name => name.toLowerCase() !== projectName.toLowerCase())]
+    .map(name => ({ value: name, label: name }))
+
   const distinctServerCount = useMemo(
     () => new Set(columnSpecs.map(c => c.connectionId)).size,
     [columnSpecs]
@@ -1411,6 +1432,7 @@ export default function EnvMatrixTab({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Target SQL Server connection"
+          title={shownLabel(pickerConnOptions, pickerConnId)}
           value={pickerConnId}
           disabled={pickerLoading}
           onChange={event => {
@@ -1419,12 +1441,7 @@ export default function EnvMatrixTab({
             void inspectPickerConnection(nextId)
           }}
         >
-          {sqlConnections.map(conn => {
-            const envLabel = serverEnvOf(conn)
-            return <option key={conn.id} value={conn.id}>
-              {serverLabelOf(conn)}{envLabel ? ` [${envLabel}]` : ''}
-            </option>
-          })}
+          {pickerConnOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
 
@@ -1434,6 +1451,7 @@ export default function EnvMatrixTab({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Target SSISDB Folder"
+          title={shownLabel(pickerFolderOptions, pickerFolder)}
           value={pickerFolder}
           disabled={pickerLoading || !pickerCatalog?.catalogAvailable}
           onChange={event => {
@@ -1452,9 +1470,7 @@ export default function EnvMatrixTab({
             }
           }}
         >
-          {(pickerCatalog?.folders ?? []).length === 0
-            ? <option value="">{pickerLoading ? 'Loading…' : '(No folders)'}</option>
-            : pickerCatalog!.folders.map(f => <option key={f.folderId} value={f.name}>{f.name}</option>)}
+          {pickerFolderOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
 
@@ -1464,19 +1480,12 @@ export default function EnvMatrixTab({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Target SSISDB Environment"
+          title={shownLabel(pickerEnvOptions, pickerEnv)}
           value={pickerEnv}
           disabled={pickerLoading || pickerEnvsForFolder.length === 0}
           onChange={event => setPickerEnv(event.target.value)}
         >
-          {pickerEnvsForFolder.length === 0
-            ? <option value="">(No environments)</option>
-            : pickerEnvsForFolder.map(e => {
-              const envKey = `${e.folderName}/${e.environmentName}`
-              const crossFolder = e.folderName.toLowerCase() !== pickerFolder.toLowerCase()
-              return <option key={envKey} value={envKey}>
-                {crossFolder ? `${e.folderName} / ${e.environmentName}` : e.environmentName} ({e.variableCount})
-              </option>
-            })}
+          {pickerEnvOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
 
@@ -1486,14 +1495,12 @@ export default function EnvMatrixTab({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Target SSISDB Project"
+          title={shownLabel(pickerProjectOptions, pickerProject)}
           value={pickerProject}
           disabled={pickerLoading || !pickerCatalog?.catalogAvailable}
           onChange={event => setPickerProject(event.target.value)}
         >
-          <option value={projectName}>{projectName}</option>
-          {(pickerFolderObj?.projects ?? [])
-            .filter(p => p.name.toLowerCase() !== projectName.toLowerCase())
-            .map(p => <option key={p.projectId} value={p.name}>{p.name}</option>)}
+          {pickerProjectOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
 

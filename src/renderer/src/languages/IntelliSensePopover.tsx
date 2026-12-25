@@ -327,7 +327,8 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
   const sqlIndexReady = !sqlIndexBuilding && sqlStatus?.state === 'ready'
   const hasChildrenLeftOut = !!sqlStatus?.skipped.some(entry => entry.code === 'CHILDREN_LEFT_OUT')
   const issuesPaused = issues?.label === 'SQL analysis paused'
-  // The engine's state only: what it found in the query is the issues line's to color.
+  // The badge describes IntelliSense, so what it found in the script colors only the issues line.
+  const issueTone = !issues ? undefined : /\berrors?\b/i.test(issues.label) ? 'error' : /\bwarnings?\b/i.test(issues.label) ? 'warning' : undefined
   const headerTone: StatusTone = !connected ? 'neutral'
     : (language?.label === 'IntelliSense unavailable' || issues?.label === 'SQL analysis unavailable' || issues?.label === 'Dry run unavailable') ? 'warning'
       : (language?.label === 'IntelliSense refreshing' || language?.label === 'IntelliSense loading' || language?.label === 'IntelliSense indexing' || language?.label === 'IntelliSense starting' || (isBigQuery && waves?.state === 'building') || (!isBigQuery && sqlIndexBuilding)) ? 'running'
@@ -576,10 +577,10 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
           </div>
         )}
 
-        {issues && (/\berrors?\b|\bwarnings?\b/i.test(issues.label) || issues.label === 'SQL analysis incomplete' || issues.label === 'SQL analysis unavailable' || issues.label === 'Dry run unavailable') && (
+        {issues && (issueTone || issues.label === 'SQL analysis incomplete' || issues.label === 'SQL analysis unavailable' || issues.label === 'Dry run unavailable') && (
           <div className="intellisense-popover-section intellisense-popover-issues">
             <div className="intellisense-popover-row">
-              <span className="intellisense-popover-issues-label" data-tone={/\berrors?\b/i.test(issues.label) ? 'error' : 'warning'}>{issues.label}</span>
+              <span className="intellisense-popover-issue" data-tone={issueTone ?? 'warning'}>{issues.label}</span>
               {canNextIssue && !isBigQuery && (
                 <button type="button" className="intellisense-popover-inline-action" onClick={() => { onClose(false); if (documents.getSnapshot().activeId !== active.id) documents.activate(active.id); void commands.execute('edit.nextSqlIssue', undefined, 'toolbar') }}>
                   Next issue{nextIssueKey ? ` (${nextIssueKey.text})` : ''}

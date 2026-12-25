@@ -224,23 +224,29 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
   noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
   invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
-  intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
+  intent attach on the automatic pass, never custom-document sampling; a pass the user asked for (Reconnect, Reconnect All,
+  Connect Folder) also attaches the custom documents bound to that exact target. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
   (target-only sessions too) and revalidates it after async writes before final close/reload; main's
   `ConnectionSessionCheckpoint` checks the authentication pins' revision around the write and final close, credential
   settlement drains before approval, and no admission races an approved close. A renderer-only checkpoint comparison
   cannot prove that main's saved credential revision stayed current.
-- **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services and
-  owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts). Save and
-  transaction choices finish before cancellation, session completion or teardown; revisions, associations, management
-  blockers and generations are revalidated at mutation boundaries. A failed save, cancel, commit or disconnect closes no
-  tab, and completed session changes are reported, not called undone. Close Query Tabs closes only after successful
-  teardown, through normal close events; Keep Tabs keeps output and immutable `QueryState.provenance`. Custom providers
-  bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget` identity, reject replies from replaced
-  handles, and keep drafts with dependent operations disabled. A failed native disconnect restores the prior resume
-  preference. New work needs a connected lifecycle; a disconnecting handle may be inspected for transaction teardown, and
-  cached database lists stay for rollback without new metadata reads.
+- **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services
+  and owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts).
+  Several targets (`disconnectMany`) are one review: every question is asked once for all of them, and none disconnects
+  before the last answer. Save and transaction choices finish before cancellation, session completion or teardown;
+  revisions, associations, management blockers and generations are revalidated until the last answer. From then on only
+  a new execution, a blocker or a changed connection stops it, since a session that ended cannot come back; a query
+  edited since keeps its server's tabs open instead of closing them (what its own canceled run leaves in it, a database
+  or a session notice, is no edit). Connects still running (a target's own, Connect Folder's) are canceled inside the
+  document task, before the first teardown: one that has answered is adopted as soon as the task ends. A failed save,
+  cancel, commit or disconnect closes no tab, and completed session changes are reported, not called undone. Close Query
+  Tabs closes only after successful teardown, through normal close events; Keep Tabs keeps output and immutable
+  `QueryState.provenance`. Custom providers bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget`
+  identity, reject replies from replaced handles, and keep drafts with dependent operations disabled. A failed native
+  disconnect restores the prior resume preference. New work needs a connected lifecycle; a disconnecting handle may be
+  inspected for transaction teardown, and cached database lists stay for rollback without new metadata reads.
 
 ## Query editor and language services
 
@@ -1319,7 +1325,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`runWillQuitShutdown`) stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, `Varia.Ssis.Runner`, active
     OS-`ssh` tunnels, active `ScriptBuildRunner` child trees, and `GitDiffRunner` child processes unconditionally before
     `Varia.Updater` swaps files.
-- **Query Store (`QueryStoreSql`, `QueryStoreService`, [docs/query-store.md](query-store.md)).** Reads run strictly as constant, parameterized DMV batches on Query Store's own dedicated database-scoped pool (`" - Query Store"` in `SqlService.OwnSuffixes`, never Object Explorer's pool and never cross-database `USE`, supporting Azure SQL Database and contained users) under `QueryStoreSql.Prologue` (`SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;`), capped at 2 per connection / 6 global concurrent reads with a 30 s budget and cancellable via preload `cancelQueryStore` → `varia:query-store-cancel` → `RendererRequests('Query Store')`. Ranked views aggregate strictly by `query_id`, evaluate `agg` (`TOP (@top)` <= 200) once (fetching plan counts and force flags via correlated `OUTER APPLY`, never joining `agg` twice) before joining query text or metadata, compute `ROW_NUMBER()` only for `last`, compute pooled execution-weighted `StdDev` for runtime metrics, and compare Regressed Queries via strictly disjoint interval-overlap predicates against a separate longer baseline history within default 30-day retention (`5m`..`7d`, with `7d` vs `21d` = `28d` total; widened inside the same batch to at least `2 * interval_length_minutes` from `sys.database_query_store_options` so coarse intervals such as `1440` minutes still find completed history across the entire day). Wait Time exposes only `Total` and `Avg` (matching SSMS) and aggregates `sys.query_store_wait_stats` and `sys.query_store_runtime_stats` in a single-pass hint-free `UNION ALL` + `GROUP BY query_id` (zero joins between separate aggregates, zero query or join hints). Detail caps distinct intervals at 100, plans at 100, SQL text at 262,144 characters, and Showplan XML at `16 MiB - 64 KiB`, surfacing all truncation flags explicitly; the renderer enforces a hard 64 MiB cross-document UTF-8 byte budget across both its Showplan XML LRU cache (skipping plans > 4 MiB) and open Plan Comparison tabs (`comparePlans` refuses opening a new comparison tab with a notification when `comparisonXmlBytes + addedBytes > 64 MiB` until an open comparison tab is closed). `QueryStoreSql.Lint` enforces the prologue, zero secrets, zero glued numbers, zero `CatalogSql.Builtins`, zero `HAS_PERMS_BY_NAME`, zero DML/DDL/`USE`, zero chained `LEFT JOIN` window leaks, single-evaluation `agg`, `TOP` caps, and SQL Server 2016 wait-stats gating (`sys.query_store_wait_stats` and `wait_stats_capture_mode_desc` gated strictly to Major >= 14 or EngineEdition 5/8). Object Explorer derives the Query Store folder's database-level badge (`Enabled`, `Read-only database`, `Off`) from `sys.databases.is_query_store_on` and `is_read_only` inside the server-pool `DatabaseState` check (skipping system databases, never opening a database-scoped connection on expand; the dashboard reads the live `actual_state`). All plan writes (`sp_query_store_force_plan`, `sp_query_store_unforce_plan`, `sp_query_store_remove_plan`) route solely through `ActionService` (`QueryStoreActions.cs`, unpooled DB-scoped connection, zero `DATABASEPROPERTYEX`/`HAS_PERMS_BY_NAME`).
+- **Query Store (`QueryStoreSql`, `QueryStoreService`, [docs/query-store.md](query-store.md)).** Reads run strictly as constant, parameterized DMV batches on Query Store's own dedicated database-scoped pool (`" - Query Store"` in `SqlService.OwnSuffixes`, never Object Explorer's pool and never cross-database `USE`, supporting Azure SQL Database and contained users) under `QueryStoreSql.Prologue` (`SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;`), capped at 2 per connection / 6 global concurrent reads with a 30 s budget and cancellable via preload `cancelQueryStore` → `varia:query-store-cancel` → `RendererRequests('Query Store')`. Ranked views aggregate strictly by `query_id`, evaluate `agg` (`TOP (@top)` <= 200) once (fetching plan counts and force flags via correlated `OUTER APPLY`, never joining `agg` twice) before joining query text or metadata, compute `ROW_NUMBER()` only for `last`, compute pooled execution-weighted `StdDev` for runtime metrics, measure windows from the server's clock (`QueryStoreSql.ServerTimeSql`, ending `EndSlack` past it, never this machine's clock), and compare Regressed Queries via strictly disjoint interval-overlap predicates against a separate longer baseline history within default 30-day retention (`5m`..`7d`, with `7d` vs `21d` = `28d` total; widened inside the same batch to at least `2 * interval_length_minutes` from `sys.database_query_store_options` so coarse intervals such as `1440` minutes still find completed history across the entire day). Wait Time exposes only `Total` and `Avg` (matching SSMS) and aggregates `sys.query_store_wait_stats` and `sys.query_store_runtime_stats` in a single-pass hint-free `UNION ALL` + `GROUP BY query_id` (zero joins between separate aggregates, zero query or join hints). Detail caps distinct intervals at 100, plans at 100, SQL text at 262,144 characters, and Showplan XML at `16 MiB - 64 KiB`, surfacing all truncation flags explicitly; the renderer enforces a hard 64 MiB cross-document UTF-8 byte budget across both its Showplan XML LRU cache (skipping plans > 4 MiB) and open Plan Comparison tabs (`comparePlans` refuses opening a new comparison tab with a notification when `comparisonXmlBytes + addedBytes > 64 MiB` until an open comparison tab is closed). `QueryStoreSql.Lint` enforces the prologue, zero secrets, zero glued numbers, zero `CatalogSql.Builtins`, zero `HAS_PERMS_BY_NAME`, zero DML/DDL/`USE`, zero chained `LEFT JOIN` window leaks, single-evaluation `agg`, `TOP` caps, and SQL Server 2016 wait-stats gating (`sys.query_store_wait_stats` and `wait_stats_capture_mode_desc` gated strictly to Major >= 14 or EngineEdition 5/8). Object Explorer derives the Query Store folder's database-level badge (`Enabled`, `Read-only database`, `Off`) from `sys.databases.is_query_store_on` and `is_read_only` inside the server-pool `DatabaseState` check (skipping system databases, never opening a database-scoped connection on expand; the dashboard reads the live `actual_state`). All plan writes (`sp_query_store_force_plan`, `sp_query_store_unforce_plan`, `sp_query_store_remove_plan`) route solely through `ActionService` (`QueryStoreActions.cs`, unpooled DB-scoped connection, zero `DATABASEPROPERTYEX`/`HAS_PERMS_BY_NAME`).
 - **BigQuery** (`BigQueryService`, docs/bigquery.md) runs GoogleSQL through its REST client, never legacy SQL
   (`useLegacySql` false; `#legacySQL` is refused before a job exists). The connect probe dry-runs the constant
   `BigQueryService.ProbeSql`; every job carries `BigQueryService.Labels`. Its own session statements are the constants in
@@ -1476,6 +1482,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
     its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
@@ -1511,6 +1518,34 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
+  - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
+    and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
+    Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens
+    for `pointerdown`; what closes or commits on blur (the quick input, a menu, a text box) is blurred for it, and focus goes
+    back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
+    (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
+    Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
+    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
+    BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
+    hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow
+    keys follow the order drawn. A label that does not fit beside the chip wraps out of sight, so it is whole or gone, and
+    no rule may shrink the room below the chip: a BigQuery estimate gives way first, and where the chip comes after the
+    buttons so does the estimate. The room is a container of its own, so a width rule for what is in it names the
+    container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on Execute
+    (`data-selection`) says that only the selection runs, and every group's bar reads its own editor's selection
+    (`EditorSelectionService`), not the active one's. In a status bar the transaction chip appears on the side of the
+    facts that has room; its popover's actions hold their place while one runs and after it fails, and an action that
+    ends with the session gone gives focus to the query. Select All never reaches Chromium's page-wide command, which
+    highlights the window's labels (`KeybindingService.claimSelectAll` takes its key before a dialog or a query's prompt
+    can stop it, except from the surfaces `handlesSelectAll` names, which have a handler for it): from a bar, or with
+    nothing focused, it takes the active query (`focusOnChrome`), from a pane of read-only text (`readOnlyText`: release
+    notes, a message) that text, and from any other pane that has none of its own, nothing. A refused run moves the
+    caret to the statement it refused only while the user is still with that query (`QueryService.followUser`, asked as
+    the run starts): in it, or idle since, wherever Execute left the focus. Until a run is sent, while it is checked or
+    waits at a question, it shows no running color or time (`useUnsentRunWaiting`, from `RunningQuery.gated`); one
+    update ends the gate and starts its time. What gives focus back after a wait (a commit) does so only in the window
+    the user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

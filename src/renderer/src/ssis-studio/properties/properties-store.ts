@@ -9,6 +9,7 @@ import type {
   SsisSaveConnectionManagerInput
 } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type { SsisScopeItem } from '../../../../shared/ssis-studio/expression-scope'
 import type {
   SsisPackagePropertiesSnapshot,
   SsisProjectPropertiesDto,
@@ -53,6 +54,8 @@ export interface SsisLivePropertySource {
   /** Display name for the target's header and picker (`LoadSales`, `Execute SQL Task`, `Package · OnError`). */
   labelOf(target: SsisPropertyTarget): string
   apply(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): boolean
+  /** Why `apply` would not take this value, in words for the user; null when it would. */
+  valueProblem?(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null
   applyExpression(target: SsisPropertyTarget, expressionName: string, expression: string | undefined): boolean
   /** Whether `target` takes custom XML attributes (package, executable, event handler). */
   supportsCustomAttributes(target: SsisPropertyTarget): boolean
@@ -65,8 +68,10 @@ export interface SsisLivePropertySource {
   save(): Promise<boolean>
   /** Opens the rich editor (double-click equivalent) for the target, when one exists. */
   editRich?(target: SsisPropertyTarget): void
-  /** Optional project id used for `fx` Expression Editor variable scope. */
+  /** The RefId of the package item whose variables an expression on `target` can use; absent for the package itself. */
   readonly expressionScopeId?: (target: SsisPropertyTarget) => string | undefined
+  /** The package items around a RefId as they are now, saved or not. */
+  readonly scopeItems?: (refId: string | undefined) => readonly SsisScopeItem[]
 }
 
 export type SsisPropertySelectOrigin = 'selection' | 'explicit'

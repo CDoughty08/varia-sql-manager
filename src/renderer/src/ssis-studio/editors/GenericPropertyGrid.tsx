@@ -1,5 +1,6 @@
 // Thin modal wrapper over the shared `<SsisPropertyGrid variant="modal" />` for SsisEditorModal.
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -10,15 +11,18 @@ import {
   applyExecutablePropertyChange,
   buildDataFlowComponentPropertyDescriptors,
   buildExecutablePropertyDescriptors,
+  executablePropertyProblem,
   removeCustomExecutableAttribute,
   type SsisPropertyDescriptor
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
+import { unlistedSettingsNote } from './editor-router'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
 
 export interface GenericExecutablePropertyGridProps {
   readonly mode: 'executable'
   readonly executable: SsisExecutableDto
+  readonly connections?: readonly SsisConnectionManagerView[]
   readonly projectId?: string
   readonly packageId: string
   readonly onApply: (updated: SsisExecutableDto) => void
@@ -47,6 +51,7 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
 
 function GenericExecutableGrid({
   executable,
+  connections,
   projectId,
   packageId,
   onApply,
@@ -56,7 +61,7 @@ function GenericExecutableGrid({
   winFormsDisabledReason
 }: GenericExecutablePropertyGridProps) {
   const [draft, setDraft] = useState<SsisExecutableDto>(executable)
-  const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft), [draft])
+  const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft, connections), [draft, connections])
 
   const handleChange = (descriptorId: string, nextValue: string | undefined) => {
     setDraft(prev => {
@@ -66,24 +71,37 @@ function GenericExecutableGrid({
     })
   }
 
-  const handleEditExpression = (descriptor: SsisPropertyDescriptor) => {
+  // The draft as it is once an Expression Editor closes, not as it was when that opened.
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const checkValue = (descriptorId: string, nextValue: string | undefined) => executablePropertyProblem(draftRef.current, descriptorId, nextValue)
+
+  const handleEditExpression = async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     const exprName = (descriptor.expressionName ?? descriptor.label).trim()
-    if (!exprName) return
-    void openExpressionEditor({
+    if (!exprName) return null
+    // The value itself is the expression, not a property expression that overrides it.
+    const isValue = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
+    const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: draft.objectName.trim() || executable.objectName,
       propertyName: exprName,
-      initialExpression: descriptor.expression ?? ''
-    }).then(res => {
-      if (!res.accepted) return
-      const trimmed = res.expression.trim()
-      setDraft(prev => {
-        const next = applyExecutableExpressionChange(prev, exprName, trimmed || undefined)
-        if (next !== prev) onDirtyChange?.(true)
-        return next
-      })
+      initialExpression: isValue ? descriptor.value : (descriptor.expression ?? ''),
+      ...(isValue && descriptor.expressionAssigns ? { allowAssignment: true } : {})
     })
+    if (!res.accepted) return null
+    const trimmed = res.expression.trim(), value = trimmed ? res.expression : undefined
+    const problem = isValue ? checkValue(descriptor.id, value) : null
+    if (problem !== null) return problem
+    setDraft(prev => {
+      const next = isValue
+        ? applyExecutablePropertyChange(prev, descriptor.id, value)
+        : applyExecutableExpressionChange(prev, exprName, trimmed || undefined)
+      if (next !== prev) onDirtyChange?.(true)
+      return next
+    })
+    return null
   }
 
   const handleAddCustom = (key: string, value: string): string | null => {
@@ -105,13 +123,16 @@ function GenericExecutableGrid({
     })
   }
 
+  const note = unlistedSettingsNote({ executable, descriptors, nativeEditor: Boolean(onOpenWinForms) })
   return <div className="ssis-ed-shell">
+    {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
     <SsisPropertyGrid
       descriptors={descriptors}
       targetKey={executable.id}
       ariaLabel={`${draft.objectName || executable.objectName} properties`}
       variant="modal"
       onChange={handleChange}
+      checkValue={checkValue}
       onEditExpression={handleEditExpression}
       onAddCustom={handleAddCustom}
       onRemoveCustom={handleRemoveCustom}
@@ -168,7 +189,9 @@ function GenericDataFlowGrid({
     })
   }
 
+  const note = unlistedSettingsNote({ component, descriptors })
   return <div className="ssis-ed-shell">
+    {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
     <SsisPropertyGrid
       descriptors={descriptors}
       targetKey={component.id}

@@ -3,7 +3,7 @@
 import type { ChartEnvironment, SystemColors } from '../../src/renderer/src/live/ChartView'
 
 export interface Stroke { readonly style: string; readonly vertices: number; readonly moves: number; readonly dash: readonly number[]; readonly width: number; readonly points: readonly (readonly [number, number])[] }
-export interface Fill { readonly style: string; readonly alpha: number; readonly vertices: number }
+export interface Fill { readonly style: string; readonly alpha: number; readonly vertices: number; /** A rectangle's place across. */ readonly x?: number; readonly width?: number }
 
 /** Records paths: each stroke or fill keeps the path's vertices (moveTo and lineTo calls) and the style it used. */
 export class FakeContext {
@@ -33,7 +33,7 @@ export class FakeContext {
   set strokeStyle(value: string) { this.strokeValue = value; this.styles.push(value) }
   setTransform(): void { this.calls++ }
   clearRect(): void { this.calls++ }
-  fillRect(): void { this.calls++; this.fills.push({ style: this.fillValue, alpha: this.globalAlpha, vertices: 4 }) }
+  fillRect(x: number, _y: number, width: number): void { this.calls++; this.fills.push({ style: this.fillValue, alpha: this.globalAlpha, vertices: 4, x, width }) }
   strokeRect(): void { this.calls++; this.strokes.push({ style: this.strokeValue, vertices: 4, moves: 1, dash: this.dash, width: this.lineWidth, points: [] }) }
   setLineDash(dash: number[]): void { this.calls++; this.dash = [...dash] }
   beginPath(): void { this.calls++; this.path = []; this.moves = 0; this.count = 0 }

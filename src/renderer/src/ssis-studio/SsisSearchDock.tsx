@@ -329,6 +329,10 @@ export default function SsisSearchDock({
     [projects]
   )
 
+  const allSolutionsLabel = `All Solutions (${workspaces?.length ?? 0})`
+  const allProjectsLabel = `All Projects (${loadedProjects.length})`
+  const chosenSolution = solutionId ? workspaces?.find(ws => ws.solutionId === solutionId) : undefined
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
     onRunSearch()
@@ -410,6 +414,7 @@ export default function SsisSearchDock({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Filter by solution"
+          title={chosenSolution ? solutionDisplayName(chosenSolution) : allSolutionsLabel}
           value={solutionId ?? ''}
           onChange={e => {
             const nextSolId = e.target.value || null
@@ -421,7 +426,7 @@ export default function SsisSearchDock({
             if (query.trim()) onRunSearch()
           }}
         >
-          <option value="">All Solutions ({workspaces.length})</option>
+          <option value="">{allSolutionsLabel}</option>
           {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
         </select>
       </label>}
@@ -431,13 +436,14 @@ export default function SsisSearchDock({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Filter by project"
+          title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
           value={projectId ?? ''}
           onChange={e => {
             onOptionsChange({ projectId: e.target.value || null })
             if (query.trim()) onRunSearch()
           }}
         >
-          <option value="">All Projects ({loadedProjects.length})</option>
+          <option value="">{allProjectsLabel}</option>
           {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>}
@@ -503,6 +509,7 @@ export default function SsisSearchDock({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Reference symbol kind"
+          title={symbolKindLabels[symbolKind]}
           value={symbolKind}
           onChange={e => {
             onOptionsChange({ symbolKind: e.target.value as SsisSymbolKind })

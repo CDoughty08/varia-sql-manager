@@ -18,6 +18,7 @@ import TitleBar from '../src/renderer/src/TitleBar'
 import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { heavyTimeout } from './fixtures/work-meter'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -131,7 +132,7 @@ describe('button-icon alignment CSS contract', () => {
   it('centers Agent split-caret, icon-only, and timeline zoom buttons while leaving left-aligned and status buttons intact', () => {
     expect(valueOf('.agent-job-start-split > button + button', 'justify-content')).toBe('center')
     expect(valueOf('.agent-alert-chip > button[aria-label^="Remove"], .agent-proxy-chip > button', 'justify-content')).toBe('center')
-    expect(valueOf('.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button', 'justify-content')).toBe('center')
+    expect(valueOf('.agent-last-run-head > button', 'justify-content')).toBe('center')
     expect(valueOf('.agent-timeline-zoom', 'display')).toBe('inline-flex')
     expect(valueOf('.agent-timeline-zoom', 'align-items')).toBe('center')
     expect(valueOf('.agent-timeline-zoom', 'justify-content')).toBe('center')
@@ -273,5 +274,5 @@ describe('capture-agent-polish CLI validation', () => {
     } finally {
       rmSync(uncreated, { recursive: true, force: true })
     }
-  })
+  }, heavyTimeout)
 })

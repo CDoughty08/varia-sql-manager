@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
 import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
-import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
+import type { ClassifiedStatement } from '../src/shared/safety/guardrails'
+import { bigQueryDisconnectedSessionMessage, bigQueryLostSessionMessage, cancelSettleMs, disconnectedSessionMessage, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
@@ -76,6 +77,30 @@ describe('query orchestration', () => {
     expect(f.queryApi.execute).toHaveBeenCalledOnce()
     expect(f.queryApi.estimatePlan).not.toHaveBeenCalled()
     stop()
+    f.queries.dispose()
+  })
+
+  it.each([[true, 'second'], [false, 'first']] as const)('leaves Next at the statement after the one a refused run brought into view (%s: the %s)', async (shown, next) => {
+    const f = fixture()
+    const statement = (line: number): ClassifiedStatement => ({ category: 'dmlUnscoped', kind: 'DELETE', startLine: line, startColumn: 1, endLine: line, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed: false, summary: `DELETE ${line}` })
+    const blocked = [statement(2), statement(5)]
+    f.queries.setSafetyGate(async () => ({ allowed: false, blocked, summary: 'DELETE is blocked in Read-Only mode.' }))
+    // An editor that shows other text by now is not moved.
+    const reveal = vi.spyOn(f.documents, 'revealLine').mockReturnValue(shown)
+    await f.queries.execute()
+    expect(f.queryApi.execute).not.toHaveBeenCalled()
+    expect(reveal).toHaveBeenCalledOnce()
+    expect(reveal.mock.calls[0].slice(0, 2)).toEqual([f.tab.id, 2])
+    expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[next === 'second' ? 1 : 0])
+    // A user who went on to something else during the check is not pulled back.
+    reveal.mockClear().mockReturnValue(true)
+    const events: string[] = []
+    f.queries.followUser = id => { events.push(`follows ${id === f.tab.id}`); return () => { events.push('asks'); return false } }
+    f.queries.setSafetyGate(async () => { events.push('checks'); return { allowed: false, blocked, summary: 'DELETE is blocked in Read-Only mode.' } })
+    await f.queries.execute()
+    expect(events).toEqual(['follows true', 'checks', 'asks'])
+    expect(reveal).not.toHaveBeenCalled()
+    expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[0])
     f.queries.dispose()
   })
 
@@ -681,6 +706,27 @@ describe('query orchestration', () => {
     await queries.execute()
     expect(results.finish.mock.calls[1][2]).toMatchObject({ notice: undefined })
   })
+  it('counts a run\'s time from its dispatch, not from the prompt it waited for', async () => {
+    const f = fixture()
+    let now = 1000
+    const queries = new QueryService(f.documents, f.queryApi, () => f.connection, f.bus, f.results, () => now)
+    const prompt = deferred<{ allowed: true }>(), sent = deferred<ApiResult<QueryResult>>()
+    queries.setSafetyGate(() => prompt.promise)
+    f.queryApi.execute.mockReturnValueOnce(sent.promise)
+    const execution = queries.execute(f.tab.id)
+    expect(queries.getSnapshot()[f.tab.id].running).toMatchObject({ gated: true, startedAt: 1000 })
+    const seen: unknown[] = [], watch = queries.subscribe(() => { const running = queries.getSnapshot()[f.tab.id]?.running; if (running) seen.push([running.gated, running.startedAt]) })
+    now = 61_000
+    prompt.resolve({ allowed: true })
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    watch()
+    expect(queries.isGated(f.tab.id)).toBe(false)
+    // The gate ends in the update that sets the time: no bar can show the earlier one.
+    expect(new Set(seen.map(String))).toEqual(new Set([',61000']))
+    sent.resolve({ ok: true, value: output() })
+    await execution
+    queries.dispose()
+  })
   it('records when a run started', async () => {
     const { queries, queryApi, tab } = fixture()
     const pending = deferred<ApiResult<QueryResult>>()
@@ -895,6 +941,57 @@ describe('query orchestration', () => {
     expect(await queries.confirmSessions('exit', [tab.id, other.id])).toBeUndefined()
     await run
   })
+  it.each([false, true])('stops a run that still waits at a prompt without calling it executing, whatever its session holds (open transaction: %s)', async open => {
+    const { queries, queryApi, tab } = fixture()
+    queries.setSafetyGate(() => new Promise(() => {}))
+    const run = queries.execute()
+    expect(queries.isGated(tab.id)).toBe(true)
+    queryApi.querySessionState.mockResolvedValue({ ok: true, value: { transactionCount: open ? 1 : 0, checked: true } })
+    if (open) {
+      // Cancel keeps the run at its prompt: nothing stops before every question is answered.
+      expect(await queries.confirmSessions('close', [tab.id])).toBeUndefined()
+      expect(queries.isGated(tab.id)).toBe(true)
+      queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'commit' })
+    }
+    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map(open ? [[tab.id, 'commit']] : []))
+    for (const [request] of queryApi.confirmSessions.mock.calls) expect(request).toEqual({ action: 'close', tabs: [{ name: 'query.sql', transactions: 1, running: false }] })
+    expect(queryApi.confirmSessions).toHaveBeenCalledTimes(open ? 2 : 0)
+    await run
+    expect(queries.isRunning(tab.id)).toBe(false)
+    expect(queryApi.execute).not.toHaveBeenCalled()
+    expect(queryApi.cancel).not.toHaveBeenCalled()
+  })
+  it('stays current for a disconnect once it stopped the waiting run', async () => {
+    const { queries, tab } = fixture()
+    queries.setSafetyGate(() => new Promise(() => {}))
+    const run = queries.execute()
+    const prepared = await queries.prepareSessions('disconnect', [tab.id])
+    expect(prepared?.stopping).toHaveLength(1)
+    await queries.cancelPreparedSessions(prepared!)
+    await run
+    expect(prepared?.current()).toBe(true)
+  })
+  it.each(['read', 'answer'] as const)('asks again, as about an executing query, when the waiting run is sent before the %s is in', async when => {
+    const { queries, queryApi, tab } = fixture()
+    const gate = deferred<{ allowed: true }>(), pending = deferred<ApiResult<QueryResult>>()
+    queries.setSafetyGate(() => gate.promise)
+    queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = queries.execute()
+    const send = async () => { gate.resolve({ allowed: true }); await vi.waitFor(() => expect(queryApi.execute).toHaveBeenCalledOnce()) }
+    queryApi.querySessionState.mockImplementationOnce(async () => {
+      if (when === 'read') await send()
+      return { ok: true, value: { transactionCount: 1, checked: true } }
+    })
+    // A Yes given while the run was sent must not commit what the run is doing.
+    if (when === 'answer') queryApi.confirmSessions.mockImplementationOnce(async () => { await send(); return { ok: true, value: 'commit' } })
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'cancel' })
+    expect(await queries.confirmSessions('close', [tab.id])).toBeUndefined()
+    expect(queryApi.confirmSessions).toHaveBeenCalledTimes(when === 'read' ? 1 : 2)
+    expect(queryApi.confirmSessions).toHaveBeenLastCalledWith({ action: 'close', tabs: [{ name: 'query.sql', transactions: 0, running: true }] })
+    expect(queryApi.cancel).not.toHaveBeenCalled()
+    pending.resolve({ ok: true, value: output() })
+    await run
+  })
   it('still lets a tab close when its connection was already lost before prompting', async () => {
     const { connection, queries, tab } = fixture()
     connection.lost = true
@@ -1051,6 +1148,63 @@ describe('BigQuery execution', () => {
     Object.assign(f.connection, { providerId: undefined })
     await f.queries.execute(f.tab.id, preview)
     expect(f.queryApi.execute).toHaveBeenCalledTimes(2)
+  })
+  it('says a session ended because the user disconnected, but not on the run that belonged to it', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    // Disconnect with Leave it running: the run answers after its tab was detached.
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    pending.resolve({ ok: true, value: output() })
+    await run
+    expect(f.results.finish.mock.calls[0][2]).toMatchObject({ notice: undefined })
+    expect(f.documents.get(f.tab.id)?.sessionNotice).toBe('disconnected')
+    await f.queries.execute(f.tab.id)
+    expect(f.results.finish.mock.calls[1][2]).toMatchObject({ notice: bigQueryDisconnectedSessionMessage })
+    Object.assign(f.connection, { providerId: undefined })
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    await f.queries.execute(f.tab.id)
+    expect(f.results.finish.mock.calls[2][2]).toMatchObject({ notice: disconnectedSessionMessage })
+    expect(disconnectedSessionMessage).not.toContain('restarted')
+  })
+  it('gives each run the reason its own session is new, whatever ends that session while it runs', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    const said = () => f.results.finish.mock.lastCall?.[2]?.notice, waiting = () => f.documents.get(f.tab.id)?.sessionNotice
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    // The first run after a restart, left running at Disconnect.
+    f.documents.update(f.tab.id, { sessionNotice: 'restarted' })
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    expect(waiting()).toBeUndefined()
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    pending.resolve({ ok: true, value: output() })
+    await run
+    expect([said(), waiting()]).toEqual([newSessionMessage, 'disconnected'])
+    // The backend stops under the first run after that Disconnect: that ended the session, so the reconnect says why.
+    f.queryApi.execute.mockResolvedValueOnce({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
+    await f.queries.execute(f.tab.id)
+    expect([said(), waiting()]).toEqual([undefined, undefined])
+    // A run that never got a session leaves the reason to the next one, unless the query has moved on meanwhile.
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR' })
+    await f.queries.execute(f.tab.id)
+    expect([said(), waiting()]).toEqual([undefined, 'disconnected'])
+    f.queryApi.execute.mockImplementationOnce(async () => { f.documents.update(f.tab.id, { connectionId: 'server-b' }); return { ok: false, error: 'Login failed.', code: 'SQL_ERROR' } })
+    await f.queries.execute(f.tab.id)
+    expect(waiting()).toBeUndefined()
+  })
+  it('says nothing about a session to a query that runs fresh each time', async () => {
+    const f = fixture()
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    for (const sessionNotice of ['restarted', 'disconnected'] as const) {
+      f.documents.update(f.tab.id, { bigQueryMode: 'fresh', sessionNotice })
+      await f.queries.execute(f.tab.id)
+      expect(f.results.finish.mock.lastCall?.[2]).toMatchObject({ notice: undefined })
+      expect(f.documents.get(f.tab.id)?.sessionNotice).toBeUndefined()
+    }
   })
   it("says BigQuery ended a lost session, not SQL Server", async () => {
     const f = fixture()

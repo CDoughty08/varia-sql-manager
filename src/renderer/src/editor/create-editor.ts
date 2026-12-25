@@ -6,6 +6,8 @@ import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
 import { bindPeekCardKey } from '../languages/EditorPeekService'
 import { trackOverflowWidgets } from './overflow-widgets'
+import { hideContentHover } from './content-hover'
+import { placeFunctionHelp } from './function-help'
 import { isQueryHintHit, queryHintViews } from './query-hint-target'
 
 /** A query editor: an editor group's Monaco instance, with Tools › Options applied and Object Explorer drops bound. */
@@ -59,7 +61,7 @@ const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions
  * Creates a query editor in `container`. Each editor group has one, which shows the group's active text document; Peek has
  * one per card or tab, read-only (`use`).
  */
-export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'statementPreview' | 'queryHints' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
+export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'editorSelections' | 'statementPreview' | 'queryHints' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
   const transform = use.compact ? compactEditorOptions : undefined
   const initialOptions = workbench.editorOptions.monacoOptions()
@@ -95,6 +97,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
     ...use.ariaLabel ? { ariaLabel: use.ariaLabel } : {}
   })
   overflow.setAttribute('data-query-editor-id', instance.getId())
+  const functionHelp = readOnly ? undefined : placeFunctionHelp(instance, overflow)
   if (use.widgetHostAttribute) overflow.setAttribute(use.widgetHostAttribute, '')
   const options = workbench.editorOptions.bindEditor(instance, transform)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
@@ -131,6 +134,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   const card = workbench.editorPeek && !use.contextKey ? bindPeekCardKey(instance, workbench.editorPeek) : undefined
   const bookmarks = !readOnly && !use.compact ? workbench.bookmarks?.bindEditor(instance) : undefined
   const preview = workbench.statementPreview && !readOnly && !use.contextKey ? workbench.statementPreview.bindEditor(instance) : undefined
+  const selections = !readOnly && !use.contextKey ? workbench.editorSelections?.bindEditor(instance) : undefined
   const hints = !use.contextKey && !use.compact ? workbench.queryHints?.bindEditor(instance) : undefined
   hints?.setVisible(visible)
   const pasteFormat = workbench.sqlFormatting && !readOnly && !use.contextKey
@@ -142,7 +146,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
       ))
     : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility(); hints?.setVisible(value) },
-    dispose: () => { visibility?.(); hints?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */
@@ -176,11 +180,14 @@ export function bindDefinitionPointer(workbench: Partial<Pick<Workbench, 'gestur
   // Only a still pointer with the modifier held and no button down rests on a name; anything else forgets the hover.
   const move = instance.onMouseMove(event => {
     const model = instance.getModel(), position = event.target.position
-    if (!model || !position || event.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT || isQueryHintHit(instance, event.target) || event.event.browserEvent.buttons || !gestures.matches('editor.peekHover', event.event.browserEvent)) {
+    const onText = !!model && !!position && event.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT && !isQueryHintHit(instance, event.target)
+    // The card says more than Monaco's hover on the same name, so it stands alone. Monaco may hear of this move after this listener.
+    if (onText && editorPeek.shows({ editor: instance, model, position })) queueMicrotask(() => hideContentHover(instance))
+    if (!onText || event.event.browserEvent.buttons || !gestures.matches('editor.peekHover', event.event.browserEvent)) {
       editorPeek.cancelHover()
       return
     }
-    editorPeek.hover({ editor: instance, model, position })
+    editorPeek.hover({ editor: instance, model, position }, () => hideContentHover(instance))
   })
   const leave = instance.onMouseLeave(() => editorPeek.cancelHover())
   return { dispose: () => { up.dispose(); move.dispose(); leave.dispose() } }

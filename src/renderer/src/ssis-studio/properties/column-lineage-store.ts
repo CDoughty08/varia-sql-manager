@@ -31,10 +31,14 @@ export interface ColumnLineageBinding {
 
 export interface ColumnLineageSnapshot {
   readonly binding: ColumnLineageBinding | null
-  /** Bumps when a Data Flow asks the shell to reveal the Column Lineage pane (toolbar toggle, Show Lineage). */
+  /** Bumps when a Data Flow asks the shell to reveal the Column Lineage pane for the user (toolbar toggle). */
   readonly revealSeq: number
   /** Bumps when a Data Flow asks the shell to close the Column Lineage pane (toolbar toggle off). */
   readonly closeSeq: number
+  /** Bumps when a Data Flow shows the pane by itself, without the user asking: when it becomes active, or a column is chosen in it. */
+  readonly showSeq: number
+  /** The packages whose active Data Flow the pane is shown for; empty once the last one is left. */
+  readonly shownFor: readonly string[]
 }
 
 /** Owned by `SsisDocumentService` (`ssisDocuments.columnLineage`). */
@@ -42,7 +46,7 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
   private disposed = false
 
   constructor() {
-    super({ binding: null, revealSeq: 0, closeSeq: 0 })
+    super({ binding: null, revealSeq: 0, closeSeq: 0, showSeq: 0, shownFor: [] })
   }
 
   get binding(): ColumnLineageBinding | null { return this.getSnapshot().binding }
@@ -59,9 +63,11 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
     if (snap.binding?.ownerKey === ownerKey) this.publish({ ...snap, binding: null })
   }
 
-  clearPackage(packageId: string): void {
+  /** Forgets the packages that are gone, so none of them keeps the pane in front. */
+  prune(packageIds: ReadonlySet<string>): void {
     const snap = this.getSnapshot()
-    if (snap.binding?.packageId === packageId) this.publish({ ...snap, binding: null })
+    const binding = snap.binding && packageIds.has(snap.binding.packageId) ? snap.binding : null, shownFor = snap.shownFor.filter(id => packageIds.has(id))
+    if (binding !== snap.binding || shownFor.length !== snap.shownFor.length) this.publish({ ...snap, binding, shownFor })
   }
 
   requestReveal(): void {
@@ -76,9 +82,22 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
     this.publish({ ...snap, closeSeq: snap.closeSeq + 1 })
   }
 
+  /** Shows the pane for the active Data Flow until `leave`. */
+  show(packageId: string): void {
+    if (this.disposed) return
+    const snap = this.getSnapshot()
+    this.publish({ ...snap, showSeq: snap.showSeq + 1, shownFor: [...snap.shownFor.filter(id => id !== packageId), packageId] })
+  }
+
+  leave(packageId: string): void {
+    if (this.disposed) return
+    const snap = this.getSnapshot()
+    if (snap.shownFor.includes(packageId)) this.publish({ ...snap, shownFor: snap.shownFor.filter(id => id !== packageId) })
+  }
+
   disposeAll(): void {
     const snap = this.getSnapshot()
-    if (snap.binding) this.publish({ ...snap, binding: null })
+    if (snap.binding || snap.shownFor.length) this.publish({ ...snap, binding: null, shownFor: [] })
   }
 
   dispose(): void {

@@ -141,7 +141,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
   if (!doc) {
     return (
-      <div className="qs-root" data-query-store="">
+      <div className="qs-root" data-query-store={documentId}>
         <EmptyState icon="graph" title="Query Store unavailable" detail="This Query Store document is no longer open." />
       </div>
     )
@@ -179,7 +179,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const qsOff = doc.options?.actualState === 0
 
   return (
-    <div className="qs-root document-frame" data-query-store="">
+    <div className="qs-root document-frame" data-query-store={documentId}>
       {/* Single-row zero-shift toolbar */}
       <ScrollStrip className="qs-toolbar" label="Query Store controls" end={<>
         <StateChipPopover

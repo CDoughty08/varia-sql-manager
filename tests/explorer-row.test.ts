@@ -8,7 +8,7 @@ import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/sh
 import { RowKind } from '../src/renderer/src/explorer/tree-model'
 import type { TreeNode } from '../src/renderer/src/explorer/tree-model'
 import { stylesheetRules } from './fixtures/css-rules'
-import { selectorParts } from './fixtures/css-cascade'
+import { computed, selectorParts } from './fixtures/css-cascade'
 import { colorKeys, cssVariable } from '../src/shared/theme/registry'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import { serverConnectionStatus } from '../src/renderer/src/explorer/connection-state'
@@ -184,6 +184,17 @@ describe('Object Explorer row visuals', () => {
       .toBe('<span class="oe-end"><i>PROD</i><span class="oe-count" aria-hidden="true">3</span><span class="oe-dot" data-state="lost" title="Disconnected" aria-hidden="true"></span><b>Reconnect</b></span>')
     // The active query's server is marked by a glyph before its dot, not by a fill that would pass for a selection.
     expect(end({ connection: 'online', active: true })).toBe('<span class="oe-end"><span class="oe-active" title="Server of the active query" aria-hidden="true"><span class="codicon codicon-file-code" data-icon="file-code" aria-hidden="true"></span></span><span class="oe-dot" data-state="online" title="Connected" aria-hidden="true"></span></span>')
+  })
+  it('fill the connection dot only while a server is connected', () => {
+    const dot = (state: string, forcedColors: boolean) => computed(['.oe-dot', `[data-state="${state}"]`], forcedColors)
+    for (const forcedColors of [false, true]) {
+      expect(dot('online', forcedColors).get('background-color')).toBe(forcedColors ? 'CanvasText' : 'var(--varia-objectExplorer-connectedIndicator)')
+      for (const state of ['connecting', 'disconnecting', 'lost', 'error']) expect(dot(state, forcedColors).get('background-color'), `${state} ${forcedColors}`).toBe(forcedColors ? 'Canvas' : 'transparent')
+    }
+    expect(dot('connecting', false).get('border-color')).toBe('var(--varia-objectExplorer-disconnectedIndicator)')
+    // Selected rows in forced colors draw the same shapes.
+    for (const state of ['connecting', 'disconnecting', 'lost', 'error']) for (const row of ['.explorer-row[aria-selected="true"]', '.explorer-pinned-server[data-multi-selected]'])
+      expect(stylesheetRules().flatMap(rule => rule.selector.startsWith(`${row} .oe-dot`) && rule.selector.includes(`[data-state="${state}"]`) ? rule.declarations.map(value => `${value.property}: ${value.value}`) : [])).toContain('background: Highlight')
   })
   it('show a database\'s live state as chips in place of its listed sublabel, and say when it differs from the list', () => {
     const database = (fields: Partial<TreeNode> = {}) => node({ kind: 'database', label: 'Sales', lower: 'sales', ref: { type: 'object', object: { kind: 'database', name: 'Sales' } }, icon: 'database', level: 3, ...fields })

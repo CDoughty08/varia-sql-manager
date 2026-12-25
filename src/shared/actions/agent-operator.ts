@@ -177,7 +177,7 @@ export function agentOperatorSaveProblems(save: AgentOperatorSave, create: boole
 
 // --- Problems ------------------------------------------------------------------------------------------------------------
 
-export interface AgentOperatorProblem { readonly field: AgentOperatorField; readonly severity: 'error' | 'warning'; readonly message: string }
+export interface AgentOperatorProblem { readonly field: AgentOperatorField; readonly severity: 'error' | 'warning'; readonly message: string; /** The empty field of a new object it is about (required.ts). */ readonly required?: string }
 export const agentOperatorText = {
   nameRequired: 'The operator needs a name.',
   addressTooLong: `An address holds at most ${agentLimits.addressChars} characters.`,
@@ -199,7 +199,7 @@ export const agentOperatorText = {
   deleteUses: (alerts: number, jobs: number) => `It is notified by ${alerts} alert${alerts === 1 ? '' : 's'} and ${jobs} job${jobs === 1 ? '' : 's'}.`,
   deleteUnused: 'Nothing notifies it.',
   reassign: 'Move its notifications to',
-  dropAll: 'Drop them (nobody is notified in its place)',
+  dropAll: 'Nobody (drop them)',
   deleteNow: 'Delete runs at once: it is not part of Save.'
 } as const
 const dayNames = { weekday: 'Weekdays', saturday: 'Saturday', sunday: 'Sunday' } as const
@@ -207,7 +207,7 @@ export function agentOperatorProblems(model: AgentOperatorDocumentModel, draft: 
   const problems: AgentOperatorProblem[] = []
   const error = (field: AgentOperatorField, message: string) => problems.push({ field, severity: 'error', message })
   const warning = (field: AgentOperatorField, message: string) => problems.push({ field, severity: 'warning', message })
-  if (!draft.name.trim()) error('name', agentOperatorText.nameRequired)
+  if (!draft.name.trim()) problems.push({ field: 'name', severity: 'error', message: agentOperatorText.nameRequired, ...model.operator ? {} : { required: 'name' } })
   if (operatorNotifyChanges(initialAgentOperatorDraft(model), draft).length > agentLimits.notificationChanges) error('notify', agentAlertText.tooManyChanges)
   for (const field of ['email', 'pager', 'netSend'] as const) if (draft[field].length > agentLimits.addressChars) error(field, agentOperatorText.addressTooLong)
   if (!draft.email.trim() && !draft.pager.trim() && !draft.netSend.trim()) warning('email', agentOperatorText.noAddress)

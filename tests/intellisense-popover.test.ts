@@ -11,6 +11,7 @@ import type { MemoryUsage } from '../src/renderer/src/results/memory'
 import type { IndexEntry, ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { LanguageLookupAnswer } from '../src/shared/language-lookup'
+import { computed } from './fixtures/css-cascade'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -239,21 +240,32 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     expect(document.body.querySelector('.intellisense-popover')?.textContent).not.toContain('Unavailable on Entra ID')
     act(() => { entra.trigger.click() })
 
-    // What the query has wrong colors the line that says so, never the engine's badge.
-    for (const [label, tone] of [['SQL: 1 error, 2 warnings', 'error'], ['SQL: 1 warning', 'warning'], ['SQL analysis incomplete', 'warning']]) {
-      const typo = mountEditorStatus({
+    // The script's own problems color their line, never the badge: IntelliSense itself works.
+    const line = () => { const issue = document.body.querySelector('.intellisense-popover-issue')!; return [issue.textContent, issue.getAttribute('data-tone')] }
+    for (const [label, tone] of [['SQL: 1 error, 2 warnings', 'error'], ['SQL: 2 warnings', 'warning'], ['SQL analysis incomplete', 'warning']] as const) {
+      const found = mountEditorStatus({
         isBigQuery: false,
-        issues: { label, detail: 'Analysis does not execute the query.' },
+        issues: { label, detail: 'Alt+F8 goes to the next issue.' },
         indexEntry: {
-          connectionId: 'sql-1', done: 2, total: 2, objects: 120,
-          status: { state: 'ready', databases: 2, indexed: 2, objects: 120, modules: 0, cut: 0, skipped: [], definitions: true }
+          connectionId: 'sql-1', done: 2, total: 2, objects: 180,
+          status: { state: 'ready', databases: 2, indexed: 2, objects: 180, modules: 0, cut: 0, skipped: [], definitions: true }
         }
       })
-      await act(async () => { typo.trigger.click() })
-      const badge = document.body.querySelector('.intellisense-popover-header .intellisense-popover-pill')!, line = document.body.querySelector('.intellisense-popover-issues-label')!
-      expect([badge.textContent, badge.getAttribute('data-tone'), line.textContent, line.getAttribute('data-tone')]).toEqual(['ScriptDom + Index', 'success', label, tone])
-      act(() => { typo.trigger.click() })
+      await act(async () => { found.trigger.click() })
+      expect([...document.body.querySelectorAll('.intellisense-popover-pill')].map(pill => [pill.textContent, pill.getAttribute('data-tone')])).toEqual(['success', 'success', label === 'SQL analysis incomplete' ? 'warning' : 'success'].map(pill => ['ScriptDom + Index', pill]))
+      expect(line()).toEqual([label, tone])
+      act(() => { found.trigger.click() })
     }
+    for (const tone of ['error', 'warning']) expect(computed(['.intellisense-popover-issue', `[data-tone="${tone}"]`]).get('color')).toBe(`var(--varia-${tone}Foreground)`)
+    const bigQuery = mountEditorStatus({
+      isBigQuery: true,
+      issues: { label: 'SQL: 1 error', detail: 'Unrecognized name.' },
+      indexEntry: { connectionId: 'bq-1', done: 1, total: 1, objects: 12, status: { state: 'ready', databases: 1, indexed: 1, objects: 12, modules: 0, cut: 0, skipped: [], definitions: true } }
+    })
+    await act(async () => { bigQuery.trigger.click() })
+    expect(document.body.querySelector('.intellisense-popover-header .intellisense-popover-pill')!.getAttribute('data-tone')).toBe('success')
+    expect(line()).toEqual(['SQL: 1 error', 'error'])
+    act(() => { bigQuery.trigger.click() })
 
     const disconnectedErrors = mountEditorStatus({
       isBigQuery: false,

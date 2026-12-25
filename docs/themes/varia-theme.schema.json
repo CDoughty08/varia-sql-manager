@@ -841,6 +841,16 @@
           "description": "(VS Code) Border of popovers and widgets. Default @editorWidget.border (Dark #3a404d, Light #d4d8df).",
           "markdownDescription": "(VS Code) Border of popovers and widgets. Default `@editorWidget.border` (Dark `#3a404d`, Light `#d4d8df`)."
         },
+        "textLink.foreground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Links in the editor's hovers and problem panel, such as View Problem. Default $accent (Dark #8f9cff, Light #4453d0).",
+          "markdownDescription": "(VS Code) Links in the editor's hovers and problem panel, such as View Problem. Default `$accent` (Dark `#8f9cff`, Light `#4453d0`)."
+        },
+        "textLink.activeForeground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Links in the editor's hovers and problem panel, when hovered. Default @textLink.foreground (Dark #8f9cff, Light #4453d0).",
+          "markdownDescription": "(VS Code) Links in the editor's hovers and problem panel, when hovered. Default `@textLink.foreground` (Dark `#8f9cff`, Light `#4453d0`)."
+        },
         "textPreformat.foreground": {
           "$ref": "#/definitions/value",
           "description": "(VS Code) Preformatted text in the editor. Default $textSecondary (Dark #bcc1cb, Light #3a404b).",
@@ -1193,8 +1203,8 @@
         },
         "objectExplorer.disconnectedIndicator": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Ring at the end of a server's row once its connection was lost with the SQL backend. Default $textMuted (Dark #9298a4, Light #5c6370).",
-          "markdownDescription": "(Varia) Ring at the end of a server's row once its connection was lost with the SQL backend. Default `$textMuted` (Dark `#9298a4`, Light `#5c6370`)."
+          "description": "(Varia) Ring at the end of a server's row while it connects or disconnects, and once its connection was lost with the SQL backend. Default $textMuted (Dark #9298a4, Light #5c6370).",
+          "markdownDescription": "(Varia) Ring at the end of a server's row while it connects or disconnects, and once its connection was lost with the SQL backend. Default `$textMuted` (Dark `#9298a4`, Light `#5c6370`)."
         },
         "searchKind.foreground": {
           "$ref": "#/definitions/value",
@@ -2038,13 +2048,13 @@
         },
         "banner.warningBackground": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Warning banner, such as theme problems. Default $warningSurface (Dark #33291a, Light #fff5dc).",
-          "markdownDescription": "(Varia) Warning banner, such as theme problems. Default `$warningSurface` (Dark `#33291a`, Light `#fff5dc`)."
+          "description": "(Varia) Warning banner, such as theme problems, and the status bar while the backend is not responding. Default $warningSurface (Dark #33291a, Light #fff5dc).",
+          "markdownDescription": "(Varia) Warning banner, such as theme problems, and the status bar while the backend is not responding. Default `$warningSurface` (Dark `#33291a`, Light `#fff5dc`)."
         },
         "banner.warningForeground": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Warning banner text. Default $warningSurfaceText (Dark #f0d49e, Light #6b4400).",
-          "markdownDescription": "(Varia) Warning banner text. Default `$warningSurfaceText` (Dark `#f0d49e`, Light `#6b4400`)."
+          "description": "(Varia) Text of warning banners and of the status bar while the backend is not responding. Default $warningSurfaceText (Dark #f0d49e, Light #6b4400).",
+          "markdownDescription": "(Varia) Text of warning banners and of the status bar while the backend is not responding. Default `$warningSurfaceText` (Dark `#f0d49e`, Light `#6b4400`)."
         },
         "dialog.backdropBackground": {
           "$ref": "#/definitions/value",

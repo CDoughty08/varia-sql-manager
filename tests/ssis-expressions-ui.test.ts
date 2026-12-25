@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
 import {
   ssisEvaluateExpressionSchema,
   ssisSavePackageVariablesSchema,
@@ -15,6 +15,12 @@ import {
   type SsisProjectParamsSnapshot,
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
+import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
+import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import { reparentExecutables, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { createPackageLivePropertySource } from '../src/renderer/src/ssis-studio/properties/package-live-source'
+import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
@@ -181,6 +187,12 @@ describe('ProjectParamsTab', () => {
     // Defaults to Design Defaults (Local) — zero hardcoded RetailDW mock overrides
     expect(host.textContent).toContain('(Design default)')
     expect(host.textContent).not.toContain('RetailDW_Prod')
+    // A narrow bar cuts the list, so its tooltip names the choice
+    const presetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="SSISDB Environment Override Preview"]')!
+    expect(presetSelect.title).toBe('Design Defaults (Local)')
+    act(() => { presetSelect.value = 'simulated'; presetSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(presetSelect.title).toBe('Preview Env Bindings (Simulated)')
+    act(() => { presetSelect.value = 'none'; presetSelect.dispatchEvent(new Event('change', { bubbles: true })) })
 
     // Toggling Sensitive off then back on preserves existing persisted secret state (#6)
     const sensToggle = host.querySelector<HTMLInputElement>('input[aria-label="Sensitive toggle for ApiKey"]')!
@@ -247,47 +259,47 @@ describe('ProjectParamsTab', () => {
   })
 })
 
+const varsSnapshot: SsisPackageVariablesSnapshot = {
+  packageName: 'DailyWarehouseLoad',
+  protectionLevel: 'DontSaveSensitive',
+  scopes: [
+    { id: 'Package', name: 'DailyWarehouseLoad', kind: 'package', path: 'DailyWarehouseLoad', parentScopeId: null },
+    { id: 'Package\\Seq', name: 'Load Sequence', kind: 'container', path: 'DailyWarehouseLoad / Load Sequence', parentScopeId: 'Package' },
+    { id: 'Package\\OtherSeq', name: 'Sibling Sequence', kind: 'container', path: 'DailyWarehouseLoad / Sibling Sequence', parentScopeId: 'Package' },
+    { id: 'Package\\Seq\\DF', name: 'Transform Sales', kind: 'dataFlow', path: 'DailyWarehouseLoad / Load Sequence / Transform Sales', parentScopeId: 'Package\\Seq' }
+  ],
+  variables: [
+    {
+      id: 'v1', dtsId: '{V1}', scopeId: 'Package', scopeName: 'DailyWarehouseLoad', scopeKind: 'package',
+      namespace: 'User', name: 'StagingRowCount', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4',
+      value: '142800', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
+      evaluateAsExpression: false, expression: '', evaluatedPreview: '142800', evaluationError: null
+    },
+    {
+      id: 'v2', dtsId: '{V2}', scopeId: 'Package\\Seq', scopeName: 'Load Sequence', scopeKind: 'container',
+      namespace: 'User', name: 'ArchivePath', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
+      value: '', hasValue: false, sensitive: false, readOnly: false, raiseChangedEvent: false,
+      evaluateAsExpression: true, expression: '"\\\\archive\\\\" + @[$Project::TargetBatchDate]',
+      evaluatedPreview: '\\archive\\2026-12-03', evaluationError: null
+    },
+    {
+      id: 'v3', dtsId: '{V3}', scopeId: 'Package\\OtherSeq', scopeName: 'Sibling Sequence', scopeKind: 'container',
+      namespace: 'User', name: 'SiblingSecretVar', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
+      value: 'sibling-only', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
+      evaluateAsExpression: false, expression: '', evaluatedPreview: 'sibling-only', evaluationError: null
+    }
+  ],
+  systemVariables: [
+    { name: 'PackageName', dataTypeName: 'String', ssisType: 'DT_WSTR(260)', previewValue: 'DailyWarehouseLoad', description: 'Package name' }
+  ],
+  projectParameters: [
+    { name: 'TargetBatchDate', dataTypeName: 'String', ssisType: 'DT_WSTR(4000)', sensitive: false, previewValue: '2026-12-03' }
+  ],
+  packageParameters: []
+}
+
 describe('VariablesDock', () => {
   it('filters by scope, toggles System:: vars, and invokes the PR 2A expression-hook seam on fx click', async () => {
-    const varsSnapshot: SsisPackageVariablesSnapshot = {
-      packageName: 'DailyWarehouseLoad',
-      protectionLevel: 'DontSaveSensitive',
-      scopes: [
-        { id: 'Package', name: 'DailyWarehouseLoad', kind: 'package', path: 'DailyWarehouseLoad', parentScopeId: null },
-        { id: 'Package\\Seq', name: 'Load Sequence', kind: 'container', path: 'DailyWarehouseLoad / Load Sequence', parentScopeId: 'Package' },
-        { id: 'Package\\OtherSeq', name: 'Sibling Sequence', kind: 'container', path: 'DailyWarehouseLoad / Sibling Sequence', parentScopeId: 'Package' },
-        { id: 'Package\\Seq\\DF', name: 'Transform Sales', kind: 'dataFlow', path: 'DailyWarehouseLoad / Load Sequence / Transform Sales', parentScopeId: 'Package\\Seq' }
-      ],
-      variables: [
-        {
-          id: 'v1', dtsId: '{V1}', scopeId: 'Package', scopeName: 'DailyWarehouseLoad', scopeKind: 'package',
-          namespace: 'User', name: 'StagingRowCount', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4',
-          value: '142800', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
-          evaluateAsExpression: false, expression: '', evaluatedPreview: '142800', evaluationError: null
-        },
-        {
-          id: 'v2', dtsId: '{V2}', scopeId: 'Package\\Seq', scopeName: 'Load Sequence', scopeKind: 'container',
-          namespace: 'User', name: 'ArchivePath', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
-          value: '', hasValue: false, sensitive: false, readOnly: false, raiseChangedEvent: false,
-          evaluateAsExpression: true, expression: '"\\\\archive\\\\" + @[$Project::TargetBatchDate]',
-          evaluatedPreview: '\\archive\\2026-12-03', evaluationError: null
-        },
-        {
-          id: 'v3', dtsId: '{V3}', scopeId: 'Package\\OtherSeq', scopeName: 'Sibling Sequence', scopeKind: 'container',
-          namespace: 'User', name: 'SiblingSecretVar', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
-          value: 'sibling-only', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
-          evaluateAsExpression: false, expression: '', evaluatedPreview: 'sibling-only', evaluationError: null
-        }
-      ],
-      systemVariables: [
-        { name: 'PackageName', dataTypeName: 'String', ssisType: 'DT_WSTR(260)', previewValue: 'DailyWarehouseLoad', description: 'Package name' }
-      ],
-      projectParameters: [
-        { name: 'TargetBatchDate', dataTypeName: 'String', ssisType: 'DT_WSTR(4000)', sensitive: false, previewValue: '2026-12-03' }
-      ],
-      packageParameters: []
-    }
-
     const loadVariables = vi.fn(async (_projectId: string | undefined, _packageId: string) => varsSnapshot)
     const saveVariables = vi.fn(async (_input: { readonly projectId?: string; readonly packageId: string; readonly variables: readonly SsisVariableSaveItem[] }) => varsSnapshot)
     const evaluateExpression = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
@@ -319,10 +331,12 @@ describe('VariablesDock', () => {
 
     // Filter to Container scope -> hides Package-scoped StagingRowCount and keeps Container-scoped ArchivePath
     const scopeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
+    expect(scopeSelect.title).toMatch(/^All Scopes \(\d+\)$/)
     act(() => {
       scopeSelect.value = 'kind:container'
       scopeSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
+    expect(scopeSelect.title).toBe('Containers')
     expect(host.querySelector('input[aria-label="Variable name StagingRowCount"]')).toBeNull()
     expect(host.querySelector('input[aria-label="Variable name ArchivePath"]')).not.toBeNull()
 
@@ -365,6 +379,18 @@ describe('VariablesDock', () => {
 })
 
 describe('ExpressionEditorModal', () => {
+  it('evaluates an assignment as one only where the caller accepts it', async () => {
+    vi.useFakeTimers()
+    const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+      valid: true, resultType: 'DT_I4', resultValue: '1', isNull: false, tokens: [], diagnostics: [], referencedVariables: []
+    }))
+    for (const allowAssignment of [true, false]) {
+      mount(createElement(ExpressionEditorModal, { request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::X] = 1', allowAssignment }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+      await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+      expect(evaluate.mock.lastCall![0].allowAssignment).toBe(allowAssignment || undefined)
+    }
+  })
+
   it('evaluates live with test overrides and supports double-click insert from 3-column picker', async () => {
     vi.useFakeTimers()
     const evalMock = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => {
@@ -537,6 +563,7 @@ describe('ExpressionEditorModal', () => {
     }))
 
     // No spinner immediately on mount
+    expect(host.querySelector('.ssis-expr-diag-area')!.childElementCount).toBe(0)
     expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
 
     // Fast eval resolves at 110ms -> error underline applied & no spinner flashed
@@ -546,6 +573,9 @@ describe('ExpressionEditorModal', () => {
     })
     expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
     expect(host.querySelector('.is-diag-error')).not.toBeNull()
+    // The message is said once, in the list, which is there (and announced) before it has anything to say.
+    expect(host.querySelector('.ssis-expr-live-main')!.textContent!.split('Syntax error')).toHaveLength(2)
+    expect(host.querySelector('.ssis-expr-diag-area')!.getAttribute('aria-live')).toBe('polite')
 
     // DT_BOOL "1" and "-1" both render as True
     const flagOne = host.querySelector<HTMLSelectElement>('select[aria-label="Test override for @[User::FlagOne]"]')!
@@ -583,5 +613,162 @@ describe('ExpressionEditorModal', () => {
       await Promise.resolve()
     })
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('what the Expression Editor lists', () => {
+  const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+    valid: true, resultType: 'DT_I4', resultValue: '1', isNull: false, tokens: [], diagnostics: [], referencedVariables: []
+  }))
+  const open = (request: Partial<SsisExpressionEditorRequest>, loadScope: (request: SsisExpressionEditorRequest) => Promise<SsisExpressionScope>) => {
+    evaluate.mockClear()
+    const host = mount(createElement(ExpressionEditorModal, {
+      request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '1', ...request }, loadScope, evaluate, onApply: vi.fn(), onCancel: vi.fn()
+    }))
+    return { list: () => host.querySelector('.ssis-expr-ref-col')!.textContent!.replace('Variables & ParametersDouble-click to insert', ''), filter: (text: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[type="search"]')!, text) }) }
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  const studioWith = (api: object) => {
+    const studio = new SsisStudioService({ platform: 'win32', ...api } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    cleanups.push(() => studio.dispose())
+    return studio
+  }
+
+  it('reads the variables of the package for a request without them, and evaluates where they are', async () => {
+    vi.useFakeTimers()
+    let answer: (scope: SsisExpressionScope) => void = () => {}
+    const loadScope = vi.fn((_request: SsisExpressionEditorRequest) => new Promise<SsisExpressionScope>(resolve => { answer = resolve }))
+    const { list, filter } = open({ scopeId: 'Package\\Seq\\New Task' }, loadScope)
+    expect(loadScope).toHaveBeenCalledOnce()
+    await settle()
+    expect(list()).toBe('Loading variables…')
+    expect(evaluate).not.toHaveBeenCalled()
+    await act(async () => { answer({ variables: [{ scope: 'User', name: 'Score', dataType: 'DT_I4', valuePreview: '7' }], scopeId: 'Package\\Seq' }) })
+    await settle()
+    expect(list()).toBe('@[User::Score]7')
+    expect(evaluate.mock.lastCall![0]).toMatchObject({ scopeId: 'Package\\Seq', packageId: 'pkg-1' })
+    expect(evaluate.mock.lastCall![0]).not.toHaveProperty('parentScopeIds')
+    // The backend has the values of the package itself.
+    expect(evaluate.mock.lastCall![0].overrides).toBeUndefined()
+    filter('nothing like it')
+    expect(list()).toBe('No matching variables.')
+    const moved = open({ scopeId: 'Package\\Other\\Seq' }, async () => ({ variables: [], scopeId: 'Package\\Seq', parentScopeIds: ['Package\\Other', 'Package'] }))
+    await settle()
+    await settle()
+    expect(moved.list()).toBe('No variables or parameters here.')
+    expect(evaluate.mock.lastCall![0]).toMatchObject({ scopeId: 'Package\\Seq', parentScopeIds: ['Package\\Other', 'Package'] })
+  })
+
+  it('says why its list is empty', async () => {
+    vi.useFakeTimers()
+    const none = open({}, async () => ({ variables: [] })), failed = open({ scopeId: 'Package\\Seq' }, async () => { throw new Error('locked') })
+    await settle()
+    expect(none.list()).toBe('No variables or parameters here.')
+    expect(failed.list()).toBe('The variables of the package could not be read.')
+    expect(evaluate.mock.lastCall![0].scopeId).toBeUndefined()
+  })
+
+  it('lists the package\'s variables after the columns of a Data Flow, and keeps a list that is already whole', async () => {
+    vi.useFakeTimers()
+    const loadScope = vi.fn(async () => ({ variables: [{ scope: 'User', name: 'Rate', dataType: 'DT_R8' }] }))
+    const flow = open({ variables: [{ scope: 'Column', name: 'Amount', dataType: 'DT_I4' }] }, loadScope)
+    await settle()
+    expect(flow.list()).toBe('[Amount]DT_I4@[User::Rate]DT_R8')
+    loadScope.mockClear()
+    const whole = open({ variables: [{ scope: 'System', name: 'PackageName', dataType: 'DT_WSTR' }] }, loadScope)
+    await settle()
+    expect(whole.list()).toBe('@[System::PackageName]DT_WSTR')
+    expect(loadScope).not.toHaveBeenCalled()
+  })
+
+  it('finds the closest scope the saved package has', () => {
+    const at = (refId: string | undefined) => nearestScopeId(varsSnapshot.scopes, refId)
+    expect(['package\\seq', 'Package\\Seq\\New Task', 'Package\\Seq\\DF\\Derived Column', 'Package\\New', 'Package'].map(at)).toEqual(['Package\\Seq', 'Package\\Seq', 'Package\\Seq\\DF', 'Package', 'Package'])
+    expect([undefined, '', '{4444}'].map(at)).toEqual([undefined, undefined, undefined])
+    // A handler stands in the item it is for, at any depth.
+    expect(['Package.EventHandlers[OnError]\\Mail', 'Package\\Seq.EventHandlers[OnError]', 'Package\\Seq.EventHandlers[OnError]\\Mail', 'Package\\Seq\\DF.EventHandlers[OnError]\\New\\Mail'].map(at)).toEqual(['Package', 'Package\\Seq', 'Package\\Seq', 'Package\\Seq\\DF'])
+    const names = (scopeId?: string) => expressionVariableRefs(varsSnapshot, { scopeId }).map(item => `${item.scope}::${item.name}`)
+    expect(names()).toEqual(['$Project::TargetBatchDate', 'User::StagingRowCount', 'System::PackageName'])
+    expect(names('Package\\Seq\\DF')).toEqual(['$Project::TargetBatchDate', 'User::StagingRowCount', 'User::ArchivePath', 'System::PackageName'])
+  })
+
+  // The open package the snapshot was saved from, with the DTSIDs both have.
+  const item = (refId: string, dtsId: string, executables: readonly SsisExecutableDto[] = [], eventHandlers: readonly SsisEventHandlerDto[] = []): SsisExecutableDto => ({
+    id: dtsId, refId, dtsId, objectName: refId.split('\\').at(-1)!, creationName: 'STOCK:SEQUENCE', kind: 'Sequence', isContainer: true, disabled: false, delayValidation: false,
+    hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables, precedenceConstraints: [], eventHandlers
+  })
+  const handler = (refId: string, executables: readonly SsisExecutableDto[]): SsisEventHandlerDto => ({ id: '{EH}', refId, dtsId: '{EH}', eventName: 'OnError', disabled: false, executables, precedenceConstraints: [] })
+  const savedIds: Record<string, string> = { Package: '{P}', 'Package\\Seq': '{S}', 'Package\\OtherSeq': '{O}', 'Package\\Seq\\DF': '{D}' }
+  const saved = { ...varsSnapshot, scopes: varsSnapshot.scopes.map(scope => ({ ...scope, dtsId: savedIds[scope.id]! })) }
+  const model = (executables: readonly SsisExecutableDto[]): PackageDesignerModel => ({ executables, precedenceConstraints: [], eventHandlers: [], layout: { version: 1, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} } as unknown as PackageDesignerModel['layout'] })
+
+  it('keeps the variables of a container that was renamed or moved and not saved', () => {
+    const at = (executables: readonly SsisExecutableDto[], refId: string) => {
+      const position = scopePosition(saved.scopes, refId, scopeItemsAround(model(executables), refId))
+      return [position.scopeId, position.parentScopeIds, expressionVariableRefs(saved, position).filter(ref => ref.scope === 'User').map(ref => ref.name)]
+    }
+    const flow = (parent: string) => item(`${parent}\\DF`, '{D}'), other = item('Package\\OtherSeq', '{O}')
+    const own = ['StagingRowCount', 'ArchivePath']
+    // As saved, and renamed: the data flow, a component in it, a new task and a task in a new handler.
+    expect(at([item('Package\\Seq', '{S}', [flow('Package\\Seq')]), other], 'Package\\Seq\\DF')).toEqual(['Package\\Seq\\DF', undefined, own])
+    const renamed = [item('Package\\Renamed', '{S}', [flow('Package\\Renamed'), item('Package\\Renamed\\New', '{N}')], [handler('Package\\Renamed.EventHandlers[OnError]', [item('Package\\Renamed.EventHandlers[OnError]\\Mail', '{M}')])]), other]
+    for (const refId of ['Package\\Renamed\\DF', 'package\\renamed\\df\\Derived Column']) expect(at(renamed, refId)).toEqual(['Package\\Seq\\DF', undefined, own])
+    for (const refId of ['Package\\Renamed', 'Package\\Renamed\\New', 'Package\\Renamed.EventHandlers[OnError]\\Mail']) expect(at(renamed, refId)).toEqual(['Package\\Seq', undefined, own])
+    // Another container that took the name has none of its variables, and neither has one whose name only starts alike.
+    expect(at([item('Package\\Renamed', '{S}'), item('Package\\Seq', '{X}', [item('Package\\Seq\\Task', '{T}')])], 'Package\\Seq\\Task')).toEqual(['Package', undefined, ['StagingRowCount']])
+    expect(at([item('Package\\Seq', '{S}'), item('Package\\Seq.2', '{X}')], 'Package\\Seq.2')).toEqual(['Package', undefined, ['StagingRowCount']])
+    // Moved, it has its own variables and those of its new surroundings.
+    const start = { executables: [item('Package\\Seq', '{S}', [flow('Package\\Seq')]), other], precedenceConstraints: [], layout: { nodes: {}, annotations: [] } }
+    const moved = reparentExecutables(start, new Set(['{S}']), '{O}', 0, 0).state.executables
+    expect(at(moved, 'Package\\OtherSeq\\Seq\\DF')).toEqual(['Package\\Seq\\DF', ['Package\\Seq', 'Package\\OtherSeq', 'Package'], ['StagingRowCount', 'ArchivePath', 'SiblingSecretVar']])
+    const left = reparentExecutables(start, new Set(['{D}']), null, 0, 0).state.executables
+    expect(at(left, 'Package\\DF')).toEqual(['Package\\Seq\\DF', ['Package'], ['StagingRowCount']])
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: ['Package'] }).success).toBe(true)
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: Array(129).fill('Package') }).success).toBe(false)
+  })
+
+  it('reads a package, or the parameters of a project, without counting as an editor of it', async () => {
+    const getPackageVariables = vi.fn(async () => ({ ok: true, value: { ...varsSnapshot, fileSha256: 'a'.repeat(64) } }))
+    const getProjectParams = vi.fn(async () => ({ ok: true, value: { parameters: [
+      { id: '1', name: 'Tag', dataType: 9, dataTypeName: 'Int32', sensitive: false, required: false, hasValue: true, value: '3', description: '' },
+      { id: '2', name: 'Key', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: true, value: null, description: '' }
+    ] } }))
+    const studio = studioWith({ ssisStudio: { getPackageVariables, getProjectParams, onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } })
+    const give = vi.spyOn((studio as unknown as { connPkgCtrl: { changes: { give(): void } } }).connPkgCtrl.changes, 'give')
+    const request = { projectId: 'proj-1', targetLabel: '', propertyName: '', initialExpression: '' }
+    const scope = await studio.getExpressionScope({ ...request, packageId: 'pkg-1', scopeId: 'Package\\Seq\\New Task' })
+    expect(scope.scopeId).toBe('Package\\Seq')
+    expect(scope.variables.map(item => item.name)).toContain('ArchivePath')
+    expect(give).not.toHaveBeenCalled()
+    expect(await studio.getExpressionScope(request)).toEqual({ variables: [
+      { scope: '$Project', name: 'Tag', dataType: 'DT_I4', valuePreview: '3' }, { scope: '$Project', name: 'Key', dataType: 'DT_WSTR(4000)', valuePreview: '[SENSITIVE]' }
+    ] })
+  })
+
+  it('gets its scope from the studio', async () => {
+    const { default: SsisStudioModals } = await import('../src/renderer/src/ssis-studio/SsisStudioModals')
+    const { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+    vi.useFakeTimers()
+    evaluate.mockClear()
+    const studio = studioWith({ ssisStudio: { getPackageVariables: async () => ({ ok: true, value: saved }), onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } })
+    vi.spyOn(studio, 'evaluateExpression').mockImplementation(evaluate)
+    // The package is open in its designer, where the container is renamed and not saved.
+    let open = model([item('Package\\Seq', '{S}', [item('Package\\Seq\\DF', '{D}')])])
+    const properties = new SsisPropertiesStore(), source = createPackageLivePropertySource({
+      packageId: 'pkg-1', getModel: () => open, getGraphMeta: () => ({ packageName: 'Nightly', refId: 'Package' }) as SsisPackageGraphDto, getAuthoritativeDataFlows: () => ({}), getProjectProtectionLevel: () => undefined,
+      getRevision: () => 1, subscribe: () => () => {}, commitModel: next => { open = next }, isDirty: () => true, save: async () => true
+    })
+    cleanups.push(() => properties.dispose())
+    properties.registerLiveSource(source)
+    const target = { kind: 'executable' as const, packageId: 'pkg-1', executableId: '{S}' } as Parameters<typeof source.apply>[0]
+    expect(source.apply(target, source.describe(target)!.find(row => row.value === 'Seq')!.id, 'Renamed')).toBe(true)
+    mount(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: { properties } } as never, children: createElement(SsisStudioModals, { liveConnections: [] as never }) }))
+    const request = { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::ArchivePath]' }
+    for (const [scopeId, listed] of [['Package\\Renamed\\DF', true], ['Package', false]] as const) {
+      await act(async () => { void openExpressionEditor({ ...request, scopeId }) })
+      await settle()
+      expect(document.querySelector('[role="listbox"][aria-label="Variables and parameters"]')!.textContent!.includes('@[User::ArchivePath]')).toBe(listed)
+      expect(evaluate.mock.lastCall![0].scopeId).toBe(listed ? 'Package\\Seq\\DF' : 'Package')
+    }
   })
 })

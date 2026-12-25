@@ -108,7 +108,7 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const okChecks = checks.filter(check => check.severity === 'ok')
   const unreadChecks = checks.filter(check => check.severity === 'unread')
   return <DocumentFrame id={`agent-overview-${documentId}`} title="SQL Server Agent" subtitle="Overview"
-    crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
+    crumbs={[{ label: state.label }]}
     state={statusBadge} tools={tools} verbs={verbs} facts={factItems} attributes={{ 'data-agent-overview': documentId }}>
     <div className="agent-overview">
       {unavailable ? <EmptyState icon="agent" title="The Agent overview is not available" detail={unavailable} />

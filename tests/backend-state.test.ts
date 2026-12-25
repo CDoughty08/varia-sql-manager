@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BackendState } from '../src/shared/contracts'
-import { BackendStateService, liveGeneration } from '../src/renderer/src/services/backend'
+import { BackendStateService, backendSeverity, liveGeneration } from '../src/renderer/src/services/backend'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { noticeText } from '../src/renderer/src/BackendBanner'
+import { stylesheetRules } from './fixtures/css-rules'
 import { backendApi, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
@@ -66,6 +67,138 @@ describe('BackendStateService', () => {
     service.receive({ status: 'starting', generation: 2 })
     expect(connections.get('server-a')?.lost).toBe(true)
   })
+  it('says once every connection a restart took is live again or removed, and not before', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    const recovered = () => service.getSnapshot().notice?.recovered
+    for (const server of ['server-a', 'server-b']) connections.add(connectionInfo(server, 1), options)
+    service.receive({ ...restarting(1, 'crash', 2, 1), details: 'boom' } as BackendState)
+    service.receive(readyBackend(2))
+    connections.replace('server-a', connectionInfo('server-a2', 2), options)
+    expect(recovered()).toBeUndefined()
+    connections.remove('server-b')
+    expect(recovered()).toBe(true)
+    expect(noticeText(service.getSnapshot().notice!)).toMatch(/nothing was re-run\. These connections no longer need reconnecting\.$/)
+    // The next loss is news of its own: those counted before are all settled, their cause and details with them.
+    service.receive(restarting(2, 'manual', 1))
+    expect(service.getSnapshot().notice).toEqual({ unexpected: false, connections: 1, queries: 0 })
+  })
+  it('keeps waiting for a target whose reconnect is running or failed', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targetId = '00000000-0000-4000-8000-000000000001', options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    const connect = (generation: number, handle: string) => connections.accept({ ...connectionInfo(handle), generation }, options, targetId,
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(options, generation, targetId)!)
+    expect(connect(1, '00000000-0000-4000-8000-000000000010').status).toBe('accepted')
+    service.receive(restarting(1, 'crash', 1))
+    service.receive(readyBackend(2))
+    const attempt = connections.beginConnect(options, 2, targetId)!
+    expect(service.getSnapshot().notice?.recovered).toBeUndefined()
+    connections.failAttempt(attempt, 'network')
+    expect(service.getSnapshot().notice?.recovered).toBeUndefined()
+    expect(connect(2, '00000000-0000-4000-8000-000000000011').status).toBe('accepted')
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+  })
+  it('waits no more for a lost server taken out of Object Explorer, though a query still names it', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targetId = '00000000-0000-4000-8000-000000000001', options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    connections.accept({ ...connectionInfo('00000000-0000-4000-8000-000000000010'), generation: 1 }, options, targetId,
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(options, 1, targetId)!)
+    service.receive(restarting(1, 'crash', 1))
+    service.receive(readyBackend(2))
+    expect(service.getSnapshot().notice?.recovered).toBeUndefined()
+    connections.remove(connections.getSnapshot()[0]!.id)
+    expect(connections.connectionTargets.get(targetId)).toMatchObject({ inExplorer: false, lifecycle: { state: 'lost' } })
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+  })
+  it('keeps waiting for a server from an earlier crash whose reconnect failed when another crash comes', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targets = { a: '00000000-0000-4000-8000-000000000001', b: '00000000-0000-4000-8000-000000000002' }
+    const optionsOf = (server: string) => ({ server, database: '', authentication: 'windows' as const, trustServerCertificate: false })
+    const connect = (server: 'a' | 'b', generation: number, handle: number) => connections.accept({ ...connectionInfo(`00000000-0000-4000-8000-0000000000${handle}`), generation }, optionsOf(server), targets[server],
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(optionsOf(server), generation, targets[server])!)
+    connect('a', 1, 10)
+    connect('b', 1, 11)
+    service.receive(restarting(1, 'crash', 2))
+    service.receive(readyBackend(2))
+    connections.failAttempt(connections.beginConnect(optionsOf('a'), 2, targets.a)!, 'network')
+    connect('b', 2, 12)
+    service.receive(restarting(2, 'crash', 1))
+    service.receive(readyBackend(3))
+    connect('b', 3, 13)
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 0 })
+    connect('a', 3, 14)
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+    // A dismissed notice waits for nothing: the next one is only about its own losses.
+    service.receive(restarting(3, 'crash', 2))
+    service.receive(readyBackend(4))
+    connections.failAttempt(connections.beginConnect(optionsOf('a'), 4, targets.a)!, 'network')
+    connect('b', 4, 15)
+    service.dismiss()
+    service.receive(restarting(4, 'crash', 1))
+    service.receive(readyBackend(5))
+    connect('b', 5, 16)
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 0, recovered: true })
+  })
+  it('waits only for what the restart took, not for a server that was offline before it', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targets = { a: '00000000-0000-4000-8000-000000000001', b: '00000000-0000-4000-8000-000000000002' }
+    const optionsOf = (server: string) => ({ server, database: '', authentication: 'windows' as const, trustServerCertificate: false })
+    const handleOf = (handle: number) => `00000000-0000-4000-8000-0000000000${handle}`
+    const connect = (server: 'a' | 'b', generation: number, handle: number) => connections.accept({ ...connectionInfo(handleOf(handle)), generation }, optionsOf(server), targets[server],
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(optionsOf(server), generation, targets[server])!)
+    const settled = { unexpected: true, connections: 1, queries: 0, recovered: true }
+    connect('a', 1, 10)
+    connect('b', 1, 11)
+    service.receive(restarting(1, 'crash', 2))
+    service.receive(readyBackend(2))
+    // Dismissed, and nobody tried to reconnect a since.
+    service.dismiss()
+    connect('b', 2, 12)
+    service.receive(restarting(2, 'crash', 1))
+    service.receive(readyBackend(3))
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 0 })
+    connect('b', 3, 13)
+    expect(service.getSnapshot().notice).toEqual(settled)
+    // A reconnect of a that the next crash cuts off held no connection either.
+    service.dismiss()
+    connections.beginConnect(optionsOf('a'), 3, targets.a)
+    service.receive(restarting(3, 'crash', 1))
+    service.receive(readyBackend(4))
+    connect('b', 4, 14)
+    expect(service.getSnapshot().notice).toEqual(settled)
+    // Nor did one whose own connection had dropped.
+    service.dismiss()
+    connect('a', 4, 15)
+    expect(connections.connectionTargets.markHandleLost({ id: handleOf(15), generation: 4 })).toBe(true)
+    service.receive(restarting(4, 'crash', 1))
+    service.receive(readyBackend(5))
+    connect('b', 5, 16)
+    expect(service.getSnapshot().notice).toEqual(settled)
+    // Back again, a counts again, also when its loss was marked before the backend's own report of it.
+    service.dismiss()
+    connect('a', 5, 17)
+    connections.markLostBefore(6)
+    service.receive(restarting(5, 'crash', 2))
+    service.receive(readyBackend(6))
+    connect('b', 6, 18)
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 2, queries: 0 })
+    connect('a', 6, 19)
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+  })
+  it('gives each state one severity: a silent backend warns, a stopped one is an error', () => {
+    expect((['starting', 'ready', 'unresponsive', 'restarting', 'failed', 'stopped'] as const).map(status => backendSeverity({ status } as BackendState)))
+      .toEqual([undefined, undefined, 'warning', 'error', 'error', 'error'])
+    // The status bar of either window and the backend's dot take it from there.
+    for (const file of ['App.tsx', 'editor-groups/QueryPopoutWindow.tsx']) expect(readFileSync(join(__dirname, '..', 'src/renderer/src', file), 'utf8')).toContain('severity ?? (activeRunning')
+    const fills = (selector: string) => stylesheetRules().find(rule => rule.selector === selector)?.declarations.find(item => item.property === 'background')?.value
+    expect(['.status-bar[data-state="warning"]', '.status-bar[data-state="error"]', '.status-dot.warning', '.status-dot.error'].map(fills))
+      .toEqual(['var(--varia-banner-warningBackground)', 'var(--varia-statusBar-errorBackground)', 'var(--varia-warningForeground)', 'var(--varia-errorForeground)'])
+  })
   it('words the banner for unexpected and manual restarts', () => {
     expect(noticeText({ unexpected: true, connections: 2, queries: 1 })).toBe('The SQL backend stopped unexpectedly and was restarted. 2 connections were lost and 1 running query was stopped; nothing was re-run.')
     expect(noticeText({ unexpected: true, connections: 1, queries: 0 })).toBe('The SQL backend stopped unexpectedly and was restarted. 1 connection was lost and 0 running queries were stopped; nothing was re-run.')
@@ -110,12 +243,21 @@ describe('backend context keys and commands', () => {
     documents.create('a.sql', '', 'master', 'server-b')
     await commands.execute('connection.reconnect', undefined, 'menu')
     expect(host.reconnect).toHaveBeenCalledWith('server-b')
+    // The backend's notice asks for the focus to stay with the document.
+    await commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar')
+    expect(host.reconnect).toHaveBeenLastCalledWith('server-b', { keepFocus: true })
     // Otherwise a picker over the lost connections only.
     documents.create('b.sql', '', 'master')
     connect(connectionInfo('server-c', 2))
     await commands.execute('connection.reconnect', undefined, 'palette')
     expect(quickInput.getSnapshot()).toMatchObject({ visible: true, ariaLabel: 'Reconnect' })
     expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['server-a', 'server-b'])
+    quickInput.accept()
+    expect(host.reconnect).toHaveBeenLastCalledWith('server-a')
+    // Picked after the notice's button, too, the focus stays with the document.
+    await commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar')
+    quickInput.accept()
+    expect(host.reconnect).toHaveBeenLastCalledWith('server-a', { keepFocus: true })
     api.restartBackend.mockResolvedValueOnce({ ok: false, error: 'Untrusted IPC sender.' })
     quickInput.hide('cancel')
     await commands.execute('backend.restart', undefined, 'palette')

@@ -13,7 +13,7 @@ import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type Q
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
-import { useQueryPromptWaiting } from '../query-prompts'
+import { useQueryPromptWaiting, useUnsentRunWaiting } from '../query-prompts'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
@@ -82,11 +82,11 @@ function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
 }
 
 /** What the tab's run is doing: executing, or waiting at its own prompt (safety, Run Mode or cost), which shows over this query's editor
- *  and is marked here too, for a tab not in view. */
+ *  and is marked here too, for a tab not in view (`asking`). Until it is sent, the checks around the prompt are not execution either. */
 function useTabRun(workbench: Workbench, id: string) {
   const running = useServiceSelector(workbench.queries, snapshot => !!snapshot[id]?.running)
-  const waiting = useQueryPromptWaiting(id)
-  return { running, waiting, state: waiting ?? (running ? 'Executing' : undefined) }
+  const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id)
+  return { executing: running && !unsent, asking: !!prompt, state: prompt ?? unsent ?? (running ? 'Executing' : undefined) }
 }
 
 /** The language that tints a query tab's icon; undefined for any other document. */
@@ -97,23 +97,23 @@ export const tabDialect = (tab: QueryTab): TabDialect | undefined =>
 export function useSqlTabMarks(id: string): TabMarks {
   const workbench = useWorkbench()
   const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
-  const { state, waiting } = useTabRun(workbench, id)
+  const { state, asking } = useTabRun(workbench, id)
   const { presentation, multiSummary } = useTabConnection(workbench, tab)
   const production = multiSummary?.prodCount
   return {
     ...tab?.multiMode ? production ? { environment: 'Production', environmentAbout: `${production} Production` } : {} : { environment: presentation.environment },
-    ...state ? { run: state, waiting: !!waiting } : {}
+    ...state ? { run: state, waiting: asking } : {}
   }
 }
 
-/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
+/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or being checked, or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
 export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const workbench = useWorkbench(), id = api.id
   const { windowId, focusShown = () => workbench.documents.focusActive() } = useContext(PaneWindowContext)
   const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
   const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
   const query = useServiceSelector(workbench.queries, snapshot => snapshot[id])
-  const { running, waiting, state: runState } = useTabRun(workbench, id)
+  const { executing, asking, state: runState } = useTabRun(workbench, id)
   const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
@@ -216,7 +216,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
       <div className="tab-content">
         <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
-          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{waiting ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={waiting} /> : running && <Icon name="loading" spin className="tab-running" label="Executing" />}
+          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{runState && asking ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={runState} /> : runState && <Icon name="loading" spin className="tab-running" label={runState} />}
         </>}</div>
         {metadata && <div className="tab-metadata">
           {isMulti && multiSummary ? <>
@@ -243,6 +243,6 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <TabCloseButton name={tab.name} title={running ? `Close ${tab.name} (its query is executing)` : undefined} {...closing} />
+    <TabCloseButton name={tab.name} title={executing ? `Close ${tab.name} (its query is executing)` : undefined} {...closing} />
   </div>
 }

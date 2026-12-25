@@ -203,13 +203,12 @@ describe('focusWindowOf', () => {
 })
 
 describe('focusFirst', () => {
-  it('tries the selectors in their order and passes over what cannot take focus', () => {
+  it('tries the candidates in their order and passes over what cannot take focus', () => {
     const calls: string[] = [], doc: { activeElement: unknown } = { activeElement: null }
-    const element = (name: string, focusable: boolean) => ({ ownerDocument: doc, focus() { calls.push(name); if (focusable) doc.activeElement = this } })
-    const found: Record<string, unknown[]> = { pane: [element('pane', false)], button: [element('hidden', false), element('button', true), element('later', true)] }
-    const root = { querySelectorAll: (selector: string) => found[selector] ?? [] } as unknown as Element
-    expect(focusFirst(root, ['row', 'pane', 'button'])).toBe(true)
+    const element = (name: string, focusable: boolean) => ({ isConnected: true, ownerDocument: doc, closest: () => null, focus() { calls.push(name); if (focusable) doc.activeElement = this } }) as unknown as HTMLElement
+    const pane = element('pane', false), hidden = element('hidden', false)
+    expect(focusFirst([pane, hidden, element('button', true), element('later', true)])).toBe(true)
     expect(calls).toEqual(['pane', 'hidden', 'button'])
-    expect(focusFirst(root, ['row'])).toBe(false)
+    expect(focusFirst([])).toBe(false)
   })
 })

@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { multiTargetSummaryText, queryStatusModel, serverText, versionLabel, type QueryStatusInput } from '../src/renderer/src/results/query-status'
+import { checkingRun, multiTargetSummaryText, queryStatusModel, serverText, versionLabel, type QueryStatusInput } from '../src/renderer/src/results/query-status'
 import { statusLeads } from '../src/renderer/src/results/status'
 import { iconSpec } from '../src/shared/icons'
 import QueryStatusBar, { deriveMultiStatus, markSqueezed } from '../src/renderer/src/QueryStatusBar'
@@ -71,10 +72,22 @@ describe('the query status bar', () => {
     expect(segment({})).toEqual(['ready', 'plug', 'Connected.', ...facts])
     expect(segment({ running: true, run: run('running'), now: 63_500 })).toEqual(['ready', 'plug', 'Connected.', ...facts])
     for (const status of ['completed', 'completedWithErrors', 'failed', 'cancelled', 'timedOut', 'lost', 'closed'] as const) expect(segment({ run: run(status) }), status).toEqual(['ready', 'plug', 'Connected.', ...facts])
-    expect(segment({ connection: { ...connection, lost: true }, run: run('failed') })).toEqual(['error', 'debug-disconnect', 'Connection lost.', 'Server: sql01 (connection lost)', 'Database: AppData'])
+    expect(segment({ connection: { ...connection, lost: true }, run: run('failed') })).toEqual(['error', 'debug-disconnect', 'Connection lost.', 'Server: sql01', 'Database: AppData'])
+    expect(segment({ connection: { ...connection, displayName: 'Reporting', disconnected: true } })).toEqual(['disconnected', 'debug-disconnect', 'Disconnected.', 'Server: Reporting', 'Database: AppData'])
     expect(segment({ connection: undefined })).toEqual(['disconnected', 'debug-disconnect', 'Disconnected.'])
     // Its time and row settings are the classic bar's; the segment ignores them.
     expect(segment({ settings: { ...settings, 'textEditor.statusBar.executionTime': 'end', 'textEditor.statusBar.showRowCount': true }, run: run('completed') })).toEqual(['ready', 'plug', 'Connected.', ...facts])
+  })
+  it('names the prompt a run waits at in place of running, on one server or many', () => {
+    const waiting = 'Waiting for safety confirmation'
+    const bar = queryStatusModel(input({ waiting, run: run('completed') }))
+    expect([bar.tone, bar.icon, bar.text]).toEqual(['ready', 'warning', 'Waiting for safety confirmation.'])
+    const multi = queryStatusModel(input({ waiting, multiMode: 'same', multiTargets: [{ provider: 'sqlserver', connected: true, enabled: true }], multiStatus: 'completed' }))
+    expect([multi.tone, multi.icon, multi.text]).toEqual(['ready', 'warning', 'Waiting for safety confirmation.'])
+    const checking = queryStatusModel(input({ waiting: checkingRun, run: run('completed') }))
+    expect([checking.tone, checking.icon, checking.text]).toEqual(['ready', 'loading', 'Checking the query…'])
+    // The window's own status bar keeps to the connection's facts.
+    expect(queryStatusModel(input({ waiting, variant: 'segment' })).text).toBe('Connected.')
   })
   it('counts elapsed time while a query runs, and shows the run\'s own time after', () => {
     // A run without a summary took until it ended, not until now.
@@ -108,6 +121,11 @@ describe('the query status bar', () => {
     expect(serverText({ server: 'sql01', displayName: 'Production', productVersion: '17.0.1000.7' })).toBe('Production (17.0)')
     expect(serverText({ server: 'sql01' })).toBe('sql01')
     expect(serverText({ server: 'sql01', productVersion: '17.0.1000.7', lost: true })).toBe('sql01 (connection lost)')
+    // Beside a sentence about the run, only the server's segment says that its connection has gone; the tooltip always does.
+    const gone = { ...connection, disconnected: true }, ended = queryStatusModel(input({ connection: gone, run: run('completed') }))
+    expect([ended.text, texts(ended)[0]]).toEqual(['Query executed successfully.', 'Server: sql01 Disconnected'])
+    const idle = queryStatusModel(input({ connection: gone }))
+    expect([idle.text, texts(idle)[0], idle.place]).toEqual(['Disconnected.', 'Server: sql01', 'sql01 Disconnected | AppData'])
     // A lost connection has no session to show.
     expect(queryStatusModel(input({ connection: { ...connection, lost: true }, session: { login: 'sa', spid: 52 } })).segments.map(segment => segment.key)).toEqual(['server', 'database'])
   })
@@ -149,6 +167,56 @@ describe('the query status facts\' environment tag', () => {
     // Its height is the filled bar's, and does not come from what is in it.
     expect(stylesheetRules().find(({ selector }) => selector === '.query-status-bar')?.declarations).toEqual(expect.arrayContaining([
       expect.objectContaining({ property: 'height', value: 'var(--varia-status)' }), expect.objectContaining({ property: 'flex-shrink', value: '0' })]))
+  })
+
+  it('says that the run waits at its prompt, without the running color, until the run is sent', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
+    const tab: QueryTab = fixture.documents.create('SQLQuery1.sql', 'DELETE dbo.Orders', 'master', 'c1')
+    const connection: LiveConnection = { id: 'c1', server: 'sql01', database: 'master', serverVersion: '16.00.4135', generation: 1, options: { server: 'sql01', database: 'master', authentication: 'windows', trustServerCertificate: false } }
+    const running = (gated: boolean) => ({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'c1', startedAt: 1, ...gated ? { gated } : {} } } }) as never
+    const snapshot = vi.spyOn(fixture.queries, 'getSnapshot').mockReturnValue(running(true))
+    vi.spyOn(fixture.queries, 'isRunning').mockReturnValue(true)
+    const stop = new AbortController()
+    void fixture.safetyPrompts.ask({ tabId: tab.id, sql: 'DELETE dbo.Orders', serverName: 'sql01', environment: 'Production', statements: [] } as never, stop.signal)
+    const show = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { ...fixture, theme } as unknown as Workbench, children: createElement(QueryStatusBar, { tab, connection, variant: 'bar' }) }))
+    const waiting = show()
+    expect(waiting).toContain('Waiting for safety confirmation.')
+    expect(waiting).not.toContain('data-tone="executing"')
+    // The same prompt beside a run that was sent leaves it executing.
+    snapshot.mockReturnValue(running(false))
+    const sent = show()
+    expect(sent).not.toContain('Waiting for')
+    expect(sent).toContain('data-tone="executing"')
+    stop.abort()
+    // The checks before a prompt, or with none to ask, are not the run either.
+    snapshot.mockReturnValue(running(true))
+    const checking = show()
+    expect(checking).toContain('Checking the query…')
+    expect(checking).not.toContain('data-tone="executing"')
+  })
+
+  it('puts the open transaction chip after the window status bar\'s facts and before the query window bar\'s, so neither moves', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
+    const connection: LiveConnection = { id: 'c1', server: 'sql01', database: 'master', serverVersion: '16.00.4135', generation: 1, options: { server: 'sql01', database: 'master', authentication: 'windows', trustServerCertificate: false } }
+    const tab: QueryTab = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master', 'c1')
+    const state = { [tab.id]: { transaction: { connectionId: 'c1', tranCount: 2, tranState: 'open' as const, xactState: 'committable' as const } } }
+    vi.spyOn(fixture.queries, 'getSnapshot').mockReturnValue(state as never)
+    vi.spyOn(fixture.connections, 'getSnapshot').mockReturnValue([connection])
+    const workbench = { ...fixture, theme } as unknown as Workbench
+    const order = (variant: 'segment' | 'bar') => {
+      const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab, connection, variant, compact: variant === 'segment' }) }))
+      return [html.indexOf('query-status-server'), html.indexOf('query-txn-status-chip')]
+    }
+    const [server, chip] = order('segment'), [barServer, barChip] = order('bar')
+    expect(chip).toBeGreaterThan(server)
+    expect(barChip).toBeGreaterThan(-1)
+    expect(barChip).toBeLessThan(barServer)
+    // Outside the facts, which give way to it, it is never cut off by a long server name.
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.query-status \.query-status-segments \{ margin-left: 0; overflow: hidden; \}$/m)
   })
 
   it('collapses the redundant plug icon and Connected label when compact is enabled for a ready connection, while keeping non-ready states prominent', () => {

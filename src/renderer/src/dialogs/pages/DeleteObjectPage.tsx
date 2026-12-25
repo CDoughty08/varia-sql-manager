@@ -9,6 +9,7 @@ import { queryWindowsOn } from '../database-gone'
 import { canCloseConnections, canDropMappedUsers, closeDescription, dropMappedUsersNote, loginDeleteRefusal, rollbackNote, type DeleteDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
 import Icon from '../../Icon'
+import PropertyField from '../../kit/PropertyField'
 
 const count = (value: number, one: string, many: string) => `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`
 
@@ -95,12 +96,12 @@ function OperatorReassign({ model, draft, editable }: { readonly model: DeleteTa
   const choices = model.reassignChoices ?? []
   return <fieldset className="object-dialog-options" disabled={!editable}>
     <p className="field-note">{uses.alerts + uses.jobs ? agentOperatorText.deleteUses(uses.alerts, uses.jobs) : agentOperatorText.deleteUnused}</p>
-    {uses.alerts + uses.jobs > 0 && <label className="object-dialog-reassign">{agentOperatorText.reassign}{' '}
-      <select value={draft.reassignTo ?? ''} aria-label={agentOperatorText.reassign} onChange={event => dialogs.updateDraft({ reassignTo: event.target.value || undefined })}>
+    {uses.alerts + uses.jobs > 0 && <PropertyField id="delete-operator-reassign" label={agentOperatorText.reassign}>
+      <select id="delete-operator-reassign" className="property-input" value={draft.reassignTo ?? ''} onChange={event => dialogs.updateDraft({ reassignTo: event.target.value || undefined })}>
         <option value="">{agentOperatorText.dropAll}</option>
         {choices.map(name => <option key={name} value={name}>{displayText(name)}</option>)}
       </select>
-    </label>}
+    </PropertyField>}
   </fieldset>
 }
 

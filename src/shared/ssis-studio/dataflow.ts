@@ -42,6 +42,16 @@ export const ssisDataFlowComponentKinds = [
 ] as const
 export type SsisDataFlowComponentKind = typeof ssisDataFlowComponentKinds[number]
 
+const installedComponentKinds: Readonly<Record<string, SsisDataFlowComponentKind>> = { 'dtstransform.rowcount': 'RowCount', 'dtstransform.copymap': 'CopyColumn' }
+
+/** Whether a component is a Merge, which has the kind of a Merge Join but none of its settings. */
+export const isMergeComponent = (component: Pick<SsisDataFlowComponentDto, 'componentClassId'>): boolean => component.componentClassId.toLowerCase() === 'microsoft.merge'
+
+/** The kind of an SSIS component that only the scan of installed ones offers, by its COM class with or without a version (DataFlowComponentCatalog.Classify reads the same). */
+export function installedComponentKind(creationName: string): SsisDataFlowComponentKind | undefined {
+  return installedComponentKinds[creationName.trim().toLowerCase().replace(/\.\d+$/, '')]
+}
+
 export const ssisDataFlowLimits = {
   maxComponents: 2048,
   maxPaths: 4096,

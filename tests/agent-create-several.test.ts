@@ -13,6 +13,7 @@ import { parseSsisCommand } from '../src/shared/agent/ssis-step'
 import type { AgentJobStepRecord } from '../src/shared/agent/steps'
 import type { ApiResult } from '../src/shared/contracts'
 import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { stylesheetRules } from './fixtures/css-rules'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -122,6 +123,34 @@ describe('Create several: the table', () => {
     expect(cut.table.rows).toHaveLength(createSeveralLimits.rows)
     expect(cut.cut).toBe(4)
   })
+  it('names no number in a button until there is something to add or create', () => {
+    expect([0, 1, 3].map(createSeveralText.pasteAdd)).toEqual(['Add rows', 'Add 1 row', 'Add 3 rows'])
+    expect([0, 1, 3].map(createSeveralText.review)).toEqual(['Review and create', 'Review and create 1 job', 'Review and create 3 jobs'])
+  })
+
+  it('keeps the row lines whole and the Check column in view, with the change mark inside its cell', () => {
+    const value = (selector: string, property: string) =>
+      stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    expect([value('.agent-several-table .agent-several-check', 'position'), value('.agent-several-table .agent-several-check', 'right')]).toEqual(['sticky', '0'])
+    // A sticky cell of a collapsed table leaves its lines behind.
+    expect(value('.agent-several-table', 'border-collapse')).toBe('separate')
+    expect(value('.agent-several-cell[data-changed]', 'box-shadow')).toContain('inset 2px')
+    // Few columns: the lines and the selected row still reach the frame, with Check at its edge.
+    expect(value('.agent-several-scroll > .agent-several-table', 'min-width')).toBe('100%')
+    expect(value('.agent-several-scroll > .agent-several-table > thead .agent-several-check', 'width')).toBe('100%')
+    // The cell bounds what a long message asks for, and nothing its pill: it takes the width the cell gets.
+    expect(value('.agent-several-table > tbody .agent-several-check', 'max-width')).toBe('min(316px, 40cqi)')
+    expect(stylesheetRules().filter(rule => rule.selector.includes('.agent-several') && rule.selector.includes('.status-pill'))).toEqual([])
+    // Over the columns that scroll under it, the pinned cell of the chosen row is opaque and as marked as the rest of the row.
+    expect(value('.agent-several-table tr[aria-selected="true"] > .agent-several-check', 'background')).toBe('linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)), var(--varia-editor-background)')
+    expect(value('.agent-several-table thead .agent-several-check', 'z-index')).toBe('1')
+    expect(value('.agent-several-cell[data-error]', 'box-shadow')).toBe('inset 2px 0 0 var(--varia-errorForeground)')
+    const forced = stylesheetRules().filter(rule => rule.at.join() === '@media (forced-colors: active)')
+    for (const [selector, line] of [['.agent-several-cell', '2px solid Canvas'], ['.agent-several-cell[data-error]', '2px dashed CanvasText'], ['.agent-several-table .agent-several-check', '1px solid CanvasText']] as const) {
+      expect(forced.find(rule => rule.selector === selector)?.declarations, selector).toContainEqual({ property: 'border-left', value: line })
+    }
+  })
+
   it('fills names from a pattern with the row\'s package, database, number and source, skipping created rows', () => {
     const context = contextOf()
     let table = addSeveralRow(addSeveralRow(startSeveral(context)))
@@ -339,11 +368,14 @@ describe('Create several: the document', () => {
     expect(several.phase).toBe('done')
     expect(several.skipped).toEqual([{ key: 'r4', reason: createSeveralText.existingName }])
     expect(several.table.rows.map(row => row.result?.state)).toEqual(['created', 'created', 'created', undefined, 'failed'])
-    // A created job that does not open says why until one does.
+    // A created job that does not open says why until one does, which then has the focus.
+    const focus = vi.spyOn(jobDocuments, 'focus')
     vi.spyOn(jobDocuments, 'openJob').mockImplementationOnce(() => { throw new Error('Connect to the server first.') }).mockReturnValueOnce('job')
     jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
     expect(notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))).toMatchObject({ severity: 'error', autoHide: false, message: expect.stringContaining('Connect to the server first.') })
+    expect(focus).not.toHaveBeenCalled()
     jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
+    expect(focus.mock.calls).toEqual([['job']])
     expect(documentToast(notifications, id)).toBeUndefined()
     expect(severalDoneText(several.table, 1)).toBe('Done: 3 jobs created (disabled), 1 failed and rolled back, 1 skipped. Each row was its own transaction.')
     expect(documents.get(id)?.dirty).toBe(true)
@@ -415,6 +447,10 @@ describe('Create several: the document', () => {
     jobDocuments.removeSeveralRow(id, 'r1')
     expect(jobDocuments.rowLinked(again)).toBe(false)
     expect(jobDocuments.canSave(again)).toBe(true)
+    // The row was checked in the table, so its editor says everything at once, not as each field is left.
+    jobDocuments.updateDraft(again, { name: '' })
+    expect(jobDocuments.problems(again).filter(problem => problem.required)).not.toEqual([])
+    expect(jobDocuments.shownProblems(again)).toEqual(jobDocuments.problems(again))
   })
   it('says so when a row is added to or duplicated in a full table, which stays as it is', async () => {
     const { jobDocuments, notifications } = opened()

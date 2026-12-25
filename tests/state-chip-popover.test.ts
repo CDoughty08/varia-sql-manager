@@ -421,7 +421,7 @@ describe('toasts beside an open popover', () => {
 })
 
 describe('NotificationBell, Toasts unmount hold, notifications.focus, and minimapVisibilityStore', () => {
-  it('keeps its place and the focus when empty, shows count and highest tone, and toggles tucked state', () => {
+  it('keeps its place when empty, and the focus with nowhere to hand it on, shows count and highest tone, and toggles tucked state', () => {
     const { notifications } = { notifications: new NotificationService({ timers: manualTimers().timers }) }
     const workbench = { notifications } as unknown as Workbench
     const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench, children: createElement(NotificationBell) }))
@@ -457,6 +457,30 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
     quiet()
     expect(document.activeElement).toBe(bell)
     notifications.dispose()
+  })
+
+  it('hands on the focus the bell had when its last notification leaves', async () => {
+    const notifications = new NotificationService({ timers: manualTimers().timers }), onFocusLost = vi.fn()
+    cleanups.push(() => notifications.dispose())
+    const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench: { notifications } as unknown as Workbench, children: createElement(NotificationBell, { onFocusLost }) }))
+    const come = () => { let id = 0; act(() => { id = notifications.notify({ severity: 'info', message: 'Info.' })! }); return id }
+    const leave = (id: number) => act(async () => { notifications.dismiss(id) })
+    // Without the focus the bell just goes quiet.
+    await leave(come())
+    expect(onFocusLost).not.toHaveBeenCalled()
+    const id = come()
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await leave(id)
+    expect(host.querySelector('.notification-bell')?.getAttribute('aria-disabled')).toBe('true')
+    expect(onFocusLost).toHaveBeenCalledOnce()
+    // With another application in front, placing the focus could raise the window: it waits for the user to come back.
+    const away = come(), front = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await leave(away)
+    expect(onFocusLost).toHaveBeenCalledOnce()
+    front.mockReturnValue(true)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(onFocusLost).toHaveBeenCalledTimes(2)
   })
 
   it('releases active hold on ToastView unmount and untucks via notifications.focus', async () => {

@@ -28,6 +28,7 @@ import { windows } from '../src/renderer/src/core/windows'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
 import { descriptor as resultDescriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
+import { cpuNow } from './fixtures/cpu-clock'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1025,9 +1026,9 @@ describe('PR #962 review regression coverage', () => {
       onShowAll: noop, onUnpinAll: noop, onResetOrder: noop, onClose: noop
     })
 
-    const mountStart = performance.now()
+    const mountStart = cpuNow()
     await act(async () => { root.render(createElement(ColumnPickerPopover, props(layout))) })
-    const mountMs = performance.now() - mountStart
+    const mountMs = cpuNow() - mountStart
 
     const popover = document.querySelector<HTMLElement>('.column-picker-popover')!
     expect(popover).not.toBeNull()
@@ -1051,9 +1052,9 @@ describe('PR #962 review regression coverage', () => {
 
     // Re-render after a layout mutation stays fast (O(n), no per-row normalize).
     const nextLayout = moveColumn(layout, total, 4, -1).state
-    const rerenderStart = performance.now()
+    const rerenderStart = cpuNow()
     await act(async () => { root.render(createElement(ColumnPickerPopover, props(nextLayout))) })
-    const rerenderMs = performance.now() - rerenderStart
+    const rerenderMs = cpuNow() - rerenderStart
     expect(rerenderMs).toBeLessThan(500)
   })
 
@@ -1469,21 +1470,21 @@ describe('PR #962 review regression coverage', () => {
     expect(expanded.blocks).toHaveLength(64 * 2048)
 
     // C1: remapSelection deduplicates in O(K) instead of O(K²).
-    const tRemap = performance.now()
+    const tRemap = cpuNow()
     const remapped = remapSelection(expanded, row => row, 200, total)
-    const remapMs = performance.now() - tRemap
+    const remapMs = cpuNow() - tRemap
     expect(remapped?.blocks).toHaveLength(64 * 2048)
     expect(remapMs).toBeLessThan(2000)
 
     // C3: describeSelection / unionCells runs O(K log K) segment-tree sweep and returns exact cell count (64 × 2,048 = 131,072).
-    const tUnion = performance.now()
+    const tUnion = cpuNow()
     const sentence = describeSelection(expanded, 200, total)
-    const unionMs = performance.now() - tUnion
+    const unionMs = cpuNow() - tUnion
     expect(sentence).toBe('131072 ranges selected, 131,072 cells')
     expect(unionMs).toBeLessThan(2000)
 
     // C2: hasOverlappingCopyBlocks handles 131,072 blocks (both disjoint and row-overlapping components) in O(K log K).
-    const tOverlap = performance.now()
+    const tOverlap = cpuNow()
     expect(hasOverlappingCopyBlocks(expanded, total, 200)).toBe(false)
     // Two row-overlapping groups that are strictly disjoint in columns (even cols on rows 0..4 vs odd cols on rows 2..6) => no overlap.
     const rowOverlapColDisjoint: GridSelection = {
@@ -1501,7 +1502,7 @@ describe('PR #962 review regression coverage', () => {
       blocks: [...expanded.blocks, { kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 2, column: 2 } }]
     }
     expect(hasOverlappingCopyBlocks(withOverlap, total, 200)).toBe(true)
-    const overlapMs = performance.now() - tOverlap
+    const overlapMs = cpuNow() - tOverlap
     expect(overlapMs).toBeLessThan(2000)
 
     // C1: GridView.swap() remaps drawnSelection (<= 64 blocks) and re-derives state.selection cleanly.
@@ -1547,9 +1548,9 @@ describe('PR #962 review regression coverage', () => {
     state.drawnSelection = { ...drawn, entry: key }
     state.selection = { ...expanded, entry: key }
 
-    const tFilter = performance.now()
+    const tFilter = cpuNow()
     expect(f.results.canFilterSelection(tab.id, key, 'in')).toBe(false)
-    expect(performance.now() - tFilter).toBeLessThan(500)
+    expect(cpuNow() - tFilter).toBeLessThan(500)
 
     // H1: uniform IPC guard refuses copying > 64 disjoint ranges even on default-layout copyPlanForLayout.
     expect(copyPlanForLayout(expanded, buildColumnViewLayout(total)).tooManyRanges).toBe(true)

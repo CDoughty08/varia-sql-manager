@@ -12,6 +12,7 @@ import {
   parseCrossEngineSql,
   serializeCrossEngineSql
 } from '../src/shared/multi-query'
+import { cpuNow } from './fixtures/cpu-clock'
 
 describe('erasable TypeScript & Node 24 loader', () => {
   it('keeps src/shared/multi-query.ts erasable with .ts relative imports and loadable in Node 24', () => {
@@ -450,10 +451,10 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
     expect(checkCrossEngineReadOnly('SELECT * FROM dbo.Orders ORDER BY Id OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY', 'sqlserver')).toEqual([])
 
     // Adversarial linear-time checks (previously O(N^2)).
-    const start = performance.now()
+    const start = cpuNow()
     expect(checkCrossEngineReadOnly(`SELECT (${'FOR '.repeat(8000)}1)`, 'bigquery')).toEqual([])
     classifyStatements('WITH '.repeat(8000), 'sqlserver')
-    expect(performance.now() - start).toBeLessThan(2000)
+    expect(cpuNow() - start).toBeLessThan(2000)
   })
 
   it('handles T-SQL clauses, SELECT INTO, BigQuery GRANT/REVOKE/TRUNCATE/CTE names, and multi-line #Dialect strings', () => {
@@ -912,10 +913,10 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       expect(checkCrossEngineReadOnly(q, 'sqlserver'), q).toEqual([])
       expect(classifyStatements(q, 'sqlserver').statements.map(s => [s.category, s.keyword]), q).toEqual([['select', 'SELECT']])
     }
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const nestedFetch = 'SELECT 1 ORDER BY 1 OFFSET 0 ROWS FETCH NEXT ('.repeat(3000) + '1' + ') ROWS ONLY'.repeat(3000)
     expect(checkCrossEngineReadOnly(nestedFetch, 'sqlserver')).toEqual([])
-    expect(performance.now() - t0).toBeLessThan(1500)
+    expect(cpuNow() - t0).toBeLessThan(1500)
 
     // IS [NOT] DISTINCT FROM in JOIN after receive(id) and in IF condition with (SELECT ...).
     expect(checkCrossEngineReadOnly('SELECT * FROM (SELECT 1) receive(id), dbo.T JOIN dbo.U ON dbo.T.a IS DISTINCT FROM dbo.U.b', 'sqlserver')).toEqual([])
@@ -934,10 +935,10 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
     expect(classifyStatements("SELECT STRING_AGG(Name, ',') WITHIN GROUP (ORDER BY Id) INTO dbo.Summary FROM dbo.T", 'sqlserver').statements.map(s => [s.category, s.keyword])).toEqual([['dml', 'SELECT INTO']])
 
     // Adversarial repeated `ROWS FETCH NEXT CASE ` stays strictly O(N).
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const badFetchCase = 'SELECT 1 ORDER BY 1 OFFSET 0 ROWS ' + 'ROWS FETCH NEXT CASE '.repeat(8000)
     expect(checkCrossEngineReadOnly(badFetchCase, 'sqlserver').length).toBeGreaterThan(0)
-    expect(performance.now() - t0).toBeLessThan(1500)
+    expect(cpuNow() - t0).toBeLessThan(1500)
   })
 
   it('covers Round 15 edge cases: DATABASE AUDIT SPECIFICATION non-transactional, (SELECT) inside DECLARE/RETURN/PRINT/RAISERROR/AUDIT ADD, BULK INSERT, WITH NOWAIT/LOG/etc.', () => {

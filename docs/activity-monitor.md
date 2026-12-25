@@ -16,7 +16,8 @@ Monitor button, or **Activity Monitor** on a connected server's Object Explorer 
 else the server selected in Object Explorer, else the one connected server; with several it asks which, and with none it
 opens the Connect dialog and then the monitor of the new connection. Each connection has one monitor, a tab named
 "{server} - Activity Monitor": opening it again shows that tab. A lost connection is refused until it is reconnected, and
-Reconnect moves the monitor to a new connection to the same server. Nothing in it is saved: File › Save is not offered,
+Reconnect or Reconnect All moves the monitor to a new connection to the same server; the page's own **Reconnect…** button
+leaves the keyboard on the page. Nothing in it is saved: File › Save is not offered,
 and it is neither kept by AutoRecover nor restored with the workspace.
 
 Under the title, a fact line names the server, its version, the login and, on Managed Instance, the kind of server:
@@ -721,7 +722,8 @@ and its login time (`2026-10-22T06:50:12.347`: server local time, as `sys.dm_exe
 range), because SQL Server reuses session ids. Blocking and Active Expensive Queries carry the session's login time, host
 process id and Varia label (and Active Expensive Queries its login, host and open transactions) as hidden columns for them;
 Active Expensive Queries reads them with the request, so a session id reused between statements never names another session.
-A row whose session left the sample before it was read names no session, and neither action acts on it.
+A row whose session left the sample before it was read names no session, and neither action acts on it. A sample that
+arrives while the row is read does not change which session it names.
 
 Right-click a row: **Details…**, **Kill Process…**, **View Live Plan** and **View Cached Plan** head Query Output's menu in those three panes, and the palette has
 **Session Details…**, **Kill Process…**, **View Live Plan** and **View Cached Plan**, which act on the row the menu was opened on, else the focused grid's active

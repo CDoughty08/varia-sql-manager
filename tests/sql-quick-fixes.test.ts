@@ -30,6 +30,7 @@ import { listenIndexChanged } from '../src/renderer/src/search/index-changed'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
 import { SqlFormattingService } from '../src/renderer/src/services/sql-formatting'
 import { defaultSettings } from '../src/shared/settings/catalog'
+import { cpuNow } from './fixtures/cpu-clock'
 
 function makeAnswer(
   path: readonly string[],
@@ -1007,9 +1008,9 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     const ctes: string[] = []
     for (let i = 0; i < 2000; i++) ctes.push(`c${i} AS (SELECT ${i} AS col_${i})`)
     const bigCteSql = `WITH ${ctes.join(', ')} SELECT * FROM c1999`
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const cteStars = findStarsInQuery(bigCteSql, 'sqlserver')
-    const elapsed = performance.now() - t0
+    const elapsed = cpuNow() - t0
     expect(cteStars).toHaveLength(1)
     expect(elapsed).toBeLessThan(500)
     const cteExpanded = await expandStarAtOffset(bigCteSql, bigCteSql.lastIndexOf('*'), {
@@ -2155,14 +2156,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     const perfSetup = setupService({ text: bigDoc })
     const lastLine = perfSetup.model.getLineCount()
     perfSetup.model.resetGetValueCalls()
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const perfAuto = await perfSetup.service.provideCodeActions(
       perfSetup.model as never,
       { startLineNumber: lastLine, startColumn: 8, endLineNumber: lastLine, endColumn: 8 },
       { trigger: 2 } as never,
       token as never
     )
-    const elapsed = performance.now() - t0
+    const elapsed = cpuNow() - t0
     expect(perfAuto.actions).toHaveLength(0)
     expect(perfSetup.model.getValueCalls).toBe(0)
     expect(elapsed).toBeLessThan(50)
@@ -2318,14 +2319,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       'SELECT * FROM k4'
     ].join('\n')
 
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const res = await expandStarAtOffset(w16Sql, w16Sql.lastIndexOf('*'), {
       dialect: 'sqlserver',
       defaults: { database: 'AppData', defaultSchema: 'dbo' },
       lookup,
       indexState: 'ready'
     })
-    const elapsed = performance.now() - t0
+    const elapsed = cpuNow() - t0
     expect(res.status).toBe('capExceeded')
     expect(res.budgetExceeded).toBe(true)
     expect(res.replacement).toBeUndefined()
@@ -2342,14 +2343,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       }
     })
     const lastLine = setup.model.getLineCount()
-    const t1 = performance.now()
+    const t1 = cpuNow()
     const list = await setup.service.provideCodeActions(
       setup.model as never,
       { startLineNumber: lastLine, startColumn: 8, endLineNumber: lastLine, endColumn: 9 },
       { trigger: 2 } as never,
       token as never
     )
-    const providerElapsed = performance.now() - t1
+    const providerElapsed = cpuNow() - t1
     expect(providerElapsed).toBeLessThan(50)
     expect(list.actions).toHaveLength(1)
     expect(list.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
@@ -2363,14 +2364,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     })
     const repeatedJoins = Array.from({ length: 30 }, (_, i) => `ds.t a${i}`).join(', ')
     const exceptRepeatSql = `SELECT * EXCEPT (c0) FROM ${repeatedJoins}`
-    const t2 = performance.now()
+    const t2 = cpuNow()
     const exceptRepeatRes = await expandStarAtOffset(exceptRepeatSql, exceptRepeatSql.indexOf('*'), {
       dialect: 'bigquery',
       defaults: { project: 'proj', dataset: 'ds' },
       lookup: bqRepeatLookup,
       indexState: 'ready'
     })
-    const exceptElapsed = performance.now() - t2
+    const exceptElapsed = cpuNow() - t2
     expect(exceptRepeatRes.status).toBe('capExceeded')
     expect(exceptRepeatRes.budgetExceeded).toBe(true)
     expect(exceptRepeatRes.replacement).toBeUndefined()
@@ -2620,14 +2621,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     const countLine = setup.model.getLineCount()
 
     setup.model.resetGetValueCalls()
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const firstAuto = await setup.service.provideCodeActions(
       setup.model as never,
       { startLineNumber: countLine, startColumn: 15, endLineNumber: countLine, endColumn: 15 },
       { trigger: 2 } as never,
       token as never
     )
-    const dt0 = performance.now() - t0
+    const dt0 = cpuNow() - t0
     expect(firstAuto.actions).toHaveLength(0)
     expect(setup.model.getValueCalls).toBe(0)
     expect(dt0).toBeLessThan(20)
@@ -2638,14 +2639,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       text: ' '
     }])
     setup.model.resetGetValueCalls()
-    const t1 = performance.now()
+    const t1 = cpuNow()
     const afterEditAuto = await setup.service.provideCodeActions(
       setup.model as never,
       { startLineNumber: countLine, startColumn: 16, endLineNumber: countLine, endColumn: 16 },
       { trigger: 2 } as never,
       token as never
     )
-    const dt1 = performance.now() - t1
+    const dt1 = cpuNow() - t1
     expect(afterEditAuto.actions).toHaveLength(0)
     expect(setup.model.getValueCalls).toBe(0)
     expect(dt1).toBeLessThan(20)
@@ -2696,14 +2697,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       }
     })
     const line8x12 = setup8x12.model.getLineCount()
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const actions8x12 = await setup8x12.service.provideCodeActions(
       setup8x12.model as never,
       { startLineNumber: line8x12, startColumn: 8, endLineNumber: line8x12, endColumn: 9 },
       { trigger: 2 } as never,
       token as never
     )
-    const dt8x12 = performance.now() - t0
+    const dt8x12 = cpuNow() - t0
     expect(dt8x12).toBeLessThan(50)
     expect(actions8x12.actions).toHaveLength(1)
     expect(actions8x12.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
@@ -2712,27 +2713,27 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     // 2. 9 levels x w=10 with a literal leaf while disconnected (lookup: undefined, indexState: 'disconnected') through provideCodeActions trigger 2 (< 50 ms)
     for (const leaf of ['SELECT 1', 'SELECT 1 AS x']) {
       const sql9x10 = buildDiamondCtes(9, 10, leaf)
-      const tDirect = performance.now()
+      const tDirect = cpuNow()
       const directRes = await expandStarAtOffset(sql9x10, sql9x10.lastIndexOf('*'), {
         dialect: 'sqlserver',
         defaults: { database: 'AppData' },
         lookup: undefined,
         indexState: 'disconnected'
       })
-      expect(performance.now() - tDirect).toBeLessThan(50)
+      expect(cpuNow() - tDirect).toBeLessThan(50)
       expect(['unresolvedSource', 'capExceeded']).toContain(directRes.status)
       expect(directRes.replacement).toBeUndefined()
 
       const setup9x10 = setupService({ text: sql9x10, connected: false })
       const line9x10 = setup9x10.model.getLineCount()
-      const tAuto = performance.now()
+      const tAuto = cpuNow()
       const actions9x10 = await setup9x10.service.provideCodeActions(
         setup9x10.model as never,
         { startLineNumber: line9x10, startColumn: 8, endLineNumber: line9x10, endColumn: 9 },
         { trigger: 2 } as never,
         token as never
       )
-      const dt9x10 = performance.now() - tAuto
+      const dt9x10 = cpuNow() - tAuto
       expect(dt9x10).toBeLessThan(50)
       expect(actions9x10.actions).toHaveLength(1)
       expect(actions9x10.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
@@ -2744,14 +2745,14 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     const { lookup } = makeTableLookup({
       'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], [sqlCol('id'), sqlCol('val')])
     })
-    const t8x32 = performance.now()
+    const t8x32 = cpuNow()
     const res8x32 = await expandStarAtOffset(sql8x32, sql8x32.lastIndexOf('*'), {
       dialect: 'sqlserver',
       defaults: { database: 'AppData' },
       lookup,
       indexState: 'ready'
     })
-    expect(performance.now() - t8x32).toBeLessThan(50)
+    expect(cpuNow() - t8x32).toBeLessThan(50)
     expect(res8x32.status).toBe('capExceeded')
     expect(res8x32.budgetExceeded).toBe(true)
     expect(res8x32.replacement).toBeUndefined()

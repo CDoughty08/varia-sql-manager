@@ -121,12 +121,14 @@ export function focusInPlace(element: HTMLElement, { raise = true }: { readonly 
   if (!focusQueryPrompt(waitingQueryOf(element), { raise })) element.focus()
 }
 
-/** Focuses the first element in `root` that can take focus, trying the selectors in their order: a query for all of them at once
- *  would answer in the page's order, and one of a closed pane or a hidden part takes no focus. */
-export function focusFirst(root: Element, selectors: readonly string[]): boolean {
-  for (const selector of selectors) for (const element of root.querySelectorAll<HTMLElement>(selector)) {
-    element.focus()
-    if (element.ownerDocument.activeElement === element) return true
+/** Focuses the first of `candidates` that takes the focus: one in a hidden tab, or that is gone, leaves it where it was. */
+export function focusFirst(candidates: Iterable<HTMLElement | null | undefined>): boolean {
+  for (const element of candidates) {
+    if (!element?.isConnected || element.checkVisibility?.({ visibilityProperty: true }) === false) continue
+    const page = element.ownerDocument, before = page.activeElement
+    focusInPlace(element)
+    const now = page.activeElement
+    if (now && now !== page.body && (now === element || now !== before)) return true
   }
   return false
 }

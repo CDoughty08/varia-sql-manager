@@ -226,7 +226,7 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
     : undefined
   return <div ref={railRef} className="lfv-sources-inner" onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture}>
     <div className="lfv-rail-top">
-      <SearchField id={searchId} className="lfv-rail-search" label="Filter jobs and logs" spellCheck={false} placeholder="Filter jobs & logs…" maxLength={agentLimits.searchChars}
+      <SearchField id={searchId} className="lfv-rail-search" label="Filter jobs and logs" spellCheck={false} placeholder="Filter jobs and logs" maxLength={agentLimits.searchChars}
         value={sourceQuery} onChange={setSourceQuery} />
     </div>
     <div className="lfv-rail-scroll">

@@ -732,7 +732,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const qaConn = '22222222-2222-4222-8222-222222222222'
     const connections = [
       { id: devConn, server: 'SQL-DEV', displayName: 'SQL-DEV', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } },
-      { id: qaConn, server: 'SQL-QA', displayName: 'SQL-QA', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-QA', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
+      { id: qaConn, server: 'SQL-QA', displayName: 'SQL-QA', environment: 'PROD', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-QA', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
     ]
 
     const devSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(devConn, 'Finance', 'Dev', 'Finance', 'SalesEtl'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
@@ -831,6 +831,10 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       connSelect.dispatchEvent(new Event('change', { bubbles: true }))
       await Promise.resolve()
     })
+    // The bar cuts long names, so each list's tooltip has its choice in full.
+    const pickerLists = [...host.querySelectorAll<HTMLSelectElement>('.ssis-env-picker-bar select')]
+    expect(pickerLists.map(list => list.title)).toEqual(['SQL-QA [PROD]', 'OpsFolder', 'BlueEnv (1)', 'SalesEtl'])
+    expect(pickerLists.map(list => list.selectedOptions[0]!.textContent)).toEqual(pickerLists.map(list => list.title))
     onLoadMatrix.mockClear()
     const addColBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Add Column')!
     await act(async () => { addColBtn.click(); await Promise.resolve() })

@@ -118,7 +118,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (367)
+## Color keys (369)
 
 ### Query hints
 
@@ -178,6 +178,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `icon.foreground` | VS Code | `$icon` | `#a3a9b5` | `#4d5461` | Default glyph color. |
 | `widget.shadow` | VS Code | `$shadow` | `#00000085` | `#10182824` | Shadow of dialogs and editor widgets. |
 | `widget.border` | VS Code | `@editorWidget.border` | `#3a404d` | `#d4d8df` | Border of popovers and widgets. |
+| `textLink.foreground` | VS Code | `$accent` | `#8f9cff` | `#4453d0` | Links in the editor's hovers and problem panel, such as View Problem. |
+| `textLink.activeForeground` | VS Code | `@textLink.foreground` | `#8f9cff` | `#4453d0` | Links in the editor's hovers and problem panel, when hovered. |
 | `textPreformat.foreground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Preformatted text in the editor. |
 | `sash.hoverBorder` | VS Code | `$focus` | `#8f9cff` | `#4453d0` | Dock splitter while it is hovered or dragged. |
 | `scrollbarSlider.background` | VS Code | `$textMuted/40` | `#9298a466` | `#5c637066` | Scrollbar thumb. |
@@ -263,7 +265,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `objectExplorer.actionForeground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | Object Explorer toolbar icons. |
 | `objectExplorer.connectedIndicator` | Varia | `$success` | `#74d19c` | `#146f3b` | Dot at the end of a connected server's row. |
 | `objectExplorer.connectionErrorIndicator` | Varia | `@errorForeground` | `#f39a9a` | `#b42229` | Ring at the end of a server's row while its connection fails to load. |
-| `objectExplorer.disconnectedIndicator` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Ring at the end of a server's row once its connection was lost with the SQL backend. |
+| `objectExplorer.disconnectedIndicator` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Ring at the end of a server's row while it connects or disconnects, and once its connection was lost with the SQL backend. |
 | `searchKind.foreground` | Varia | `$canvas` | `#16181d` | `#ffffff` | Letters on the kind badges of Search Objects results (T, V, P, F). |
 | `searchKind.tableBackground` | Varia | `$blue` | `#6ea4ea` | `#2563a8` | Kind badge of tables in Search Objects results. |
 | `searchKind.viewBackground` | Varia | `$green` | `#6fbf8a` | `#2e7d4f` | Kind badge of views in Search Objects results. |
@@ -462,8 +464,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | --- | --- | --- | --- | --- | --- |
 | `banner.errorBackground` | Varia | `$errorSurface` | `#3a1d22` | `#fdecec` | Error banner. |
 | `banner.errorForeground` | Varia | `$errorSurfaceText` | `#f6bcc1` | `#8f1d24` | Error banner text. |
-| `banner.warningBackground` | Varia | `$warningSurface` | `#33291a` | `#fff5dc` | Warning banner, such as theme problems. |
-| `banner.warningForeground` | Varia | `$warningSurfaceText` | `#f0d49e` | `#6b4400` | Warning banner text. |
+| `banner.warningBackground` | Varia | `$warningSurface` | `#33291a` | `#fff5dc` | Warning banner, such as theme problems, and the status bar while the backend is not responding. |
+| `banner.warningForeground` | Varia | `$warningSurfaceText` | `#f0d49e` | `#6b4400` | Text of warning banners and of the status bar while the backend is not responding. |
 | `dialog.backdropBackground` | Varia | `$backdrop` | `#0a0c10b3` | `#1c1f2652` | Scrim behind modal dialogs. |
 | `dialog.separatorBackground` | Varia | `$separator` | `#30343c` | `#dcdfe5` | Separators inside dialogs. |
 | `dialog.labelForeground` | Varia | `$textSecondary` | `#bcc1cb` | `#3a404b` | Field labels in dialogs. |

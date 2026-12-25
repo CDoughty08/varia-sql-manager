@@ -316,6 +316,8 @@ describe('QuerySafetyPrompt (a query tab\'s safety confirmation, over its own ed
     const runAnyway = () => button(view.safety()!, 'Run Anyway')
     expect(runAnyway().disabled).toBe(true)
     const input = view.safety()!.querySelector<HTMLInputElement>('input[type="text"]')!
+    // Its label names the word; shown in the empty field too, it would look typed already.
+    expect([input.labels?.[0]?.textContent, input.placeholder]).toEqual(['Type OrdersDB to confirm running on Production:', ''])
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'OrdersDB')
       input.dispatchEvent(new Event('input', { bubbles: true }))

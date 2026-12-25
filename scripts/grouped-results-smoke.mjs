@@ -491,8 +491,11 @@ try {
   // before that read the pane's height for its width and dragged it to its maximum.
   const checkWidth = async width => {
     await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
-    await sizeOutput(popout, width)
-    await expect.poll(measuredWidth).toBe(width)
+    // The window's own layout can still settle after a drag and undo it, so drag again until the width holds.
+    await expect(async () => {
+      await sizeOutput(popout, width)
+      await expect.poll(measuredWidth, { timeout: 1000 }).toBe(width)
+    }).toPass()
     await expect(hideOutput(popout)).toBeInViewport({ ratio: 1 })
     await expect(outputPosition(popout)).toBeInViewport({ ratio: 1 })
     await expect.poll(async () => (await resultsToolbarFit(popout)).fits).toBe(true)

@@ -23,7 +23,7 @@ import { extractBigQueryRefreshScopes, IndexCompletionService } from '../src/ren
 import MenuLayer from '../src/renderer/src/menus/MenuLayer'
 import QueryBar from '../src/renderer/src/QueryBar'
 import QueryStatusBar from '../src/renderer/src/QueryStatusBar'
-import { EditorStatusService, type EditorStatusSnapshot } from '../src/renderer/src/services/editor-status'
+import { EditorStatusService, type EditorSelection } from '../src/renderer/src/services/editor-status'
 import { documentUri } from '../src/renderer/src/services/documents'
 import * as lexerMod from '../src/shared/googlesql/lexer'
 import {
@@ -31,7 +31,7 @@ import {
   scanGoogleSqlDocument, updateGoogleSqlDocumentScan
 } from '../src/shared/googlesql/scope'
 import { TestModel } from './fixtures/documents'
-import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -197,6 +197,24 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     // Child slices (Toasts / DocumentTab / GlobalErrorBanners) updated without re-rendering App root.
     expect(mounted.host.textContent).toContain('Toast 9')
     expect(appRenders).toBe(baseline)
+
+    // The status bar's bell goes quiet with the last toast: the focus it had is the active document's.
+    const focusActive = vi.spyOn(f.documents, 'focusActive').mockImplementation(() => {})
+    act(() => { mounted.host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await act(async () => { while (f.notifications.getSnapshot().visible.length) f.notifications.dismiss(f.notifications.getSnapshot().visible[0]!.id) })
+    expect(mounted.host.querySelector('.notification-bell')?.getAttribute('aria-disabled')).toBe('true')
+    expect(focusActive).toHaveBeenCalledOnce()
+
+    // SSIS Studio's status bar shows the backend's trouble too, and nothing of the query behind it.
+    Object.assign(f.api, { health: vi.fn(async () => ({ ok: false, error: 'Not asked here.' })) })
+    const bar = () => mounted.host.querySelector('.status-bar')?.getAttribute('data-state')
+    await act(async () => { f.workspace.switchTo('ssis') })
+    const shown: (string | null | undefined)[] = []
+    for (const state of [readyBackend(1), { status: 'unresponsive', generation: 1, silentMs: 15_000 }, { status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }] as const) {
+      await act(async () => { f.api.push(state) })
+      shown.push(bar())
+    }
+    expect(shown).toEqual(['ready', 'warning', 'error'])
   })
 
   it('skips re-rendering DockWorkspace on theme/shell unrelated emissions and on memoized identical pane slots', async () => {
@@ -661,13 +679,13 @@ describe('M31: QueryBar settle runs only when controls/disabled state change', (
     cleanups.push(f.dispose)
     f.connections.add(connectionInfo('server-a'), connectionOptions)
     const tab = f.documents.create('Q1.sql', 'SELECT 1\nSELECT 2', 'master', 'server-a')
-    class TestEditorStatus extends SnapshotStore<EditorStatusSnapshot> {
-      set(next: EditorStatusSnapshot) { this.publish(next) }
+    class TestSelections extends SnapshotStore<ReadonlyMap<string, EditorSelection>> {
+      set(lines?: { startLine: number; endLine: number }) { const uri = documentUri(tab.id); this.publish(new Map(lines ? [[uri, { uri, ...lines }]] : [])) }
     }
-    const status = new TestEditorStatus({ line: 1, column: 1, character: 1, eol: 'lf' })
+    const selections = new TestSelections(new Map())
     const view = mountIn(createElement(WorkbenchProvider, {
-      workbench: f as unknown as Workbench,
-      children: createElement(QueryBar, { tabId: tab.id, status: status as unknown as EditorStatusService })
+      workbench: { ...f, editorSelections: selections } as unknown as Workbench,
+      children: createElement(QueryBar, { tabId: tab.id })
     }))
     await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve() })
     const bar = view.host.querySelector('.query-bar') as HTMLElement
@@ -676,11 +694,11 @@ describe('M31: QueryBar settle runs only when controls/disabled state change', (
 
     // Updating editor selection changes QueryBar's scope pill text, NOT its controls or disabled state -> 0 sweeps.
     act(() => {
-      status.set({ line: 1, column: 1, character: 1, eol: 'lf', selection: { uri: documentUri(tab.id), startLine: 1, endLine: 1, length: 8 } })
+      selections.set({ startLine: 1, endLine: 1 })
     })
     expect(bar.querySelector('.query-scope')?.textContent).toBe('Line 1')
     act(() => {
-      status.set({ line: 2, column: 5, character: 5, eol: 'lf' })
+      selections.set()
     })
     expect(bar.querySelector('.query-scope')?.textContent).toBe('All')
     expect(qsaSpy).toHaveBeenCalledTimes(0)

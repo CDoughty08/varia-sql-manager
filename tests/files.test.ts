@@ -69,11 +69,19 @@ describe('file commands', () => {
     expect(f.documents.get(second.id)).toBeDefined()
     expect(f.api.closeQuerySession).not.toHaveBeenCalled()
   })
-  it('rejects changed target/database associations after close approval', async () => {
+  it('rejects a changed connection, name or file after close approval, but not a database', async () => {
     const f = fixture(), first = f.documents.create('first.sql', 'SELECT 1', 'Sales', 'server-a')
     const prepared = await f.files.prepareQueryClose([first.id])
     f.documents.update(first.id, { database: 'Other', connectionId: 'server-b' })
     expect(() => f.files.validateQueryClose(prepared!)).toThrow('changed while confirming disconnect')
+    // What a cancelled run leaves behind as it settles is no change of the user's; another name or file is.
+    f.documents.update(first.id, { connectionId: 'server-a', sessionNotice: 'lost' })
+    expect(() => f.files.validateQueryClose(prepared!)).not.toThrow()
+    for (const [change, back] of [[{ name: 'second.sql' }, { name: 'first.sql' }], [{ file: openedFile() }, { file: undefined }]]) {
+      f.documents.update(first.id, change)
+      expect(() => f.files.validateQueryClose(prepared!)).toThrow('changed while confirming disconnect')
+      f.documents.update(first.id, back)
+    }
     expect(f.api.closeQuerySession).not.toHaveBeenCalled()
   })
   it('creates a group-header query on that group\'s shown server and database despite focus elsewhere', async () => {
@@ -369,6 +377,17 @@ describe('file commands', () => {
     await files.closeMany(running.map(document => document.id))
     expect(files.getSnapshot().error).toBe('1 query is still running and stayed open.')
     expect(documents.getSnapshot().documents.map(document => document.name)).toEqual(['a.sql'])
+  })
+  it('says which kept queries only wait at a check or prompt when closing many', async () => {
+    const { documents, queries, commands, files } = fixture()
+    const [sent, waiting] = [documents.create('a.sql', '', 'master'), documents.create('b.sql', '', 'master')]
+    queries.isRunning.mockImplementation(id => id === sent.id || id === waiting.id)
+    Object.assign(queries, { isGated: (id: string) => id === waiting.id })
+    await commands.run('file.closeAll')
+    expect(files.getSnapshot().error).toBe('1 query is still running and stayed open. 1 query is being checked or waits for your answer and stayed open.')
+    await files.closeMany([waiting.id])
+    expect(files.getSnapshot().error).toBe('1 query is being checked or waits for your answer and stayed open.')
+    expect(documents.get(sent.id)).toBeDefined()
   })
   it('keeps open a query that finished with a transaction while Close All asked about the others', async () => {
     const { documents, queries, api, commands, files } = fixture()

@@ -23,14 +23,15 @@ import {
   type SsisExtensionComponentView
 } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
-import { observeResize } from '../../core/windows'
 import ModalPortal from '../../kit/ModalPortal'
+import ReservedLabel from '../../kit/ReservedLabel'
 import { SplitSash } from '../../kit/ResizableSplit'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
 import { useFlexPanes } from '../layout/useFlexPanes'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
+import ToolbarOverflow, { overflowItem, overflowText } from '../ToolbarOverflow'
 import {
   activeWorkspacesFromSnapshot,
   blueprintsForSolution,
@@ -59,8 +60,10 @@ import {
   resolveDataFlowPropertySelection,
   type DataFlowLivePropertySourceHandle
 } from './dataflow-properties'
+import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
-import CanvasSelectionOverflow, { type SelectionOverflowItem } from './CanvasSelectionOverflow'
+import type { SelectionOverflowItem } from './CanvasSelectionOverflow'
+import DesignerSaveState from './DesignerSaveState'
 import { CanvasZoomPercentButton, useSsisCanvasColors } from './ControlFlowCanvasView'
 import {
   DataFlowHistory,
@@ -72,8 +75,11 @@ import {
   autoLayoutDataFlowOnly,
   buildDataFlowScene,
   collectUpstreamColumns,
+  dataFlowOfOpenTask,
   deleteDataFlowSelection,
   moveComponentsLayoutOnly,
+  remapTaskRefId,
+  settleDroppedComponents,
   renameDataFlowComponent,
   replaceDataFlowComponent,
   toComponentEdits,
@@ -100,9 +106,12 @@ import type {
   SsisScriptTier,
   SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
+import { useDesignerWidth } from './useDesignerWidth'
+import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
+import { toolboxFits, toolboxHasRoom, toolboxToggleProps } from './package-designer-session-types'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
 import SsisEditorModal, {
   type SsisEditScriptRequest,
@@ -123,7 +132,8 @@ const emptyControlFlowScene: ControlFlowScene = {
   nodeByRefId: new Map(),
   constraints: [],
   constraintById: new Map(),
-  bounds: { x: 0, y: 0, width: 0, height: 0 }
+  bounds: { x: 0, y: 0, width: 0, height: 0 },
+  shifts: new Map()
 }
 
 const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
@@ -134,6 +144,8 @@ const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
   maxShare: 0.4
 }
 
+/** After the name of a Data Flow with unsaved changes. */
+const unsavedMark = ' •'
 const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 const dfComponentKindSet = new Set<string>(ssisDataFlowComponentKinds)
 
@@ -291,7 +303,7 @@ export default function DataFlowView({
   const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set())
   const [activeLineageId, setActiveLineageId] = useState<string | null>(null)
   const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>('select')
-  const [showToolbox, setShowToolbox] = useState(() => durableSession?.dfShowToolbox ?? true)
+  const [showToolbox, setShowToolbox] = useState(() => durableSession?.dfShowToolbox ?? null)
   const [showMinimap, setShowMinimap] = useState(() => durableSession?.dfShowMinimap ?? true)
   const lineagePaneLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('columnLineage'))
   const isLineageOpen = lineagePaneLocation !== 'closed'
@@ -313,6 +325,14 @@ export default function DataFlowView({
     if (durableSession) durableSession.dfShowLineagePanel = true
     ssisDocuments.columnLineage.requestReveal()
   }, [durableSession, ssisDocuments])
+  // A column chosen on the canvas, or found schema changes, bring the pane up by themselves: leaving the Data Flow still
+  // gives its place back. What finishes after that is shown when the user is back.
+  const lineageTaskActiveRef = useRef(false)
+  const raiseLineagePane = useCallback(() => {
+    showLineagePrefRef.current = true
+    if (durableSession) durableSession.dfShowLineagePanel = true
+    if (lineageTaskActiveRef.current) ssisDocuments.columnLineage.show(packageGraph.packageId)
+  }, [durableSession, packageGraph.packageId, ssisDocuments])
 
   const closeLineagePane = useCallback(() => {
     showLineagePrefRef.current = false
@@ -335,14 +355,15 @@ export default function DataFlowView({
   }, [active, lineagePaneLocation, durableSession])
 
   const hasActiveLineageTask = active && Boolean(resolvedTaskId)
-  const prevLineageActiveRef = useRef(false)
   useEffect(() => {
-    const wasActive = prevLineageActiveRef.current
-    prevLineageActiveRef.current = hasActiveLineageTask
-    if (hasActiveLineageTask && !wasActive && showLineagePrefRef.current) {
-      ssisDocuments.columnLineage.requestReveal()
+    if (!hasActiveLineageTask) return
+    lineageTaskActiveRef.current = true
+    if (showLineagePrefRef.current) ssisDocuments.columnLineage.show(packageGraph.packageId)
+    return () => {
+      lineageTaskActiveRef.current = false
+      ssisDocuments.columnLineage.leave(packageGraph.packageId)
     }
-  }, [hasActiveLineageTask, ssisDocuments])
+  }, [hasActiveLineageTask, packageGraph.packageId, ssisDocuments])
 
   // Inline on-canvas rename state
   const [renamingCompId, setRenamingCompId] = useState<string | null>(null)
@@ -436,13 +457,14 @@ export default function DataFlowView({
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
   const pendingZoomToFitRef = useRef(false)
-  const pendingInitCameraRef = useRef<Camera | null>(null)
+  const pendingRevealRef = useRef<readonly string[] | null>(null)
+  const pendingInitCameraRef = useRef<CanvasCamera | null>(null)
   const lastHandledFocusSeqRef = useRef(0)
-  const cameraRef = useRef<Camera>({ x: 0, y: 0, scale: 1 })
+  const cameraRef = useRef<CanvasCamera>({ x: 0, y: 0, scale: 1 })
   const viewportSizeRef = useRef<{ readonly width: number; readonly height: number }>({ width: 960, height: 600 })
   const cameraListenersRef = useRef<Set<() => void>>(new Set())
   const viewportDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingViewportCameraRef = useRef<Camera | null>(null)
+  const pendingViewportCameraRef = useRef<CanvasCamera | null>(null)
   const notifyCameraListeners = useCallback(() => {
     for (const listener of cameraListenersRef.current) listener()
   }, [])
@@ -467,6 +489,10 @@ export default function DataFlowView({
   const currentSessionTaskIdRef = useRef<string | null>(null)
   const activeTaskRef = useRef(activeTask)
   activeTaskRef.current = activeTask
+  const dataFlowTasksRef = useRef(dataFlowTasks)
+  dataFlowTasksRef.current = dataFlowTasks
+  // Main reads the saved package, so all it returns goes through this before it meets the open one.
+  const ofOpenTask = useCallback((graph: SsisDataFlowGraphDto) => dataFlowOfOpenTask(graph, dataFlowTasksRef.current.find(task => task.id === graph.taskId)), [])
   const packageDirtyRef = useRef(packageDirty)
   packageDirtyRef.current = packageDirty
   const onEnsurePackageSavedRef = useRef(onEnsurePackageSaved)
@@ -726,16 +752,19 @@ export default function DataFlowView({
     syncDirtyRegistrations()
   }, [syncDirtyRegistrations, notifyCameraListeners])
 
-  const applyLoadedGraph = useCallback((loaded: SsisDataFlowGraphDto) => {
+  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
+    const loaded = ofOpenTask(saved)
+    // The rename has already moved the layout to the new RefId, where the saved package's own does not find it.
+    const taskLayout = (loaded === saved ? undefined : readAuthoritativeSidecar().dataFlows[loaded.taskRefId]) ?? loaded.taskLayout
     const initial: DataFlowModelState = {
       components: loaded.components,
       paths: loaded.paths,
-      layout: loaded.taskLayout,
+      layout: taskLayout,
       tracesByLineageId: loaded.tracesByLineageId,
       diagnostics: loaded.diagnostics
     }
     const layoutKey = loaded.taskRefId || loaded.taskId
-    mergeTaskLayoutIntoSidecar(layoutKey, loaded.taskLayout, loaded.layout.seededFromDesignTime)
+    mergeTaskLayoutIntoSidecar(layoutKey, taskLayout, loaded.layout.seededFromDesignTime)
     const sess: DataFlowTaskSession = {
       history: new DataFlowHistory(initial),
       taskMeta: {
@@ -750,11 +779,11 @@ export default function DataFlowView({
       activeLineageId: null,
       propagationPlan: null,
       propagationPrevCols: [],
-      ...(loaded.taskLayout.viewport ? {
+      ...(taskLayout.viewport ? {
         camera: {
-          x: loaded.taskLayout.viewport.x,
-          y: loaded.taskLayout.viewport.y,
-          scale: loaded.taskLayout.viewport.zoom
+          x: taskLayout.viewport.x,
+          y: taskLayout.viewport.y,
+          scale: taskLayout.viewport.zoom
         }
       } : {}),
       unsavedNewTask: false,
@@ -762,23 +791,12 @@ export default function DataFlowView({
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
     activateSession(loaded.taskId, sess)
-  }, [activateSession, mergeTaskLayoutIntoSidecar])
+  }, [activateSession, mergeTaskLayoutIntoSidecar, ofOpenTask, readAuthoritativeSidecar])
 
   // Keep cached taskSessionsRef in sync when Control Flow renames, reparents, or deletes Data Flow tasks (H-10 / H-11).
   useEffect(() => {
     const byId = new Map(dataFlowTasks.map(t => [t.id, t]))
     let dirtyChanged = false
-    const remapTaskRef = (value: string, oldRef: string, newRef: string): string => {
-      if (!value || !oldRef || !newRef || oldRef === newRef) return value
-      const lower = value.toLowerCase()
-      const oldLower = oldRef.toLowerCase()
-      if (lower === oldLower) return newRef
-      if (lower.startsWith(oldLower)) {
-        const nextCh = value[oldRef.length]
-        if (nextCh === '\\' || nextCh === '.') return newRef + value.slice(oldRef.length)
-      }
-      return value
-    }
     for (const [tid, sess] of [...taskSessionsRef.current.entries()]) {
       const liveTask = byId.get(tid)
       if (!liveTask) {
@@ -801,10 +819,10 @@ export default function DataFlowView({
             if (sess.history.current.diagnostics) {
               sess.diagnostics = sess.history.current.diagnostics
             }
-            sess.selectedComponents = new Set([...sess.selectedComponents].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
-            sess.selectedPaths = new Set([...sess.selectedPaths].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
+            sess.selectedComponents = new Set([...sess.selectedComponents].map(id => remapTaskRefId(id, oldTaskRefId, nextTaskRefId)))
+            sess.selectedPaths = new Set([...sess.selectedPaths].map(id => remapTaskRefId(id, oldTaskRefId, nextTaskRefId)))
             if (sess.activeLineageId) {
-              sess.activeLineageId = remapTaskRef(sess.activeLineageId, oldTaskRefId, nextTaskRefId)
+              sess.activeLineageId = remapTaskRefId(sess.activeLineageId, oldTaskRefId, nextTaskRefId)
             }
           }
           if (tid === currentSessionTaskIdRef.current) {
@@ -816,6 +834,7 @@ export default function DataFlowView({
               setSelectedComponents(new Set(sess.selectedComponents))
               setSelectedPaths(new Set(sess.selectedPaths))
               setActiveLineageId(sess.activeLineageId)
+              setRefreshTargetCompId(id => remapTaskRefId(id, oldTaskRefId, nextTaskRefId))
             }
           }
           dirtyChanged = true
@@ -1347,6 +1366,13 @@ export default function DataFlowView({
     }
   }, [durableStore, packageGraph.packageId, scheduleLayoutSave, pruneSelectionForModel, syncDirtyRegistrations])
 
+  /** Selects components just added to the canvas and brings them into view once the scene has them. */
+  const selectAdded = useCallback((ids: readonly string[]) => {
+    setSelectedComponents(new Set(ids))
+    setSelectedPaths(new Set())
+    pendingRevealRef.current = ids
+  }, [])
+
   const handleDropToolboxItem = useCallback((kind: SsisDataFlowComponentKind, position: Point) => {
     if (!taskMeta) return
     if (kind === 'ScriptComponent') {
@@ -1359,11 +1385,8 @@ export default function DataFlowView({
       createdId = res.created.id
       return res.state
     })
-    if (createdId) {
-      setSelectedComponents(new Set([createdId]))
-      setSelectedPaths(new Set())
-    }
-  }, [taskMeta, commitMutation])
+    if (createdId) selectAdded([createdId])
+  }, [taskMeta, commitMutation, selectAdded])
 
   const handleDropExtensionComponent = useCallback((extension: SsisExtensionComponentView, position: Point) => {
     if (!taskMeta) return
@@ -1373,11 +1396,8 @@ export default function DataFlowView({
       createdId = res.created.id
       return res.state
     })
-    if (createdId) {
-      setSelectedComponents(new Set([createdId]))
-      setSelectedPaths(new Set())
-    }
-  }, [taskMeta, commitMutation])
+    if (createdId) selectAdded([createdId])
+  }, [taskMeta, commitMutation, selectAdded])
 
   const computeNextToolboxPos = useCallback((): Point => {
     const eng = engineRef.current
@@ -1452,10 +1472,11 @@ export default function DataFlowView({
   const handleCommitDrag = useCallback((dx: number, dy: number, draggedIds?: ReadonlySet<string>) => {
     const ids = draggedIds && draggedIds.size > 0 ? draggedIds : selectedComponents
     if (ids.size === 0 || (dx === 0 && dy === 0)) return
-    commitMutation('layout', cur => ({
-      ...cur,
-      layout: moveComponentsLayoutOnly(cur.components, cur.paths, cur.layout, ids, dx, dy)
-    }))
+    commitMutation('layout', cur => {
+      const next = { ...cur, layout: moveComponentsLayoutOnly(cur.components, cur.paths, cur.layout, ids, dx, dy) }
+      // A drag gives way to the components it is dropped on. A nudge from the keyboard goes where it is told.
+      return draggedIds?.size ? settleDroppedComponents(cur, next, ids) : next
+    })
   }, [selectedComponents, commitMutation])
 
   const handleConnectPath = useCallback((fromComponentId: string, isErrorOutput: boolean, toComponentId: string) => {
@@ -1594,13 +1615,12 @@ export default function DataFlowView({
     if (createdComp) {
       const createdId = (createdComp as SsisDataFlowComponentDto).id
       initialTierByCompRef.current.set(createdId, result.tier)
-      setSelectedComponents(new Set([createdId]))
-      setSelectedPaths(new Set())
+      selectAdded([createdId])
       if (result.openEditor) {
         openComponentEditor(createdId)
       }
     }
-  }, [pendingScriptDrop, taskMeta, commitMutation, openComponentEditor])
+  }, [pendingScriptDrop, taskMeta, commitMutation, selectAdded, openComponentEditor])
 
   // Load package variables & project parameters whenever a ScriptComponent editor modal opens.
   const editingScriptCompId = editorTarget?.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
@@ -1747,7 +1767,7 @@ export default function DataFlowView({
     openComponentEditor(id)
   }, [selectedComponents, openComponentEditor])
 
-  const handleViewportChanged = useCallback((nextCam: Camera) => {
+  const handleViewportChanged = useCallback((nextCam: CanvasCamera) => {
     // M-01: Debounce viewport persistence so 60fps wheel/pan frames never churn sidecar objects or layout timers.
     pendingViewportCameraRef.current = nextCam
     if (viewportDebounceTimerRef.current) clearTimeout(viewportDebounceTimerRef.current)
@@ -1770,12 +1790,12 @@ export default function DataFlowView({
     if (lineageId === '__overflow__') {
       setSelectedComponents(new Set([componentId]))
       setSelectedPaths(new Set())
-      revealLineagePane()
+      raiseLineagePane()
       return
     }
     setActiveLineageId(prev => (prev === lineageId ? null : lineageId))
-    revealLineagePane()
-  }, [revealLineagePane])
+    raiseLineagePane()
+  }, [raiseLineagePane])
 
   const scene: DataFlowScene = useMemo(() => {
     if (!model) {
@@ -1843,7 +1863,8 @@ export default function DataFlowView({
       const result = await ssisStudio.refreshMetadata({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId,
-        componentId: refreshTargetCompId,
+        // The saved package may have the task under another RefId, but its components have their own names there.
+        componentId: packageDirtyRef.current && prevComp && prevComp.id === prevComp.refId ? prevComp.name : refreshTargetCompId,
         ...(refreshConnectionId ? { connectionId: refreshConnectionId } : {}),
         ...(refreshSqlCommand.trim() ? { sqlCommand: refreshSqlCommand.trim() } : {}),
         ...(refreshTableName.trim() ? { tableName: refreshTableName.trim() } : {}),
@@ -1852,15 +1873,16 @@ export default function DataFlowView({
       })
       if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
       if (result.ok && result.dataFlow) {
-        const refreshedCompId = result.componentId || refreshTargetCompId
-        const refreshedComp = result.dataFlow.components.find(
-          c => c.id === refreshedCompId || c.id === refreshTargetCompId
+        const refreshed = ofOpenTask(result.dataFlow)
+        const refreshedComp = refreshed.components.find(
+          c => c.id === result.componentId || c.id === refreshTargetCompId
         )
+        const refreshedCompId = refreshedComp?.id ?? (result.componentId || refreshTargetCompId)
 
         // P1-18: Re-read live `targetHistory.current` post-await so edits made while IPC was in flight are never overwritten!
         const liveNow = targetHistory?.current
-        let nextComponents = result.dataFlow.components
-        let nextPaths = result.dataFlow.paths
+        let nextComponents = refreshed.components
+        let nextPaths = refreshed.paths
         if (liveNow && refreshedComp) {
           nextComponents = liveNow.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c))
           nextPaths = liveNow.paths
@@ -1871,7 +1893,7 @@ export default function DataFlowView({
         const planInputRev = targetHistory?.logicalRevision ?? logicalRevBefore
         let detectedPlan: SsisSchemaPropagationPlanDto | null = null
         let plannedGraph: SsisDataFlowGraphDto = {
-          ...result.dataFlow,
+          ...refreshed,
           components: nextComponents,
           paths: nextPaths
         }
@@ -1887,12 +1909,12 @@ export default function DataFlowView({
           if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
           // Only adopt planRes.dataFlow if no concurrent logical edit occurred while planning; otherwise re-merge onto live current!
           if ((targetHistory?.logicalRevision ?? 0) === planInputRev) {
-            plannedGraph = planRes.dataFlow
+            plannedGraph = ofOpenTask(planRes.dataFlow)
             detectedPlan = planRes.plan.totalCount > 0 ? planRes.plan : null
           } else if (targetHistory && refreshedComp) {
             const latestLive = targetHistory.current
             plannedGraph = {
-              ...planRes.dataFlow,
+              ...ofOpenTask(planRes.dataFlow),
               components: latestLive.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c)),
               paths: latestLive.paths
             }
@@ -1907,7 +1929,7 @@ export default function DataFlowView({
         propagationPrevColsRef.current = previousOutputColumns
         setPropagationPlan(detectedPlan)
         if (detectedPlan && detectedPlan.totalCount > 0) {
-          revealLineagePane()
+          raiseLineagePane()
         }
         setRefreshNotice({
           kind: 'ok',
@@ -1941,7 +1963,8 @@ export default function DataFlowView({
     packageGraph.packageId,
     ssisStudio,
     commitMutation,
-    revealLineagePane
+    ofOpenTask,
+    raiseLineagePane
   ])
 
   const handleApplySchemaPropagation = useCallback(async (selectedChangeIds: readonly string[]) => {
@@ -1970,9 +1993,10 @@ export default function DataFlowView({
       }
 
       // Push ONE atomic DataFlowHistory snapshot (zero disk writes; Ctrl+Z undoes everything in 1 click!)
-      commitMutation('logical', state => applyPropagationSnapshotToModel(state, applied.dataFlow), { preservePropagationPlan: true })
-      setTracesByLineageId(applied.dataFlow.tracesByLineageId)
-      setDiagnostics(applied.dataFlow.diagnostics)
+      const next = ofOpenTask(applied.dataFlow)
+      commitMutation('logical', state => applyPropagationSnapshotToModel(state, next), { preservePropagationPlan: true })
+      setTracesByLineageId(next.tracesByLineageId)
+      setDiagnostics(next.diagnostics)
       const nextPlan = applied.remainingPlan.totalCount > 0 ? applied.remainingPlan : null
       setPropagationPlan(nextPlan)
       setPropagationDrawerOpen(false)
@@ -2074,8 +2098,7 @@ export default function DataFlowView({
         createdId = res.created.id
         return res.state
       })
-      setSelectedComponents(new Set([createdId]))
-      setSelectedPaths(new Set())
+      selectAdded([createdId])
       if (prepared.isLinked) {
         openBindingInspectorForScript(createdId, prepared.displayName, prepared.sourcePath, true)
       } else {
@@ -2086,7 +2109,7 @@ export default function DataFlowView({
         setSaveError(error instanceof Error ? error.message : 'Could not insert shared Script Component.')
       }
     }
-  }, [taskMeta, resolvedTaskId, model?.components, packageGraph.packageId, ssisStudio, commitMutation, openBindingInspectorForScript])
+  }, [taskMeta, resolvedTaskId, model?.components, packageGraph.packageId, ssisStudio, commitMutation, selectAdded, openBindingInspectorForScript])
 
   const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
     void insertSharedScriptAt(entry, mode, computeNextToolboxPos())
@@ -2188,10 +2211,11 @@ export default function DataFlowView({
       }
       // P2-12 + H-13: Refresh detached component XML from disk without switching tasks or wiping unsaved undo history!
       void ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: targetTaskId })
-        .then(loaded => {
+        .then(saved => {
           if (!mountedRef.current || loadGenerationRef.current !== targetGen || historyRef.current !== targetHistory || currentSessionTaskIdRef.current !== targetTaskId) {
             return
           }
+          const loaded = ofOpenTask(saved)
           const detachedComp = loaded.components.find(c => c.id === comp.id || (comp.refId && c.refId === comp.refId))
           if (targetHistory && targetHistory.logicalRevision === logicalRevBefore) {
             if (targetHistory.isLogicalDirty && detachedComp) {
@@ -2479,7 +2503,15 @@ export default function DataFlowView({
           isDataFlow: true
         } satisfies SsisCanvasTarget
       }
+      return {
+        kind: 'ssisCanvas',
+        packageId: controllerKey,
+        scopeKey: taskMeta?.taskRefId ?? 'DataFlow',
+        targetKind: 'canvas',
+        isDataFlow: true
+      } satisfies SsisCanvasTarget
     }
+    // The keyboard's context menu (Shift+F10) has no position and is for the selection; a click on the background is not.
     if (cur.selectedComponents.size > 0) {
       const firstId = [...cur.selectedComponents][0]!
       const selComp = cur.scene.componentById.get(firstId)?.component
@@ -2556,6 +2588,7 @@ export default function DataFlowView({
 
   // P0-15: Mount PixiJS SsisCanvasEngine ONCE on permanent hostRef (survives task switches & errors without detached blank canvas!).
   const hasTasks = dataFlowTasks.length > 0
+  const minimapHasRoom = useMinimapFits(hostRef, hasTasks)
   useEffect(() => {
     const element = hostRef.current
     if (!element || !hasTasks) return
@@ -2600,7 +2633,8 @@ export default function DataFlowView({
         selectedNodes: new Set(),
         selectedConstraints: new Set(),
         renamingNodeId: cur.renamingCompId,
-        fitTopInset: 48,
+        fitTopInset: CANVAS_TOP_INSET,
+        minimapSize: () => measureCanvasOverlays(element).minimap,
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -2677,6 +2711,15 @@ export default function DataFlowView({
     if (eng && eng.isReady() && pendingZoomToFitRef.current && scene.components.length > 0) {
       pendingZoomToFitRef.current = false
       eng.zoomToFit(false)
+    }
+    const added = pendingRevealRef.current
+    if (eng && eng.isReady() && added) {
+      const bounds = unionRect(added.flatMap(id => scene.componentById.get(id) ?? []))
+      if (bounds) {
+        pendingRevealRef.current = null
+        const next = computeRevealCamera(bounds, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
+        if (next) eng.setCamera(next, true)
+      }
     }
   }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers, renamingCompId])
 
@@ -2972,25 +3015,13 @@ export default function DataFlowView({
   }, [connectionsByProject, solutionId, packageGraph.projectId, packageGraph.packageId])
 
   const dfBodyRef = useRef<HTMLDivElement>(null)
-  const [dfBodyWidth, setDfBodyWidth] = useState<number | undefined>(undefined)
-  const hasDataFlowTasks = dataFlowTasks.length > 0
-  useLayoutEffect(() => {
-    if (!hasDataFlowTasks) return
-    const el = dfBodyRef.current
-    if (!el) return
-    const measure = () => {
-      const w = el.clientWidth
-      const next = w > 0 ? w : undefined
-      setDfBodyWidth(prev => (prev === next ? prev : next))
-    }
-    measure()
-    const observer = observeResize(el, measure)
-    return () => observer.dispose()
-  }, [hasDataFlowTasks])
+  const dfBodyWidth = useDesignerWidth(dfBodyRef, dataFlowTasks.length > 0)
 
+  const toolboxRoom = toolboxHasRoom(dfBodyWidth)
+  const toolboxShown = toolboxRoom && (showToolbox ?? toolboxFits(dfBodyWidth))
   const dfRailSpecs = useMemo(() => ([
-    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: showToolbox }
-  ]), [showToolbox])
+    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: toolboxShown }
+  ]), [toolboxShown])
   const dfRails = useFlexPanes(dfBodyWidth, 0, 280, dfRailSpecs)
 
   const canUndo = historyRef.current?.canUndo ?? false
@@ -3012,6 +3043,8 @@ export default function DataFlowView({
     </div>
   }
 
+  const taskText = (task: (typeof dataFlowTasks)[number]) => `${task.objectName}${taskSessionsRef.current.get(task.id)?.history.isLogicalDirty ? unsavedMark : ''}`
+
   return <div
     className="ssis-df-view"
     data-ssis-designer="canvas"
@@ -3026,30 +3059,28 @@ export default function DataFlowView({
         <Icon name="ssis-dataflow" />
         <span>Data Flow</span>
         <select
+          title={activeTask ? taskText(activeTask) : undefined}
           aria-label="Active Data Flow Task"
           value={resolvedTaskId ?? ''}
           onChange={event => onSelectTask(event.target.value)}
         >
-          {dataFlowTasks.map(task => {
-            const sess = taskSessionsRef.current.get(task.id)
-            const dirtyMark = sess?.history.isLogicalDirty ? ' •' : ''
-            return <option key={task.id} value={task.id}>
-              {`${task.objectName}${dirtyMark}`}
-            </option>
-          })}
+          {dataFlowTasks.map(task => <option key={task.id} value={task.id}>{taskText(task)}</option>)}
+          {/* The picker is as wide as its widest option, listed or not, so the first edit does not move the bar. */}
+          {dataFlowTasks.map(task => <option key={`${task.id}:widest`} hidden disabled value="">{`${task.objectName}${unsavedMark}`}</option>)}
         </select>
       </label>
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
-      <button type="button" className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo Data Flow" disabled={!canUndo} onClick={handleUndo}>
+      <button type="button" {...overflowItem} className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo Data Flow" disabled={!canUndo} onClick={handleUndo}>
         <Icon name="discard" />
       </button>
-      <button type="button" className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo Data Flow" disabled={!canRedo} onClick={handleRedo}>
+      <button type="button" {...overflowItem} className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo Data Flow" disabled={!canRedo} onClick={handleRedo}>
         <Icon name="redo" />
       </button>
       <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button"
         title="Delete Selected (Del)"
         aria-label="Delete Selected Component or Path"
@@ -3061,13 +3092,14 @@ export default function DataFlowView({
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
-      <button type="button" className="ui-button" data-control-variant="secondary" title="Auto-Layout Data Flow (writes only to .varia.json)" onClick={handleAutoLayout}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" title="Auto-Layout Data Flow (writes only to .varia.json)" onClick={handleAutoLayout}>
         <Icon name="layout" />
         <span>Auto-Layout</span>
       </button>
 
       <button
         type="button"
+        {...overflowItem}
         className={`ui-button${refreshOpen ? ' primary' : ''}`}
         data-control-variant={refreshOpen ? undefined : 'secondary'}
         title={workspaceTrusted
@@ -3079,23 +3111,22 @@ export default function DataFlowView({
         }}
       >
         <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
-        <span>Refresh Metadata</span>
+        <ReservedLabel text="Refresh Metadata" options={['Refresh Metadata']} />
       </button>
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
+      {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
       <button
         type="button"
-        className={`ui-button icon-button${showToolbox ? ' is-active' : ''}`}
-        title="Toggle Data Flow Toolbox"
-        aria-label="Toggle Data Flow Toolbox"
-        aria-pressed={showToolbox}
-        onClick={() => setShowToolbox(v => !v)}
+        {...toolboxToggleProps('Data Flow Toolbox', toolboxShown, toolboxRoom)}
+        onClick={() => setShowToolbox(!toolboxShown)}
       >
         <Icon name="tools" />
       </button>
       <button
         type="button"
+        {...overflowItem}
         className={`ui-button icon-button${isLineageOpen ? ' is-active' : ''}`}
         title="Toggle Column Lineage Panel"
         aria-label="Toggle Column Lineage Panel"
@@ -3109,10 +3140,9 @@ export default function DataFlowView({
       </button>
       <button
         type="button"
-        className={`ui-button icon-button${showMinimap ? ' is-active' : ''}`}
-        title="Toggle Minimap"
+        {...overflowItem}
+        {...minimapToggleProps(showMinimap, minimapHasRoom)}
         aria-label="Toggle Data Flow Minimap"
-        aria-pressed={showMinimap}
         onClick={() => setShowMinimap(v => !v)}
       >
         <Icon name="window" />
@@ -3120,18 +3150,14 @@ export default function DataFlowView({
 
       <div className="ssis-bar-spacer" />
 
-      <span
-        className="ssis-clean-git-status"
-        title={isLogicalDirty
-          ? 'Unsaved logical Data Flow changes to .dtsx XML'
-          : layoutSaving
-            ? 'Saving Data Flow geometry to .varia.json…'
-            : 'Clean Git: Data Flow layout lives in .varia.json without dirtying .dtsx'}
-      >
-        {isLogicalDirty ? <span className="ssis-pill warn">Unsaved Data Flow</span>
-          : layoutSaving ? <span className="ssis-pill neutral">Saving .varia.json…</span>
-            : <span className="ssis-pill ok">Data Flow Clean</span>}
-      </span>
+      <DesignerSaveState
+        dirty={isLogicalDirty}
+        dirtyLabel="Unsaved Data Flow"
+        dirtyTitle="Unsaved logical Data Flow changes to .dtsx XML"
+        cleanLabel="Data Flow Clean"
+        cleanTitle="Clean Git: Data Flow layout lives in .varia.json without dirtying .dtsx"
+        layoutSaving={layoutSaving}
+      />
 
       <button
         type="button"
@@ -3142,8 +3168,9 @@ export default function DataFlowView({
         onClick={() => { void saveLogicalDataFlow() }}
       >
         <Icon name="save" />
-        <span>{saving ? 'Saving…' : 'Save Data Flow'}</span>
+        <ReservedLabel text={saving ? 'Saving…' : 'Save Data Flow'} options={['Saving…', 'Save Data Flow']} />
       </button>
+      <ToolbarOverflow />
     </div>
 
     {/* Explicit User-Triggered, Workspace-Trust-Gated Metadata Refresh Drawer */}
@@ -3262,7 +3289,7 @@ export default function DataFlowView({
 
     {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap (Column Lineage lives in the outer right dock) */}
     <div ref={dfBodyRef} className="ssis-df-body">
-      {showToolbox && <>
+      {toolboxShown && <>
         <DataFlowToolbox
           width={dfRails.dfToolbox.size}
           disabled={loading || !taskMeta}
@@ -3388,6 +3415,7 @@ export default function DataFlowView({
             {(selectedSingleComp || selectedSinglePath || selectedComponents.size > 1) && <div
               className="ssis-selection-hud"
               role="region"
+              data-overflow-toolbar=""
               aria-label="Selected Data Flow item"
             >
               {selectedSingleComp && <>
@@ -3398,29 +3426,24 @@ export default function DataFlowView({
                     size={16}
                   />
                 </span>
-                <strong className="ssis-sel-title" title={selectedSingleComp.name}>{selectedSingleComp.name}</strong>
-                <span className="ssis-sel-kind" title={`${selectedSingleComp.role} · ${selectedSingleComp.displayLabel}`}>
-                  {selectedSingleComp.role} · {selectedSingleComp.displayLabel}
-                </span>
+                <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
+                <span className="ssis-sel-kind" {...overflowText}>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
                   <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
                     <Icon name="ssis-script" />
                     <span>Edit Script…</span>
                   </button>
-                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
-                    <Icon name="settings-gear" />
+                  <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+                    <Icon name="edit" />
                     <span>Configure…</span>
                   </button>
-                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
-                    <Icon name="folder-library" />
-                    <span>Promote…</span>
-                  </button>
                 </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
-                  <Icon name="settings-gear" />
+                  <Icon name="edit" />
                   <span>Edit</span>
                 </button>}
                 <button
                   type="button"
+                  {...overflowItem}
                   className="ui-button"
                   data-control-variant="secondary"
                   title="Inspect component properties (F4)"
@@ -3429,15 +3452,18 @@ export default function DataFlowView({
                   <Icon name="list-flat" />
                   <span>Properties</span>
                 </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
-                  <Icon name="edit" />
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
                   <span>Rename</span>
                 </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
                   <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
                   <span>Refresh Metadata</span>
                 </button>
-                <CanvasSelectionOverflow
+                {selectedSingleComp.kind === 'ScriptComponent' && <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
+                  <Icon name="folder-library" />
+                  <span>Promote…</span>
+                </button>}
+                <ToolbarOverflow
                   selectionKey={`df:${selectedSingleComp.id}`}
                   items={[
                     {
@@ -3466,11 +3492,11 @@ export default function DataFlowView({
 
               {selectedComponents.size > 1 && <>
                 <strong className="ssis-sel-title">{selectedComponents.size} components selected</strong>
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
                   <Icon name="trash" />
                   <span>Delete All</span>
                 </button>
-                <CanvasSelectionOverflow
+                <ToolbarOverflow
                   selectionKey={`df:multi:${[...selectedComponents].sort().join(',')}`}
                   items={[{
                     id: 'save-blueprint',
@@ -3485,10 +3511,11 @@ export default function DataFlowView({
                 <span className={`ssis-pill ${selectedSinglePath.isErrorOutput ? 'err' : 'info'}`}>
                   {selectedSinglePath.isErrorOutput ? 'Error Output Path' : 'Data Flow Path'}
                 </span>
-                <strong className="ssis-sel-title" title={selectedSinglePath.name}>{selectedSinglePath.name}</strong>
-                <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
+                <strong className="ssis-sel-title" title={`${selectedSinglePath.name} (${selectedSinglePath.carriedLineageIds.length} columns carried)`}>{selectedSinglePath.name}</strong>
+                <span className="ssis-sel-kind" {...overflowText}>{selectedSinglePath.carriedLineageIds.length} columns carried</span>
                 <button
                   type="button"
+                  {...overflowItem}
                   className="ui-button"
                   data-control-variant="secondary"
                   title="Inspect path properties (F4)"
@@ -3502,6 +3529,7 @@ export default function DataFlowView({
                     || (!!selectedSinglePath.refId && attachedViewerPathIds.has(selectedSinglePath.refId))
                   return <button
                     type="button"
+                    {...overflowItem}
                     className={`ui-button${isAttached ? ' primary' : ''}`}
                     data-control-variant={isAttached ? undefined : 'secondary'}
                     title={isAttached ? 'Remove live Data Viewer from this Data Flow path' : 'Attach a live Data Viewer tap to inspect rows on this path during Local Run'}
@@ -3511,18 +3539,19 @@ export default function DataFlowView({
                     <span>{isAttached ? 'Remove Data Viewer' : 'Attach Data Viewer'}</span>
                   </button>
                 })()}
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
                   <Icon name="trash" />
                   <span>Delete Path</span>
                 </button>
+                <ToolbarOverflow selectionKey={`df:${selectedSinglePath.id}`} />
               </>}
             </div>}
 
             {activeTrace && <div className="ssis-df-lineage-hud" role="status" aria-live="polite">
               <span className="ssis-df-lineage-hud-dot" aria-hidden="true" />
               <span className="ssis-df-lineage-hud-label">Lineage:</span>
-              <code className="ssis-df-lineage-hud-col">{activeTrace.columnName}</code>
-              <span className="ssis-df-lineage-hud-type">{activeTrace.formattedType}</span>
+              <code className="ssis-df-lineage-hud-col" title={`${activeTrace.columnName} ${activeTrace.formattedType}`}>{activeTrace.columnName}</code>
+              <span className="ssis-df-lineage-hud-type" title={activeTrace.formattedType}>{activeTrace.formattedType}</span>
               <span className="ssis-df-lineage-hud-hops">
                 {activeTrace.originComponentName}
                 <Icon name="arrow-right" />
@@ -3598,7 +3627,7 @@ export default function DataFlowView({
               aria-pressed={interactionMode === 'select'}
               onClick={() => setInteractionMode('select')}
             >
-              <Icon name="edit" />
+              <Icon name="cursor" />
             </button>
             <button
               type="button"
@@ -3607,7 +3636,7 @@ export default function DataFlowView({
               aria-pressed={interactionMode === 'pan'}
               onClick={() => setInteractionMode('pan')}
             >
-              <Icon name="arrow-swap" />
+              <Icon name="move" />
             </button>
             <span className="ssis-hud-sep" aria-hidden="true" />
             <button type="button" className="ssis-hud-btn" title="Zoom Out (Ctrl+Alt+-)" aria-label="Zoom Out" onClick={() => engineRef.current?.zoom(1 / 1.2)}>
@@ -3629,7 +3658,7 @@ export default function DataFlowView({
             cameraSource={cameraSource}
             selectedNodes={selectedComponents}
             colors={palette}
-            active={active}
+            active={active && minimapHasRoom}
             onNavigate={handleMinimapNavigate}
           />}
         </div>
@@ -3868,18 +3897,17 @@ export default function DataFlowView({
         ) {
           return
         }
-        const nextGraph = result.dataFlow
+        const nextGraph = ofOpenTask(result.dataFlow), savedRefId = result.dataFlow.taskRefId
+        const inOpenTask = (id: string) => remapTaskRefId(id, savedRefId, nextGraph.taskRefId)
+        const addedLayoutNodes = result.addedLayoutNodes && Object.fromEntries(Object.entries(result.addedLayoutNodes).map(([id, box]) => [inOpenTask(id), box]))
         // P1-48: Merge result.addedLayoutNodes so blueprint drop (dropX, dropY) placement is honored!
-        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, nextGraph, result.addedLayoutNodes))
+        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, nextGraph, addedLayoutNodes))
         setTracesByLineageId(nextGraph.tracesByLineageId)
         setDiagnostics(nextGraph.diagnostics)
         const layoutKey = nextGraph.taskRefId || targetTaskId
         const mergedTaskLayout = historyRef.current?.current.layout ?? nextGraph.taskLayout
         mergeTaskLayoutIntoSidecar(layoutKey, mergedTaskLayout, nextGraph.layout.seededFromDesignTime)
-        if (result.instanceRef.memberIds.length > 0) {
-          setSelectedComponents(new Set(result.instanceRef.memberIds))
-          setSelectedPaths(new Set())
-        }
+        if (result.instanceRef.memberIds.length > 0) selectAdded(result.instanceRef.memberIds.map(inOpenTask))
         setRefreshNotice({
           kind: 'ok',
           text: `Inserted Data Flow blueprint "${bindings.blueprintName}" as a single undoable operation.`

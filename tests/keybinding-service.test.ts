@@ -225,6 +225,26 @@ describe('keybinding dispatch', () => {
     }
     expect(ran()).toEqual(['output.copy', 'output.selectAll', 'output.selectAll'])
   })
+  it.each(platforms)('runs Select All in place of the browser\'s, which would highlight the whole page, once no handler took its key, on %s', platform => {
+    const execute = vi.fn<CommandService['execute']>(async () => true)
+    let inField = false, menuOpen = false
+    const menus = { noteKeyDown: () => {}, ownsKeyboard: () => menuOpen, handleKeyDown: () => 'passthrough', handleAccessKey: () => false, handleKeyUp: () => {} } satisfies MenuKeyRouter
+    const keybindings = new KeybindingService({ platform, commands: { execute }, context: { get: () => contextRecord(platform, {}) }, modalOpen: () => false, editorHasTextFocus: () => false, browserSelectsAll: () => inField, menus })
+    const late = (event: FakeEvent) => { keybindings.claimSelectAll(event); return event.consumed }
+    expect(late(letter('a', platform))).toBe(true)
+    expect(execute.mock.calls).toEqual([['edit.selectAll', undefined, 'keybinding']])
+    // Held down, it stays off the page and runs once. An open menu keeps the keyboard.
+    expect(late(letter('a', platform, { repeat: true }))).toBe(true)
+    menuOpen = true
+    expect(late(letter('a', platform))).toBe(true)
+    menuOpen = false
+    // Taken by Monaco or a grid, in a text field, or another key: not this one's.
+    expect(late(letter('a', platform, { defaultPrevented: true }))).toBe(false)
+    expect(late(letter('b', platform))).toBe(false)
+    inField = true
+    expect(late(letter('a', platform))).toBe(false)
+    expect(execute).toHaveBeenCalledOnce()
+  })
   it.each(platforms)('runs Peek on Space in the Object Explorer tree, but not while type-ahead collects a name or in a text field, on %s', platform => {
     const { press, execute, ran, state } = service(platform, { values: { activePanel: 'explorer', explorerFocus: true } })
     expect(press(key('Space', ' ')).consumed).toBe(true)
@@ -354,9 +374,9 @@ describe('keybinding dispatch', () => {
   it('forgets a pending chord prefix when focus moves or the window loses focus', () => {
     const { keybindings, press, ran } = service('win32', { values: editorText, textFocus: true })
     const listeners = new Map<string, EventListener>()
-    const target = { addEventListener: vi.fn((type: string, listener: EventListener, _options?: boolean) => { listeners.set(type, listener) }), removeEventListener: vi.fn() }
+    const target = { addEventListener: vi.fn((type: string, listener: EventListener, _options?: boolean) => { if (!listeners.has(type)) listeners.set(type, listener) }), removeEventListener: vi.fn() }
     const attached = keybindings.attach(target as unknown as EventTarget)
-    expect(target.addEventListener.mock.calls.map(call => [call[0], call[2]])).toEqual([['keydown', true], ['keyup', true], ['focusout', true], ['blur', undefined]])
+    expect(target.addEventListener.mock.calls.map(call => [call[0], call[2]])).toEqual([['keydown', true], ['keydown', undefined], ['keyup', true], ['focusout', true], ['blur', undefined]])
     for (const type of ['focusout', 'blur']) {
       press(letter('k', 'win32'))
       listeners.get(type)!(new Event(type))
@@ -375,7 +395,7 @@ describe('keybinding dispatch', () => {
     listeners.get('keydown')!(event as unknown as Event)
     expect(event.consumed).toBe(true)
     attached.dispose()
-    expect(target.removeEventListener.mock.calls.map(call => call[0])).toEqual(['keydown', 'keyup', 'focusout', 'blur'])
+    expect(target.removeEventListener.mock.calls.map(call => call[0])).toEqual(['keydown', 'keydown', 'keyup', 'focusout', 'blur'])
   })
   it('consumes a key whose command is unavailable, and the command does not run', async () => {
     const fixture = workbenchFixture()

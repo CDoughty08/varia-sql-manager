@@ -6,8 +6,8 @@ import type { SsisDocument } from '../ssis-document-types'
 export type PanePackagePlace = 'front' | 'behind' | 'otherWindow'
 
 /**
- * Properties and Column Lineage follow the last selection in any window, so what they show can belong to a package that is
- * not the document in front beside them. A pane in a window of its own has no document beside it, so it always names its package.
+ * Properties and Column Lineage follow the last selection in any window, and Package Variables stays with the last package
+ * whatever comes to the front, so what they show can belong to a package that is not the document in front beside them. A pane in a window of its own has no document beside it, so it always names its package.
  */
 export function panePackagePlace(
   packageId: string,
@@ -24,7 +24,7 @@ export function panePackagePlace(
   return opened.length > 0 && opened.every(group => group.windowId) ? 'otherWindow' : 'behind'
 }
 
-export function usePanePackagePlace(pane: 'properties' | 'columnLineage', packageId: string | undefined): PanePackagePlace {
+export function usePanePackagePlace(pane: 'properties' | 'columnLineage' | 'variables', packageId: string | undefined): PanePackagePlace {
   const { ssisDocuments, ssisEditorGroups, ssisPanes } = useWorkbench()
   const ownWindow = useServiceSelector(ssisPanes, () => ssisPanes.location(pane) === 'window')
   const documents = useServiceSelector(ssisDocuments, s => s.documents)

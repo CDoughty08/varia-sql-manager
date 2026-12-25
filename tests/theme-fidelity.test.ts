@@ -97,6 +97,16 @@ describe('Calm Pro fidelity', () => {
     expect(errors.fontStyle).not.toBe(nulls.fontStyle)
     expect(errors.decoration).not.toBe(nulls.decoration)
   })
+  it('leaves Monaco its own boxes: the error hover\'s footer, also named a status bar, and the 22 px icon buttons', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8'), bar = css.indexOf('\n.status-bar {'), footer = css.indexOf('\n.hover-row.status-bar {')
+    expect(footer).toBeGreaterThan(bar)
+    expect(css.slice(footer).split('\n')[1]).toMatch(/display: block; height: auto; padding: 0; border-top: 0; background: none;/)
+    expect(css).toMatch(/^\.monaco-editor \.find-widget \.button, \.monaco-editor \.monaco-action-bar \.action-label \{ box-sizing: content-box; \}$/m)
+    // Monaco still names and sizes them so.
+    const monaco = (path: string) => readFileSync(`node_modules/monaco-editor/esm/vs/${path}`, 'utf8')
+    expect(monaco('base/browser/ui/hover/hoverWidget.css')).toContain('.hover-row.status-bar .actions')
+    expect(monaco('editor/contrib/find/browser/findWidget.css')).toMatch(/\.find-widget \.button \{\s+width: 16px;\s+height: 16px;\s+padding: 3px;/)
+  })
   it('separates the neutral status bar from the panes above it, and makes its executing tint noticeable', () => {
     expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.status-bar \{[^}]*\bborder-top: 1px solid var\(--varia-statusBar-border\);[^}]*\}$/m)
     for (const type of types) {
