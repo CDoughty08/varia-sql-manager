@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   queryStoreLimits,
   queryStoreMetricSpecs,
@@ -32,7 +32,7 @@ import { chartLimits } from '../live/ChartView'
 import PlanStage, { type StagedPlan } from './PlanStage'
 import QueryStoreChart from './QueryStoreChart'
 import { useSectionSizes } from './section-sizes'
-import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreFocus, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
+import { focusQueryStorePage, formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreFocus, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -94,6 +94,38 @@ function buildOverviewOptionsTable(doc: QueryStoreDocumentState): LocalTableData
   return { columns: [{ name: 'Option' }, { name: 'Value' }], rows }
 }
 
+type PlanWrite = 'queryStoreForcePlan' | 'queryStoreUnforcePlan' | 'queryStoreRemovePlan'
+interface PlanActionTarget {
+  readonly action: PlanWrite; readonly queryId: number; readonly planId: number
+  /** The pressed button, which the question belongs to. */
+  readonly button: HTMLElement
+}
+
+/** Asks before a plan is removed, and before any plan change in a production database, from the button that was pressed. */
+function PlanActionQuestion({ action, queryId, planId, button, production, onRun, onScript, onCancel }: PlanActionTarget & {
+  /** The database's name when it is a production one. */
+  readonly production?: string
+  readonly onRun: () => void; readonly onScript: () => void; readonly onCancel: () => void
+}) {
+  const textId = useId()
+  const remove = action === 'queryStoreRemovePlan', label = remove ? 'Remove Plan' : action === 'queryStoreForcePlan' ? 'Force Plan' : 'Unforce Plan'
+  return <StateChipPopover open anchor={() => button} onOpenChange={open => { if (!open) onCancel() }} tone="warning" placement="below" align="end" autoFocusPopover
+    popoverRole="alertdialog" popoverAriaLabel={label} popoverAriaDescribedBy={textId}>
+    {dismiss => <div className="qs-confirm-popover">
+      <p id={textId}>
+        {remove ? `Remove plan #${planId} and its runtime statistics from Query Store?` : `${action === 'queryStoreForcePlan' ? 'Force' : 'Unforce'} plan #${planId} for query #${queryId}?`}
+        {production !== undefined && ` ${production} is a production database.`}
+      </p>
+      {/* The safe answer has focus, so a stray Enter never changes a plan. */}
+      <div className="qs-confirm-actions">
+        <button type="button" className={remove ? 'ui-button danger' : 'ui-button primary'} onClick={onRun}>{label}</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { dismiss(); onScript() }}>Script Instead</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-autofocus="" onClick={dismiss}>Cancel</button>
+      </div>
+    </div>}
+  </StateChipPopover>
+}
+
 export default function QueryStoreDocument({ documentId }: { readonly documentId: string }) {
   const { queryStore, documents } = useWorkbench()
   const doc = useServiceSelector(queryStore, s => s.documents[documentId])
@@ -111,7 +143,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [truncationPopoverOpen, setTruncationPopoverOpen] = useState(false)
   const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
-  const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
+  const [confirmAction, setConfirmAction] = useState<PlanActionTarget | undefined>()
 
   const canWrite = Boolean(doc && !doc.disconnected && !doc.awaitingPlanRefresh && doc.capabilities?.canWrite)
 
@@ -189,10 +221,10 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   if (shown.detail?.plansTruncated) truncationReasons.push(`Plans list capped at the top ${queryStoreLimits.maxPlansPerQuery.toLocaleString('en-US')} plans for this query.`)
   if (shown.detail?.intervalsTruncated) truncationReasons.push(`Timeline capped to the latest ${queryStoreLimits.maxIntervals.toLocaleString('en-US')} statistics intervals.`)
 
-  const handlePlanWrite = (action: QueryStoreAction) => {
+  const handlePlanWrite = (action: PlanWrite, button: HTMLElement) => {
     if (doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return
     if (queryStore.isProduction(documentId) || action === 'queryStoreRemovePlan') {
-      setConfirmAction({ action, queryId: doc.selectedQueryId, planId: doc.selectedPlanId })
+      setConfirmAction({ action, queryId: doc.selectedQueryId, planId: doc.selectedPlanId, button })
       return
     }
     void queryStore.executePlanAction(documentId, action, doc.selectedQueryId, doc.selectedPlanId)
@@ -202,6 +234,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     if (!confirmAction) return
     const target = confirmAction
     setConfirmAction(undefined)
+    // The button may be gone with its plan; the queries stay.
+    focusQueryStorePage(documentId)
     void queryStore.executePlanAction(documentId, target.action, target.queryId, target.planId)
   }
 
@@ -588,7 +622,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         type="button"
                         className="qs-btn qs-btn-primary"
                         disabled={noDetail || !hasMultiplePlans || doc.selectedPlanId === undefined || doc.comparePlanId === undefined}
-                        title={noDetailReason ?? (hasMultiplePlans ? 'Open native side-by-side Pixi Plan Comparison' : 'Requires at least 2 plans for this query')}
+                        title={noDetailReason ?? (hasMultiplePlans ? 'Compare the two plans side by side' : 'Requires at least 2 plans for this query')}
                         onClick={() => void queryStore.comparePlans(documentId)}
                       >
                         <Icon name="git-compare" />
@@ -612,8 +646,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                             type="button"
                             className="qs-btn"
                             disabled={noDetail || !canWrite || doc.executingAction}
-                            title={noDetailReason ?? writeReason ?? `Unforce plan #${shownPlan.planId} via ActionService`}
-                            onClick={() => handlePlanWrite('queryStoreUnforcePlan')}
+                            title={noDetailReason ?? writeReason ?? `Let SQL Server choose the plan for query #${doc.selectedQueryId} again`}
+                            aria-haspopup={isProd ? 'dialog' : undefined} onClick={event => handlePlanWrite('queryStoreUnforcePlan', event.currentTarget)}
                           >
                             <Icon name="unlock" />
                             <span>Unforce Plan</span>
@@ -623,8 +657,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                             type="button"
                             className="qs-btn"
                             disabled={noDetail || !canWrite || doc.executingAction}
-                            title={noDetailReason ?? writeReason ?? `Force plan #${shownPlan.planId} via ActionService`}
-                            onClick={() => handlePlanWrite('queryStoreForcePlan')}
+                            title={noDetailReason ?? writeReason ?? `Make SQL Server use plan #${shownPlan.planId} for query #${doc.selectedQueryId}`}
+                            aria-haspopup={isProd ? 'dialog' : undefined} onClick={event => handlePlanWrite('queryStoreForcePlan', event.currentTarget)}
                           >
                             <Icon name="pass" />
                             <span>Force Plan</span>
@@ -637,8 +671,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           type="button"
                           className="qs-btn"
                           disabled={noDetail || !canWrite || doc.executingAction}
-                          title={noDetailReason ?? writeReason ?? `Remove plan #${shownPlan.planId} from Query Store`}
-                          onClick={() => handlePlanWrite('queryStoreRemovePlan')}
+                          title={noDetailReason ?? writeReason ?? `Remove plan #${shownPlan.planId} and its runtime statistics from Query Store`}
+                          aria-haspopup="dialog" onClick={event => handlePlanWrite('queryStoreRemovePlan', event.currentTarget)}
                         >
                           <Icon name="trash" />
                           <span>Remove Plan</span>
@@ -656,56 +690,25 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                             const action: QueryStoreAction = shownPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
                             void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, shownPlan.planId)
                           }}
-                          title={doc.script.open ? 'Hide the Script drawer' : noDetailReason ?? needsRefresh ?? 'Preview T-SQL in Script drawer'}
+                          title={doc.script.open ? 'Hide the Script drawer' : noDetailReason ?? needsRefresh ?? 'Show the T-SQL in the Script drawer'}
                         >
                           <Icon name="code" />
                           <span>Script</span>
                         </button>
                       )}
-
-                      {confirmAction && (
-                        <StateChipPopover
-                          open={true}
-                          onOpenChange={open => { if (!open) setConfirmAction(undefined) }}
-                          tone="warning"
-                          placement="below"
-                          align="end"
-                          triggerAriaLabel="Confirm Query Store plan action"
-                          triggerContent={<StatusPill tone="warning" label={isProd ? 'Confirm PROD Action' : 'Confirm Remove'} size="small" />}
-                          popoverAriaLabel="Confirm Query Store plan modification"
-                        >
-                          <div className="qs-confirm-popover">
-                            <strong>
-                              {confirmAction.action === 'queryStoreForcePlan'
-                                ? `Force Plan #${confirmAction.planId}`
-                                : confirmAction.action === 'queryStoreUnforcePlan'
-                                  ? `Unforce Plan #${confirmAction.planId}`
-                                  : `Remove Plan #${confirmAction.planId}`}
-                            </strong>
-                            <p>
-                              {isProd ? `Production database "${doc.database}": ` : ''}
-                              Execute {confirmAction.action === 'queryStoreForcePlan' ? 'sp_query_store_force_plan' : confirmAction.action === 'queryStoreUnforcePlan' ? 'sp_query_store_unforce_plan' : 'sp_query_store_remove_plan'} for Query #{confirmAction.queryId}?
-                            </p>
-                            <div className="qs-confirm-actions">
-                              <button type="button" className="qs-btn qs-btn-primary" disabled={!canWrite || doc.executingAction} onClick={confirmAndRun}>Confirm &amp; Execute</button>
-                              <button
-                                type="button"
-                                className="qs-btn"
-                                onClick={() => {
-                                  const target = confirmAction
-                                  setConfirmAction(undefined)
-                                  void queryStore.previewActionScript(documentId, target.action, target.queryId, target.planId)
-                                }}
-                              >
-                                Script Instead
-                              </button>
-                              <button type="button" className="qs-btn" onClick={() => setConfirmAction(undefined)}>Cancel</button>
-                            </div>
-                          </div>
-                        </StateChipPopover>
-                      )}
                     </div>
                   </ScrollStrip>
+                  {confirmAction && <PlanActionQuestion
+                    key={`${confirmAction.action}:${confirmAction.planId}`}
+                    {...confirmAction}
+                    production={isProd ? doc.database : undefined}
+                    onRun={confirmAndRun}
+                    onScript={() => {
+                      setConfirmAction(undefined)
+                      void queryStore.previewActionScript(documentId, confirmAction.action, confirmAction.queryId, confirmAction.planId)
+                    }}
+                    onCancel={() => setConfirmAction(undefined)}
+                  />}
 
                   {/* Embedded native Pixi PlanViewer */}
                   <div className="qs-plan-viewer-wrap">

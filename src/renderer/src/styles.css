@@ -1817,7 +1817,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The editor's slot clips like a dock shell (.workbench): a scrolled slot puts the editor's first lines under the query bar. */
 .editor-container { flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .editor-loading { padding: 30px; color: var(--varia-emptyState-foreground); }
-.output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }
+.output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); outline: none; }
 .document-view.query-document { overflow: clip; }
 .query-split-host { position: relative; flex: 1; min-height: 0; min-width: 0; container: query-document / inline-size; }
 /* A query's own prompt (BigQuery cost, safety confirmation, Run Mode) covers its editor and output only: the Query Bar's
@@ -2862,52 +2862,52 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .estimated-plans { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .estimated-plans > .plan-viewer { flex: 1; min-height: 0; }
 .retained-plans { display: flex; flex: 1; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
-.retained-plan-controls { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
-.retained-plan-controls label { display: flex; align-items: center; gap: 4px; flex: 1 1 260px; min-width: 0; }
-.retained-plan-controls select { flex: 1; min-width: 0; width: 100%; }
-.retained-plan-controls button { padding: 4px 8px; font-size: var(--varia-size-xs); }
+.retained-plan-controls { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; font-size: var(--varia-size-xs); }
+.retained-plan-controls label { display: flex; align-items: center; gap: var(--varia-space-2); flex: 1 1 260px; min-width: 0; }
+.retained-plan-controls select { flex: 1; min-width: 0; width: 100%; font-size: inherit; }
+.retained-plan-controls button { padding: 4px 8px; font-size: inherit; }
 .retained-plan-budget, .retained-plan-notice { flex: 0 0 auto; padding: 4px 8px; font-size: var(--varia-size-xs); }
 .retained-plan-notice { color: var(--varia-warningForeground); }
 .retained-plan-metadata { flex: 0 0 auto; max-height: 40%; overflow: auto; padding: 4px 8px; border-block: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
 .retained-plan-metadata dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; }
 .retained-plan-metadata dd { margin: 0; }
 .retained-plan-metadata pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.plan-document-tools, .plan-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
-.plan-tools button, .plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
+.plan-document-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
+.plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
+.plan-tools-group { display: inline-flex; align-items: center; gap: 2px; }
+.plan-tools .toolbar-divider { height: 16px; margin: 0; }
 :is(.plan-tools, .plan-document-tools) .segmented-option { padding: 0 var(--varia-space-2); }
-.plan-tools label { display: flex; align-items: center; gap: 4px; }
-.plan-tools select { min-width: 80px; max-width: 180px; font-size: var(--varia-size-xs); text-overflow: ellipsis; }
-.plan-tools-fact { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.plan-filter-pill { display: inline-flex; align-items: center; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
+/* One width whatever the statements, so nothing beside the list moves as a plan loads. */
+.plan-tools select { width: 180px; font-size: var(--varia-size-xs); text-overflow: ellipsis; }
+.plan-tools-fact { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+/* What only shows once the plan is read gives way first. The counts take no width of their own: without room for all of them they wrap out of sight. */
+.plan-tools-count { display: flex; flex: 1 0 0; flex-wrap: wrap; width: 0; height: var(--varia-line-xs); overflow: hidden; line-height: var(--varia-line-xs); }
+.plan-tools-count::before { content: ''; width: 1px; height: 100%; }
+@container plan-tools (max-width: 819px) { .plan-missing-index-word, .plan-filter-pill-word, .plan-tools .notices-chip:not([data-tone="warning"]) .notices-chip-word { display: none; } }
+.plan-filter-pill { display: inline-flex; align-items: stretch; height: var(--varia-control); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
 .plan-tools .plan-filter-pill-open { padding: 2px 6px 2px 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .plan-tools .plan-filter-pill-clear { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px 2px 4px; border: 0; border-left: 1px solid var(--varia-panel-border); border-radius: 0; background: transparent; color: inherit; }
 .plan-tools .plan-filter-pill-open:hover, .plan-tools .plan-filter-pill-clear:hover { background: var(--varia-list-hoverBackground); }
 .plan-tools button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
-/* Wrapped controls must leave a visible graph in short query splits. Keep the estimate action next to its context. */
-.estimated-plan-context { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; padding: 2px 8px; max-height: 30%; overflow: auto; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
-.estimated-plan-context > span { min-width: 0; overflow-wrap: anywhere; }
-.estimated-plan-context > button { flex-shrink: 0; max-width: 40%; white-space: normal; }
-.plan-notices { display: contents; }
-.output-panel .plan-viewer { container: output-plan / size; }
-.output-panel .plan-tools { max-height: 40%; overflow: auto; }
-@container output-plan (height < 160px) {
-  .output-panel .plan-tools { max-height: min(35px, 45%); }
-}
+.estimated-plan-status { display: flex; justify-content: flex-end; }
+.estimated-plan-status > .state-chip-trigger { flex: 0 1 auto; min-width: 0; }
+.estimated-plan-status .codicon { margin-right: 0; }
+.estimated-plan-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.estimated-plan-popover p { margin: 0; overflow-wrap: anywhere; }
+.estimated-plan-popover-actions { display: flex; }
+.estimated-plan-popover-actions > .ui-button[aria-disabled="true"], .estimated-plan-popover-actions > .ui-button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
+@media (forced-colors: active) { .estimated-plan-popover-actions > .ui-button[aria-disabled="true"], .estimated-plan-popover-actions > .ui-button[aria-disabled="true"]:hover { color: GrayText; opacity: 1; } }
 .output-panel .plan-body { overflow-x: auto; }
 .output-panel .plan-canvas-shell { min-width: min(36%, 160px); }
 .output-panel .plan-outline { overflow: auto; }
 .output-panel .plan-operator-tree { min-height: 48px; }
-.output-panel .plan-notices { display: block; max-height: 20%; overflow: auto; }
 .plan-body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .plan-body > [hidden] { display: none; }
 .plan-canvas[hidden] { display: none; }
 .plan-sql-view { position: absolute; inset: 0; overflow: auto; padding: 12px; }
 .plan-sql-view pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); }
 .plan-minimap-control { position: absolute; right: 12px; bottom: 12px; width: 160px; height: 96px; padding: 0; border: 0; background: transparent; cursor: crosshair; touch-action: none; }
-.plan-minimap-control:hover { background: transparent; }
-.plan-canvas-shell { container-type: size; }
-@container (max-width: 239px) { .plan-minimap-control { display: none; } }
-@container (max-height: 159px) { .plan-minimap-control { display: none; } }
+.plan-minimap-control:hover:not(:disabled) { background: transparent; }
 .plan-operator-item .icon { display: inline-block; margin-right: 4px; vertical-align: middle; }
 .plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 6px 0 0; }
 .plan-outline-search { flex: none; margin: 0 8px 4px; }
@@ -2916,10 +2916,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .plan-operator-item { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; cursor: pointer; box-sizing: border-box; }
 .plan-operator-item > span.plan-operator-row { display: flex; align-items: center; gap: 6px; overflow: hidden; }
-.plan-operator-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.plan-operator-metric { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-operator-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plan-operator-warning.codicon { flex: none; color: var(--varia-warningForeground); font-size: var(--varia-glyph-sm); }
+.plan-operator-metric { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-item[aria-selected="true"] .plan-operator-metric { color: inherit; }
-.plan-operator-item small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+/* Under the operator's name, past its icon. */
+.plan-operator-item small { padding-left: calc(var(--varia-glyph-md) + var(--varia-space-1)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-item[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .plan-canvas-shell { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .plan-canvas { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
@@ -2955,13 +2957,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The empty state centres in what its pane has left; the panes stay blocks otherwise, so the margins of their facts collapse. */
 :is(.plan-properties-pane, .deadlock-inspector-body, .bq-jobs-details-body):has(> .empty-state) { display: flex; flex-direction: column; }
 .plan-statement-text { white-space: pre-wrap; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
-.plan-warning, .plan-notice { color: var(--varia-warningForeground); font-size: var(--varia-size-xs); }
-.plan-notice { flex: 0 0 auto; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
+.plan-warning { color: var(--varia-warningForeground); font-size: var(--varia-size-xs); }
 @media (forced-colors: active) {
-  .plan-canvas-shell:not(:has(.plan-sql-view)) { display: none; }
+  /* The outline stands in for the graph; with no operators to list, the graph's place says why. */
+  .plan-canvas-shell:not(:has(.plan-sql-view, .plan-canvas-state[data-no-operators])) { display: none; }
   .plan-canvas { display: none; }
   .plan-outline, .plan-inspector { display: flex !important; flex: 1; }
-  .plan-body:has(.plan-sql-view) > .plan-outline { border-right: 1px solid CanvasText; }
+  .plan-body:has(.plan-sql-view, .plan-canvas-state[data-no-operators]) > .plan-outline { border-right: 1px solid CanvasText; }
   .plan-inspector { flex-direction: column; border-left: 1px solid CanvasText; }
   .plan-pane-sizer { display: none; }
   .plan-operator-item[aria-selected="true"] { outline-color: Highlight; }
@@ -3364,6 +3366,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-popover[data-tone="success"] .state-chip-popover-icon { color: var(--varia-notificationsSuccessIcon-foreground); flex: none; }
 .state-chip-popover[data-tone="warning"] .state-chip-popover-icon { color: var(--varia-notificationsWarningIcon-foreground); flex: none; }
 .state-chip-popover[data-tone="error"] .state-chip-popover-icon { color: var(--varia-notificationsErrorIcon-foreground); flex: none; }
+.notices-chip > .codicon { color: var(--varia-notificationsInfoIcon-foreground); }
+.notices-chip[data-tone="warning"] > .codicon { color: var(--varia-notificationsWarningIcon-foreground); }
+.notices-chip-list { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.query-size-warning { flex-direction: row; align-items: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.backend-banner { max-width: min(268px, calc(100vw - 16px)); gap: var(--varia-space-2); }
 .backend-banner-content { display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -14881,8 +14886,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 
 /* QOL-05 */
 .plan-tools .plan-missing-index-chip {
-  height: auto;
-  padding: 3px var(--varia-space-2);
+  height: var(--varia-control);
+  padding: 0 var(--varia-space-2);
   border: 1px solid var(--varia-notificationsWarning-border);
   border-radius: var(--varia-radius-pill);
   font-size: var(--varia-size-xs);
@@ -15304,6 +15309,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .activity-tile-deadlocks { z-index: 1; grid-area: 2 / 1; place-self: center end; margin: calc(-1 * var(--varia-space-1)) var(--varia-space-1) calc(-1 * var(--varia-space-1)) 0; display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
 .activity-tile-deadlocks:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }
 .deadlock-viewer { container: deadlock-viewer / inline-size; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.plan-tools { container: plan-tools / inline-size; height: var(--varia-bar); }
 .deadlock-toolbar { height: var(--varia-bar); }
 .deadlock-toolbar-summary, .deadlock-toolbar-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .deadlock-toolbar-summary { gap: var(--varia-space-2); margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
@@ -15323,7 +15329,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .deadlock-node-chip:hover { background: var(--varia-list-hoverBackground); }
 .deadlock-node-chip[aria-selected="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .deadlock-node-chip[data-victim] { border-color: var(--varia-errorForeground); }
-.deadlock-victim-tag { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); font-size: var(--varia-size-xs); font-weight: 700; letter-spacing: 0.03em; }
 .deadlock-canvas-host { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; cursor: grab; }
 .deadlock-canvas-host:active { cursor: grabbing; }
 .deadlock-canvas-host > canvas { display: block; width: 100%; height: 100%; }
@@ -15331,7 +15336,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .deadlock-legend-item { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .deadlock-legend-line { display: inline-block; width: 18px; height: 2px; border-radius: var(--varia-radius-pill); }
 .deadlock-legend-line[data-kind="owner"] { background: var(--varia-focusBorder); }
-.deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, var(--varia-errorForeground) 0 4px, transparent 4px 7px); }
+.deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, var(--varia-warningForeground) 0 4px, transparent 4px 7px); }
 .deadlock-fallback { flex: 1 1 auto; overflow: auto; padding: var(--varia-space-4); }
 .deadlock-fallback-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--varia-space-3); }
 .deadlock-fallback-card { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; cursor: pointer; }
@@ -15377,7 +15382,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .deadlock-matrix-link:hover { text-decoration: underline; }
 .deadlock-mode-cell { font-family: var(--varia-font-mono); font-weight: 600; }
 .deadlock-parse-error { margin: var(--varia-space-4); }
-.deadlock-notice-list { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .deadlock-popover-text { margin: 0; max-width: 360px; font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-foreground); }
 .deadlock-list-picker { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .deadlock-list-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
@@ -15395,7 +15399,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .deadlock-recent-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .deadlock-recent-detail { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .deadlock-recent-time, .deadlock-recent-meta > span[title] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.deadlock-recent-meta .deadlock-victim-tag { flex: none; }
 /* Below three useful columns, show a compact, scrollable event list above the viewer. */
 @container deadlock-events (width < 1280px) {
   .deadlock-recent-layout { flex-direction: column; }
@@ -15414,9 +15417,11 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .deadlock-recent-item { grid-template-columns: minmax(0, 1fr); }
   .deadlock-recent-meta { grid-row: 3; }
 }
-@container deadlock-viewer (width < 690px) {
+@container deadlock-viewer (width < 800px) {
   .deadlock-workspace { flex-direction: column; }
-  .deadlock-inspector { flex-basis: 38%; border-left: none; border-top: 1px solid var(--varia-panel-border); }
+  /* In a short document the graph keeps 220 px between its node strip and legend, enough to read a two-process deadlock. */
+  .deadlock-inspector { flex-basis: clamp(var(--varia-bar) * 3, 100% - var(--varia-bar) - 244px, 38%); border-left: none; border-top: 1px solid var(--varia-panel-border); }
+  .deadlock-inspector-body { padding-block: var(--varia-space-1); }
 }
 
 /* === QOL-20: Agent Run History Analytics, Cross-Server Job Compare & Destination Preflight === */

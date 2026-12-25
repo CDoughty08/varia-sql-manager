@@ -7,8 +7,8 @@ plan XML, compares two plans side by side, and records per-execution SqlClient s
 
 The Execution Plan output and `.sqlplan` documents share one Pixi viewer. Open a captured Actual, Live or Estimated
 plan in the query’s output, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
-the plan document. In a short output area, scroll the estimate details, toolbar or outline to reach the remaining
-controls. Drag the separator toward the editor to give the graph more space.
+the plan document. The toolbar is always one row of icon buttons, each named in its
+tooltip, which stay in place while the plan loads; a narrow pane scrolls it sideways. Drag the separator toward the editor to give the graph more space.
 
 ### Canvas
 
@@ -25,8 +25,13 @@ controls. Drag the separator toward the editor to give the graph more space.
 - **Collapse inputs** and **Expand inputs** act on the selected branch, **Expand all** expands every collapsed branch; Left and Right collapse/expand
   before moving to the parent/first input. Collapsing selects the branch root. Selecting a hidden input from the
   outline, search or rankings expands only its ancestors.
-- The minimap (at most 80 × 48 cells) centres the viewport on click or drag; when focused, arrow keys pan and Home fits
-  the batch. It hides when the canvas is under 240 × 160 px.
+- An operator with a warning has an amber border and a warning icon in its corner. The selected operator has a thick accent
+  outline, the one under the pointer a thin gray one.
+- The minimap (at most 80 × 48 cells) draws each operator as a small block and frames the part in view. It centers the
+  viewport on click or drag; when focused, arrow keys pan and Home fits the batch. It shows while part of the plan is out
+  of view, or while it has the focus, in a canvas of at least 400 × 160 px, so that it does not cover a plan that fits
+  its pane. The tooltip of the toolbar's **Minimap** button says why it is hidden. In a smaller canvas the button is off and
+  the setting is kept.
 - Outline and properties separators accept dragging, arrow keys, Home and End. Pane widths and visibility, minimap and
   row-flow visibility persist in settings. Camera, selection and collapsed branches live in a bounded in-memory view
   cache that survives Graph/XML switches, hidden views and layout moves, but not restarts.
@@ -37,30 +42,44 @@ controls. Drag the separator toward the editor to give the graph more space.
   group: out, the percentage (back to 100%), in and **Fit batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
   parent or first child. **Fit statement** and **Fit batch** fit the view to the active
   statement or the whole batch.
+- A plan opens fitted to its pane and is fitted again whenever the pane changes size or the graph does, as when you collapse
+  inputs, until you pan or zoom. From then on
+  a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on. A fitted statement
+  is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
   assistive technology even when edge labels are hidden at low zoom. Its rows expose selection, position and expansion
   state.
 - The outline's ranking selector ranks available CPU, elapsed time, row-estimate discrepancy, or optimizer-estimated
   operator cost (**Estimated cost · optimizer**), descending. Unreported values are excluded, measured zeros remain, and
-  ties keep plan order. Outline rows also show `Est. cost: n%` when available. Search and warning filters work with
+  ties keep plan order. Outline rows also show `Est. cost: n%` when available, start their second line with the table and
+  index (the tooltip has the full name) and mark warnings with an icon. Search and warning filters work with
   rankings. Without a search or filter, rankings apply to the selected statement.
 - **Copy** (Ctrl+C in the outline, ⌘C on macOS, or the context menu of a row, which selects it) copies the selected
   operator as one tab-separated line: Operator, Object (empty for an operator without one), Estimated subtree cost and
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
   results grid's copy is.
+- What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip at the end of the toolbar.
+  The chip is a warning when a captured plan could not be displayed, the run has more than the 64 plan documents the canvas
+  shows, partial snapshots were left out to stay within the viewer's limits, or live sampling failed. Other notices, such as shortened text, are only information. The chip, the filter
+  and **Missing Index** stay in view while a narrow toolbar scrolls.
 - **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to graph** keeps selection and
-  camera. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
+  camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is
-  unavailable for live-only operators. Graph/XML switches keep the XML caret and the graph selection independently.
+  unavailable for live-only operators. It scrolls sideways to the operator when the plan's XML is one long line, drawing up
+  to 250,000 characters of it, also when you come back from the graph or another tab, or move the plan to another editor group: the XML is then where you
+  left it. Graph/XML switches keep the XML caret and the graph selection independently.
   Moving the XML caret or editing XML lets Graph select the containing operator. The lookup runs only on navigation,
   reuses one XML location index per document revision while the tab is open, and handles namespaces, nested statements,
   comments, CDATA and repeated NodeIds.
-- Forced colours mode uses the outline/properties view without GPU preparation; Statement SQL remains available. Every
+- Forced colours mode uses the outline/properties view without GPU preparation; Statement SQL remains available. While there
+  are no operators to list, the graph's place still says why, such as a live plan waiting for its first operator. Every
   pointer action has a toolbar or keyboard path.
 
 ### Properties and diagnostics
 
-Select an operator in the canvas or outline. Hover shows a compact summary. The properties pane shows seek ranges and
+Select an operator in the canvas or outline. Hover shows a compact summary. The properties pane lists the selected
+operator's facts first; the statement's are in a closed **Statement properties** section below them, whose heading counts
+the statement's warnings. With no operator selected, the pane shows the statement's facts. The properties pane shows seek ranges and
 residual predicates, output columns, compiled/runtime parameters, memory grants, warning attributes, missing-index
 column usage, spill records, estimated execution mode, parallelism and per-thread runtime, when the plan supplies them.
 Its context menu (right-click, Shift+F10 or the context-menu key in the pane) has **Copy**, which copies facts as
@@ -223,7 +242,7 @@ or **Display Estimated Plan in Query Session** for a session estimate. Release l
 Plan History intact.
 
 Estimation keeps the last data grids and leaves **Include Actual Execution Plan** unchanged. The next ordinary
-execution replaces the estimate. Varia remembers the selected output view when you return to the tab or press
+execution replaces the estimate; F5 runs one from the output too. Varia remembers the selected output view when you return to the tab or press
 **Ctrl+R** (**⌘R** on macOS). Hiding output during compilation keeps it hidden when the estimate finishes.
 **F6** moves focus between the query editor and its selected output, including a plan without any result grids.
 
@@ -234,12 +253,12 @@ execution replaces the estimate. Varia remembers the selected output view when y
   temporary objects and SET options are untouched whatever happens, but the estimate cannot see local temporary tables
   or procedures, earlier SET changes, impersonation or uncommitted changes.
 - **Query session** (**Query › Display Estimated Plan in Query Session**, the context menu, or **Estimate in query
-  session** in the pane) is opt-in for each acquisition. It borrows the tab's physical connection through its session
+  session** in the header chip) is opt-in for each acquisition. It borrows the tab's physical connection through its session
   gate, opening one with the normal defaults if needed; an existing session is never reinitialised or silently
   reconnected. Temporary objects, runtime SET options, impersonation and uncommitted data are visible to compilation.
-  The toolbar database is applied temporarily and restored, as are standalone `USE` batches. The pane labels the mode
-  and offers **Estimate in isolation**. The result reports the final compilation database and the borrowed session's
-  SPID/login.
+  The toolbar database is applied temporarily and restored, as are standalone `USE` batches. The chip
+  in the output's header names the mode; press it for what the mode means and **Estimate in isolation**. The result
+  reports the final compilation database and the borrowed session's SPID/login.
 
 Neither mode executes anything. Create-then-use temporary-object scripts can fail; table and local variables from
 earlier submissions are unavailable; SET, EXECUTE AS and transaction commands in the selection are not executed.
@@ -341,6 +360,8 @@ short identifier. Hover for the full path or capture context.
   The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
   different inputs or press **Compare selected plans** to retry.
+- With **Link selection, zoom and pan** on, both graphs show the same part. When their panes change size, a plan you fitted is
+  fitted again and the other follows it. While the fitted one shows its Statement SQL, the other keeps what is in its middle.
 - The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
   clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.
@@ -443,7 +464,8 @@ Turning collection off keeps the tab and its history. Reset removes the tab unti
 | Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
-| Minimap | 80 × 48 cells |
+| Minimap | 80 × 48 cells; hidden under 400 × 160 px and while the whole plan is in view |
+| XML line drawn by Go to XML | 250,000 characters |
 | Client Statistics | 10 attempts per query tab |
 
 Exceeding an estimate limit fails the request with advice to estimate a smaller selection. Diagnostic omissions produce

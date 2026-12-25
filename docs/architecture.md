@@ -1498,7 +1498,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A focus inside goes to the trigger, also on a
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A popover whose trigger is in a
+    query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.

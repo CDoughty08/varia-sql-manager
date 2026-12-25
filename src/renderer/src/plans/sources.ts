@@ -30,10 +30,12 @@ export async function parseSourceXml(xml: string, parse: (xml: string) => Promis
     throw new PlanSourceParseError(error, xml.length)
   }
 }
+/** `incomplete` when a plan document is missing from the statements; the notices say which. */
+export interface PreparedPlans { statements: SourceStatement[]; notices: string[]; incomplete?: boolean }
 /** Treat a failed/truncated source separately so an earlier valid plan in the same run remains usable. */
 export async function loadPlanSources(sources: readonly PlanSource[], parse: (xml: string) => Promise<ApiResult<PlanDocument>>, signal: AbortSignal,
   prepare?: (source: PlanSource, signal: AbortSignal, remaining: number) => Promise<{ document: PlanDocument; characters: number; units?: number }>,
-  accepted?: (units: number) => void): Promise<{ statements: SourceStatement[]; notices: string[] }> {
+  accepted?: (units: number) => void): Promise<PreparedPlans> {
   const statements: SourceStatement[] = [], notices: string[] = [], errors: string[] = []
   if (sources.length > maxQueryPlanDocuments)
     notices.push(`The canvas shows up to ${maxQueryPlanDocuments} plan documents. Choose an XML source to open any retained plan.`)
@@ -73,5 +75,5 @@ export async function loadPlanSources(sources: readonly PlanSource[], parse: (xm
     if (!statements.length) throw new Error(errors[0])
     notices.unshift(`${errors.length} plan ${errors.length === 1 ? 'document could' : 'documents could'} not be displayed. ${errors[0]}${errors.length > 1 ? ' Choose a plan XML source to inspect an individual document.' : ''}`)
   }
-  return { statements, notices }
+  return { statements, notices, incomplete: errors.length > 0 || sources.length > maxQueryPlanDocuments }
 }

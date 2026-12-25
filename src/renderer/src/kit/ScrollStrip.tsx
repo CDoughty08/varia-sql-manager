@@ -11,13 +11,18 @@ interface ScrollStripProps {
   /** Controls after the scrolling ones, always in view. */
   readonly end?: ReactNode
   readonly role?: 'toolbar' | 'group'
+  /**
+   * Where the scroll arrows go: around the controls, or both at the end of the strip, so one whose content grows once it is
+   * shown never moves its controls, nor its arrows when something joins `end`.
+   */
+  readonly arrows?: 'around' | 'after'
   /** Finds the row's chosen items (a selected tab, a pressed chip). One of them stays in view as the row narrows or the choice
    *  changes, and a plain wheel moves such a row. */
   readonly chosen?: string
 }
 
 /** A single row of mixed controls. Keep the original inputs, popovers and tab order intact at any width. */
-export default function ScrollStrip({ label, className, children, end, role = 'toolbar', chosen }: ScrollStripProps) {
+export default function ScrollStrip({ label, className, children, end, role = 'toolbar', arrows = 'around', chosen }: ScrollStripProps) {
   const strip = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -82,13 +87,16 @@ export default function ScrollStrip({ label, className, children, end, role = 't
     </button>
   }
 
+  const pinnedControls = end && <div ref={pinned} className="scroll-strip-end">{end}</div>
   return <div ref={strip} role={role} aria-label={label} className={`scroll-strip ${className}`}>
-    {clip.overflow && arrow(-1)}
+    {clip.overflow && arrows === 'around' && arrow(-1)}
     <div ref={viewport} className="scroll-strip-viewport" onScroll={measure} onWheel={chosen ? scrollRow : undefined}
       data-clip-start={clip.start || undefined} data-clip-end={clip.end || undefined}>
       <div ref={content} className="scroll-strip-content">{children}</div>
     </div>
+    {arrows === 'after' && pinnedControls}
+    {clip.overflow && arrows === 'after' && arrow(-1)}
     {clip.overflow && arrow(1)}
-    {end && <div ref={pinned} className="scroll-strip-end">{end}</div>}
+    {arrows === 'around' && pinnedControls}
   </div>
 }

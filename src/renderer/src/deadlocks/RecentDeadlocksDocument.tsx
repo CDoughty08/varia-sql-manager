@@ -210,7 +210,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
               </div>
               <div className="deadlock-recent-summary" title={entry.summary}>{entry.summary}</div>
               <div className="deadlock-recent-meta">
-                {entry.victimSpid !== undefined && <span className="deadlock-victim-tag">Victim SPID {entry.victimSpid}</span>}
+                {entry.victimSpid !== undefined && <StatusPill tone="critical" size="small" icon="error" label={`Victim SPID ${entry.victimSpid}`} />}
                 {entry.database && <span title={entry.database}>{entry.database}</span>}
                 {entry.victimLogin && <span title={entry.victimLogin}>{entry.victimLogin}</span>}
               </div>

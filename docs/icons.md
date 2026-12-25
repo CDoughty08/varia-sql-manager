@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (61)
+## Varia's icons (65)
 
 | Id | Use |
 | --- | --- |
@@ -37,6 +37,8 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `plan-aggregate` | Execution plan aggregation. |
 | `plan-parallel` | Execution plan parallel exchanges. |
 | `plan-compute` | Execution plan scalar and constant computations. |
+| `plan-warning` | Execution plan graph: the corner of an operator with a warning. |
+| `victim` | Deadlock graph: the victim badge of a process. |
 | `deadlock` | Recent Deadlocks and deadlock graphs (two processes, each waiting for the other). |
 | `agent-job` | SQL Server Agent: jobs, and Object Explorer's running-jobs chip. |
 | `ssis-package` | Integration Services packages, Integration Services Operations and the SSIS Studio workspace. |
@@ -69,14 +71,16 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `step-cmdexec` | SQL Server Agent: an operating system (CmdExec) job step in the Steps Flow view (a command window). |
 | `step-analysis` | SQL Server Agent: an Analysis Services job step in the Steps Flow view (bars). |
 | `step-other` | SQL Server Agent: a replication or other job step in the Steps Flow view (a page of lines). |
+| `fit-statement` | Fit statement in the execution plan toolbar: one card in a frame. |
+| `row-flow` | Row flow in the execution plan toolbar: a thin arrow over a thick one. |
 | `dock-left` | Dock a side panel on the left: a window with its left strip marked (the column profile's Move to Left). |
 | `dock-right` | Dock a side panel on the right: a window with its right strip marked (the column profile's Move to Right). |
 | `agent-schedule` | SQL Server Agent: schedules (a calendar page). |
 | `search-cells` | Cells mode in the results toolbar search box. |
 | `search-columns` | Columns mode in the results toolbar search box. |
 
-## Codicons (141)
+## Codicons (145)
 
 From the codicon font bundled with Monaco ([reference](https://microsoft.github.io/vscode-codicons/dist/codicon.html)):
 
-`add`, `archive`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-small-down`, `arrow-swap`, `arrow-up`, `beaker`, `bell`, `bell-slash`, `book`, `bookmark`, `case-sensitive`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chrome-maximize`, `chrome-restore`, `circle-filled`, `circle-outline`, `circle-slash`, `circuit-board`, `clear-all`, `clippy`, `close`, `close-all`, `cloud`, `cloud-download`, `code`, `collapse-all`, `comment`, `copy`, `cursor`, `debug-disconnect`, `debug-pause`, `debug-restart`, `debug-stop`, `device-camera`, `discard`, `edit`, `ellipsis`, `error`, `export`, `eye`, `file`, `file-code`, `filter`, `filter-filled`, `folder`, `folder-library`, `folder-opened`, `git-commit`, `git-compare`, `go-to-file`, `graph`, `graph-line`, `history`, `info`, `insert`, `json`, `law`, `layers`, `layout`, `link`, `link-external`, `list-flat`, `list-ordered`, `list-tree`, `loading`, `lock`, `mail`, `milestone`, `move`, `multiple-windows`, `new-file`, `output`, `package`, `pass`, `person`, `play`, `play-circle`, `plug`, `project`, `pulse`, `record-keys`, `redo`, `references`, `pin`, `pinned`, `refresh`, `regex`, `remote`, `remove`, `replace`, `save`, `save-all`, `save-as`, `screen-full`, `search`, `settings-gear`, `split-horizontal`, `split-vertical`, `star-empty`, `star-full`, `stop-circle`, `symbol-color`, `symbol-constant`, `symbol-field`, `symbol-file`, `symbol-function`, `symbol-key`, `symbol-namespace`, `symbol-numeric`, `symbol-operator`, `symbol-parameter`, `symbol-ruler`, `symbol-snippet`, `symbol-structure`, `symbol-variable`, `sync`, `tag`, `target`, `tools`, `trash`, `triangle-right`, `type-hierarchy`, `unlock`, `verified`, `warning`, `watch`, `whitespace`, `whole-word`, `window`, `word-wrap`, `workspace-trusted`, `zap`, `zoom-in`, `zoom-out`.
+`add`, `archive`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-small-down`, `arrow-swap`, `arrow-up`, `beaker`, `bell`, `bell-slash`, `book`, `bookmark`, `case-sensitive`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chrome-maximize`, `chrome-restore`, `circle-filled`, `circle-outline`, `circle-slash`, `circuit-board`, `clear-all`, `clippy`, `close`, `close-all`, `cloud`, `cloud-download`, `code`, `collapse-all`, `comment`, `copy`, `cursor`, `debug-disconnect`, `debug-pause`, `debug-restart`, `debug-stop`, `device-camera`, `discard`, `edit`, `ellipsis`, `error`, `expand-all`, `export`, `eye`, `file`, `file-code`, `filter`, `filter-filled`, `fold`, `folder`, `folder-library`, `folder-opened`, `git-commit`, `git-compare`, `go-to-file`, `graph`, `graph-line`, `history`, `info`, `insert`, `json`, `law`, `layers`, `layout`, `link`, `link-external`, `list-flat`, `list-ordered`, `list-tree`, `loading`, `lock`, `mail`, `map`, `milestone`, `move`, `multiple-windows`, `new-file`, `output`, `package`, `pass`, `person`, `play`, `play-circle`, `plug`, `project`, `pulse`, `record-keys`, `redo`, `references`, `pin`, `pinned`, `refresh`, `regex`, `remote`, `remove`, `replace`, `save`, `save-all`, `save-as`, `screen-full`, `search`, `settings-gear`, `split-horizontal`, `split-vertical`, `star-empty`, `star-full`, `stop-circle`, `symbol-color`, `symbol-constant`, `symbol-field`, `symbol-file`, `symbol-function`, `symbol-key`, `symbol-namespace`, `symbol-numeric`, `symbol-operator`, `symbol-parameter`, `symbol-ruler`, `symbol-snippet`, `symbol-structure`, `symbol-variable`, `sync`, `tag`, `target`, `tools`, `trash`, `triangle-right`, `type-hierarchy`, `unfold`, `unlock`, `verified`, `warning`, `watch`, `whitespace`, `whole-word`, `window`, `word-wrap`, `workspace-trusted`, `zap`, `zoom-in`, `zoom-out`.

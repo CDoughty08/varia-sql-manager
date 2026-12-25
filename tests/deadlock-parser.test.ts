@@ -2,7 +2,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Application } from 'pixi.js'
+import { Application, CanvasTextMetrics, Container, GraphicsContext } from 'pixi.js'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -30,7 +30,9 @@ import { fileKinds, saveFileSchema, SqlFileStore } from '../src/main/sql-files'
 import { droppedFileExtensions } from '../src/main/launch-files'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { layoutDeadlockGraph } from '../src/renderer/src/deadlocks/layout'
+import { contrast, hexColor } from '../src/shared/theme/color'
 import { DeadlockCanvas, deadlockCanvasColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { PixiCanvasHost } from '../src/renderer/src/core/pixi-canvas'
 import { fit, viewport } from '../src/renderer/src/plans/geometry'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
@@ -40,6 +42,7 @@ import type { ConnectionService } from '../src/renderer/src/services/connections
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import { workbenchFixture } from './fixtures/workbench'
 
 const sampleDeadlockXml = `<deadlock-list>
@@ -222,7 +225,8 @@ describe('deadlock graph layout geometry', () => {
     try {
       canvas.fit()
       const cam = canvas.getCamera()
-      const expected = fit(layout.bounds, 950, 600)
+      // The layout's bounds have the margin around the cards.
+      const expected = fit(layout.bounds, 950, 600, 0)
       expect(cam.scale).toBeCloseTo(expected.scale, 6)
       expect(cam.scale).toBeLessThan(0.15)
 
@@ -336,11 +340,30 @@ describe('DeadlockViewer UI rendering', () => {
     expect(container.textContent).toContain('VICTIM')
     expect(container.textContent).toContain('EXEC dbo.usp_ReserveStock @OrderId = 9001;')
     expect(container.textContent).toContain('SalesDb.dbo.usp_ReserveStock')
+    // One badge for the victim, wherever it is named: a red pill with its icon.
+    const victims = () => [...container.querySelectorAll('.status-pill')].filter(pill => pill.textContent === 'VICTIM')
+    expect(victims().length).toBeGreaterThan(1)
+    const everyVictimIsCritical = () => expect(victims().every(pill => pill.getAttribute('data-tone') === 'critical' && pill.querySelector('.codicon-error'))).toBe(true)
+    everyVictimIsCritical()
+
+    // A resource's owners and waiters, and the cards shown without WebGL, say which process is the victim.
+    const pillOf = (row: Element) => { const pill = [...row.querySelectorAll('.status-pill')].find(item => /^(VICTIM|SURVIVOR)$/.test(item.textContent!)); return pill && [pill.textContent, pill.getAttribute('data-tone')] }
+    await act(async () => { [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(chip => chip.textContent?.includes('Inventory'))!.click() })
+    const named = [...container.querySelectorAll('.deadlock-edge-link')].map(row => [row.querySelector('.deadlock-edge-target')!.textContent!.includes('SPID 54'), pillOf(row)])
+    expect(named).toHaveLength(2)
+    expect(named).toEqual(expect.arrayContaining([[true, ['VICTIM', 'critical']], [false, undefined]]))
+    everyVictimIsCritical()
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector('.deadlock-fallback')).not.toBeNull()) })
+    const cards = [...container.querySelectorAll('.deadlock-fallback-card')].flatMap(card => { const pill = pillOf(card); return pill ? [[card.querySelector('strong')!.textContent!.includes('SPID 54'), ...pill]] : [] })
+    expect(cards).toHaveLength(2)
+    expect(cards).toEqual(expect.arrayContaining([[true, 'VICTIM', 'critical'], [false, 'SURVIVOR', expect.not.stringMatching('critical')]]))
 
     // Switch to Lock Matrix tab
     const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Lock Matrix'))!
     await act(async () => { matrixTab.click() })
     expect(container.querySelector('.deadlock-matrix')).not.toBeNull()
+    expect(container.querySelector('.deadlock-matrix .status-pill[data-tone="critical"]')).not.toBeNull()
+    everyVictimIsCritical()
     expect(container.textContent).toContain('SalesDb.dbo.Inventory (PK_Inventory)')
 
     // Click Open XML and Copy Summary
@@ -364,6 +387,31 @@ describe('DeadlockViewer UI rendering', () => {
     fixture.dispose()
   })
 
+  it('keeps its notices behind a chip in the toolbar', async () => {
+    const parsed = parseDeadlockXml(sampleDeadlockXml)
+    if (!parsed.ok) throw new Error('The sample did not parse.')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture(), container = document.createElement('div'), root = createRoot(container), notice = 'Showing the first of 3 deadlocks.'
+    document.body.append(container)
+    try {
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockViewer, { graph: { ...parsed.graph, notices: [notice] } }) })))
+      const chip = container.querySelector<HTMLButtonElement>('.deadlock-toolbar > .scroll-strip-end button[aria-label="1 Deadlock Notice"]')!
+      expect(chip.dataset.tone).toBe('info')
+      expect(document.body.textContent).not.toContain(notice)
+      await act(async () => chip.click())
+      expect(document.querySelector('[aria-label="Deadlock notices"]')?.textContent).toBe(notice)
+      // Part of the deadlock is missing from the graph: a warning, not a remark.
+      const process = /<process [\s\S]*?<\/process>/.exec(sampleDeadlockXml)![0]
+      const capped = parseDeadlockXml(sampleDeadlockXml.replace(process, Array.from({ length: deadlockLimits.maxProcesses + 1 }, (_, index) => process.replace(/ id="[^"]*"/, ` id="many${index}"`)).join('')))
+      if (!capped.ok) throw new Error('The capped sample did not parse.')
+      expect(capped.graph.notices).toEqual([expect.stringContaining('Process list capped')])
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockViewer, { graph: capped.graph }) })))
+      expect(container.querySelector<HTMLElement>('.deadlock-toolbar button[aria-label="1 Deadlock Notice, warning"]')?.dataset.tone).toBe('warning')
+    } finally { await act(async () => root.unmount()); fixture.dispose() }
+  })
+
   it('L3: DeadlockDocument checks model.getValueLength() and skips getValue() when showing XML source or oversized files', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const getValue = vi.fn(() => sampleDeadlockXml)
@@ -377,19 +425,27 @@ describe('DeadlockViewer UI rendering', () => {
     const fixture = workbenchFixture()
     vi.spyOn(fixture.documents, 'getModel').mockReturnValue(fakeModel as never)
     vi.spyOn(fixture.documents, 'isFilling').mockReturnValue(false)
+    const measured: string[] = []
+    vi.spyOn(fixture.documents, 'editorOf').mockReturnValue({ resetLineWidthCaches: () => measured.push('reset'), layout: () => measured.push('layout') } as never)
     const onSource = vi.fn()
 
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    await act(async () => {
+    const show = (place: string) => act(async () => {
       root.render(
         createElement(WorkbenchProvider, {
           workbench: fixture as unknown as Workbench,
-          children: createElement(DeadlockDocument, { documentId: 'doc-1', source: true, onSource })
+          children: createElement(DeadlockDocument, { documentId: 'doc-1', place, source: true, onSource })
         })
       )
     })
+    await show('left')
+    // The editor was hidden behind the graph, where a one-line report's width reads as 0.
+    expect(measured).toEqual(['reset', 'layout'])
+    // Another editor group shows it in an editor of its own.
+    await show('right')
+    expect(measured).toEqual(['reset', 'layout', 'reset', 'layout'])
     expect(getValueLength).toHaveBeenCalled()
     expect(getValue).not.toHaveBeenCalled()
 
@@ -876,5 +932,46 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       container.remove()
       fixture.dispose()
     }
+  })
+})
+
+describe('deadlock graph colors', () => {
+  it('draws the victim badge\'s icon on the victim\'s card alone, and the outline of a survivor\'s badge on the others', () => {
+    const parsed = parseDeadlockXml(sampleDeadlockXml)
+    if (!parsed.ok) throw new Error('The sample did not parse.')
+    const spies = [vi.spyOn(Application.prototype, 'init').mockImplementation(() => new Promise(() => {})),
+      vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7 }) as CanvasTextMetrics)]
+    const stage = new Container(), app = { stage, renderer: { resolution: 1, render() {} } } as unknown as Application
+    const root = document.createElement('div'), colors = { ...deadlockCanvasColors(resolveBuiltin('dark').colors), victimPillFg: '#123456', survivorBorder: '#654321' }
+    Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+    const strokes = vi.spyOn(GraphicsContext.prototype, 'stroke')
+    const drawn = (graph: typeof parsed.graph) => {
+      const canvas = new DeadlockCanvas({ root, graph, layout: layoutDeadlockGraph(graph), colors, select() {}, cameraChanged() {}, failed() {} })
+      const { host, draw } = canvas as unknown as { host: { options: { onReady(app: Application): void } }; draw(): void }
+      const ready = vi.spyOn(PixiCanvasHost.prototype, 'app', 'get').mockReturnValue(app)
+      try {
+        host.options.onReady(app)
+        canvas.setCamera({ x: 0, y: 0, scale: 1 })
+        strokes.mockClear()
+        draw.call(canvas)
+        return ['#123456', '#654321'].map(color => strokes.mock.calls.filter(([style]) => (style as { color?: string } | undefined)?.color === color).length)
+      } finally { ready.mockRestore(); canvas.dispose() }
+    }
+    try {
+      expect(parsed.graph.processes.map(process => process.isVictim)).toEqual([true, false])
+      expect(drawn(parsed.graph)).toEqual([1, 1])
+      expect(drawn({ ...parsed.graph, processes: parsed.graph.processes.map(process => ({ ...process, isVictim: false })) })).toEqual([0, 2])
+    } finally { strokes.mockRestore(); for (const spy of spies) spy.mockRestore() }
+  })
+  it.each(['dark', 'light'] as const)('keeps red for the victim, and its badge readable on its header, in the %s theme', type => {
+    const theme = resolveBuiltin(type).colors, colors = deadlockCanvasColors(theme)
+    expect(colors.waiterEdge).toBe(theme.warningForeground)
+    expect(colors.waiterEdge).not.toBe(theme.errorForeground)
+    // The legend names the lines by the same colors.
+    expect(stylesheetRules().filter(rule => rule.selector === '.deadlock-legend-line[data-kind="waiter"]' && !rule.at.length).flatMap(rule => rule.declarations).map(item => item.value).join()).toContain('var(--varia-warningForeground)')
+    expect(colors.victimPillFg).toBe(theme['statusPill.criticalForeground'])
+    expect(contrast(hexColor(colors.victimPillFg), hexColor(colors.victimPillBg))).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(hexColor(colors.victimFg), hexColor(colors.victimBg))).toBeGreaterThanOrEqual(4.5)
+    expect(colors.victimPillBg).not.toBe(colors.victimBg)
   })
 })

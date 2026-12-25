@@ -12,11 +12,11 @@ import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
 import { runStatusWords } from '../results/status'
-import type { SourceStatement } from './sources'
+import type { PlanCamera } from './geometry'
+import type { PreparedPlans } from './sources'
 import './comparison.css'
 
-type Prepared = { statements: SourceStatement[]; notices: string[] }
-interface Comparison { runId: string; prepared: [Prepared, Prepared]; pairs: ComparisonIndex[] }
+interface Comparison { runId: string; prepared: [PreparedPlans, PreparedPlans]; pairs: ComparisonIndex[] }
 interface ComparisonControls { readonly linked: boolean; readonly details: boolean; readonly pairing: boolean; readonly statements: boolean; readonly provenance: [boolean, boolean] }
 interface LocalRun { readonly id: string; readonly owner: string; readonly seat?: undefined; readonly navigation: ComparisonNavigation; readonly inputs: [ComparisonInput, ComparisonInput]; readonly scopes: [string, string] }
 const defaultControls: ComparisonControls = { linked: true, details: false, pairing: false, statements: false, provenance: [false, false] }
@@ -97,6 +97,13 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   const rightViewer = useRef<PlanViewerHandle>(null)
   const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
+  /** Shows the other viewer what `side` shows. Only `side` stays fitted: a fitted statement is a place in its own plan. */
+  const followCamera = (side: number, camera: PlanCamera) => {
+    const { x, y, scale } = camera, followed = { x, y, scale }
+    camerasRef.current[side] = camera
+    camerasRef.current[1 - side] = followed
+    viewerRefs[1 - side].current?.restoreCamera(followed)
+  }
   const captureLocal = (id: string): ComparisonInput => {
     if (id === 'initial:0' && initialInputs) return initialInputs[0]
     if (id === 'initial:1' && initialInputs) return initialInputs[1]
@@ -196,10 +203,10 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     const left = load(0)
     void Promise.all([left, scopes[0] === scopes[1] ? left : load(1)]).then(([a, b]) => {
       if (stop.signal.aborted || !seat.reserve([a.statements], [b.statements])) return
-      const label = (source: Prepared, input: ComparisonInput) => ({ ...source,
+      const label = (source: PreparedPlans, input: ComparisonInput) => ({ ...source,
         statements: source.statements.map(statement => ({ ...statement, captureLabel: input.provenance })) })
       const first = label(a, run.inputs[0])
-      const prepared: [Prepared, Prepared] = [first, a === b ? first : label(b, run.inputs[1])]
+      const prepared: [PreparedPlans, PreparedPlans] = [first, a === b ? first : label(b, run.inputs[1])]
       worker = new Worker(new URL('./comparison.worker.ts', import.meta.url), { type: 'module' })
       const failed = () => fail('The comparison worker could not match these plans. Choose inputs and compare again.')
       worker.onerror = failed; worker.onmessageerror = failed
@@ -261,7 +268,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   }, [comparison])
   return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
-      {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
+      {sideNames.map((side, index) => <label key={side}>{side} plan <select className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
         if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
@@ -281,10 +288,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
           const operator = found && comparison?.pairs[found.statement].operators[found.operator]
           setSelected([operator?.left ?? '', operator?.right ?? ''])
           const target = camerasRef.current[side] ?? viewerRefs[side].current?.getCamera()
-          if (target) {
-            camerasRef.current = [target, target]
-            viewerRefs[1 - side].current?.restoreCamera(target)
-          }
+          if (target) followCamera(side, target)
         }
       }} />Link selection, zoom and pan</label>
       <button type="button" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
@@ -322,7 +326,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {run && !paused && !comparison && !error && <p className="comparison-note" role="status">Preparing comparison…</p>}
     {comparison && run && <>
       <div className="comparison-controls"><span role="status">{counts}</span>
-        <label>Statement pair <select aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
+        <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
           {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pair.status} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
         </select></label>
       </div>
@@ -346,13 +350,14 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
               lastSide.current = index
               const next = comparison.pairs.findIndex(pair => (index === 0 ? pair.left : pair.right) === id)
               if (next >= 0) { setPairIndex(next); setOperatorIndex(-1); setPage(0); setSelected(previous => linked ? ['', ''] : index === 0 ? ['', previous[1]] : [previous[0], '']) }
-            }, cameraChanged: camera => {
-              lastSide.current = index
+            }, cameraChanged: (camera, resized) => {
               camerasRef.current[index] = camera
-              if (linkedRef.current) {
-                camerasRef.current[1 - index] = camera
-                viewerRefs[1 - index].current?.restoreCamera(camera)
-              }
+              if (!resized) lastSide.current = index
+              if (!linkedRef.current) return
+              // Resized panes keep what is in their middle, unless one is fitted: that one alone is fitted again, and the other follows it.
+              // A fitted plan behind its Statement SQL has no graph to fit, so the other pane goes by itself until it is back.
+              const lead = resized ? camerasRef.current.findIndex((entry, side) => entry?.fitted !== undefined && viewerRefs[side].current?.drawsGraph()) : index
+              if (lead >= 0) followCamera(lead, camerasRef.current[lead]!)
             } }} />
       </section>
       })}</div>
