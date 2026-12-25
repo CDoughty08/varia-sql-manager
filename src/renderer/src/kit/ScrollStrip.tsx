@@ -1,7 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
-import { stepScrollDelta, stripClipState } from './object-inspector'
+import { scrollRow } from './Chip'
+import { revealSelectedTabOffset, stepScrollDelta, stripClipState } from './object-inspector'
 
 interface ScrollStripProps {
   readonly label: string
@@ -10,10 +11,13 @@ interface ScrollStripProps {
   /** Controls after the scrolling ones, always in view. */
   readonly end?: ReactNode
   readonly role?: 'toolbar' | 'group'
+  /** Finds the row's chosen items (a selected tab, a pressed chip). One of them stays in view as the row narrows or the choice
+   *  changes, and a plain wheel moves such a row. */
+  readonly chosen?: string
 }
 
 /** A single row of mixed controls. Keep the original inputs, popovers and tab order intact at any width. */
-export default function ScrollStrip({ label, className, children, end, role = 'toolbar' }: ScrollStripProps) {
+export default function ScrollStrip({ label, className, children, end, role = 'toolbar', chosen }: ScrollStripProps) {
   const strip = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -29,11 +33,38 @@ export default function ScrollStrip({ label, className, children, end, role = 't
     setClip(prev => prev.start === start && prev.end === end && prev.overflow === overflow ? prev : { start, end, overflow })
   }, [])
 
+  const reveal = useCallback(() => {
+    const view = viewport.current, row = content.current
+    if (!view || !row || !chosen) return
+    const from = row.getBoundingClientRect().left
+    const boxes = [...row.querySelectorAll(chosen)].map(item => { const box = item.getBoundingClientRect(); return { left: box.left - from, width: box.width } })
+    const seen = (box: { left: number; width: number }) => box.left >= view.scrollLeft - 1 && box.left + box.width <= view.scrollLeft + view.clientWidth + 1
+    if (boxes.length && !boxes.some(seen)) view.scrollLeft = revealSelectedTabOffset(view, boxes[0]!)
+  }, [chosen])
+
   useLayoutEffect(() => {
-    measure()
-    const observer = observeResize([strip.current!, viewport.current!, content.current!], measure)
+    // Only a new width brings the choice back: content that grows (a count) leaves a row the user scrolled alone.
+    let width: number | undefined
+    const changed = () => {
+      const now = viewport.current!.clientWidth
+      if (now !== width) { width = now; reveal() }
+      measure()
+    }
+    changed()
+    const observer = observeResize([strip.current!, viewport.current!, content.current!], changed)
     return () => observer.dispose()
-  }, [measure])
+  }, [measure, reveal])
+
+  const last = useRef<readonly Element[]>([])
+  useLayoutEffect(() => {
+    const row = content.current
+    if (!row || !chosen) return
+    const now = [...row.querySelectorAll(chosen)]
+    if (now.length === last.current.length && now.every((item, index) => item === last.current[index])) return
+    last.current = now
+    // A chip pressed in the row itself is where the user is: the row stays still under the pointer. A chosen tab comes whole.
+    if (!row.contains(row.ownerDocument.activeElement) || now[0]?.getAttribute('role') === 'tab') reveal()
+  })
 
   const arrow = (direction: -1 | 1) => {
     const left = direction === -1
@@ -53,7 +84,7 @@ export default function ScrollStrip({ label, className, children, end, role = 't
 
   return <div ref={strip} role={role} aria-label={label} className={`scroll-strip ${className}`}>
     {clip.overflow && arrow(-1)}
-    <div ref={viewport} className="scroll-strip-viewport" onScroll={measure}
+    <div ref={viewport} className="scroll-strip-viewport" onScroll={measure} onWheel={chosen ? scrollRow : undefined}
       data-clip-start={clip.start || undefined} data-clip-end={clip.end || undefined}>
       <div ref={content} className="scroll-strip-content">{children}</div>
     </div>

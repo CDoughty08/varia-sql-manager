@@ -2587,16 +2587,17 @@ behaviour.
   NaN missing): `liveData.historyMinutes` at the probe's interval, at most 7,200 samples, fitted to 4 MiB a view and 32 MiB in
   all. Renderer memory only, so it survives a backend restart.
 - **Charts.** `ChartView` (`live/ChartView.ts`, imperative like `GridView`) draws one probe's ring on a canvas; `LiveChart`
-  (`live/LiveChart.tsx`) adds the legend and "View as table". It draws at most once an animation frame, only when something
+  (`live/LiveChart.tsx`) adds the legend and "View as table" (`ChartTableToggle`, which a card may put in its title row). It draws at most once an animation frame, only when something
   it shows changed and the canvas is on screen and the page visible; each series is reduced to min and max per device pixel
   column (stacked bands to each column's mean), so a draw is O(samples in window); a gap flag or a missing value breaks a
   line, and a series index the ring lacks reads as no value. Colours come only from the theme's `charts.*` keys and the surface the chart sits on (`chartSurfaces`; forced colours: `CanvasText`,
   `Canvas`, `GrayText`); at most 12 series (`chartLimits.series`). The canvas is `role="img"` with a name updated at most
   every 5 s, keyboard crosshair keys and a polite status region; text is Text nodes, never markup. Times read "now" only
-  while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval. `scaledRing(ring,
-  factor)` shows a series in another unit.
+  while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval (`lateAfterMs` when set). `scaledRing(ring,
+  factor)` shows a series in another unit. A value axis shows its top, middle and bottom exactly, in the top's unit (`axisLabels`),
+  and `scaleCeiling` picks a top whose half is a short number too.
 - **State.** Status `connecting`, `live`, `paused` (`hidden` or `user`), `dormant`, `lost`, `ended`; probe state `fresh`,
-  `stale` (nothing for twice the effective interval; the one timer a view keeps), `failing`, `limited`, `unavailable`,
+  `stale` (nothing for twice the effective interval, a shorter one counting from when it was chosen, `lateAfterMs`; the one timer a view keeps), `failing`, `limited`, `unavailable`,
   `paused`. `liveIndicator`, `pillStatus` and `freshness` (`live/status.ts`) derive the pill and badge text;
   `live.peek(source)` reads open views without subscribing.
 - **Tables.** `handle.table(probe, index)` is the latest result as a `ResultHandle` with revision, diff and departed rows, or

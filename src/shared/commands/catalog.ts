@@ -1408,11 +1408,11 @@ export const commandCatalog = {
   // The monitor's header verbs and keys act on the active monitor. Pause stops collecting (no SQL), as SSMS's does.
   'activity.togglePause': {
     title: 'Pause', category: 'Activity Monitor', icon: 'debug-pause', keywords: ['resume', 'stop', 'live'], toggled: 'activityPaused',
-    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Open the Activity Monitor first (Tools: Activity Monitor), and reconnect it if it has stopped.'
   },
   'activity.refresh': {
     title: 'Refresh Now', category: 'Activity Monitor', icon: 'refresh', keywords: ['sample', 'update'], precondition: 'activeDocumentIsActivityMonitor && !activityPaused',
-    unavailableHint: 'Open the Activity Monitor and resume it first.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
+    unavailableHint: 'Open the Activity Monitor first, and resume or reconnect it if it is paused or stopped.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
   },
   'activity.setInterval': {
     title: 'Set Refresh Interval…', category: 'Activity Monitor', icon: 'watch', keywords: ['interval', 'seconds', 'sample'], precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
@@ -1465,7 +1465,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '0_session', order: 5, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   'activity.viewCachedPlan': {
-    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'file-code', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 6, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },

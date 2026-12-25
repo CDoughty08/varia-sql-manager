@@ -1462,6 +1462,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A monitoring page's tab: the page's words, which its icon says too, give way before the server it is on. */
+.tab-name[data-page-first] { display: flex; }
+.tab-name[data-page-first] > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.tab-name[data-page-first] > span:first-child { flex-shrink: 1e6; min-width: 3ch; }
 .tab-renaming { padding-right: 6px; }
 .tab-rename { flex: 1; min-width: 0; width: 180px; height: var(--varia-line-sm); padding: 0 4px; border-color: var(--varia-focusBorder); }
 /* One frame: its border has the ring's color, and a ring around it, or Dockview's around the tab, would be cut off by the strip. */
@@ -3819,7 +3823,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .securables-actions { display: flex; justify-content: flex-end; gap: 8px; }
 /* Framed like the dialogs' other action rows, so they read as buttons beside the bordered grid and fields. */
 .securables-actions button, .new-login-inline button { border-color: var(--varia-button-border); }
-.securables-tabs { border: 1px solid var(--varia-panel-border); border-bottom: 0; }
+.securables-tabs { display: flex; flex: none; overflow-x: auto; border: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .securables-panel { display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
 .securables-effective { margin: 0; padding: 6px 10px; max-height: 200px; overflow: auto; list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); }
 .securables-types > legend { margin-bottom: var(--varia-space-1); padding: 0; }
@@ -4098,8 +4102,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .live-chart-swatch { flex: none; width: 16px; height: 8px; }
 .live-chart-tip { position: absolute; z-index: 2; pointer-events: none; padding: 3px 7px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .live-chart-toggle { align-self: flex-end; margin-top: 4px; padding: 2px 6px; font-size: var(--varia-size-xs); }
-.live-chart-toggle[aria-pressed="true"] { border-color: var(--varia-button-border); transition: none; }
-.live-chart[data-table] .live-chart-canvas { display: none; }
+.live-chart-toggle[data-label]::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
+/* The table's headings name the series, so the legend gives its line to the rows. */
+.live-chart[data-table] > :is(.live-chart-canvas, .live-chart-legend) { display: none; }
 /* The table takes the plot's place at its size: a one-line caption, then the grid (LocalGrid, card) in the room left,
    sized by LiveChart to the rows that fit, so it never spills over the card or what is around it. */
 .live-chart-table-wrap { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -4111,7 +4116,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .live-chart-swatch line { stroke: CanvasText; }
   /* Read by ChartView (systemColors) and the deadlock graph: the canvas draws in what the DOM resolves these to. */
   .live-chart-system { forced-color-adjust: none; color: CanvasText; background-color: Canvas; border-top-color: GrayText; outline-color: Highlight; }
-  .live-chart-toggle[aria-pressed="true"] { outline: 1px solid CanvasText; }
 }
 /* The states kit (src/renderer/src/kit): one empty state, inline errors, loading placeholders, status pills and tags,
    filter chips, live labels and metric tiles. Colour is never the only sign: pills and badges carry a word, an on chip
@@ -4137,6 +4141,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 }
 .inline-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .inline-error > .codicon { flex: none; color: var(--varia-errorForeground); }
+.inline-error[data-state] > .codicon { color: var(--varia-descriptionForeground); }
 .inline-error[data-tone="warning"] > .codicon { color: var(--varia-warningForeground); }
 .inline-error-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; }
 .inline-error-message { margin: 0; user-select: text; }
@@ -4239,7 +4244,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .tile[data-tone="critical"] .tile-caption > .codicon { color: var(--varia-tile-criticalBorder); }
 .tile-value { margin: 0; font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tile[data-failed] > .tile-value { color: var(--varia-errorForeground); }
-.tile-unit { margin-left: 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); font-weight: 400; }
+.tile-unit { margin-left: 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: 1; font-weight: 400; }
 .tile-context { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .tile-chart { min-width: 0; min-height: 0; }
 /* A tile's sparkline (live/LiveChart.tsx, variant sparkline on surface tile.background). */
@@ -4279,7 +4284,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
 .document-subtitle { flex: 0 1e10 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
-.document-heading > .status-pill, .document-heading > .live-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
+.document-heading > .status-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
+/* It has no box of its own, so its words stand on the title's line, as the age beside it does. */
+.document-heading > .live-pill { flex: none; }
+:is(.document-heading, .activity-state) > .live-pill > span:last-child { align-self: baseline; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
@@ -5041,50 +5049,66 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    body is the document's height: the tiles keep theirs, the expanded charts give way down to a floor, and the panes keep
    their own (D-am §3.2: a pane never needs expanding to show data); only a document too short for all three scrolls. */
 .activity-body { display: flex; flex-direction: column; gap: var(--varia-space-3); height: 100%; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
+.activity-cost-value { min-width: 7ch; }
 .activity-cost { display: inline-flex; align-items: center; gap: var(--varia-space-0); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-select { height: var(--varia-control); padding: 0 6px; }
 /* The kit's InlineError, its own inset kept, in a box. */
 .activity-banner { flex: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 .activity-note { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .activity-tiles { display: grid; flex: none; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: var(--varia-space-2); }
-.activity-tile { position: relative; display: flex; min-width: 0; cursor: pointer; }
-.activity-tile > .tile { flex: 1; }
-/* Only the caption's first line gives way to the chart button (a float as wide as the button reaches into the caption,
-   one line high), so a word that cannot break ("Requests/sec") has the caption's whole width on the lines below, with
+/* The caption, value, fact and chart of the tiles in one row share four lines of the grid, so a caption that takes a third line, or a tile
+   without a fact, leaves every figure level with its neighbours'. */
+.activity-tile, .activity-tile > .tile { display: grid; grid-row: span 4; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
+.activity-tile { position: relative; min-width: 0; cursor: pointer; }
+.activity-tile > .tile { grid-area: 1 / 1 / -1 / -1; row-gap: var(--varia-space-1); }
+/* Only the caption's first line gives way to the chart button (a float as wide as the button reaches into the caption
+   and a gap, one line high), so a word that cannot break ("Requests/sec") has the caption's whole width on the lines below, with
    room to spare in wider fonts (Linux's DejaVu Sans) in the narrowest row of eight. SSMS's name wraps (to three lines at
    most) rather than being cut; the secondary figures keep to one line, whole in the tile's tooltip and name. */
-/* Every caption also reserves two lines, so a caption that wraps to two leaves its tile's value in line with its
-   neighbours'; the tone icon keeps to the first line. */
+/* Every caption reserves two lines, and the tone icon indents only the first, so a tile that crosses a threshold rarely takes another line. */
 .activity-tile .tile-caption-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-xs)); }
-.activity-tile .tile-caption { align-items: flex-start; }
-.activity-tile .tile-caption > [data-icon] { display: inline-flex; align-items: center; height: var(--varia-line-xs); }
-.activity-tile .tile-caption-text::before { content: ''; float: right; width: calc(var(--varia-control) + var(--varia-space-1) - var(--varia-space-3)); height: var(--varia-line-xs); }
+.activity-tile .tile-caption { position: relative; align-items: flex-start; }
+.activity-tile .tile-caption > [data-icon] { position: absolute; display: inline-flex; align-items: center; height: var(--varia-line-xs); }
+.activity-tile .tile-caption > [data-icon] + .tile-caption-text { text-indent: calc(1em + 6px); }
+.activity-tile .tile-caption-text::before { content: ''; float: right; width: calc(var(--varia-control) + 2 * var(--varia-space-1) - var(--varia-space-3)); height: var(--varia-line-xs); }
 .activity-tile .tile-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-tile-toggle { position: absolute; top: var(--varia-space-1); right: var(--varia-space-1); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; color: var(--varia-descriptionForeground); }
 .activity-tile-toggle[aria-pressed="true"], .activity-tile-toggle[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 .activity-sparkline { height: 28px; }
+.activity-tile .tile-chart { grid-row: 4; }
 /* Each row of charts keeps a chart's floor (150 px); ActivityMonitor's Charts counts the rows the auto-fit columns make. */
-.activity-charts { display: grid; flex: 0 1 auto; min-height: calc(var(--activity-chart-rows, 1) * 150px + (var(--activity-chart-rows, 1) - 1) * var(--varia-space-2)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: var(--varia-space-2); }
+/* They give way to stacked panes first: down to that floor before the panes lose anything (stackedPanes). */
+.activity-charts { display: grid; flex: 0 1000 auto; min-height: calc(var(--activity-chart-rows, 1) * 150px + (var(--activity-chart-rows, 1) - 1) * var(--varia-space-2)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: var(--varia-space-2); }
 .activity-chart { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-tile-border); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); }
 .activity-chart-head { display: flex; align-items: center; gap: var(--varia-space-2); }
-.activity-chart-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
+.activity-chart-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
 .activity-chart-close { display: inline-flex; padding: 2px; }
+/* It has only the room the title leaves, so it gives way first. */
+.activity-chart-caption { flex: 1 1 0; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-charts-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+.activity-chart-head > .live-chart-toggle { flex: none; margin: 0; }
 .activity-chart-plot { flex: 1 1 auto; height: 180px; min-height: 0; }
 .activity-panes { display: grid; flex: 1 1 260px; min-height: 260px; }
 .activity-panes[data-orientation="column"][data-split] { grid-template-columns: minmax(0, 1fr); }
 .activity-panes[data-orientation="row"][data-split] { grid-template-rows: minmax(0, 1fr); }
-.activity-splitter { background: transparent; outline: none; touch-action: none; }
-.activity-panes[data-orientation="row"] > .activity-splitter { width: 6px; cursor: col-resize; }
-.activity-panes[data-orientation="column"] > .activity-splitter { height: 6px; cursor: row-resize; }
-.activity-splitter:hover, .activity-splitter:focus-visible { background: var(--varia-sash-hoverBorder); }
+/* The shared sash, its whole width the gap between the two boxed panes, so no line at rest. */
+.activity-panes > .varia-sash.activity-splitter { margin: 0; --sash-border: transparent; }
+/* As wide as its widest count, so a count that comes, grows or goes moves no tab. */
+.activity-tab-count { display: inline-grid; justify-items: start; }
+.activity-tab-count::after { content: '99+' / ''; height: 0; padding: 0 6px; overflow: hidden; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .activity-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
-.activity-pane-tabs { display: flex; flex: none; overflow-x: auto; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+/* ScrollStrip rows in a pane: the tabs, edge to edge, and the toolbar under them, as tall in either pane. */
+.scroll-strip.activity-pane-tabs { height: auto; background: var(--varia-panelTitle-background); }
+.scroll-strip.activity-pane-tabs .scroll-strip-content { padding: 0; }
+.activity-pane-tablist { display: flex; }
+.scroll-strip.activity-pane-strip { height: calc(var(--varia-control) + var(--varia-space-1) * 2 + 1px); background: transparent; }
+.scroll-strip.activity-pane-strip .scroll-strip-content { padding-inline: var(--varia-space-2); }
+.scroll-strip.activity-pane-strip .scroll-strip-end { padding-right: var(--varia-space-2); }
 .activity-pane-body { display: flex; flex: 1; min-height: 0; overflow: auto; }
 /* A pane with a grid: its toolbar, the grid (which scrolls itself) and a status line. */
 .activity-pane-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .activity-pane-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 /* Each group keeps to one line. A wrapping row breaks by its items' basis before anything shrinks, so the filter box starts
-   small and grows to the right (its auto margin). A one-row toolbar (Sessions) never wraps: its scroll chip row gives way. */
+   small and grows to the right (its auto margin). A one-row toolbar never wraps: its scroll chip row gives way. */
 .activity-pane-tools > .chip-group { flex-wrap: nowrap; }
 .activity-pane-tools.one-row { flex-wrap: nowrap; }
 .activity-pane-tools.one-row > :not(.scroll) { flex-shrink: 0; }
@@ -5095,14 +5119,16 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
 .agent-category-tool[data-filtered] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
 .agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-filter-box { flex: 1 1 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
+.activity-filter-box { flex: 1 1 160px; width: 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
 .activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
-/* Session actions: the Details flyout beside the monitor (nonmodal), Kill Process's confirm and its report. */
-.activity-layout > .document-content { flex: 1; }
-.activity-details { display: flex; flex: 0 0 clamp(300px, 32%, 480px); flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+/* Session actions: the Details flyout over the monitor's right side (nonmodal), so the tiles, charts and panes keep their
+   size and place, and Kill Process's confirm. */
+.activity-layout { position: relative; }
+.activity-layout > .document-content { flex: 1; isolation: isolate; }
+.activity-details { position: absolute; inset: 0 0 0 auto; z-index: 1; display: flex; flex-direction: column; box-sizing: border-box; width: clamp(300px, 32%, 480px); max-width: 100%; box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .activity-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .activity-details-head { display: flex; flex: none; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .activity-details-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--varia-size-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -5127,13 +5153,19 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-kill-warning > .codicon { color: var(--varia-banner-warningForeground); }
 .activity-kill-refusal { color: var(--varia-errorForeground); }
 :is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-.activity-report { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); font-size: var(--varia-size-sm); }
-.activity-report > p { flex: 1; min-width: 0; margin: 0; }
-.activity-report[data-tone="success"] > .codicon { color: var(--varia-successForeground); }
-.activity-report[data-tone="info"] > .codicon { color: var(--varia-descriptionForeground); }
-.activity-report[data-tone="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.activity-report[data-tone="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
-.activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; }
+.activity-pane-problem { color: var(--varia-foreground); }
+.activity-pane-problem > .codicon { margin-right: var(--varia-space-1); font-size: var(--varia-glyph-sm); vertical-align: middle; color: var(--varia-banner-warningForeground); }
+.activity-stale { display: inline-flex; flex: none; }
+/* What it is doing and how old its data is: as tall with the Stale chip as with the words it replaces. */
+.activity-state { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); min-height: 20px; }
+.activity-state > .stale-badge { height: 20px; }
+/* A button here, it keeps its warning color under the pointer. */
+button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-live-staleBackground); color: var(--varia-live-staleForeground); filter: brightness(1.06); }
+.activity-stale-popover .inline-error { padding: 0; }
+.activity-stale-popover .activity-note { margin-top: var(--varia-space-2); }
+/* Clipped: at a pane's smallest its grid's own overlay is taller than the rows' room, and would lie over the status line. */
+.activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; overflow: clip; }
+.activity-pane-live { display: contents; }
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
 .activity-pane-empty { position: absolute; inset: var(--varia-row) 0 auto; z-index: 3; padding: var(--varia-space-4) var(--varia-space-3); text-align: center; pointer-events: none; }
@@ -5142,6 +5174,32 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    which at a 1,280 px window pushes the panes out of the document), four rows of two under 560 px. */
 @container (max-width: 960px) { .activity-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @container (max-width: 560px) { .activity-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* In a narrow document the state has a line of its own, always, so its words never decide how many lines the header has. */
+@container (max-width: 640px) { .activity-state { flex: 1 0 100%; } }
+/* A narrow pane shows the buttons that stay beside its choices as icons, their names kept as the verbs' are, so the choices keep the room;
+   beside the filter box they do so sooner. */
+.scroll-strip.activity-pane-strip { container: activity-tools / inline-size; }
+.scroll-strip-end > .activity-filter-box { flex: none; }
+@container activity-tools (min-width: 1200px) { .scroll-strip-end > .activity-filter-box { width: 240px; } }
+@container activity-tools (max-width: 1120px) {
+  .scroll-strip-end > .activity-filter-box ~ .activity-tool:not(.icon-only) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-filter-box ~ .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container activity-tools (max-width: 560px) {
+  .scroll-strip-end > .activity-tool:not(.icon-only) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container activity-tools (max-width: 480px) { .scroll-strip-end > .activity-filter-box { width: 110px; min-width: 110px; } }
+/* Narrower still, the filter box is an icon too, lit while it holds a filter. It opens over the choices while it has the focus: the negative margin
+   keeps its place in the row one icon wide, so nothing beside it moves. */
+@container activity-tools (max-width: 420px) {
+  .scroll-strip.activity-pane-strip .scroll-strip-end { gap: var(--varia-space-1); }
+  .scroll-strip-end > .activity-filter-box { --filter-box-open: min(200px, calc(100cqi - 5 * var(--varia-control))); position: relative; z-index: 1; width: var(--filter-box-open); min-width: 0; margin-left: calc(var(--varia-control) - var(--filter-box-open)); }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) { justify-content: center; width: var(--varia-control); margin-left: 0; padding: 0; cursor: pointer; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) > input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) > .search-field-clear { display: none; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within):has(> input:not(:placeholder-shown)) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+}
 /* A narrow monitor shows its verbs as their icons, their names kept in the tooltip and for assistive technology, so the
    title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
    does too, for its filters. */
@@ -5157,9 +5215,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 }
 @media (forced-colors: active) {
   .activity-banner, .activity-pane, .activity-chart { border-color: CanvasText; }
+  @container activity-tools (max-width: 420px) { .scroll-strip-end > .activity-filter-box:not(:focus-within):has(> input:not(:placeholder-shown)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; } }
   .activity-tile-toggle[aria-pressed="true"], .activity-tile-toggle[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .activity-splitter { background: CanvasText; forced-color-adjust: none; }
-  .activity-splitter:hover, .activity-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
 }
 
 /* Search Objects: the query (field, toggles, scope) above a list of hits, each a name, its path and a definition's line. */
@@ -15139,6 +15196,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.qs-btn[aria-pressed="true"], .qs-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .qs-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-btn-primary { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: transparent; }
 .qs-btn-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
@@ -15152,14 +15210,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-kpi-sub { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-overview-jumps { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .qs-overview-grid { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 220px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
-.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.qs-ranked-pane { display: flex; flex-direction: column; flex: 0 0 34%; min-height: 150px; border-bottom: 1px solid var(--varia-panel-border); overflow: hidden; }
+/* The list and the chart are as tall as section-sizes.ts says, and the plan has the rest but never less than is usable: the
+   page scrolls instead, over the Script drawer. The scroll bar's track is always drawn, so the lines end at it and nothing
+   changes width when the page starts to scroll. */
+.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden scroll; }
+@media (forced-colors: none) { .qs-split::-webkit-scrollbar-track { border-inline-start: 1px solid var(--varia-panel-border); } }
+.qs-ranked-pane { display: flex; flex-direction: column; flex: none; box-sizing: border-box; overflow: hidden; }
 .qs-pane-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: 26px; flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .qs-pane-title { font-weight: 600; color: var(--varia-foreground); }
 .qs-pane-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .qs-grid-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.qs-detail-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.qs-chart-section { display: flex; flex-direction: column; flex: 0 0 175px; min-height: 140px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); overflow: hidden; }
+.qs-detail-pane { display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
+.qs-chart-section { display: flex; flex-direction: column; flex: none; box-sizing: border-box; background: var(--varia-panel-background); overflow: hidden; }
 .qs-chart-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-1); }
 .qs-chart-header { background: transparent; height: auto; min-height: var(--varia-control); border: none; }
 .qs-chart-header .scroll-strip-content { padding: 0; }
@@ -15178,14 +15240,23 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .qs-plan-summary { font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .qs-muted { color: var(--varia-descriptionForeground); }
 .qs-compare-picker { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 0 240px; height: 240px; min-width: 0; overflow: hidden; }
+/* The plan before the selected one lies over it, opaque, until that has been drawn (PlanStage). It dims only when that takes
+   long enough to see. */
+.qs-plan-stage { position: relative; flex: 1; min-height: 0; }
+.qs-plan-layer { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); }
+.qs-plan-layer[data-previous] { z-index: 1; }
+.qs-plan-layer[data-previous] > .plan-viewer { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-delay); }
+/* So do its timeline and actions, until the selected query's arrive. */
+.qs-chart-panel[data-previous], .qs-plan-bar-left[data-previous], .qs-plan-bar-actions[data-previous] > :is(.qs-btn:disabled, .qs-compare-picker) { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-delay); }
 .qs-status-popover, .qs-confirm-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 320px; font-size: var(--varia-size-xs); }
 .qs-status-popover p, .qs-confirm-popover p { margin: 0; color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
 .qs-confirm-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); justify-content: flex-end; }
 
 /* Deadlock Graph Viewer (QOL-17): Pixi canvas, docked inspector, lock matrix, Recent Deadlocks split, and Activity tile link. */
-.activity-tile[data-has-deadlocks] .tile-caption-text::before { width: calc(2 * var(--varia-control) + 2 * var(--varia-space-1) - var(--varia-space-3)); }
-.activity-tile-deadlocks { position: absolute; top: var(--varia-space-1); right: calc(var(--varia-space-1) + var(--varia-control) + var(--varia-space-1)); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
+/* On the value's line, under the chart button: beside it, it would leave the caption's first line no room for a word. It is
+   taller than the line, so its margins keep it from making the row taller. */
+.activity-tile-deadlocks { z-index: 1; grid-area: 2 / 1; place-self: center end; margin: calc(-1 * var(--varia-space-1)) var(--varia-space-1) calc(-1 * var(--varia-space-1)) 0; display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
 .activity-tile-deadlocks:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }
 .deadlock-viewer { container: deadlock-viewer / inline-size; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
 .deadlock-toolbar { height: var(--varia-bar); }
@@ -15886,6 +15957,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .bq-plan-fallback-card.selected,
     .bq-tt-preset.active,
     .plan-tools button[aria-pressed="true"],
+    .qs-btn[aria-pressed="true"],
     .deadlock-node-chip[aria-selected="true"],
     .deadlock-recent-item[aria-selected="true"],
     .deadlock-matrix tbody tr[data-selected],

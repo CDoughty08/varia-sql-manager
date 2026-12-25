@@ -278,10 +278,11 @@ export const part = {
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */
   documentContent: '.document-content',
-  // The Activity Monitor (src/renderer/src/activity): a banner (the kit's InlineError in a box), and a tile's caption, which
+  // The Activity Monitor (src/renderer/src/activity): a tile's caption, which
   // assistive technology hears in the tile's name instead.
-  activityBanner: '.activity-banner',
   tileCaption: '.tile-caption-text',
+  tileValue: '.tile-value',
+  tileChart: '.tile-chart',
   designerText: '.designer-text',
   bookmarkGlyph: '.varia-bookmark',
   dropCaret: '.dnd-target',
@@ -676,6 +677,8 @@ export const querySession = page => queryStatus(page).locator(part.querySession)
 // Documents
 
 export const documentTabs = page => page.getByRole('tablist', { name: 'Query documents', exact: true })
+/** The document tabs' names, as drawn. */
+export const documentTabNames = page => documentTabs(page).locator(part.tabName)
 export const documentTab = (page, name) => documentTabs(page).getByRole('tab', named(name))
 /** The active document's tab: the tab its group shows, in the active group (each group has a tab strip and a selected tab). */
 export const activeDocument = page => page.locator(part.activeEditorGroup).getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab', { selected: true })
@@ -1776,10 +1779,9 @@ export const documentActions = (frame, title) => frame.getByRole('group', named(
 export const documentContent = frame => frame.locator(part.documentContent)
 /** Scrolling SSIS operations/execution page inside a document frame. */
 export const ssisPage = frame => frame.locator(part.ssisPage)
-/** An Activity Monitor's banner, and its error glyph. */
-export const activityBanner = frame => frame.locator(part.activityBanner)
-export const bannerGlyph = banner => banner.locator(':scope > .codicon')
 export const tileCaptions = frame => frame.locator(part.tileCaption)
+export const tileValues = frame => frame.locator(part.tileValue)
+export const tileCharts = frame => frame.locator(part.tileChart)
 /** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
 export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })
 export const tempdbFilesGrid = frame => frame.getByRole('grid', { name: /^TempDB Files/ })
@@ -1815,6 +1817,8 @@ export const chartLegend = box => box.getByRole('list', { name: / series$/ })
 export const chartSwatchLines = box => box.locator(part.chartSwatch).locator('line')
 /** View as table's grid (LocalGrid, card), named after the chart's title ("Synthetic metrics table, 12 rows, 2 columns"). */
 export const chartTable = box => box.getByRole('grid', { name: / table(?:, |$)/ })
+/** Query Store's plan area, under the plan's toolbar. */
+export const queryStorePlanArea = scope => scope.locator('.qs-plan-viewer-wrap')
 /** The line above it: how many of the window's samples it lists. */
 export const chartTableCaption = box => box.locator(part.chartTableCaption)
 
