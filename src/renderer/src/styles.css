@@ -1421,8 +1421,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    (each whole in the bar's tooltip); the time and rows keep their size. The weights are a million apart, so none loses the
    fraction of a pixel that would already end it in an ellipsis before its turn. */
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* As a flex item's automatic minimum, the width counts only for a longer name; that minimum needs `clip`, not `hidden`. */
-.query-status-server { flex: 0 1e12 max-content; width: min(14em, 20cqi); min-width: auto; overflow: clip; }
+.query-status-server { flex-shrink: 1e12; min-width: calc-size(max-content, min(size, 10em, 10cqi)); }
 .query-status-login { flex-shrink: 1e6; }
 /* The separator after the login, in the middle of the room a session id of three digits still needs, so the database stays
    put when the first run opens a session. Short of room, this blank gives way before any text. */

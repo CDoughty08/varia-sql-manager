@@ -44,7 +44,7 @@ describe('the query status bar', () => {
     // The room is no part of the login, and gives way before any fact does.
     const value = (name: string, property: string) => stylesheetRules().find(({ selector }) => selector === name)?.declarations.find(declaration => declaration.property === property)?.value
     expect(value('.status-spid-room::before', 'content')).toBe("attr(data-room) '·'")
-    for (const [fact, weight] of [['.query-status-server', value('.query-status-server', 'flex')?.split(' ')[1]], ['.query-status-login', value('.query-status-login', 'flex-shrink')]] as const) expect(Number(value('.status-spid-room', 'flex-shrink')), fact).toBeGreaterThan(100 * Number(weight))
+    for (const fact of ['.query-status-server', '.query-status-login']) expect(Number(value('.status-spid-room', 'flex-shrink')), fact).toBeGreaterThan(100 * Number(value(fact, 'flex-shrink')))
   })
   it('says what the query is doing, in SSMS\'s words, with its colours', () => {
     const lead = (patch: Partial<QueryStatusInput>) => { const model = queryStatusModel(input(patch)); return [model.tone, model.icon, model.text] }
@@ -623,14 +623,14 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
   it('keeps the server\'s name beside the dot in a narrow window, ahead of the login, line endings and encoding', () => {
     const rules = stylesheetRules()
     const value = (selector: string, property: string) => rules.find(rule => rule.selector === selector)?.declarations.find(d => d.property === property)?.value
-    const shrink = (selector: string) => Number(value(selector, 'flex-shrink') ?? value(selector, 'flex')?.split(' ')[1])
+    const shrink = (selector: string) => Number(value(selector, 'flex-shrink'))
     // One order in every bar: no window weighs the names its own way.
-    expect(rules.filter(rule => /\.query-status-(server|login|database)$/.test(rule.selector) && rule.declarations.some(d => d.property === 'flex-shrink' || d.property === 'flex')).map(rule => rule.selector)).toEqual(['.query-status-server', '.query-status-login', '.query-status-database'])
+    expect(rules.filter(rule => /\.query-status-(server|login|database)$/.test(rule.selector) && rule.declarations.some(d => d.property === 'flex-shrink')).map(rule => rule.selector)).toEqual(['.query-status-server', '.query-status-login', '.query-status-database'])
     // A name that lost the fraction of a pixel to the one before it would end in an ellipsis with room to spare.
     expect(shrink('.query-status-server')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-login'))
     expect(shrink('.query-status-login')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-database'))
-    // The server stops at a start of its name, which a short name does not fill: a flex item's automatic minimum.
-    expect(['flex', 'width', 'min-width', 'overflow'].map(property => value('.query-status-server', property))).toEqual(['0 1e12 max-content', 'min(14em, 20cqi)', 'auto', 'clip'])
+    // The server stops at a start of its name, or at the whole of a shorter one.
+    expect(value('.query-status-server', 'min-width')).toBe('calc-size(max-content, min(size, 10em, 10cqi))')
     // The run's state gives way after them, with an ellipsis.
     expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
     expect(value('.query-status .query-status-state', 'min-width')).toBe('0')
