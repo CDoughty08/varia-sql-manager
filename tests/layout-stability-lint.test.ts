@@ -348,6 +348,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(new RegExp(`@media \\(forced-colors: active\\) \\{(?:(?!\\n\\})[\\s\\S])*@container activity-tools \\(max-width: 420px\\) \\{ ${lit} forced-color-adjust: none; background: Highlight; color: HighlightText;`))
     // The lines of a row of tiles are the grid's, so a longer caption or a missing figure moves no value out of line.
     expect(css).toMatch(/^\.activity-tile, \.activity-tile > \.tile \{[^}]*grid-row: span 4;[^}]*grid-template-rows: subgrid;/m)
+    // The threshold icon indents one line of the caption, not all of them, so a crossing seldom makes the row of tiles taller.
+    expect(css).toMatch(/^\.activity-tile \.tile-caption > \[data-icon\] \{ position: absolute;/m)
+    expect(css).toMatch(/^\.activity-tile \.tile-caption > \[data-icon\] \+ \.tile-caption-text \{ text-indent: /m)
     // A chart's button is as wide as its longer name, so pressing it moves nothing beside it; an ordinary disconnect is not an error.
     expect(css).toMatch(/^\.live-chart-toggle\[data-label\]::after \{ content: attr\(data-label\) \/ ''; display: block; height: 0; overflow: hidden; visibility: hidden; \}/m)
     expect(css).toMatch(/^\.inline-error\[data-state\] > \.codicon \{ color: var\(--varia-descriptionForeground\); \}/m)
