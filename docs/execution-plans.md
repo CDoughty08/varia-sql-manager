@@ -305,7 +305,7 @@ capture running, and proceeding cancels, waits, then closes with rollback.
 ## Plan history
 
 Choose **Window › Plan History**, search for **Plan History** in the Command Palette or select
-**Plan history (N)** in an execution plan or a `.sqlplan` tab. Each opens the same Plan History tab in the main
+**Plan history (N)** in a `.sqlplan` tab or the toolbar of a SQL Server query's plan, where it is an icon beside **Open plan document**. Each opens the same Plan History tab in the main
 SQL Workbench, even after all query tabs close. From a popout, the main window comes forward and the query stays
 in its own window. Return to the query tab to execute again.
 

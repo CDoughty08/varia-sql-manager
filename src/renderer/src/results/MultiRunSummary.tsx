@@ -100,14 +100,14 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
   readonly tab: TabResults
   /** True when Summary is the active tab view (or solo view in Stacked layout), so F6 lands inside it. */
   readonly active?: boolean
-  /** Compact mode when mounted inside Stacked layout's collapsible top band. */
+  /** Inside Stacked layout's collapsible top band, whose own line says the mode and outcome. */
   readonly compact?: boolean
   /** Jumps to the given server's first result set. */
   readonly onSelectTarget?: (targetKey: string) => void
 }) {
   const { results, output, queries, documents, settings } = useWorkbench()
   const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
-  const now = useTicker(tab.status === 'running')
+  const now = useTicker(tab.status === 'running' && !compact)
   const subscribe = useCallback((listener: () => void) => {
     const content = documents.onDidChangeContent?.(tabId, listener) ?? documents.getModel?.(tabId)?.onDidChangeContent(listener)
     const changed = documents.subscribe?.(listener)
@@ -160,7 +160,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
 
   return <div className={compact ? 'multi-summary multi-summary-compact' : 'multi-summary'} role="region" aria-label="Multi-server execution summary"
     tabIndex={active ? 0 : -1} data-pane-focus={active ? 'selected' : undefined} data-multi-summary="" data-tab-id={tabId}>
-    <div className="multi-summary-banner" data-tone={outcome.tone}>
+    {!compact && <div className="multi-summary-banner" data-tone={outcome.tone}>
       <span className="multi-mode-pill" data-mode={multi.mode}>{modeText}</span>
       <span className="multi-outcome-badge" data-tone={outcome.tone}>
         <Icon name={outcome.icon} spin={outcome.icon === 'loading'} />
@@ -172,7 +172,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
         <span> · {multiRowsText(tab)}</span>
         {bytesProcessed !== undefined && <span> · {processedFact(bytesProcessed, prices)}</span>}
       </span>
-    </div>
+    </div>}
 
     {runError && <div className="multi-notice multi-notice-err" role="status" data-notice-kind="runError">
       <Icon name="error" />

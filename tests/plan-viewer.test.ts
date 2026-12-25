@@ -1224,8 +1224,9 @@ it('keeps its toolbar controls in place as a live query ends and a second plan a
   const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
   document.body.append(localHost)
   const localRoot = createRoot(localHost)
-  const show = (running: boolean, sources: PlanSource[]) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
-    children: createElement(PlanViewer, { sources, identity: 'query:steady', openDocument() {}, live: { queryId: 'q', running, note: '', model: emptyLivePlan } }) })))
+  const retainedPlans = { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} }
+  const show = (running: boolean, sources: PlanSource[]) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, retainedPlans, planPreparation: localCache } as unknown as Workbench,
+    children: createElement(PlanViewer, { sources, identity: 'query:steady', history: true, openDocument() {}, live: { queryId: 'q', running, note: '', model: emptyLivePlan } }) })))
   const fact = () => localHost.querySelector('.plan-tools-fact')!
   const reserved = () => [...fact().querySelectorAll('[data-reserve]')].map(entry => entry.getAttribute('data-reserve'))
   try {
@@ -1235,6 +1236,8 @@ it('keeps its toolbar controls in place as a live query ends and a second plan a
     await show(false, [input, { ...input, key: 'second' }])
     expect(fact().textContent).toBe('Query ended')
     expect(reserved()).toEqual(['Query running', 'Query ended'])
+    // A query's plan opens Plan History beside Open plan document.
+    expect(localHost.querySelector('.plan-tools [aria-label="Open plan document"]')!.nextElementSibling?.getAttribute('aria-label')).toBe('Plan history (0)')
     // The list of plans only shows with several, so it comes after every button.
     const list = localHost.querySelector('.plan-tools [aria-label="Plan XML source"]')!, last = localHost.querySelector('.plan-tools [aria-label="Statement SQL"]')!
     expect(last.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

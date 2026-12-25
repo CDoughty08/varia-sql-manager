@@ -20,8 +20,11 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-// This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
-vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => createElement('button', { 'data-plan-stub': '' }) }))
+// This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite; its toolbar's Plan History is real.
+vi.mock('../src/renderer/src/plans/PlanViewer', async () => {
+  const { default: PlanHistoryButton } = await import('../src/renderer/src/plans/PlanHistoryButton')
+  return { default: ({ history }: { history?: boolean }) => createElement('div', {}, createElement('button', { 'data-plan-stub': '' }), history && createElement(PlanHistoryButton, { tool: true })) }
+})
 
 function bindPlans(panes: PaneService, onScreen: (id: string) => boolean = () => true) {
   panes.bindOutput({ onScreen, hostVisible: () => true, popout: () => false, subscribe: () => () => {} })
@@ -110,7 +113,9 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     })
     const sampling = () => f.panes.livePlanVisible(tab.id, queryId)
     expect(sampling()).toBe(true)
-    const history = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.startsWith('Plan history'))!
+    // A tool of the plan, not one more view beside the output's tabs.
+    const history = host.querySelector<HTMLButtonElement>('.output-content button[aria-label="Plan history (0)"]')!
+    expect(host.querySelector('.output-toolbar')!.innerHTML).not.toContain('Plan history')
     await act(async () => history.click())
     expect(f.documents.getSnapshot().activeId).toBe(f.planHistory.getSnapshot().documentId)
     expect(f.documents.get(f.documents.getSnapshot().activeId)?.kind).toBe('planHistory')

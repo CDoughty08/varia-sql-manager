@@ -115,6 +115,9 @@ describe('BigQuery job card helpers', () => {
     expect(priced.find(f => f.label === 'Use legacy SQL')?.value).toBe('false (GoogleSQL)')
     expect(priced.find(f => f.label === 'Job priority')?.value).toBe('INTERACTIVE')
     expect(priced.find(f => f.label === 'Session')?.value).toBe('Active tab session')
+    // Monospace is for IDs and table names only.
+    expect(priced.filter(f => f.mono).map(f => f.label)).toEqual(['Job ID', 'Destination table'])
+    expect(priced.find(f => f.label === 'Destination table')).toMatchObject({ lead: 'Temporary table · ', value: expect.stringMatching(/^`.+`$/) })
     const bytesOnly = jobDetailFacts(job, false, 1420)
     expect(bytesOnly.find(f => f.label === 'Bytes billed')?.value).not.toContain('$')
     const noLegacyFlag = jobDetailFacts(sampleJob({ useLegacySql: undefined }), true, 1420)
@@ -649,6 +652,7 @@ describe('BigQueryJobCard in MessagesView', () => {
         }))
       })
       expect(host.querySelector('.bq-job-card-identity .bq-job-pill')?.textContent, status).toContain(expectedLabel)
+      expect(host.querySelector('.bq-job-card-identity .bq-job-meta')?.textContent, status).toMatch(/^\S.* processed · Slot: /)
     }
 
     // Closing a failed tab in MessagesView must preserve 'Job failed' via closedFrom.

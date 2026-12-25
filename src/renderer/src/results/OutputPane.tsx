@@ -18,7 +18,6 @@ import ResultsTabs, { selectedEntry, tabsLeast, tabsNeed } from '../grid/Results
 import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
 import EstimatedPlans, { EstimatedPlanChip } from '../plans/EstimatedPlans'
-import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
 import { useFocusLost } from '../kit/focus-lost'
@@ -274,7 +273,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
     <button ref={toggle} type="button" className="messages-strip-toggle" aria-label={summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
       title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => results.setStrip(tabId, !open)}>
       <Icon name={open ? 'chevron-down' : 'chevron-right'} /><span className="messages-strip-name">Messages</span>
-      <span className="messages-strip-facts" data-errors={summary.errors > 0 || undefined}> · {summary.text}</span>
+      <span className="messages-strip-facts"> · {formatCount(summary.count)} · <span className={summary.errors > 0 ? 'messages-strip-errors' : undefined}>{summary.errorText}</span></span>
       {!open && summary.firstError && <span id={errorId} className="messages-strip-error">{summary.firstError}</span>}
     </button>
     {open && <StripMessages id={id} tabId={tabId} tab={tab} firstError visible={visible} name={name} />}
@@ -680,7 +679,6 @@ function OutputPane(props: Props) {
         {views.includes('statistics') && viewTab('statistics')}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
-      {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />
         : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
       {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}

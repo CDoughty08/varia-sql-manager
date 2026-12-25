@@ -30,6 +30,7 @@ import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
+import PlanHistoryButton from './PlanHistoryButton'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
 export interface PlanViewerHandle { getCamera(): PlanCamera | undefined
@@ -48,6 +49,8 @@ export interface PlanViewerProps {
   /** Compare reserves both graphs together before it starts matching. */
   pairedView?: MutableRefObject<SavedPlanView | undefined>
   onPause?(): () => void
+  /** A query's plans, whose toolbar also opens Plan History. */
+  history?: boolean
   /** The plan shows, or what stands in for a graph that cannot be drawn does: a host may then drop what it kept in its place. */
   onReady?(): void
   prepared?: PreparedPlans; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
@@ -199,7 +202,7 @@ export default function PlanViewer(props: PlanViewerProps) {
 }
 
 function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = identity, visible = true, connectionId, database, openQueryTab, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
-  prepared, navigation, marks, compact = false, transient = false, onReady }: PlanViewerProps & {
+  prepared, navigation, marks, compact = false, transient = false, history = false, onReady }: PlanViewerProps & {
     seat: PlanReservation
     recovery: MutableRefObject<SavedPlanView | undefined>
   }) {
@@ -890,6 +893,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       <span className="toolbar-divider" aria-hidden="true" />
       <div className="plan-tools-group">
         {openDocument && <PlanTool icon="go-to-file" label="Open plan document" disabled={!selectedSource} run={() => { if (selectedSource) openDocument(selectedSource.key) }} />}
+        {history && <PlanHistoryButton tool />}
         {(navigateXml || openDocument) && <PlanTool icon="code" label="Go to XML" disabled={!xmlTarget} run={() => { if (xmlTarget) { if (navigateXml) navigateXml(xmlTarget); else openDocument?.(current.sourceKey, xmlTarget) } }} />}
         <PlanTool icon="file-code" label="Statement SQL" pressed={showSql} disabled={!current?.text.trim()} run={() => setShowSql(value => !value)} />
       </div>

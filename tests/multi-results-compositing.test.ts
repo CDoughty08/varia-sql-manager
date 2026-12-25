@@ -486,6 +486,10 @@ describe('ResultsTabs, ResultsStack, and result-picker', () => {
     }))
     expect(stackHost.querySelector('.rs-multi-summary-toggle')).not.toBeNull()
     expect(stackHost.querySelector('.rs-stmt-strip')).not.toBeNull()
+    // Opened, the summary goes straight to its servers: the line above it says the mode and the outcome.
+    act(() => { stackHost.querySelector<HTMLButtonElement>('.rs-multi-summary-toggle')!.click() })
+    expect(stackHost.querySelectorAll('.multi-target-card')).toHaveLength(sqlTargets.length)
+    expect([stackHost.querySelectorAll('.multi-mode-pill').length, stackHost.querySelectorAll('.multi-outcome-badge').length]).toEqual([1, 1])
 
     // Pure-DDL/DML stack: sets.length === 0 renders full MultiRunSummary.
     f.results.begin('ddl-tab', 'q-ddl', undefined, { multi: { mode: 'transaction', targets: sqlTargets } })

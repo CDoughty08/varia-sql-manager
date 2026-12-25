@@ -22,7 +22,14 @@ describe('shared control styles', () => {
     expect(value('.cell-preview-lang', 'width')).toBe('112px')
     expect([value('.profile-line', 'height'), value('.profile-line', 'flex-shrink'), value('.profile-line', 'white-space')]).toEqual(['24px', '0', 'nowrap'])
     expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
+    expect(value('.results-panel-overlay .profile-head > .profile-title', 'margin-right')).toBe('6px')
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
+  })
+  it('swaps Build Pivot and Cancel without a fade, colors only the strip\'s error count, and keeps monospace to the job\'s ID', () => {
+    // One element turns from one into the other under the pointer, so the shared hover fade would carry the first one's fill.
+    expect(value('.pivot-foot > button:hover:not(:disabled)', 'transition')).toBe('none')
+    expect([value('.messages-strip-errors', 'color'), value('.messages-strip-facts', 'color')]).toEqual(['var(--varia-errorForeground)', undefined])
+    expect([value('.bq-job-id', 'font-family'), value('.bq-job-id-value', 'font-family')]).toEqual([undefined, 'var(--varia-font-mono)'])
   })
   it('cuts a long name in Query History, so one connection cannot push the filters or Error details out of the row', () => {
     const names = '.qh-filter-select, .qh-detail-target > *'

@@ -768,11 +768,11 @@ export function MultiExecuteDialogModal({
 function TargetChip({ target }: { readonly target: MultiExecuteTargetItem }) {
   const theme = useOptionalWorkbench()?.theme
   useSyncExternalStore(theme?.subscribe ?? noopSubscribe, theme?.getSnapshot ?? noopSnapshot, theme?.getSnapshot ?? noopSnapshot)
-  const color = theme?.accent(target.color) ?? target.color
+  const color = theme?.accent(target.color) ?? target.color ?? 'var(--varia-connection-default)'
   const scope = target.provider === 'bigquery' ? target.dataset : target.database
   return (
     <span className="multi-exec-target-chip">
-      {color && <span className="multi-exec-target-dot" style={{ backgroundColor: color }} aria-hidden="true" />}
+      <span className="multi-exec-target-dot" style={{ backgroundColor: color }} aria-hidden="true" />
       <strong className="multi-exec-target-label">{target.label}</strong>
       {scope && <span className="multi-exec-target-scope">({scope})</span>}
       {target.environment && <EnvironmentTag environment={target.environment} place="list" about={target.label} />}

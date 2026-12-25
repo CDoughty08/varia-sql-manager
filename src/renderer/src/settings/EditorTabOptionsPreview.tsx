@@ -84,7 +84,7 @@ const densePreviewTabs: readonly PreviewTabDef[] = [
     dialect: 'cross',
     icon: 'query-cross-engine',
     accentVar: 'var(--varia-documentTabs-crossEngineIconForeground)',
-    swatches: ['var(--varia-connection-red)', 'var(--varia-connection-purple)'],
+    swatches: ['var(--varia-connection-red)', 'var(--varia-connection-purple)', 'var(--varia-connection-default)'],
     multiSummary: '1 SQL + 2 BQ',
     dbLabel: '1 SQL Server + 2 BigQuery'
   }

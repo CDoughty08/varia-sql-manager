@@ -750,7 +750,6 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
       {sectionRows.length === 0
         ? <div className="multi-target-empty">{`No connected ${isBigQuery ? 'BigQuery projects' : 'SQL Servers'} match.`}</div>
         : sectionRows.map(row => {
-          const swatch = theme.accent(row.color)
           const choices = databaseChoicesFor(row)
           const isLoading = !!(row.connection && loadingIds.has(row.connection.id))
           const checkDisabled = locked || (!row.enabled && !row.detached && !row.target?.enabled && atLimit)
@@ -768,7 +767,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
               aria-label={row.detached ? `Re-attach ${row.name}` : `${row.enabled ? 'Disable' : 'Enable'} ${row.name}`}
               onChange={event => toggleRow(row, event.target.checked)}
             />
-            {swatch && <span className="multi-target-swatch" style={{ background: swatch }} aria-hidden="true" />}
+            <span className="multi-target-swatch" style={{ background: theme.accent(row.color) ?? 'var(--varia-connection-default)' }} aria-hidden="true" />
             <span className="multi-target-name" title={row.host && row.host !== row.name ? `${row.name} (${row.host})` : row.name}>{row.name}</span>
             {row.environment && <EnvironmentTag environment={row.environment} place="list" />}
             {row.live
@@ -825,7 +824,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
   const allBqRows = rows.filter(row => row.provider === 'bigquery')
   const sqlRows = filteredRows.filter(row => row.provider === 'sqlserver')
   const bqRows = filteredRows.filter(row => row.provider === 'bigquery')
-  const visibleSwatches = summary.colors.map(color => theme.accent(color)).filter((color): color is string => !!color).slice(0, 5)
+  const visibleSwatches = summary.colors.slice(0, 5).map(color => theme.accent(color) ?? 'var(--varia-connection-default)')
   const host = open ? trigger.current?.ownerDocument.body : undefined
 
   return <>

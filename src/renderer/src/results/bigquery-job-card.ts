@@ -132,6 +132,9 @@ export function tempTableExpiry(job: Pick<BigQueryJobSummary, 'endedAt' | 'creat
 export interface JobDetailFact {
   readonly label: string
   readonly value: string
+  /** Words before the value, in the normal font. */
+  readonly lead?: string
+  /** An ID or a table name: only these are monospace. */
   readonly mono?: boolean
 }
 
@@ -146,24 +149,24 @@ export function jobDetailFacts(job: BigQueryJobSummary, prices: boolean, elapsed
   push('Job ID', qualifiedJobId(job.project, job.jobId, job.location), true)
   push('User', job.user)
   push('Location', job.location)
-  push('Statement type', job.statementType, true)
+  push('Statement type', job.statementType)
   push('Creation time', formatTimestamp(job.createdAt))
   push('Start time', formatTimestamp(job.startedAt))
   push('End time', formatTimestamp(job.endedAt))
   const durationMs = job.startedAt !== undefined && job.endedAt !== undefined && job.endedAt >= job.startedAt && job.startedAt >= minWallEpochMs
     ? job.endedAt - job.startedAt
     : elapsedMs
-  if (durationMs !== undefined) push('Duration', formatDuration(durationMs), true)
-  push('Bytes processed', job.bytesProcessed === undefined ? undefined : formatBytes(job.bytesProcessed), true)
-  push('Bytes billed', priced(job.bytesBilled), true)
-  if (job.slotMs !== undefined) push('Slot time', `${job.slotMs.toLocaleString('en-US')} ms (${formatSlotTime(job.slotMs)})`, true)
+  if (durationMs !== undefined) push('Duration', formatDuration(durationMs))
+  push('Bytes processed', job.bytesProcessed === undefined ? undefined : formatBytes(job.bytesProcessed))
+  push('Bytes billed', priced(job.bytesBilled))
+  if (job.slotMs !== undefined) push('Slot time', `${job.slotMs.toLocaleString('en-US')} ms (${formatSlotTime(job.slotMs)})`)
   if (job.cacheHit !== undefined) push('Cache hit', job.cacheHit ? 'Yes' : 'No')
-  push('Job priority', job.priority, true)
+  push('Job priority', job.priority)
   if (job.useLegacySql !== undefined) push('Use legacy SQL', job.useLegacySql ? 'true (Legacy SQL)' : 'false (GoogleSQL)')
-  if (job.maximumBytesBilled !== undefined) push('Maximum bytes billed', formatBytes(job.maximumBytesBilled), true)
+  if (job.maximumBytesBilled !== undefined) push('Maximum bytes billed', formatBytes(job.maximumBytesBilled))
   if (job.session) push('Session', 'Active tab session')
   if (job.destination) {
-    push('Destination table', `${job.destination.temporary ? 'Temporary table · ' : ''}${destinationSqlRef(job.destination)}`, true)
+    facts.push({ label: 'Destination table', value: destinationSqlRef(job.destination), mono: true, ...job.destination.temporary ? { lead: 'Temporary table · ' } : {} })
   }
   return facts
 }
