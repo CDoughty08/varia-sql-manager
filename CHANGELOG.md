@@ -324,7 +324,7 @@
 - **Rows on their way look like it:** Rows of a windowed BigQuery result that are still being read show placeholder bars instead of empty cells.
 - **Plainer Preview Rows note:** Preview Rows says it shows the first 1,000 rows of the table instead of warning about a query option.
 - **Job menus on the first right-click:** A quick right-click on a job in Job History offers its actions at once instead of graying them out.
-- **Slot Timeline key:** The header of a BigQuery plan's Slot Timeline shows which line is which, in colors the phases do not use for the pending and completed lines, and axis labels are no longer cut.
+- **Slot Timeline key:** The header of a BigQuery plan's Slot Timeline shows which line is which, in colors the phases do not use for the pending and completed lines. Axis labels are no longer cut, and the hover text is the same small size as in other charts.
 - **Room for the BigQuery job card:** The job's card under Messages fits a short pane, and Job details opens as tall as the pane allows.
 - **The whole run's cost:** The cost prompt of a Cross-Engine run totals every BigQuery project, not only those over their threshold.
 - **Level Cross-Engine editors:** The servers above each Cross-Engine editor stay on one row, with the ones that do not fit behind a +N button, so both editors start on the same line.
