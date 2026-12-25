@@ -3699,6 +3699,7 @@ export default function PackageDesignerTab({
             onSidecarLayoutUpdated: handleDataFlowSidecarLayoutUpdated,
             heatMapMetrics: activeHeatMapMetrics,
             portabilityTiers: portabilityEntry?.report?.nodeTiers,
+            runActive: startingExecution || (execStatus !== 'idle' && !runOver),
             focusComponentId: dfFocusTarget?.componentId ?? null,
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
             focusOpenEditor: dfFocusTarget?.openEditor ?? false,

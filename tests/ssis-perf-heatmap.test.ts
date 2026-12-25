@@ -640,11 +640,12 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     const longRun = buildLocalPerfSnapshot({
       packageId: 'pkg-1', packageName: 'LongLoop.dtsx', runId: 'run-3', status: 'cancelled', elapsedMs: 4_410,
       spans: Array.from({ length: 18 }, (_, index) => task(index)),
-      nodeStats: [stat('PKG', 'Package', 4_410, 1), stat('LOOP', 'ForLoop', 4_400, 1, 'PKG'), stat('T', 'ExpressionTask', 4_399, 4_000, 'LOOP')],
+      nodeStats: [stat('PKG', 'Package', 4_410, 1), stat('LOOP', 'ForLoop', 4_400, 1, 'PKG'), stat('T', 'ExpressionTask', 4_399, 4_000, 'LOOP'), stat('U', 'ExpressionTask', 4_400, 3_999, 'LOOP')],
       spansTruncated: true, totalSpanCount: 4_002
     })
     expect(longRun.criticalPathMs).toBeGreaterThanOrEqual(4_399)
     expect(longRun.nodeMetrics.filter(node => node.isCriticalPath).map(node => node.nodeId)).toContain('LOOP')
+    // U took turns with T, so its first start and last end say nothing about what ran side by side.
     expect(longRun.peakParallelism).toBe(1)
 
     // Root Package wrapper span delegates criticalPathMs to child blocking chain (never inflated to 100% wall time)

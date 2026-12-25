@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -113,13 +113,37 @@ describe('bringing added items into view', () => {
     expect(shown.x + shown.width).toBeLessThanOrEqual(605)
   })
 
-  it('zooms out only for what was all in view and cannot be otherwise', () => {
+  it('zooms out only for what a pan would hide more of than before', () => {
     const items = [card(40, 100), card(620, 100)], before = { width: 900, height: 600 }, low = { top: CANVAS_TOP_INSET, bar: 44, nav }
     expect(computeKeepInViewCamera(items, camera, before, { width: 900, height: 500 }, low)).toBeNull()
     expect(computeKeepInViewCamera(items, camera, before, { width: 600, height: 500 }, low)!.scale).toBeLessThan(1)
-    expect(computeKeepInViewCamera(items, { ...camera, x: 100 }, before, { width: 600, height: 500 }, low)!.scale).toBe(1)
+    // So also where the second one was cut off a little at the edge, but not where it only just reached into the canvas.
+    expect(computeKeepInViewCamera(items, { ...camera, x: 100 }, before, { width: 600, height: 500 }, low)!.scale).toBeLessThan(1)
+    expect(computeKeepInViewCamera(items, { ...camera, x: 240 }, before, { width: 600, height: 500 }, low)!.scale).toBe(1)
+    // Nor for one that stays cut off as it was.
+    const edge = [card(-20, 100), card(300, 100)]
+    expect(computeKeepInViewCamera(edge, camera, { width: 520, height: 600 }, { width: 520, height: 500 }, low)?.scale ?? 1).toBe(1)
     // The empty corner of the rectangle around the items is under the minimap, and none of them is.
     expect(computeKeepInViewCamera([card(20, 60), card(20, 500), card(640, 60)], camera, before, { width: 899, height: 600 }, { ...overlays, nav: undefined })?.scale ?? 1).toBe(1)
+  })
+
+  it('keeps both ends of a path readable in a low canvas that already cut one of them off', () => {
+    const ends = [{ x: 10, y: 190, width: 180, height: 90 }, { x: 236, y: 190, width: 180, height: 90 }], now = { width: 414, height: 126 }, low = { top: CANVAS_TOP_INSET, nav }
+    const next = computeKeepInViewCamera(ends, { x: 0, y: 0, scale: 1.02 }, { width: 414, height: 461 }, now, low)!
+    expect(next.scale).toBeGreaterThanOrEqual(MIN_READABLE_SCALE)
+    for (const end of ends) {
+      const shown = onScreen(end, next)
+      expect(shown.x).toBeGreaterThanOrEqual(0)
+      expect(shown.y).toBeGreaterThanOrEqual(0)
+      expect(shown.x + shown.width).toBeLessThanOrEqual(now.width)
+      expect(shown.y + shown.height).toBeLessThanOrEqual(now.height)
+      expect(meets({ ...shown, height: shown.height / 3 }, { x: 0, y: now.height - nav.height, ...nav })).toBe(false)
+    }
+  })
+
+  it('shows the first of several items that do not fit, where the corner of the rectangle around them is empty', () => {
+    const next = computeRevealItemsCamera([card(3000, 0), card(0, 2000)], { x: 0, y: -900, scale: 1 }, view, overlays)!
+    expect(meets(onScreen(card(3000, 0), next), { x: 0, y: CANVAS_TOP_INSET, ...view })).toBe(true)
   })
 
   it('takes several items as one rectangle', () => {

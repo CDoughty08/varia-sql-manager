@@ -204,6 +204,7 @@ export default function DataFlowView({
   onSidecarLayoutUpdated,
   heatMapMetrics: heatMapMetricsProp,
   portabilityTiers: portabilityTiersProp,
+  runActive = false,
   focusComponentId,
   focusComponentSeq,
   focusOpenEditor = false,
@@ -2695,6 +2696,9 @@ export default function DataFlowView({
     // Mount once for the lifetime of DataFlowView (re-created only on manual Retry or platform change)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTasks, retryCount, platform])
+
+  // Before the browser lays out the output that a starting run opens over the canvas.
+  useLayoutEffect(() => { engineRef.current?.setRunActive(runActive) }, [runActive, engineReadyTick])
 
   useEffect(() => {
     const eng = engineRef.current

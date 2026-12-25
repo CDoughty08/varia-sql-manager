@@ -887,7 +887,8 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
 
     // 2. Finding #2: dropped middle wideRow chunk is discarded (never emits bogus NULLs),
     //    and stale incomplete wideRow is evicted on newer rowIndex or non-wide batch.
-    const capturedBatches: SsisExecutionEvent[] = []
+    const capturedBatches: SsisExecutionEvent[] = [], omitted: SsisExecutionEvent[] = []
+    let omittedOnReplace = 0
     const hostTransport: SsisHostExecutionTransport = {
       supported: true,
       probe: async () => ({
@@ -938,6 +939,8 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
           paused: false,
           endOfRowset: false
         }, 1)
+        // The row it replaces is counted at once, not only as the run ends.
+        omittedOnReplace = omitted.length
         options?.onEvent?.({
           type: 'execution.viewerBatch',
           runId,
@@ -965,7 +968,6 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       restart: async () => {}
     }
 
-    const omitted: SsisExecutionEvent[] = []
     const client = new SsisHostExecutionClient({
       host: hostTransport,
       onEvent: ev => {
@@ -989,6 +991,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect((capturedBatches[0] as Extract<SsisExecutionEvent, { type: 'viewerBatch' }>).rows).toEqual([])
     // Both wide rows are reported as left out: the superseded one and the one with a hole.
     expect(omitted.map(ev => ev.type === 'viewerOmitted' && ev.omittedRows)).toEqual([1, 2])
+    expect(omittedOnReplace).toBe(1)
 
     // 3. Finding #3: closing Data Viewers while a viewer is paused sends detach BEFORE scrubbing.
     const controlSpy = vi.fn(async (input: { runId: string; viewerId: string; action: string }) => ({

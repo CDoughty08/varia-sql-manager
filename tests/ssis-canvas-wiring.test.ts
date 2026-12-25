@@ -24,7 +24,7 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
@@ -33,6 +33,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     readonly cameras: Camera[] = []
     runReveals = 0
     revealPending = false
+    runActive = false
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       engines.push(this)
@@ -45,6 +46,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     revealNextRunningTask() { this.runReveals++; this.revealPending = true }
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() {}
+    setRunActive(active: boolean) { this.runActive = active }
     update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
     updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
     hitTestClient() { return { kind: 'canvas' } }
@@ -224,6 +226,59 @@ describe('a run of the package designer', () => {
     expect(shown()).toBe('Canceled')
     // So the buttons after them stay, and as many of them, whatever the viewer's state.
     expect(reserved()).toEqual(before)
+  })
+
+  it('lets a viewer be paused only while it is live, in a run that goes on too', async () => {
+    const streaming = { ...viewer, state: 'streaming' }, shown = (value: object) => ({ liveViewersByPackage: { [packageId]: { dv: value } } })
+    const { button, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, ...shown(streaming) } })
+    const detach = () => [...document.querySelectorAll<HTMLButtonElement>('.ssis-dv-bar button')].find(item => item.textContent === 'Detach')!
+    await vi.waitFor(() => expect(button('Pause').disabled).toBe(false))
+    expect(detach().title).toMatch(/live tap/)
+    changeStudio(shown(viewer))
+    expect(button('Pause').disabled).toBe(true)
+    // What is left to detach is the attachment for the next run.
+    expect(detach().title).toMatch(/^Remove/)
+  })
+
+  it('starts the columns of a viewer as wide as their type, however short the first rows are', async () => {
+    const width = async (length: number) => {
+      const live = { ...viewer, state: 'streaming', columns: [{ name: 'C', dataType: 'DT_WSTR', length, lineageId: '1' }], rows: [['ab']], totalRowsSeen: 1, rowsSampled: 1 }
+      const { host, unmount } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: live } } } })
+      const header = await vi.waitFor(() => host.querySelector<HTMLElement>('.ssis-dv-body [role="columnheader"][aria-colindex="2"]') ?? expect.fail(host.querySelector('.ssis-dv-body')?.innerHTML ?? 'No viewer'))
+      const value = parseFloat(header.style.width)
+      unmount()
+      return value
+    }
+    const short = await width(2)
+    expect(short).toBeGreaterThan(0)
+    expect(await width(50)).toBeGreaterThan(short * 1.5)
+  })
+
+  it('says in the output how many older messages were left out', async () => {
+    const { host, press, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution: async () => ({ supported: true, runId: 'run-1' }) } })
+    await press('Run Package')
+    const log = [{ seq: 1, timestampMs: 1, level: 'info', source: 'Package', message: 'Started' }]
+    changeStudio(execution('running', { logs: log, trimmedCount: 1_234 }))
+    await vi.waitFor(() => expect(host.querySelector('.ssis-exec-log-note')?.textContent).toBe(`${(1_234).toLocaleString()} older messages left out.`))
+  })
+
+  it('tells the canvas of its Data Flow that it runs before the output opens, until the run is over', async () => {
+    let flowEngine: FakeEngine | undefined
+    const seen: (boolean | undefined)[] = []
+    const startLocalExecution = vi.fn(async () => { seen.push(flowEngine?.runActive); return { supported: true, runId: 'run-1' } })
+    const { host, press, changeStudio } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3, { studio: { startLocalExecution } })
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => /^Data Flow/.test(tab.getAttribute('aria-label') ?? tab.textContent ?? ''))!.click() })
+    flowEngine = await vi.waitFor(async () => { await act(async () => {}); return engines.find(item => item.options.dataFlow) ?? expect.fail('No Data Flow canvas.') })
+    expect(flowEngine.runActive).toBe(false)
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(seen).toEqual([true])
+    changeStudio(execution('running'))
+    expect(flowEngine.runActive).toBe(true)
+    // The tooltip is in the user's words, whatever is sent to the host.
+    expect([...host.querySelectorAll('.ssis-studio-run-bar button')].find(item => /^Stop/.test(item.getAttribute('title') ?? ''))?.getAttribute('title')).toBe('Stop active local SSIS execution')
+    changeStudio(execution('succeeded'))
+    expect(flowEngine.runActive).toBe(false)
   })
 
   it('names the process of its target in the Paused popup', async () => {

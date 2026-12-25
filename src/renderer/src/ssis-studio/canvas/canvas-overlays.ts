@@ -182,25 +182,54 @@ export function computeRevealCamera(rect: Rect, camera: CanvasCamera, viewport: 
   return { x: Math.round(camera.x + best.dx), y: Math.round(camera.y + best.dy), scale: camera.scale }
 }
 
+/** How much of `items` together cannot be seen, from 0 to 1. Of the items themselves: a corner between them may lie under the minimap. */
+function hiddenShare(items: readonly Rect[], camera: Camera, viewport: Size, overlays: CanvasOverlays): number {
+  const size = items.reduce((sum, item) => sum + item.width * item.height, 0) * camera.scale ** 2
+  return items.reduce((sum, item) => sum + hiddenArea(placed(item, camera), viewport, overlays), 0) / size
+}
+
+/** `computeRevealCamera` for several items. Where they do not all fit, it moves only to show more of them, or else the first one. */
+export function computeRevealItemsCamera(items: readonly Rect[], camera: CanvasCamera, viewport: Size, overlays: CanvasOverlays): Camera | null {
+  const all = unionRect(items)
+  if (!all || viewport.width <= 0 || viewport.height <= 0) return null
+  let least = hiddenShare(items, camera, viewport, overlays), best: Camera | null = null
+  if (camera.fit?.width === viewport.width && camera.fit.height === viewport.height && least < 0.01) return null
+  for (const rect of [all, items[0]!]) {
+    const next = computeRevealCamera(rect, camera, viewport, overlays)
+    if (!next) {
+      if (rect === all) return null
+      continue
+    }
+    const hidden = hiddenShare(items, next, viewport, overlays)
+    if (hidden < 0.01 || items.length === 1) return next
+    if (hidden < least - 0.001) { least = hidden; best = next }
+  }
+  return best
+}
+
 /**
  * The camera that keeps those of `items` in view that were (partly) in view while the canvas was `before` in size, or null
- * when they still are. What was already out of sight stays there. Where items that were all in view no longer fit, it
- * zooms out as far as names can still be read.
+ * when they still are. What was already out of sight stays there. Where a pan would still hide more of an item that was at
+ * least half in view, it zooms out as far as names can still be read.
  */
 export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, before: Size, now: Size, overlays: CanvasOverlays): Camera | null {
-  const whole: Rect = { x: 0, y: 0, ...before }
-  const seen = items.filter(item => isOnCanvas(item, camera, before)), bounds = unionRect(seen)
-  if (!bounds || now.width <= 0 || now.height <= 0) return null
-  const panned = computeRevealCamera(bounds, camera, now, overlays)
-  const box = placed(bounds, camera), size = seen.reduce((sum, item) => sum + item.width * item.height, 0)
-  // Of the items themselves: the empty corner of the rectangle around them may lie under the minimap.
-  const hidden = (view: Camera) => seen.reduce((sum, item) => sum + hiddenArea(placed(item, view), now, overlays), 0) / (size * view.scale ** 2)
+  const seen = items.filter(item => isOnCanvas(item, camera, before))
+  if (seen.length === 0 || now.width <= 0 || now.height <= 0) return null
+  const panned = computeRevealItemsCamera(seen, { x: camera.x, y: camera.y, scale: camera.scale }, now, overlays), target = panned ?? camera
+  const hidden = hiddenShare(seen, target, now, overlays)
   // A pixel's rounding is not worth another zoom.
-  if (hidden(panned ?? camera) < 0.01 || overlap(box, whole) < box.width * box.height * 0.99) return panned
-  const content: Rect = { x: bounds.x - 8, y: bounds.y - 8, width: bounds.width + 16, height: bounds.height + 16 }
-  const fitted = computeFitCamera(content, now.width, now.height, overlays)
-  const readable = fitted.scale >= Math.min(MIN_READABLE_SCALE, camera.scale) && fitted.scale < camera.scale
-  return readable && hidden(fitted) < hidden(panned ?? camera) ? fitted : panned
+  if (hidden < 0.01) return panned
+  const cutBefore = (item: Rect) => hiddenShare([item], camera, before, { top: 0 })
+  const mostly = seen.filter(item => cutBefore(item) <= 0.5)
+  if (!mostly.some(item => hiddenShare([item], target, now, overlays) > cutBefore(item) + 0.01)) return panned
+  // Items that only just reached into the canvas may take the names of the others below what can be read.
+  for (const group of [seen, mostly]) {
+    const bounds = unionRect(group)!
+    const fitted = computeFitCamera({ x: bounds.x - 8, y: bounds.y - 8, width: bounds.width + 16, height: bounds.height + 16 }, now.width, now.height, overlays)
+    const readable = fitted.scale >= Math.min(MIN_READABLE_SCALE, camera.scale) && fitted.scale < camera.scale
+    if (readable && hiddenShare(seen, fitted, now, overlays) < hidden) return fitted
+  }
+  return panned
 }
 
 /** Whether any of `item` is on a canvas of this size. */

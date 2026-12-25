@@ -338,9 +338,9 @@ export default function RunBar({
 
   const stopTitle = useMemo(() => {
     if (resolvedTarget && resolvedTarget.kind !== 'localWindows') {
-      return `Stop active SSIS execution on ${resolvedTarget.label} (CANCEL)`
+      return `Stop active SSIS execution on ${resolvedTarget.label}`
     }
-    return 'Stop active local SSIS execution (CANCEL)'
+    return 'Stop active local SSIS execution'
   }, [resolvedTarget])
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)

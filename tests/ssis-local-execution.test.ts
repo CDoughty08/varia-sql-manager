@@ -700,14 +700,14 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     const outcome = { ok: false, status: 'cancelled' as const, elapsedMs: 13_900, ssisHostPid: 1001, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Execution canceled.' }
     const span = { spanId: 'init#1', nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }
     const stat = { nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, minStartMs: 0, maxEndMs: 13_890, totalDurationMs: 700, executionCount: 14_607 }
-    const run = async (answers: boolean) => {
+    const run = async (answers: 'in time' | 'never' | 'unknown run') => {
       let end!: (value: typeof outcome) => void
       let sent!: () => void
       const running = new Promise<void>(resolve => { sent = resolve })
       const cancel = vi.fn(() => end(outcome))
       const collector = new EventCollector()
       const client = new SsisHostExecutionClient({
-        stopGraceMs: 40,
+        stopGraceMs: answers === 'unknown run' ? 60_000 : 40,
         onEvent: collector.push,
         host: {
           supported: true,
@@ -716,7 +716,8 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
           runExecution: (_params, options) => new Promise(resolve => { end = resolve; options?.onSent?.(7, 1); sent() }),
           resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
           stopExecution: async ({ runId }) => {
-            if (answers) setTimeout(() => end({ ...outcome, spans: [span], nodeStats: [stat], spansTruncated: true, totalSpanCount: 29_215 } as never), 0)
+            if (answers === 'unknown run') return { runId, stopped: false, found: false }
+            if (answers === 'in time') setTimeout(() => end({ ...outcome, spans: [span], nodeStats: [stat], spansTruncated: true, totalSpanCount: 29_215 } as never), 0)
             return { runId, stopped: true, found: true }
           },
           cancel,
@@ -726,16 +727,21 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       const started = await client.start({ trusted: true, packageId: 'pkg-long', packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', packageXml: '<DTS:Executable />' })
       if (!started.supported) throw new Error('Expected supported')
       await running
-      expect(await client.stop(started.runId)).toEqual({ runId: started.runId, stopped: true, found: true })
+      const stopping = client.stop(started.runId)
+      await new Promise(resolve => setImmediate(resolve))
+      // A host that does not know the run is not waited for.
+      expect(cancel).toHaveBeenCalledTimes(answers === 'unknown run' ? 1 : 0)
+      expect(await stopping).toEqual({ runId: started.runId, stopped: true, found: true })
       const completed = await collector.waitFor(e => e.type === 'completed')
       return { cancels: cancel.mock.calls.length, completed }
     }
-    const answered = await run(true)
+    const answered = await run('in time')
     expect(answered.cancels).toBe(0)
     expect(answered.completed).toMatchObject({ status: 'cancelled', totalSpanCount: 29_215, nodeStats: [{ executionCount: 14_607 }] })
-    const silent = await run(false)
+    const silent = await run('never')
     expect(silent.cancels).toBe(1)
     expect(silent.completed).toMatchObject({ status: 'cancelled' })
+    expect((await run('unknown run')).cancels).toBe(1)
   })
 
   it('does not leak a LongRun on fast completion, prunes on workspace close, settles rowCounts/nodes, and isolates multi-output path counts', async () => {
