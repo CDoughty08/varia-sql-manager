@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ActivityMonitor from '../src/renderer/src/activity/ActivityMonitor'
 import { paneFloor, splitRange, stackedPanes } from '../src/renderer/src/activity/ActivityMonitorService'
 import { PaneStatus, type PaneProblem } from '../src/renderer/src/activity/panes/PaneState'
+import { useSessionRows } from '../src/renderer/src/activity/panes/useSessionRows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { liveColumnId } from '../src/shared/activity/catalog'
 import type { ActivityDetailsResult } from '../src/shared/activity/schema'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import type { LiveGrid } from '../src/renderer/src/live/LiveGrid'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing } from '../src/renderer/src/live/ring'
 import { seriesIndex } from '../src/renderer/src/activity/tiles'
@@ -25,20 +28,23 @@ async function monitor(patch: (snapshot: LiveSnapshot) => LiveSnapshot = snapsho
   const documentId = fixture.activity.open('c1')
   const { handle } = fixture.liveViews.last
   let shown = patch(handle.getSnapshot())
+  // As the app places it (core/workbench.ts): the monitor's first control.
+  vi.spyOn(fixture.activity, 'focusView').mockImplementation(() => host.querySelector<HTMLElement>('[data-activity-focus]')?.focus())
   vi.spyOn(handle, 'getSnapshot').mockImplementation(() => shown)
   const workbench = { ...fixture, theme: { getSnapshot: () => ({ active: { colors: {} } }), subscribe: () => () => {}, accent: () => undefined } } as unknown as Workbench
   const draw = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ActivityMonitor, { documentId }) })) })
   await draw()
-  return { ...fixture, host, documentId, show: async (next: LiveSnapshot) => { shown = next; await draw() } }
+  return { ...fixture, workbench, host, documentId, show: async (next: LiveSnapshot) => { shown = next; await draw() } }
 }
+
+const late = (state: 'failing' | 'fresh') => (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live', probes: { 'activity.overview': {
+  state, intervalMs: 2_000, effectiveIntervalMs: 2_000, lastSampleAt: Date.now() - (state === 'fresh' ? 0 : 9_000),
+  ...state === 'failing' ? { error: { probe: 'activity.overview', code: 'BLOCKED', message: 'The overview waited too long for a lock.', retryInMs: 4_000, terminal: false } } : {}
+} } })
 
 describe('Activity Monitor page', () => {
   it('says why a sample failed from the header\'s Stale chip, with nothing mounted above the tiles', async () => {
-    const failing = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live', probes: { 'activity.overview': {
-      state: 'failing', intervalMs: 2_000, effectiveIntervalMs: 2_000, lastSampleAt: Date.now() - 9_000,
-      error: { probe: 'activity.overview', code: 'BLOCKED', message: 'The overview waited too long for a lock.', retryInMs: 4_000, terminal: false }
-    } } })
-    const { host } = await monitor(failing)
+    const { host } = await monitor(late('failing'))
     expect(host.querySelector('.activity-banner')).toBeNull()
     const chip = host.querySelector<HTMLButtonElement>('button.stale-badge')!
     expect(chip.textContent).toContain('Stale')
@@ -75,6 +81,55 @@ describe('Activity Monitor page', () => {
     act(() => other.focus())
     await act(async () => { fx.activity.closeDetails(fx.documentId) })
     expect(document.activeElement).toBe(other)
+  })
+
+  it('keeps the focus in the monitor when what had it goes by itself', async () => {
+    const start = (fx: { host: HTMLElement }) => fx.host.querySelector('[data-activity-focus]')
+    // Details, opened from a control that has gone since.
+    const fx = await monitor(), hide = fx.host.querySelector<HTMLButtonElement>('.activity-chart-close')!
+    act(() => hide.focus())
+    await act(async () => { fx.activity.openDetails(fx.documentId, { sessionId: 57, loginTime: '2026-11-09T08:00:00.000', hostProcessId: 4100 }) })
+    await act(async () => { fx.activity.toggleTile(fx.documentId, fx.activity.get(fx.documentId)!.expanded[0]!) })
+    expect(hide.isConnected).toBe(false)
+    await act(async () => { fx.activity.closeDetails(fx.documentId) })
+    expect(document.activeElement).toBe(start(fx))
+    // The Stale chip, then its popover, as a sample succeeds.
+    for (const inside of [false, true]) {
+      const stale = await monitor(late('failing')), chip = stale.host.querySelector<HTMLButtonElement>('button.stale-badge')!
+      act(() => chip.focus())
+      if (inside) {
+        await act(async () => { chip.click() })
+        act(() => document.querySelector<HTMLButtonElement>('.activity-stale-popover button')!.focus())
+      }
+      expect(document.activeElement === chip).toBe(!inside)
+      await stale.show(late('fresh')(stale.liveViews.last.handle.getSnapshot()))
+      expect([chip.isConnected, document.querySelector('.activity-stale-popover')]).toEqual([false, null])
+      expect(document.activeElement, inside ? 'popover' : 'chip').toBe(start(stale))
+    }
+  })
+
+  it('keeps the focus in the pane as a buffer pool snapshot starts, ends and is cancelled', async () => {
+    const fx = await monitor(live => ({ ...live, status: 'live' }))
+    await act(async () => {
+      fx.activity.setPane(fx.documentId, 'primary', 'tempdbMemory')
+      fx.activity.setTempDbMemoryView(fx.documentId, 'bufferPool')
+    })
+    const pane = fx.host.querySelector<HTMLElement>('[data-activity-grid="tempdbMemory"]')!, own = () => pane.querySelector<HTMLButtonElement>('.scroll-strip-end .activity-tool')!
+    const press = (name: string) => { const button = [...pane.querySelectorAll<HTMLButtonElement>('[data-activity-buffer-pool] button')].find(item => item.textContent === name)!; act(() => button.focus()); expect(document.activeElement).toBe(button); return button }
+    const answers: ((value: Awaited<ReturnType<typeof fx.api.activityBufferPoolSnapshot>>) => void)[] = []
+    fx.api.activityBufferPoolSnapshot.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    const start = () => act(async () => { void fx.activity.captureBufferPoolSnapshot(fx.documentId) })
+    press('Capture Buffer Pool Snapshot…')
+    await start()
+    expect([document.activeElement, own().textContent]).toEqual([own(), 'Cancel Snapshot'])
+    const cancel = press('Cancel')
+    await act(async () => { cancel.click() })
+    expect([document.activeElement, own().textContent]).toEqual([own(), 'Capture Buffer Pool Snapshot…'])
+    await start()
+    press('Cancel')
+    await act(async () => { answers.at(-1)!({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } }) })
+    expect(fx.activity.get(fx.documentId)!.bufferPool.status).toBe('ready')
+    expect(document.activeElement).toBe(own())
   })
 
   it('closes Details with Escape from anywhere in the monitor, and Tab passes over what it covers', async () => {
@@ -168,6 +223,22 @@ describe('Activity Monitor page', () => {
     expect(fx.activity.get(fx.documentId)?.paused).toBe(false)
   })
 
+  it('offers nothing on a row still selected when the monitor stops', async () => {
+    const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
+    const fx = await monitor(live), { handle } = fx.liveViews.last
+    const snapshot = { newRows: 0, following: true, lost: false, selection: {}, activeKey: '57' }
+    const cells = Object.fromEntries(Object.entries({ sessionId: '57', loginTime: '2026-11-09T08:00:00.000', hostProcessId: '4100' }).map(([id, value]) => [liveColumnId('sessions', id), value]))
+    const grid = { getSnapshot: () => snapshot, subscribe: () => () => {}, activeRow: async () => (cells) } as unknown as LiveGrid
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+    const Rows = () => { const { onGrid } = useSessionRows(fx.documentId, 'sessions'); useEffect(() => onGrid(grid), [onGrid]); return null }
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fx.workbench, children: createElement(Rows) })) })
+    const enabled = () => (['viewLivePlan', 'viewCachedPlan', 'sessionDetails', 'killProcess'] as const).map(id => fx.commands.isEnabled(`activity.${id}`))
+    expect(enabled()).toEqual([true, true, true, true])
+    await fx.show({ ...handle.getSnapshot(), status: 'ended', ended: { ended: 'failed', ticks: 4, elapsedMs: 1 }, error: { code: 'SQL_ERROR', message: 'It failed.' } })
+    expect(enabled()).toEqual([false, false, false, false])
+  })
+
   it('disables what needs the connection in Details and Buffer Pool once it is gone, and says why', async () => {
     const result = { sessionId: 57, readAt: new Date(2026, 10, 9, 14, 5, 0).toISOString(), elapsedMs: 12, state: 'present', session: { sessionId: 57, loginTime: '2026-11-09T08:00:00.000' } } as unknown as ActivityDetailsResult
     const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' }))
@@ -254,6 +325,16 @@ describe('Activity Monitor page', () => {
       return [slots(), tab().querySelector('.activity-tab-count')!.textContent, tab().querySelector<HTMLElement>('.status-pill')?.title]
     }
     expect([await blocked(0), await blocked(2), await blocked(1_250), await blocked(0)]).toEqual([[2, '', undefined], [2, '2', '2 blocked sessions'], [2, '99+', '1,250 blocked sessions'], [2, '', undefined]])
+  })
+
+  it('puts the panes back to their first sizes with a double-click on the splitter', async () => {
+    const { host } = await monitor(), splitter = host.querySelector<HTMLElement>('.activity-splitter')!
+    const initial = splitter.getAttribute('aria-valuenow')
+    await act(async () => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })) })
+    expect(splitter.getAttribute('aria-valuenow')).not.toBe(initial)
+    expect(splitter.title).toContain('Double-click to reset')
+    await act(async () => { splitter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(splitter.getAttribute('aria-valuenow')).toBe(initial)
   })
 
   it('leaves the splitter room at every height the stacked panes can have, and reports the limits it is drawn at', () => {

@@ -324,6 +324,9 @@ describe('ChartView', () => {
     expect(probeCurrent(snapshot('limited', 500), probe, start)).toBe(true)
     expect(probeCurrent(snapshot('stale', 500), probe, start)).toBe(false)
     expect(probeCurrent(snapshot('fresh', undefined), probe, start)).toBe(false)
+    // The interval was shortened since: until the next sample the limit is the one the Stale chip uses.
+    const shortened = snapshot('fresh', 2500), late = (lateAfterMs: number) => ({ ...shortened, probes: { [probe]: { ...shortened.probes[probe]!, lateAfterMs } } }) as LiveSnapshot
+    expect([probeCurrent(late(3000), probe, start), probeCurrent(late(2400), probe, start)]).toEqual([true, false])
   })
   it('puts a stacked crosshair\'s dots on the bands drawn in its column', () => {
     // 3,600 samples over a 100 px plot: 38 a column. A alternates 0 and 100, so its band sits at the column's mean, far

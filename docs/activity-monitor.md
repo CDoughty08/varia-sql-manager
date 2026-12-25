@@ -54,7 +54,7 @@ server is not covered and offers no Retry; one that stops for the permission sho
 helps once the GRANT has run.
 
 The panes sit in one slot, or two with Split View: side by side when the document is at least 1,400 px wide, stacked
-below that, with a splitter (arrow keys, Home and End) that leaves each at least 142 px (more where high contrast has a thicker scroll bar). The tiles keep their height and
+below that, with a splitter (arrow keys, Home and End; a double-click resets it) that leaves each at least 142 px (more where high contrast has a thicker scroll bar). The tiles keep their height and
 the expanded charts give way down to a floor, so the panes keep theirs; only a document too short for all of them
 scrolls. Each slot has a tab per pane; tabs and toolbars that do not fit scroll behind arrows, with what is chosen in view, Sessions' filter box and Clear filters never scroll away, and a narrow pane shows the plan and snapshot buttons as icons. Choosing in one slot the pane the
 other shows swaps them. The Blocking tab counts blocked sessions. A probe that only panes read runs only while one of
@@ -89,7 +89,7 @@ cut; when a sample fails the pane keeps its last rows, dimmed, and its status li
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
 
 A monitor that has stopped (the server was disconnected, the backend was lost, sampling ended) keeps its tiles and charts, says when they were last
-updated and offers **Reconnect…** or **Retry**. Its panes list and count no rows, and Pause, Refresh Now, Live Plan and Cached Plan are
+updated and offers **Reconnect…** or **Retry**. Its panes list and count no rows, and Pause, Refresh Now, Live Plan, Cached Plan and the row commands are
 disabled, with the reason in their tooltips. Capture Buffer Pool Snapshot and what the Details flyout reads need only the connection: they are disabled
 the same way while the server is disconnected or the backend is lost.
 

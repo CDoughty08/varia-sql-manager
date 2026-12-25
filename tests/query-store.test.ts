@@ -593,6 +593,15 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       await act(async () => { script().click() })
       expect([drawer(), script().getAttribute('aria-pressed')]).toEqual([open, String(open)])
     }
+    // What stops a new script never stops closing the drawer.
+    for (const busy of [{ executingAction: true }, { awaitingPlanRefresh: true }]) {
+      const page = service.getSnapshot().documents[docId]
+      await act(async () => { service.seedDocument({ ...page, ...busy, script: { ...page.script, open: true } }) })
+      expect(script().disabled, Object.keys(busy)[0]).toBe(false)
+      await act(async () => { script().click() })
+      expect([drawer(), script().disabled], Object.keys(busy)[0]).toEqual([false, true])
+      await act(async () => { service.seedDocument(page) })
+    }
 
     // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
     // the focus to its View.

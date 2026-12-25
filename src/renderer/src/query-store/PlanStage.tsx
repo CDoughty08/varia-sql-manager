@@ -13,8 +13,8 @@ export interface StagedPlan { readonly key: string; readonly sources: readonly P
  */
 export default function PlanStage({ plan, waiting, viewer }: { readonly plan: StagedPlan | undefined; readonly waiting: boolean; readonly viewer: Pick<PlanViewerProps, 'scope' | 'connectionId' | 'database' | 'openQueryTab'> }) {
   const [shown, setShown] = useState<StagedPlan>()
-  // A viewer that found no room beside the old plan starts again once that has gone.
-  const [alone, setAlone] = useState<string>()
+  // A viewer that found no room beside the old plan starts again once that has gone, every time it happens.
+  const [restarts, setRestarts] = useState(0)
   const over = !plan && !waiting
   useEffect(() => { if (over) setShown(undefined) }, [over])
   const previous = over || shown?.key === plan?.key ? undefined : shown
@@ -25,9 +25,9 @@ export default function PlanStage({ plan, waiting, viewer }: { readonly plan: St
   return <div className="qs-plan-stage" aria-busy={!!previous}>
     <span className="visually-hidden" role="status">{previous ? 'Loading execution plan…' : ''}</span>
     {[previous, plan].map(layer => layer && <div key={layer.key} className="qs-plan-layer" data-previous={layer === previous ? '' : undefined} inert={layer === previous}>
-      <PlanViewer key={alone === layer.key ? 'alone' : 'beside'} {...viewer} compact sources={layer.sources} identity={layer.key}
+      <PlanViewer key={restarts} {...viewer} compact sources={layer.sources} identity={layer.key}
         onReady={layer === plan ? () => setShown(layer) : undefined}
-        onPause={layer === plan && previous ? () => { setAlone(layer.key); setShown(undefined); return () => {} } : undefined} />
+        onPause={layer === plan && previous ? () => { setRestarts(count => count + 1); setShown(undefined); return () => {} } : undefined} />
     </div>)}
   </div>
 }

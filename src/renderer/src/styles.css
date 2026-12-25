@@ -4854,7 +4854,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-state > .stale-badge { height: 20px; }
 .activity-stale-popover .inline-error { padding: 0; }
 .activity-stale-popover .activity-note { margin-top: var(--varia-space-2); }
-.activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; }
+/* Clipped: at a pane's smallest its grid's own overlay is taller than the rows' room, and would lie over the status line. */
+.activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; overflow: clip; }
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
 .activity-pane-empty { position: absolute; inset: var(--varia-row) 0 auto; z-index: 3; padding: var(--varia-space-4) var(--varia-space-3); text-align: center; pointer-events: none; }

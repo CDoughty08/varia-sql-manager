@@ -897,6 +897,11 @@ try {
     expect(firstBox.y + 40, `first pane at ${width} x ${height}`).toBeLessThan(content.y + content.height)
     expect(Math.min(firstBox.height, secondBox.height)).toBeGreaterThanOrEqual(141)
     expect(secondBox.y).toBeGreaterThan(firstBox.y + firstBox.height)
+    // With the two charts a monitor opens with, the page fits this window whole.
+    if (width === 1440) {
+      await expect(chartTitles()).toHaveCount(2)
+      await expect.poll(() => documentContent(monitor()).evaluate(element => element.scrollHeight - element.clientHeight), 'what the page scrolls at 1440 x 900').toBeLessThanOrEqual(0)
+    }
     // The splitter moves at every one of these sizes, and its value is the share it is drawn at.
     const splitter = monitor().getByRole('separator', { name: 'Resize the panes', exact: true })
     const share = async () => { const [a, b] = await Promise.all([box(monitor().getByRole('region', { name: 'First pane', exact: true })), box(monitor().getByRole('region', { name: 'Second pane', exact: true }))]); return a.height / (a.height + b.height) * 100 }
@@ -972,6 +977,14 @@ try {
   const lostPane = monitor().getByRole('region', { name: 'First pane', exact: true })
   await expect(lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true }).last()).toBeVisible()
   await expect(lostPane.getByText(/^\d+ sessions?\b/)).toHaveCount(0)
+  // At a pane's smallest the grid's own message has less room than it needs: none of it lies over the pane's status line.
+  await size(1440, 900)
+  await monitor().getByRole('separator', { name: 'Resize the panes', exact: true }).press('Home')
+  await expect.poll(() => lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true }).last().evaluate(line => {
+    const { left, top, width } = line.getBoundingClientRect()
+    return [0.5, 2, 4].every(down => line.contains(document.elementFromPoint(left + width / 2, top + down)))
+  }), 'the status line clear of the grid').toBe(true)
+  await size(1500, 960)
   await expect.poll(async () => { const state = await backendState(); return state.status === 'ready' && state.generation > lostGeneration }, { timeout: 30000 }).toBe(true)
   await monitor().getByRole('button', { name: 'Reconnect…', exact: true }).click()
   const { window: reconnectWin, dialog } = await connectDialogWindow(app)

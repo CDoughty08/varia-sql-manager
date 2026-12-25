@@ -52,3 +52,13 @@ it('shows a tab chosen in the row whole, and keeps the row still under a chip', 
     expect(fx.view().scrollLeft > 0, role).toBe(moves)
   }
 })
+
+it('scrolls a row with a choice under a plain wheel', async () => {
+  const fx = await strip(0)
+  await fx.resize(400)
+  const wheel = (init: WheelEventInit) => act(async () => { fx.view().dispatchEvent(new WheelEvent('wheel', { bubbles: true, ...init })) })
+  await wheel({ deltaY: 120 })
+  expect(fx.view().scrollLeft).toBe(120)
+  await wheel({ deltaY: -50 })
+  expect(fx.view().scrollLeft).toBe(70)
+})

@@ -346,6 +346,7 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
     event.preventDefault()
     activity.setSplitRatio(state.id, jump ?? within(ratio + step!))
   }
+  const reset = () => activity.setSplitRatio(state.id, within(splitLimits.default))
   const first = Math.round(ratio * 1000) / 10
   // Stacked, each pane keeps its own floor and both together a larger one, which leaves the splitter room to move; side by
   // side they share the height.
@@ -355,7 +356,8 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
     <Pane state={state} slot="primary" blocked={blocked} handle={handle} snapshot={snapshot} />
     {state.split && <>
       <div className="varia-sash activity-splitter" role="separator" tabIndex={0} aria-orientation={wide ? 'vertical' : 'horizontal'} aria-label="Resize the panes"
-        aria-valuemin={Math.round(minimum * 100)} aria-valuemax={Math.round(maximum * 100)} aria-valuenow={Math.round(ratio * 100)} onPointerDown={drag} onKeyDown={splitterKey} />
+        aria-valuemin={Math.round(minimum * 100)} aria-valuemax={Math.round(maximum * 100)} aria-valuenow={Math.round(ratio * 100)}
+        title="Drag to resize · Double-click to reset" onPointerDown={drag} onKeyDown={splitterKey} onDoubleClick={reset} />
       <Pane state={state} slot="secondary" blocked={blocked} handle={handle} snapshot={snapshot} />
     </>}
   </div>

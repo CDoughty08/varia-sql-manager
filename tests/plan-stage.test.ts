@@ -66,4 +66,9 @@ it('starts a plan again that found no room beside the previous one', async () =>
   expect(fx.layers()).toEqual(['b'])
   expect(viewers.mounts).toEqual(['a', 'b', 'b'])
   expect((viewers.props.get('b') as PlanViewerProps).onPause).toBeUndefined()
+  // Nor does it stay paused when that happens to it again.
+  await fx.draw(plan('a')); await fx.ready('a')
+  await fx.draw(plan('b')); await fx.pause('b')
+  expect(fx.layers()).toEqual(['b'])
+  expect(viewers.mounts).toEqual(['a', 'b', 'b', 'a', 'b', 'b'])
 })
