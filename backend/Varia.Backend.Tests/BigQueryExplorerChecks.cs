@@ -911,7 +911,7 @@ internal static class BigQueryExplorerChecks
         check(code == "ok" && preview is { Status: "completed", Database: "sales" } && preview.ResultSets is [{ RowsStored: 3, Columns: [{ Name: "id" }, { Name: "customer" }] } set]
             && LiveResultChecks.RowsOf(harness.Service.Results, set) is [["1", "ada"], ["2", null], ["3", "grace"]] && harness.Fake.To(BigQueryFake.Jobs).Count() == jobsBefore
             && read.Uri.Query.Contains("maxResults=1000", StringComparison.Ordinal) && read.Uri.Query.Contains("formatOptions.useInt64Timestamp=true", StringComparison.Ordinal)
-            && preview.Messages.Any(item => item.Text.Contains("tabledata.list", StringComparison.Ordinal)),
+            && preview.Messages.Any(item => item.Text.Contains("which is free and runs no job", StringComparison.Ordinal)),
             $"Preview Rows reads tabledata.list into a result and runs no job: {code} {message} {preview?.Status} {preview?.ResultSets.FirstOrDefault()?.RowsStored}");
         harness.Fake.On("GET", Sales + "/tables/daily", new BigQueryFake.Reply(200, "{\"type\":\"VIEW\",\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"STRING\"}]}}"));
         var (_, viewResult, _) = await harness.Call("query.execute", Query("daily"));

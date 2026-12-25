@@ -178,7 +178,7 @@ const server = createServer((request, response) => {
     }
     if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
       if (url.searchParams.get('allUsers') === 'true') return denied(`Access Denied: Project ${project}: User does not have bigquery.jobs.list permission in project ${project}.`)
-      if (refuseJobs) return denied(`Access Denied: Project ${project}: listing jobs is refused for now.`)
+      if (refuseJobs) return send(400, { error: { code: 400, message: 'Listing jobs failed.', errors: [{ message: 'Listing jobs failed.', reason: 'backendError' }] } })
       if (url.searchParams.get('parentJobId') === 'script_1') return send(200, { kind: 'bigquery#jobList', jobs: children.map(child => listed(url, resource(child.id, child, 'script_1'))) })
       return send(200, { kind: 'bigquery#jobList', jobs: [...jobs].map(([id, job]) => listed(url, resource(id, job))) })
     }
