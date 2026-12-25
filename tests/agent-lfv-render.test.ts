@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import LogFileViewer from '../src/renderer/src/agent/LogFileViewer'
+import type { LogViewerOpen } from '../src/renderer/src/agent/LogViewerService'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
@@ -66,7 +68,7 @@ function rowFor(tableIndex: number, values: Record<string, string>): string[] {
 }
 
 async function mountViewer(options: {
-  readonly openWith?: { readonly errorLog?: number }
+  readonly openWith?: LogViewerOpen
   readonly errorLogs?: { readonly logs: readonly { archive: number; date: string; bytes: number }[]; readonly archives: boolean }
 } = {}) {
   const fixture = workbenchFixture()
@@ -144,6 +146,53 @@ async function mountViewer(options: {
 }
 
 describe('LogFileViewer Option A', () => {
+  it.each([
+    ['moves the focus to the runs once the jobs are read', false],
+    ['leaves the focus alone once the user has pressed something', true]
+  ])('opened for a job by its name, %s', async (_what, pressed) => {
+    const { fixture, host, id } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const jobs = history.tables.get(`${agentHistoryProbe}:2`)!
+    // The app moves the focus on the frame after, once the change is drawn.
+    const focusActive = fixture.documents.focusActive.bind(fixture.documents), frames: (() => void)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { frames.push(focusActive) })
+    const drawn = () => { act(() => { frames.splice(0).forEach(frame => frame()) }) }
+    // Twice, as someone who sees nothing happen does: the later one counts.
+    history.tables.delete(`${agentHistoryProbe}:2`)
+    const revision = vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(1)
+    cleanups.push(() => revision.mockRestore())
+    await act(async () => { fixture.logViewer.show('c1', { jobName: 'Nightly' }); await settled() })
+    revision.mockReturnValue(2)
+    await act(async () => { fixture.logViewer.show('c1', { jobName: 'Nightly' }); await settled() })
+    drawn()
+    // No list yet: a control of the viewer has the keyboard.
+    const waiting = document.activeElement
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(waiting?.closest('.document-actions')).not.toBeNull()
+    if (pressed) revision.mockReturnValue(3)
+    await act(async () => {
+      history.tables.set(`${agentHistoryProbe}:2`, jobs)
+      history.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await settled()
+    })
+    expect(frames).toHaveLength(pressed ? 0 : 1)
+    drawn()
+    expect(fixture.logViewer.get(id)?.checked).toEqual([nightly])
+    const grid = host.querySelector('.lfv-grid [role="grid"]')
+    expect(grid).not.toBeNull()
+    expect(document.activeElement).toBe(pressed ? waiting : grid)
+  })
+
+  it('keeps the focus in the viewer when a refused read takes its list away', async () => {
+    const { fixture, host } = await mountViewer()
+    await act(async () => { fixture.logViewer.show('c1'); await settled() })
+    expect(document.activeElement).toBe(host.querySelector('.lfv-grid [role="grid"]'))
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    await act(async () => { history.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'Refused.', ticks: 0, elapsedMs: 1 } }); await settled() })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(document.activeElement?.closest('.document-actions')).not.toBeNull()
+  })
+
   it('renders DocumentFrame body (no .document-content), header Sources toggle, single-row filters, counts, and retention footer', async () => {
     const { host } = await mountViewer()
     expect(host.querySelector('.document-frame > .document-content')).toBeNull()

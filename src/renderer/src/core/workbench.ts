@@ -172,7 +172,7 @@ import { LaunchCapacity } from '../services/launch-capacity'
 import { AgentRunService } from '../agent/AgentRunService'
 import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
-import { LogViewerService } from '../agent/LogViewerService'
+import { focusLogViewer, LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { createAgentJobStarts, followMergedTargets, type AgentJobStarts } from '../agent/AgentJobStarts'
 import { focusJobDocument, JobDocumentService } from '../agent/JobDocumentService'
@@ -1065,7 +1065,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
     api, documents, panes, groups: editorGroups, live, connections, notices: notifications, targetIdOf,
-    focus: id => focusLater(() => findInWindows(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => { focusLogViewer(id) }),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
     recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
     // A SQL Server Recycle renames every SQL Server error log: Management › SQL Server Logs reloads if listed.

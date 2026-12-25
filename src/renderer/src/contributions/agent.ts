@@ -36,11 +36,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     try { jobActivity.open(connectionId); documents.focusActive() } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
   }
   const openHistory = (connectionId: string, where: LogViewerOpen) => {
-    try {
-      const state = logViewer.get(logViewer.open(connectionId, where))
-      // Recycle's confirmation takes it instead.
-      if (!state?.recycle && !state?.serverRecycle) documents.focusActive()
-    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The Log File Viewer could not open.') }
+    try { logViewer.show(connectionId, where) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The Log File Viewer could not open.') }
   }
   /** The jobs picked in a monitor, or every job when none is picked or the palette is run with more than the viewer checks one by one. */
   const pickedJobs = (ids: readonly string[]): LogViewerOpen => ids.length && ids.length <= agentLimits.historyJobs ? { jobs: ids } : {}

@@ -128,7 +128,7 @@ import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
 import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
-import { LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
+import { focusLogViewer, LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
 import { focusAgentObject } from '../../src/renderer/src/agent/AgentObjectDocumentService'
 import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } from '../../src/renderer/src/agent/AgentOverviewService'
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
@@ -636,7 +636,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, notices: notifications, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, notices: notifications, targetIdOf, focus: focusLogViewer, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),

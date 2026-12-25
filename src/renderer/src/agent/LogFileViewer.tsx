@@ -17,6 +17,7 @@ import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
+import { useHeldFocus } from '../kit/held-focus'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -28,7 +29,7 @@ import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { NoticeChip } from './DocumentState'
 import { JobToolbarMenu, type JobMenuItem } from './JobToolbar'
-import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
+import { logViewerFocus, removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const serverLogSpec = liveProbes[serverErrorLogProbe]
@@ -711,6 +712,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const pointerFocusInRailRef = useRef(false)
   const pendingFocusRescueRef = useRef(false)
   const prevSourcesOpenRef = useRef(true)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  // A list that a refused or failed read takes away passes the focus on.
+  const heldFocus = useHeldFocus(bodyRef, () => logViewerFocus(bodyRef.current?.closest('[data-lfv]')))
   const messageKey = state?.message?.key
   const activeMessageKeyRef = useRef(messageKey)
   useEffect(() => {
@@ -837,7 +841,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
     <JobToolbarMenu verb label="Recycle" icon="archive" disabled={!!recycleAgentWhy && !!recycleServerWhy}
       title={recycleAgentWhy && recycleServerWhy ? recycleServerWhy : 'Close an error log and start a new one'} items={recycleItems} />
   </>
-  const body = <div className="document-body lfv">
+  const body = <div className="document-body lfv" ref={bodyRef} {...heldFocus}>
     <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
       railOpen={sourcesOpen} label="Resize Select logs" railLabel="Select logs" railClassName="lfv-sources" mainClassName="lfv-main"
       rail={<Sources documentId={documentId} state={state} railRef={railRef} onFocusCapture={handleRailFocus} onBlurCapture={handleRailBlur} />}>

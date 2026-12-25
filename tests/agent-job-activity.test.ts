@@ -991,7 +991,9 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const logViewerSpy = vi.spyOn(fixture.logViewer, 'open')
     const openJobBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Open Job'))!
     const logViewerBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Log File Viewer'))!
-    await act(async () => { openJobBtn.click(); logViewerBtn.click() })
+    const focus = vi.spyOn(fixture.documents, 'focusActive')
+    await act(async () => { openJobBtn.click(); focus.mockClear(); logViewerBtn.click() })
+    expect(focus).toHaveBeenCalledOnce()
     expect(openJobSpy).toHaveBeenCalledWith('c1', { id: nightly, name: 'Nightly' }, false)
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })

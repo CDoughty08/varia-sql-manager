@@ -555,7 +555,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           documentId={documentId}
           onRefresh={() => service.refresh(documentId)}
           onOpenJob={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.jobDocuments.viewJob(drawerConnection, state.expanded, false) }}
-          onOpenHistory={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.logViewer.open(drawerConnection, { jobs: [state.expanded.id] }) }}
+          onOpenHistory={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.logViewer.show(drawerConnection, { jobs: [state.expanded.id] }) }}
           onHide={() => { service.toggleExpanded(documentId, undefined); service.focus(documentId) }}
         />}
       </>}

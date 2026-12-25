@@ -255,11 +255,19 @@ describe('shared control styles', () => {
     expect(value('.help-variants > [aria-hidden="true"]', 'visibility')).toBe('hidden')
     // A shorter pill in the room of the longest still ends at the card's edge.
     expect(value('.help-ssis-card-head > .help-variants', 'justify-items')).toBe('end')
+    // So does every other pill, group of pills or toggle, beside the title or below it.
+    expect(value('.help-ssis-card-head > :last-child:not(:first-child)', 'margin-inline-start')).toBe('auto')
+    expect(value('.help-ssis-card-head > .help-ssis-legend', 'justify-content')).toBe('flex-end')
   })
 
   it('gives the guides\' home page the header of the guides it opens', () => {
     expect(value('[data-help-document] .document-title', 'font-size')).toBe('var(--varia-size-xl)')
     expect(value('[data-help-document] .document-header', 'min-height')).toBe('calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2))')
+    // One row in a narrow tab too, where other documents put their buttons on a line below the title.
+    expect(value('[data-help-document] .document-header, [data-help-document] .document-heading', 'flex-wrap')).toBe('nowrap')
+    expect(value('[data-help-document] .document-actions', 'flex')).toBe('none')
+    const narrow = allRules.filter(({ at, selector }) => at.some(rule => rule.includes('max-width: 500px')) && selector === '[data-help-document] .document-title, .help-intro h2').flatMap(({ declarations }) => declarations)
+    expect(narrow.find(({ property }) => property === 'font-size')?.value).toBe('var(--varia-size-lg)')
   })
 
   it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {

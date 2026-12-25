@@ -1002,7 +1002,9 @@ never logs it, scrubs the secret from any error text, and Script writes `<secret
 One document per connection ("Log File Viewer - server"), focused if open with its sources replaced. Job › View History,
 the Agent node's and the Jobs folder's View History, Job Activity Monitor's View History (the selected jobs, at most
 `historyJobs`), View Agent Log on the Error Logs folder (Current) or a log (that log, with no job checked), Management ›
-SQL Server Logs and the palette's SQL Server Agent: View History open it.
+SQL Server Logs and the palette's SQL Server Agent: View History open it. The first list takes the focus; opened for a
+job by its name, a header button has it until the jobs are read, then the runs, unless the user has pressed something
+meanwhile (`LogViewerService.show`). A list that a refused or failed read takes away passes it to the header.
 
 The header has a **Sources** toggle, a **Recycle** menu, Refresh, Delete History… and the Live pill; in a narrow
 document the commands show as icons. Recycle's **Agent log…** and **SQL Server log…** always show, and one that does not

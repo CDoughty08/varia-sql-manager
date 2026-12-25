@@ -662,7 +662,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
   const { rows: runningRows, known: runningKnown } = history.running(state.id, state.live?.step)
   const openViewer = () => {
     const connectionId = tabs.get(state.id)?.connectionId
-    try { if (connectionId) logViewer.open(connectionId, { jobs: [jobId] }) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Log File Viewer could not open.') }
+    try { if (connectionId) logViewer.show(connectionId, { jobs: [jobId] }) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Log File Viewer could not open.') }
   }
   const filterLabelId = `agent-job-history-${state.id}-filter`
   const windowLabelId = `agent-job-history-${state.id}-window`
