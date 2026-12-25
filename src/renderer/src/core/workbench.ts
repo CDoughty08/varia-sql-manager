@@ -874,7 +874,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }
   let shellFaulted = false
   const designers = new TableDesignerService({
-    api, documents, files, connections, explorer, targetIdOf,
+    api, documents, files, connections, explorer, targetIdOf, notices: notifications,
     canPrompt: () => !shellFaulted,
     focus: id => focusLater(() => findInWindows(`[data-designer="${CSS.escape(id)}"] [data-designer-focus]`)?.focus())
   })

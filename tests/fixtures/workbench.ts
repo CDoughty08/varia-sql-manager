@@ -579,7 +579,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
-  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
+  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf,
+    notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })

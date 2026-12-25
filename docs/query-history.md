@@ -28,7 +28,7 @@ In a narrow pane, use the arrows at either end of the filter, action or details 
   - **Open in New Tab:** Opens the full SQL in a new query tab with the matching dialect and connection target.
   - **Insert at Caret:** Inserts the SQL into the most recently active query at its caret or selection as one undoable edit. Switching tabs or dialect panes, editing the query or closing it while the history entry loads cancels the insert. If no query is open and none opens while you wait, Varia creates a new query even if you switch between tools. Repeated clicks for the same entry and destination while an insert is pending make a single edit. If you choose another query and request the entry again, the latest request wins. A BigQuery query waiting at its cost prompt is left as it is, and the prompt takes the focus ([Where the prompt shows](bigquery.md#where-the-prompt-shows)).
   - **Copy SQL:** Copies the full SQL text to the clipboard.
-  - **Diff with Active Tab:** Compares the selected history entry against the active SQL query tab in a read-only Monaco diff editor (side-by-side or inline).
+  - **Diff with Active Tab:** Compares the selected history entry against the active SQL query tab in a read-only Monaco diff editor, in the layout you choose beside its title (**Side by side** or **Inline**) at any width.
   - **Pin / Unpin:** Protects important queries from ring-buffer eviction.
   - **Delete** and **Clear History** (with optional **Keep Pinned**).
 - **Pause / Resume Recording:** Temporarily pauses or resumes automatic capture without losing existing entries.

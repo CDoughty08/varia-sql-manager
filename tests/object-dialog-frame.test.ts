@@ -1,9 +1,15 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { dialogSpecs, type DialogPageSpec } from '../src/shared/actions/catalog'
 import { framePages, narrowFrameQuery, PageList, pageForKey, shownSteps, StepsPanel } from '../src/renderer/src/dialogs/ObjectDialog'
+import DatabaseStatePage from '../src/renderer/src/dialogs/pages/DatabaseStatePage'
+import type { PageProps } from '../src/renderer/src/dialogs/ObjectDialog'
+import type { OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import StepList, { clampPercent, stepIcons, stepWords } from '../src/renderer/src/kit/StepList'
+import { workbenchFixture } from './fixtures/workbench'
 
 const pages: DialogPageSpec[] = [
   { id: 'general', title: 'General', icon: 'settings-gear' },
@@ -155,6 +161,18 @@ describe('Take Database Offline and Bring Database Online page', () => {
     // A read-only dialog (SQL Server Agent Properties below sysadmin) has only Close.
     expect(buttons('ready', false, true)).toEqual(['close Close'])
     expect(buttons('loading', true, true)).toEqual(['close Close'])
+  })
+  it('lists the sessions and what dropping them rolls back until the database is offline, then only the outcome', async () => {
+    const fixture = workbenchFixture()
+    onTestFinished(fixture.dispose)
+    const model = { name: 'AppData', state: 0, sessions: 1, withTransaction: 1, sessionList: [{ sessionId: 61, openTransactions: 1 }], sessionsTruncated: false, warnings: [] }
+    const page = (phase: OpenObjectDialog['phase']) => html(createElement(WorkbenchProvider, {
+      workbench: fixture as unknown as Workbench,
+      children: createElement(DatabaseStatePage, { open: { dialog: 'takeOffline', phase, model, draft: { dropConnections: true }, target: { kind: 'database', name: 'AppData' }, label: 'AppData' } as unknown as OpenObjectDialog, editable: false } as unknown as PageProps)
+    }))
+    for (const phase of ['ready', 'executing', 'failed', 'stopped'] as const) expect(page(phase)).toMatch(/Sessions in .*rolls back the open transaction of 1 session\./)
+    expect(page('succeeded')).toContain('The database is offline.')
+    expect(page('succeeded')).not.toMatch(/Sessions in|rolls back/)
   })
   it('says after Stop that the count read before OK no longer holds', async () => {
     const { stoppedMessage } = await import('../src/renderer/src/dialogs/pages/DatabaseStatePage')
