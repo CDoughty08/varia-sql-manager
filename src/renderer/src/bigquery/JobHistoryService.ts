@@ -13,7 +13,7 @@ import {
 import { isPermissionRefusal } from '../../../shared/bigquery/errors'
 import { liveProbes } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import type { JobHistoryContextState, JobHistoryKeys } from '../core/contextkeys'
+import { jobHistoryJobKeys, type JobHistoryContextState, type JobHistoryKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -21,6 +21,7 @@ import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
+import type { MenuTarget } from '../menus/targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
@@ -187,6 +188,9 @@ function matchesRunPin(state: JobHistoryState, job: SelectedJob): boolean {
   return matchesRunRole(pin, job, !!job.children) && (job.jobId === pin.jobId ||
     state.expanded.some(item => item.jobId === pin.jobId && item.location === pin.location))
 }
+
+/** What Job History's row menu is for (`MenuTarget`'s jobHistory). */
+export type JobMenuTarget = Extract<MenuTarget, { kind: 'jobHistory' }>
 
 /** The context keys of an action on the selected job (JobHistoryKeys): a job still being read keeps every action offered. */
 export function actionKeys(job: SelectedJob | undefined, refused: JobHistoryRefusals, cancelling: readonly string[], usable: boolean): Omit<JobHistoryKeys, 'paused' | 'refreshable' | 'pausable'> {
@@ -575,17 +579,25 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   /** The context menu key and a right-click on the active row normally use the selected job.
    * During a run pin they must wait for the grid to prove it actually shows that job. A quick right-click opens the menu
-   * before the row it just made active has been read: that row is then read as any other pressed row. */
-  gridMenuTarget(id: string, row?: number): { kind: 'jobHistory'; tabId: string; row?: number } | null {
+   * before the row it just made active has been read, by the grid or here: that row is then read as any other pressed row. */
+  gridMenuTarget(id: string, row?: number): JobMenuTarget | null {
     const entry = this.grids.get(id), snapshot = entry?.grid.getSnapshot(), active = snapshot?.selection?.active.row
     if (row === undefined || row === active) {
       const pinned = !!this.get(id)?.runPin
       if (pinned && (!entry || entry.verifiedRead !== entry.read)) return null
-      if (pinned || active === undefined || snapshot?.activeKey !== undefined) return { kind: 'jobHistory', tabId: id }
+      if (pinned || active === undefined || snapshot?.activeKey !== undefined && !this.get(id)?.selected?.pending) return { kind: 'jobHistory', tabId: id }
       row = active
     }
     this.pressRow(id, row)
     return { kind: 'jobHistory', tabId: id, row }
+  }
+  /** What applies to the job a menu was opened on (`gridMenuTarget`'s row), once it is read: the open menu then greys the rest. */
+  async readMenuTarget(target: JobMenuTarget): Promise<JobMenuTarget | undefined> {
+    const { tabId: id, row } = target, pressed = this.pressed.get(id)
+    if (row === undefined || pressed?.row !== row) return undefined
+    const job = await pressed.job, state = this.get(id)
+    if (!job || !state || !matchesRunPin(state, job)) return undefined
+    return { ...target, state: jobHistoryJobKeys(actionKeys(job, this.refused(id), state.cancelling, this.usable(id))) }
   }
 
   private selectionChanged(id: string): void {
@@ -627,10 +639,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
    *  right-click inside a multi-row selection keeps the selection), else the selected job. */
   private async jobFor(id: string, row?: number): Promise<SelectedJob | undefined> {
     const entry = this.grids.get(id), snapshot = entry?.grid.getSnapshot()
-    const before = this.get(id)
-    if (row === undefined || !before?.runPin && (!entry || snapshot?.selection?.active.row === row && snapshot.activeKey !== undefined)) return this.selectedJob(id)
+    const before = this.get(id), pressed = this.pressed.get(id)
+    // A menu's own row keeps the job read as it opened, which is the one its items were weighed for.
+    if (row === undefined || pressed?.row !== row && !before?.runPin && (!entry || snapshot?.selection?.active.row === row && snapshot.activeKey !== undefined)) return this.selectedJob(id)
     // The job read as the menu opened: a refresh that lists a new job meanwhile moves every row down one.
-    const pressed = this.pressed.get(id)
     const candidate = await (pressed?.row === row ? pressed.job : this.readRow(id, row))
     const state = this.get(id)
     if (!state || !entry || this.grids.get(id) !== entry || state.connectionId !== before?.connectionId || state.runPin !== before?.runPin) return undefined

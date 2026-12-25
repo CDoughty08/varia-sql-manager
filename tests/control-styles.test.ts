@@ -608,6 +608,7 @@ describe('forced colors', () => {
 
   it('draws the File view\'s Switch to Split view as a bordered button, high contrast included', () => {
     expect([value('.cross-engine-switch-btn', 'border-color'), value('.cross-engine-switch-btn', 'height')]).toEqual(['currentColor', value('.cross-engine-guard-next, .cross-engine-guard-open', 'height')])
+    expect(having('.cross-engine-switch-btn', 'border-color', 'CanvasText')).toBe(true)
   })
 
   it('keeps the day\'s BigQuery total on one line, and the cost hygiene badge, its icons and its popover in one tone', () => {

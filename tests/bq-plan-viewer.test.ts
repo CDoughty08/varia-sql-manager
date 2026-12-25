@@ -1698,6 +1698,8 @@ describe('QOL-24 Time Travel helper SQL generation, case sensitivity & live cloc
     await act(async () => { setInputValue(input, '2026-12-14 11:00:00'); setInputValue([...dialog.querySelectorAll<HTMLInputElement>('input')].at(-1)!, '') })
     expect(dialog.textContent).toContain('Enter a valid destination table name.')
     expect(layout()).toEqual(valid)
+    // The keyboard scrolls the preview, which no longer grows with its text.
+    expect(dialog.querySelector<HTMLElement>('.bq-tt-preview')!.tabIndex).toBe(0)
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toMatch(/^\.bq-tt-preview \{[^}]*[; ]height: \d+px;[^}]*overflow: auto;/m)
     expect(css).toMatch(/^\.bq-tt-error \{ min-height: /m)

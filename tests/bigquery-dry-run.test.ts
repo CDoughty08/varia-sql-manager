@@ -1136,6 +1136,23 @@ describe('dry-run diagnostics', () => {
       expect(f.api.bigQueryDryRun, change).toHaveBeenCalledTimes(1)
     }
   })
+  it('does not stay on "checking" when a value changes during a dry run and the setting then goes off', async () => {
+    const f = fixture({}, undefined, 'parameters'), chip = () => f.service.getSnapshot().get(f.tab.id)
+    const type = (value: string) => f.parameters!.updateBinding(f.tab.id, 'pos:0', { value })
+    f.model.edit('SELECT ?')
+    type('1')
+    f.tick()
+    await f.settle()
+    expect(chip()?.phase).toBe('checking')
+    type('2')
+    await f.service['deps'].settings.choose('textEditor.googleSql.dryRunDiagnostics', false)
+    // The one in flight still answers; its answer is for the old value.
+    expect(chip()?.phase).toBe('checking')
+    f.pending.shift()!.resolve(estimate(GiB))
+    await f.settle()
+    expect(chip()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+  })
   it('does not stay on "checking" when an edit drops the answer and no dry run follows', async () => {
     const f = fixture({ 'textEditor.googleSql.dryRunDiagnostics': false })
     const run = f.service.beforeExecute(f.tab.id, 'SELECT 1')

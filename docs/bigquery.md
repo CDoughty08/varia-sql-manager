@@ -1118,8 +1118,8 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   the connection, and shown as hidden from then on.
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which
-  keeps the selection), or on a row before its job was read, acts on the row pressed: every action is offered, and one that does not apply to that job says why
-  when chosen.
+  keeps the selection), or on a row before its job was read, acts on the row pressed: every action is offered until the job is read, a moment later, and the open
+  menu then greys those that do not apply. One chosen before that, or in a native menu, says why it does not apply.
   - **Open Results** on a finished query job of the principal's opens a query tab on the connection that re-attaches to the
     job ([Re-attaching to jobs](#re-attaching-to-jobs)) without taking over its session, which is free. The tab holds the
     job's SQL (from `jobs.get`, free, with its default dataset when it is in the billing project; empty when BigQuery hid or

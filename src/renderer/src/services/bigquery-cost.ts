@@ -709,9 +709,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const held: Promise<void> = run.then(() => undefined, () => undefined).finally(() => {
       if (entry.running !== held) return
       entry.running = undefined
-      if (!entry.again || this.disposed || this.entries.get(entry.id) !== entry) return
+      if (this.disposed || this.entries.get(entry.id) !== entry) return
+      const again = entry.again && this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')
       entry.again = false
-      if (this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) this.diagnose(entry)
+      if (again) this.diagnose(entry)
+      // A stale answer (a value changed meanwhile, then diagnostics went off) leaves "checking" with nothing to end it.
+      else if (entry.timer === undefined) this.stopWaiting(entry)
     })
     entry.running = held
   }
@@ -795,7 +798,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     return entry.previewActive ? entry.previewPrior : this.getSnapshot().get(entry.id)
   }
 
-  /** The dry run "checking" waited for will not go out. One in flight still answers. */
+  /** The dry run "checking" waited for will not go out. One in flight still answers, and `hold` asks again as it settles. */
   private stopWaiting(entry: Entry): void {
     if (!entry.running && this.documentState(entry)?.phase === 'checking') this.putDocumentState(entry, undefined)
   }

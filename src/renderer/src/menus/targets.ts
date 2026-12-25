@@ -180,8 +180,9 @@ export type MenuTarget =
   | { readonly kind: 'ssisOperations'; readonly tabId: string }
   /** A BigQuery Job History grid; its commands act on the selected job. */
   /** `row`: the grid row pressed, when it is not the active row (a right-click inside a multi-row selection keeps the
-   *  selection): the menu's row actions act on that row's job. */
-  | { readonly kind: 'jobHistory'; readonly tabId: string; readonly row?: number }
+   *  selection) or its job is not read yet: the menu's row actions act on that row's job. `state`: what applies to that job,
+   *  once it is read. */
+  | { readonly kind: 'jobHistory'; readonly tabId: string; readonly row?: number; readonly state?: Partial<ContextKeys> }
   /** Job Activity Monitor's list (AG-10), or the Fleet monitor's (`fleet`); its commands act on the jobs selected there. */
   | { readonly kind: 'jobActivity'; readonly tabId: string; readonly fleet?: true }
   | OutputTarget
@@ -337,8 +338,8 @@ export function argsFor(target: MenuTarget): CommandArgs {
   if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined
   // A Job History row not read yet (another than the active row, or one just made active): its job is read when an action runs, so every row action is offered
-  // (as for a selected row whose cells are still being read) and each says why when it does not apply.
-  if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: pressedJobKeys }
+  // until the job is read, and each says why when it does not apply.
+  if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: target.state ?? pressedJobKeys }
   const state = target.kind === 'searchHit' ? target.state
     : target.kind === 'explorer' && target.node?.kind === 'ssisPackage' ? { ssisPackageRunning: !!target.node.packageRunning }
     : target.kind === 'output' && target.view === 'grid'

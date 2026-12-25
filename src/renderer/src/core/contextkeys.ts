@@ -64,6 +64,11 @@ export interface JobHistoryKeys {
   readonly paused: boolean; readonly refreshable: boolean; readonly pausable: boolean; readonly selected: boolean
   readonly openResults: boolean; readonly reattach: boolean; readonly viewPlan: boolean; readonly openSql: boolean; readonly rerun: boolean; readonly cancel: boolean
 }
+/** The keys of the actions on one job: the selected one's, or the one a menu was opened on. */
+export const jobHistoryJobKeys = (job: Partial<JobHistoryKeys> | undefined) => ({
+  jobHistoryJobSelected: !!job?.selected, jobHistoryCanOpenResults: !!job?.openResults, jobHistoryCanReattach: !!job?.reattach, jobHistoryCanViewPlan: !!job?.viewPlan, jobHistoryCanOpenSql: !!job?.openSql,
+  jobHistoryCanRerun: !!job?.rerun, jobHistoryCanCancel: !!job?.cancel
+})
 export interface JobHistoryContextState { readonly byDocument: Readonly<Record<string, JobHistoryKeys>> }
 /** The parts of a DOM element and of the editor that `focusFacts` reads, so tests can pass plain objects. */
 export interface FocusElement { matches(selector: string): boolean; closest(selector: string): { getAttribute(name: string): string | null } | null }
@@ -291,8 +296,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     activeDocumentIsAgentOverview: active?.kind === 'agentOverview', activeDocumentIsSsisCatalog: active?.kind === 'ssisCatalogProperties',
     activeDocumentIsSsisOperations: (active?.kind === 'ssisOperations' || active?.kind === 'ssisExecution'), activeDocumentIsSsisExecute: active?.kind === 'ssisExecutePackage', ssisPackageRunning: !!inputs.ssisPackageRunning, ssisPlace: (active?.kind === 'ssisOperations' || active?.kind === 'ssisExecution') ? operations?.place ?? 'list' : '', ssisCanGoBack: !!operations?.canGoBack, ssisCanGoForward: !!operations?.canGoForward, ssisOperationStoppable: !!operations?.stoppable, ssisOperationsPaused: !!operations?.paused, ssisOperationsRefreshable: !!operations?.refreshable, ssisOperationsPausable: !!operations?.pausable,
     activeDocumentIsJobHistory: active?.kind === 'bigQueryJobs', jobHistoryPaused: !!history?.paused, jobHistoryRefreshable: !!history?.refreshable, jobHistoryPausable: !!history?.pausable,
-    jobHistoryJobSelected: !!history?.selected, jobHistoryCanOpenResults: !!history?.openResults, jobHistoryCanReattach: !!history?.reattach, jobHistoryCanViewPlan: !!history?.viewPlan, jobHistoryCanOpenSql: !!history?.openSql,
-    jobHistoryCanRerun: !!history?.rerun, jobHistoryCanCancel: !!history?.cancel,
+    ...jobHistoryJobKeys(history),
     designerEditable: !!designer?.editable, designerRowSelected: !!designer?.rowSelected, designerPrimaryKeyRemovable: !!designer?.keyRemovable, designerSaving: !!inputs.designer?.saving,
     multipleDocuments: inSsis ? (ssisDocs?.documents.length ?? 0) > 1 : documents.documents.length > 1,
     multipleEditorGroups: inSsis ? ssisGroups.length > 1 : groups.length > 1,

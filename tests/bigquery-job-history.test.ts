@@ -20,6 +20,7 @@ import { costPromptText } from '../src/renderer/src/services/bigquery-cost-promp
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { ConnectionInfo } from '../src/shared/contracts'
+import { fakeDocument, FakeElement } from './fixtures/elements'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -1151,6 +1152,53 @@ describe('Job History documents', () => {
     // The keyboard's menu key names no row: it is the active one.
     grid.unread()
     expect(service.gridMenuTarget(id)).toEqual(target)
+  })
+  it('are weighed in the open menu once the pressed row is read, and until then say why they do not apply', async () => {
+    const fixture = history(), { service, grid, menus, menuTargets, commands } = fixture
+    const id = service.open('bq1'), openPlan = vi.spyOn(service, 'openPlan')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const jobs = { 1: cells({ job: 'job_c', jobId: 'job_c', state: 'Canceled' }), 2: cells({ job: 'job_l', jobId: 'job_l', type: 'Load', statement: '' }) }
+    grid.select(cells(), jobs)
+    await settled()
+    const enabled = () => menus.controller.view.levels[0].items.flatMap(item => item.kind === 'command' && item.enabled ? [item.id] : [])
+    const doc = fakeDocument(), element = new FakeElement(doc, 'div')
+    menuTargets.register(element.dom, () => service.gridMenuTarget(id, row))
+    let row = 1
+    const press = (next: number) => { row = next; menus.openFromEvent({ target: element.dom, clientX: 1, clientY: 1, preventDefault() {} }) }
+    const plan = 'bigquery.viewJobPlan', rerun = 'bigquery.rerunJob', cancel = 'bigquery.cancelJob', sql = 'bigquery.openJobSql'
+    press(1)
+    expect(enabled()).toEqual(expect.arrayContaining([plan, rerun, cancel, sql]))
+    const opened = menus.controller.view.levels[0].id
+    await settled()
+    expect(menus.controller.view.levels[0].id).toBe(opened)
+    expect(enabled()).toEqual(expect.arrayContaining([rerun, sql]))
+    for (const command of [plan, cancel, 'bigquery.openJobResults', 'bigquery.reattachJob']) expect(enabled()).not.toContain(command)
+    press(2)
+    expect(enabled()).toContain(plan)
+    await settled()
+    for (const command of [plan, rerun, sql, cancel]) expect(enabled()).not.toContain(command)
+    // Chosen before the read, as a native menu's item always may be: the job's own reason, as information.
+    for (const [next, command, reason] of [[1, plan, 'Only completed query jobs have an execution plan.'], [2, rerun, 'Only a query job has SQL.']] as const) {
+      press(next)
+      const items = menus.controller.view.levels[0].items
+      menus.controller.click(0, items.findIndex(item => item.kind === 'command' && item.id === command))
+      await vi.waitFor(() => expect(notice(id)).toEqual({ tone: 'info', text: reason }))
+      expect(commands.getSnapshot().error).toBe('')
+    }
+    expect(openPlan).toHaveBeenCalledTimes(1)
+  })
+  it('are offered on the pressed row while the selected job is read, whichever of the two reads lands first', async () => {
+    const { service, grid, commands } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells({ type: 'Load', statement: '' }))
+    expect(service.get(id)?.selected?.pending).toBe(true)
+    const target = service.gridMenuTarget(id, 0)!
+    expect(target).toEqual({ kind: 'jobHistory', tabId: id, row: 0 })
+    await settled()
+    expect(commands.isEnabled('bigquery.viewJobPlan')).toBe(false)
+    await commands.execute('bigquery.viewJobPlan', argsFor(target), 'menu')
+    expect(notice(id)).toEqual({ tone: 'info', text: 'Only a query job has an execution plan.' })
   })
   it('act on the job the menu was opened on when a refresh moves the rows meanwhile', async () => {
     const { service, grid, api, commands } = history()
