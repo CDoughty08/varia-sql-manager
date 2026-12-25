@@ -66,12 +66,11 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 /* Varia's SVG icons are 1em square, so font-size sizes them as it sizes codicons (src/shared/icons.ts). */
 .icon { display: block; width: 1em; height: 1em; flex: 0 0 1em; font-size: var(--varia-glyph-md); }
 /* A highlight chip has a solid theme color of its own: over a menu the translucent row color would hardly show. */
-.icon[data-icon="highlight-yellow"] { fill: var(--varia-resultsGrid-highlightYellowSwatch); }
-.icon[data-icon="highlight-green"] { fill: var(--varia-resultsGrid-highlightGreenSwatch); }
-.icon[data-icon="highlight-blue"] { fill: var(--varia-resultsGrid-highlightBlueSwatch); }
-.icon[data-icon="highlight-purple"] { fill: var(--varia-resultsGrid-highlightPurpleSwatch); }
-.icon[data-icon="highlight-red"] { fill: var(--varia-resultsGrid-highlightRedSwatch); }
-.icon[data-icon^="highlight-"] { stroke: none; }
+.icon[data-icon="highlight-yellow"] { fill: var(--varia-resultsGrid-highlightYellowSwatch); stroke: var(--varia-resultsGrid-highlightYellowSwatchBorder); }
+.icon[data-icon="highlight-green"] { fill: var(--varia-resultsGrid-highlightGreenSwatch); stroke: var(--varia-resultsGrid-highlightGreenSwatch); }
+.icon[data-icon="highlight-blue"] { fill: var(--varia-resultsGrid-highlightBlueSwatch); stroke: var(--varia-resultsGrid-highlightBlueSwatch); }
+.icon[data-icon="highlight-purple"] { fill: var(--varia-resultsGrid-highlightPurpleSwatch); stroke: var(--varia-resultsGrid-highlightPurpleSwatch); }
+.icon[data-icon="highlight-red"] { fill: var(--varia-resultsGrid-highlightRedSwatch); stroke: var(--varia-resultsGrid-highlightRedSwatch); }
 /* Chromium gives svg preserve-parent-color, which keeps a colour set on the svg itself (a tab's kind icon) under forced
    colours, and its stroke's currentColor ignores forced-color-adjust: auto. An inherited colour is the parent's forced
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */

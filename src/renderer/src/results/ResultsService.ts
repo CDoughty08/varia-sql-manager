@@ -1101,11 +1101,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (end.notice) run.notices = [{ text: end.notice, kind: 'info' }]
     run.endedAt = this.now()
     this.openStripFor(run, run.messages)
+    // Choosing the Results view held from the run before is no choice once this run ends without one.
+    if (run.heldViews && run.view === 'results' && !run.sets.length && !run.emptied) run.manualView = false
     // A run with sets (or multi-server summary cards) stays on Results even when it failed or returned 0 sets:
     // the strip under the grids or Summary shows its errors beside them.
     // A run that discarded its sets shows the Results view's notice that it did, unless it kept a plan to show.
-    // Choosing the Results view held from the run before is no choice once this run ends without one.
-    if (run.heldViews && run.view === 'results' && !run.sets.length && !run.emptied) run.manualView = false
     if (!run.manualView) run.view = run.sets.length || hasMultiSummary(run) ? 'results' : run.status === 'completed' && run.planSets.length ? 'plan' : discardedSets(run) ? 'results' : 'messages'
     // A screen reader hears why there are no sets, as the Results view's notice shows it; focus does not move there.
     const discarded = discardedSets(run)
@@ -4090,7 +4090,7 @@ export const beyondCapText = (row: number): string =>
   `The match is in row ${formatCount(row + 1)}, and a transposed grid draws only the first ${formatCount(wire.transpose.maxRows)} rows. Filter the rows, or turn Transposed off, to see it.`
 /** What the toolbar says when Find Next lands on a match in a user-hidden column. */
 export const hiddenMatchText = (name: string | undefined): string =>
-  name ? `The match is in hidden column ${name}. Use Columns to show it.` : 'The match is in a hidden column. Use Columns to show it.'
+  name ? `The match is in hidden column ${name}. Use Choose Columns to show it.` : 'The match is in a hidden column. Use Choose Columns to show it.'
 /** A transposed grid's strip when the view has more rows than it draws as columns. */
 export const capStripText = (rows: number, pivot: boolean, windowed = false): string =>
   `Showing the first ${formatCount(wire.transpose.maxRows)} of ${formatCount(rows)} rows as columns.${windowed

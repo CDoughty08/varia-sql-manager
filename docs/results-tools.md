@@ -79,12 +79,12 @@ to column commands in Tools > Options > Environment > Shortcuts.
 
 - **Freeze columns on the left:** Pin up to **8 columns** (and at most **60% of the grid viewport width**, whichever limit
   is reached first) from the grid context menu (**Columns › Pin / Unpin Column** or **Pin Columns Up to Here**) or the
-  **Columns** picker popover (and clear all pins or hidden columns from the Command Palette via **Unpin All Columns** and
+  **Choose Columns** popover (and clear all pins or hidden columns from the Command Palette via **Unpin All Columns** and
   **Show All Columns**). Pinned columns stay fixed at the left edge beside the row-number
   gutter while scrolling horizontally, scroll vertically in lockstep with the rest of the grid, and support seamless
   keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `Shift+Arrow`, `Ctrl+A`), drag selection, sorting,
   filtering, and column resizing across the pinned divider.
-- **Columns picker & jump-to-column:** Click the **Choose Columns** button in the results toolbar (or run **Choose Columns…**)
+- **Choosing columns and jump-to-column:** Click the **Choose Columns** button in the results toolbar (or run **Choose Columns…**)
   to open a searchable floating picker listing every column with its SQL data type. Filter live by column name or SQL type,
   tick or untick visibility checkboxes (at least one column always remains visible), pin or unpin columns, move columns up
   or down within their group, click a column name (or press Enter in the search box) to scroll straight to it (unhiding it

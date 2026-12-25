@@ -24,6 +24,7 @@ import { carriedState, hiddenMatchText, setKey, type GridViewState } from '../sr
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { windows } from '../src/renderer/src/core/windows'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
 import { descriptor as resultDescriptor, summaryOf } from './fixtures/results'
@@ -499,6 +500,7 @@ describe('ColumnPickerPopover and toolbar command routing', () => {
     const picker = () => popout.document.querySelector('.column-picker-popover')
     await act(async () => { await commands.execute('output.columnPicker', { tabId: a }, 'menu') })
     expect(picker()?.getAttribute('data-output-owner')).toBe(a)
+    expect([picker()?.getAttribute('aria-label'), picker()?.querySelector('.column-picker-title')?.textContent]).toEqual(['Choose Columns', 'Choose Columns'])
     expect(popout.document.activeElement).toBe(picker()!.querySelector('input'))
     expect(document.querySelector('.column-picker-popover')).toBeNull()
     const pin = picker()!.querySelector<HTMLButtonElement>('[aria-label="Pin Beta"]')!
@@ -1176,6 +1178,9 @@ describe('PR #962 review regression coverage', () => {
     f.results.hiddenMatch(tab.id, key, 1)
     await new Promise(done => setTimeout(done, 40))
     expect(f.results.getSnapshot()[tab.id].jobNotice).toBe(hiddenMatchText('Secret'))
+    // It sends the reader to the tool by the name its button, menu items and popover show.
+    const tool = commandDescriptor('output.columnPicker').title.replace('…', '')
+    for (const name of ['Secret', undefined]) expect(hiddenMatchText(name)).toContain(`Use ${tool} to show it.`)
     f.results.clearHiddenMatchNotice(tab.id)
     await new Promise(done => setTimeout(done, 40))
     expect(f.results.getSnapshot()[tab.id].jobNotice).toBe('')

@@ -45,7 +45,10 @@ describe('highlights', () => {
     const icons = buildMenuModel('output.highlight', 'win32').flatMap(entry => entry.kind === 'command' ? [commandDescriptor(entry.id).icon] : [])
     expect(icons.slice(0, highlightColors.length)).toEqual(highlightColors.map(color => `highlight-${color}`))
     const chip = (color: string) => stylesheetRules().find(rule => rule.selector === `.icon[data-icon="highlight-${color}"]`)?.declarations
-    for (const color of highlightColors) expect(chip(color), color).toEqual([{ property: 'fill', value: `var(--varia-resultsGrid-highlight${color[0].toUpperCase()}${color.slice(1)}Swatch)` }])
+    for (const color of highlightColors) expect(chip(color), color).toEqual([
+      { property: 'fill', value: `var(--varia-resultsGrid-highlight${color[0].toUpperCase()}${color.slice(1)}Swatch)` },
+      { property: 'stroke', value: `var(--varia-resultsGrid-highlight${color[0].toUpperCase()}${color.slice(1)}Swatch${color === 'yellow' ? 'Border' : ''})` }
+    ])
   })
   it('finds a row\'s colour by binary search, and merges selected rows into ranges', () => {
     const marks: RowHighlights = { handle: {} as ResultHandle, positions: Float64Array.from([2, 5, 9]), colors: Uint8Array.from([1, 3, 5]) }

@@ -280,6 +280,11 @@
           "description": "Yellow connection preset; categorical color. Varia Dark #d8bf5e · Varia Light #8f6b00",
           "markdownDescription": "Yellow connection preset; categorical color. Varia Dark `#d8bf5e` · Varia Light `#8f6b00`"
         },
+        "yellowFill": {
+          "$ref": "#/definitions/value",
+          "description": "Yellow as an area rather than text or a line, which on white need the darker yellow slot: the yellow highlight chip in Varia Light. Varia Dark #d8bf5e · Varia Light #f2c230",
+          "markdownDescription": "Yellow as an area rather than text or a line, which on white need the darker yellow slot: the yellow highlight chip in Varia Light. Varia Dark `#d8bf5e` · Varia Light `#f2c230`"
+        },
         "green": {
           "$ref": "#/definitions/value",
           "description": "Green connection preset; categorical color. Varia Dark #6fbf8a · Varia Light #2e7d4f",
@@ -1788,8 +1793,13 @@
         },
         "resultsGrid.highlightYellowSwatch": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) The chip beside Yellow in the results grid menu, Highlight. Default $yellow (Dark #d8bf5e, Light #8f6b00).",
-          "markdownDescription": "(Varia) The chip beside Yellow in the results grid menu, Highlight. Default `$yellow` (Dark `#d8bf5e`, Light `#8f6b00`)."
+          "description": "(Varia) The chip beside Yellow in the results grid menu, Highlight. Default Dark $yellow, Light $yellowFill (Dark #d8bf5e, Light #f2c230).",
+          "markdownDescription": "(Varia) The chip beside Yellow in the results grid menu, Highlight. Default Dark `$yellow`, Light `$yellowFill` (Dark `#d8bf5e`, Light `#f2c230`)."
+        },
+        "resultsGrid.highlightYellowSwatchBorder": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Outline of the chip beside Yellow, which a yellow light enough to read as yellow needs to stand out on a white menu. Default $yellow (Dark #d8bf5e, Light #8f6b00).",
+          "markdownDescription": "(Varia) Outline of the chip beside Yellow, which a yellow light enough to read as yellow needs to stand out on a white menu. Default `$yellow` (Dark `#d8bf5e`, Light `#8f6b00`)."
         },
         "resultsGrid.highlightGreenSwatch": {
           "$ref": "#/definitions/value",

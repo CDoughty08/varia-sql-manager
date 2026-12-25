@@ -439,7 +439,7 @@ try {
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
 
-  // 3b. Column pinning sticky geometry in Chromium: pin two columns via the Columns picker, scroll right, and verify
+  // 3b. Column pinning sticky geometry in Chromium: pin two columns via the column picker, scroll right, and verify
   // pinned headers and pinned row cells stay aligned to the row-header edge; then unpin all and confirm zero pinned DOM.
   await scroller().evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0 })
   const showGroup = resultsToolbar(page).getByRole('group', { name: 'Show', exact: true })
@@ -453,7 +453,7 @@ try {
     }
   }
   await openColumnsPicker('Choose Columns')
-  const colPicker = page.getByRole('dialog', { name: 'Columns', exact: true })
+  const colPicker = page.getByRole('dialog', { name: 'Choose Columns', exact: true })
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Pin c000', exact: true }).click()
   await colPicker.getByRole('button', { name: 'Pin c001', exact: true }).click()
@@ -3432,7 +3432,7 @@ try {
   const pinName = async verb => {
     await resize(1440, 900)
     await columnsTool.click()
-    const picker = page.getByRole('dialog', { name: 'Columns', exact: true })
+    const picker = page.getByRole('dialog', { name: 'Choose Columns', exact: true })
     await picker.getByRole('button', { name: `${verb} name`, exact: true }).click()
     await page.keyboard.press('Escape')
     await expect(picker).toHaveCount(0)

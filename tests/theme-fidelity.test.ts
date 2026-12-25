@@ -68,6 +68,15 @@ describe('Calm Pro fidelity', () => {
     const users = colorKeys.filter(key => types.some(type => chartSlots.some(name => defaultFor(key, type).startsWith('$' + name))))
     expect(users.filter(key => !key.startsWith('charts.'))).toEqual([])
   })
+  it('fills the yellow highlight chip with a yellow, not the brown that yellow text needs on white', () => {
+    for (const type of types) {
+      const { colors } = resolveBuiltin(type), chip = hexColor(colors['resultsGrid.highlightYellowSwatch'])
+      expect(oklab(chip)[0], type).toBeGreaterThan(0.75)
+      expect(chroma(chip), type).toBeGreaterThan(0.1)
+      // The hue of the row it colors.
+      expect(hueDistance(hue(chip), hue(hexColor(colors['resultsGrid.highlightYellowBackground']))), type).toBeLessThan(8)
+    }
+  })
   it('draws NULL as muted italic text without a fill', () => {
     for (const type of types) {
       const theme = resolveBuiltin(type)

@@ -76,6 +76,9 @@ export const contrastPairs: readonly ContrastPair[] = [
   // Keybinding labels in menus; the highlighted item shows them in menu.selectionForeground.
   ...text(['descriptionForeground'], ['menu.background']),
   // The status bar Memory panel and IntelliSense popover (menu surfaces): raw/packed chips, status pills, action buttons, and budget progress bar.
+  // The highlight chips in the results grid's menu, at rest and on the highlighted item; the yellow one is held by its outline.
+  ...graphic(['resultsGrid.highlightYellowSwatchBorder', 'resultsGrid.highlightGreenSwatch', 'resultsGrid.highlightBlueSwatch', 'resultsGrid.highlightPurpleSwatch', 'resultsGrid.highlightRedSwatch'],
+    ['menu.background'], ['menu.background', 'menu.selectionBackground']),
   ...text(['memoryPanel.rawForeground'], ['menu.background', 'memoryPanel.rawBackground']),
   ...text(['memoryPanel.packedForeground'], ['menu.background', 'memoryPanel.packedBackground']),
   ...statusTones.flatMap(tone => text([toneKeys(tone).foreground], ['menu.background', toneKeys(tone).background])),
@@ -393,5 +396,6 @@ export const contrastExemptions: Readonly<Partial<Record<ColorKey, string>>> = {
   'emptyState.iconForeground': 'Decorative glyph beside text that says the same thing.',
   'editorWhitespace.foreground': 'Decorative glyph beside the text: View White Space marks spaces and tabs the text already has.',
   'disabledForeground': 'Disabled controls are exempt from WCAG 1.4.3 and 1.4.11.',
+  'resultsGrid.highlightYellowSwatch': 'A yellow that reads as yellow cannot reach 3:1 on white; its outline (highlightYellowSwatchBorder) does.',
   'charts.lines': 'Decorative grid lines; the values are in the axis labels, the crosshair tooltip and the data table.'
 }
