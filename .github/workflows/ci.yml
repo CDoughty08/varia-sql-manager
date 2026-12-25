@@ -63,9 +63,14 @@ jobs:
         run: node scripts/ci-scope.mjs
 
   docs:
-    name: Documentation checks
+    name: Documentation checks (${{ matrix.shard }}/3)
     needs: scope
     if: needs.scope.outputs.mode == 'docs'
+    strategy:
+      fail-fast: false
+      matrix:
+        # One run of these tests outgrew its 5 minutes on a 4 vCPU runner; the count here is the one in the vitest command below.
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -81,7 +86,7 @@ jobs:
       # These need neither Electron's binary nor a .NET build or SQL Server.
       - name: Validate documentation and source contracts
         timeout-minutes: 5
-        run: npx vitest run --exclude tests/backend-sidecar.test.ts --exclude 'tests/*-live.test.ts'
+        run: npx vitest run --exclude tests/backend-sidecar.test.ts --exclude 'tests/*-live.test.ts' --shard ${{ matrix.shard }}/3
 
   check:
     name: Check (${{ matrix.os }})

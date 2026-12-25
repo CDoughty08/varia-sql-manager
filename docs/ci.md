@@ -108,7 +108,9 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `scripts/ci-scope.mjs` sends a PR whose changes are limited to `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`
   and any file under `docs/` or `prototypes/` (Markdown, images, mockups, theme schema and examples) through a Linux
   documentation lane: `npm ci --ignore-scripts` (no Electron download), then source-only vitest, which keeps the
-  generated-document (theme schema included), README and published-changelog assertions. It skips .NET, typechecking,
+  generated-document (theme schema included), README and published-changelog assertions. Vitest runs in three shards
+  (`--shard`), each a job of its own with 5 minutes: one run needs about 6 on a fast 4 vCPU runner and up to half as much
+  again on a slow one, a shard an estimated 2 to 3. The lane skips .NET, typechecking,
   production builds, SQL services, smoke and benchmarks. Nothing builds, typechecks or packages those folders, and
   `tests/ci-scope.test.ts` fails if a build, typecheck, test or package config starts reading them. Anything else
   (`release-notes/*.json`, scripts, workflows, build resources, tests, dependencies) runs full CI.
