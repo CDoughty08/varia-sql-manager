@@ -1,12 +1,13 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { formatBytes, formatSlotTime } from '../../../shared/bigquery/cost'
 import { consoleJobLink, consoleTableLink, qualifiedJobId } from '../../../shared/bigquery/history'
 import { maxClipboardText, type BigQueryDestinationTable, type BigQueryJobSummary, type MultiQueryTargetPhase } from '../../../shared/contracts'
 import type { IconId } from '../../../shared/icons'
 import { bigQueryProject } from '../bigquery/JobHistoryService'
-import { requestFrame } from '../core/windows'
+import { observeResize, requestFrame } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { revealBy } from '../kit/document-frame'
 import { isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
 import { crossEngineBigQueryInsertEdit, destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry } from './bigquery-job-card'
 import type { JobCardState } from './messages-view-state'
@@ -15,6 +16,10 @@ import { formatCount, plural } from './status'
 
 const copiedResetMs = 1500
 const compactChildLimit = 5
+/** What must show of a card under its header for the header to stay over it: about three lines. */
+const underHeaderPx = 48
+/** What scrolls the cards: the dock's body, or the messages they follow where there is no dock. */
+const cardView = '.messages-job-dock-body, .messages'
 
 export type JobCardStatus = TabResults['status'] | MultiQueryTargetPhase
 
@@ -97,22 +102,41 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
   const [expanded, setExpanded] = useState(state?.expanded ?? false)
   const [childrenOpen, setChildrenOpen] = useState(state?.childrenOpen ?? true)
-  const revealDetails = useRef(false)
+  const toggled = useRef(false)
   const { copiedId, announcement, copy } = useCopyFeedback()
   const detailsId = useId()
   const childrenId = useId()
   const headRef = useRef<HTMLDivElement>(null)
   const detailsRef = useRef<HTMLDivElement>(null)
 
+  // The header wraps in a narrow pane; one that would cover a short pane whole scrolls away with its card instead.
+  const fitHeader = useCallback(() => {
+    const head = headRef.current, view = head?.closest<HTMLElement>(cardView)
+    if (head && view) head.toggleAttribute('data-scrolls', view.clientHeight - head.offsetHeight < underHeaderPx)
+  }, [])
+  useLayoutEffect(() => {
+    const head = headRef.current, view = head?.closest(cardView)
+    if (!head || !view) return
+    fitHeader()
+    const watch = observeResize([head, view], fitHeader)
+    return () => watch.dispose()
+  }, [compact, fitHeader])
   useEffect(() => {
-    const details = detailsRef.current
-    if (expanded && revealDetails.current && details) {
-      // The card's header stays over what scrolls, and wraps in a narrow pane: the details open below it, their borders joined.
-      details.style.scrollMarginTop = `${Math.max(0, (headRef.current?.offsetHeight ?? 0) - 1)}px`
-      details.scrollIntoView?.({ block: 'nearest' })
+    const details = detailsRef.current, head = headRef.current, view = details?.closest<HTMLElement>(cardView)
+    if (expanded && toggled.current && details && head && view) {
+      // The dock has just grown for them. They open below a header that stays, their borders joined; only the dock's body scrolls.
+      fitHeader()
+      const covered = head.hasAttribute('data-scrolls') ? 0 : Math.max(0, head.offsetHeight - 1)
+      const box = details.getBoundingClientRect(), top = view.getBoundingClientRect().top + view.clientTop
+      view.scrollTop += revealBy(box.top, box.bottom, top + covered, top + view.clientHeight)
     }
-    revealDetails.current = false
-  }, [expanded])
+    // Closed again, a header that scrolled with them comes back whole, with the button that closed them.
+    if (!expanded && toggled.current && head) {
+      const card = head.closest<HTMLElement>('.bq-job-card'), body = head.closest<HTMLElement>(cardView)
+      if (card && body) body.scrollTop += Math.min(0, card.getBoundingClientRect().top - body.getBoundingClientRect().top)
+    }
+    toggled.current = false
+  }, [expanded, fitHeader])
 
   const qualifiedId = qualifiedJobId(job.project, job.jobId, job.location)
   const linked = jobLinkConnection(job.project, connectionId, connectionList)
@@ -286,7 +310,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
         <button type="button" className="bq-job-btn bq-job-btn-outline" aria-expanded={expanded} aria-controls={detailsId}
           onClick={() => {
             if (state) state.expanded = !expanded
-            revealDetails.current = !expanded
+            toggled.current = true
             setExpanded(!expanded)
           }}>
           <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />

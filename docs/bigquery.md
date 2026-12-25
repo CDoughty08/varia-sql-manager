@@ -1091,9 +1091,9 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   cost is network and quota waits, which a longer interval would not ease. Pinned jobs (a link, the dialog) are read by id
   and shown whatever the filters say (pinning clears the search); a hidden document pauses, and Refresh (F5) and
   Pause are in its header. The status line says "Reading jobs…" until a new scope or range has been read, and the list is
-  called empty only then; paused before that, it says so and offers Resume. After that the line counts the jobs and open jobs, says how far a loading range has come and when
+  called empty only then; paused before that, it says so and offers Resume, over the jobs read last if there are any. After that the line counts the jobs and open jobs, says how far a loading range has come and when
   the range holds more than the view keeps, and names locations BigQuery could not read. A failed refresh keeps the jobs
-  shown and adds a **Jobs not read** chip with Retry to the header; with no jobs yet, the list's own area says what failed.
+  shown and adds a **Jobs not read** chip with Retry to the header, whose buttons show only their icons in a narrower tab and take a row of their own in the narrowest; with no jobs yet, the list's own area says what failed.
 - **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and cancelled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
@@ -1103,7 +1103,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   matches the job reference. What a job does not have, such as a load's statement, is an empty cell. A script shows ▸; "Show statements in grid" in the details pane lists up to
   1,000 of its statements (the newest, when it has more) under it in statement order (at most 4 scripts at once), read again only while it runs.
 - **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 14 days, or Custom…
-  with From and To in a popover, reopened with the pencil beside Range and shown in the status line, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
+  with From and To in a popover, reopened with the pencil beside Range and shown in the status line; Tab walks each date's parts and past the last one closes it, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
   moves the other with it), Statements (statement types such as
   `SELECT, MERGE`), Started from Varia, and Search over job id, user, destination and the SQL preview. Clear filters keeps
   the scope and the search. State, Type, Statements, Started from Varia and Search filter the jobs held, so a change is

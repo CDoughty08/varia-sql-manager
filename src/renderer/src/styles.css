@@ -2738,7 +2738,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .monaco-message-source-link:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 /* The log keeps --dock-log (logKeepsPx in MessagesView.tsx) and the splitter stops there too. Up to it one job's card is whole
    in a short pane, and open job details take the room the pane has. */
-.messages-job-dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: max(58%, min(152px, 100% - var(--dock-log))); overflow: hidden; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+.messages-job-dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: max(58%, min(152px, 100% - var(--dock-log))); overflow: clip; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .messages-job-dock:has(.bq-job-details) { max-height: calc(100% - var(--dock-log)); }
 .messages-job-dock[data-compact] { max-height: 52%; }
 .messages-job-dock[data-collapsed] { flex: 0 0 auto; max-height: none; }
@@ -2782,6 +2782,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* BigQuery Job Summary Card anchored in Messages: surfaces temporary/named destination tables and collapsible Console-parity Job Information. */
 .bq-job-card { margin-top: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-quickInputTitle-background); overflow: clip; user-select: none; }
 .bq-job-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); position: sticky; top: 0; z-index: 2; background: var(--varia-quickInputTitle-background); }
+.bq-job-card-head[data-scrolls] { position: static; }
 .bq-job-card[data-has-body] > .bq-job-card-head { border-bottom: 1px solid var(--varia-panel-border); margin-bottom: -1px; }
 .bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); flex: 1 1 320px; min-width: 0; font-size: var(--varia-size-xs); }
 .bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
@@ -4281,8 +4282,18 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .ssis-tile[aria-pressed="true"] .tile *, .ssis-tile[aria-pressed="true"] .tile[data-tone] * { color: inherit; }
   .ssis-tile[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
-/* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
+/* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid.
+   Its header keeps room for a failed refresh: narrower, its verbs are icons, then its controls take a row of their own. */
+@container (max-width: 1120px) {
+  .document-frame[data-bq-jobs] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-bq-jobs] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container (max-width: 800px) {
+  .document-frame[data-bq-jobs] .document-header { flex-wrap: wrap; }
+  .document-frame[data-bq-jobs] .document-actions { flex: 1 1 100%; margin-left: 0; }
+}
 .bq-jobs-status { display: flex; flex: none; align-items: center; min-height: var(--varia-line-sm); gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status > .link-button { flex: none; line-height: inherit; }
 .bq-jobs-status > p { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bq-jobs-meter { flex: 0 0 96px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-list-hoverBackground); overflow: hidden; }
 .bq-jobs-meter > i { display: block; height: 100%; background: var(--varia-list-highlightForeground); }

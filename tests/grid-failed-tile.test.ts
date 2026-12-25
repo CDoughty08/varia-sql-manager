@@ -56,6 +56,17 @@ describe('rows still being read', () => {
   })
 })
 
+it('get their bars while frames that move nothing keep coming, as a load into memory sends them', async () => {
+  const grid = mountFailing('', '', () => new Promise<RowWindow>(() => {}))
+  await grid.frame()
+  expect(grid.root.querySelector('.rg-c.is-load')).not.toBeNull()
+  let frames = 0
+  const progress = setInterval(() => { frames++; grid.view.invalidate() }, 50)
+  try { await vi.waitFor(() => expect(grid.root.classList.contains('rg-waiting')).toBe(true), { timeout: 5000 }) } finally { clearInterval(progress) }
+  expect(frames).toBeGreaterThan(2)
+  grid.view.dispose()
+})
+
 describe('a failed tile under the active cell', () => {
   it('names the active cell not loaded once its tile read failed and the grid offers Retry', async () => {
     const grid = mountFailing('REMOTE_EXPIRED', 'This windowed result expired in BigQuery. Run the query again to read its rows.')

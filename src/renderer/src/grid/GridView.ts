@@ -454,10 +454,12 @@ export class GridView {
   private ariaLabel = ''
   private ariaTimer: ReturnType<typeof setTimeout> | undefined
   private orderTimer: ReturnType<typeof setTimeout> | undefined
-  /** The frame drew a cell still being read; the timer runs from the last such frame to the bars (`rg-waiting`). */
+  /** The frame drew a cell still being read; the timer runs from the first such frame at this place to the bars (`rg-waiting`). */
   private unread = false
   private waiting = false
   private waitTimer: ReturnType<typeof setTimeout> | undefined
+  private waitRow = -1
+  private waitColumn = -1
   private scrollSettleAt = 0
   /** Retries after a busy results port, cleared on dispose. */
   private readonly retries = new Set<ReturnType<typeof setTimeout>>()
@@ -2532,7 +2534,7 @@ export class GridView {
     if (this.syncPinnedPools(nextPinnedCount)) columnsMoved = true
     this.unread = false
     this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
-    this.markWaiting()
+    this.markWaiting(range)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))
     this.aria(snapshot.state, rows)
     this.report(model, this.o.outerScroll && !this.rotated ? viewport.top : virtualTop, drawnRows, this.o.outerScroll && !this.rotated ? viewport.height : height)
@@ -2655,12 +2657,16 @@ export class GridView {
     return diffLabels[tone] ?? this.o.toneLabel?.(tone as LiveTone)
   }
 
-  /** Cells still being read get their bars once no frame has drawn a new one for the placeholder delay, by one class on
-   *  the root: a bar in every cell scrolled past would lay out hundreds of boxes a frame, for reads that are quick. */
-  private markWaiting(): void {
-    if (this.waitTimer !== undefined) { clearTimeout(this.waitTimer); this.waitTimer = undefined }
+  /** Cells still being read get their bars once the grid has stayed in one place for the placeholder delay, by one class on
+   *  the root: a bar in every cell scrolled past would lay out hundreds of boxes a frame, for reads that are quick. A frame that
+   *  moves nothing (a load's progress) leaves the timer running. */
+  private markWaiting({ firstRow, firstColumn }: VisibleRange): void {
+    const stayed = firstRow === this.waitRow && firstColumn === this.waitColumn
+    this.waitRow = firstRow
+    this.waitColumn = firstColumn
+    if (this.waitTimer !== undefined && !(this.unread && stayed)) { clearTimeout(this.waitTimer); this.waitTimer = undefined }
     if (!this.unread) { if (this.waiting) { this.waiting = false; this.root.classList.remove('rg-waiting') } return }
-    if (this.waiting) return
+    if (this.waiting || this.waitTimer !== undefined) return
     this.waitTimer = setTimeout(() => {
       this.waitTimer = undefined
       if (this.disposed || !this.unread) return

@@ -72,6 +72,7 @@ const dynamicJobs = new Map()
 const copyJobs = new Set()
 const profileJobs = new Set()
 let allowCopyDone = false
+let refuseJobs = false
 let copyStarted = Promise.withResolvers()
 let profileStarted = Promise.withResolvers()
 let profileGate = Promise.withResolvers()
@@ -177,6 +178,7 @@ const server = createServer((request, response) => {
     }
     if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
       if (url.searchParams.get('allUsers') === 'true') return denied(`Access Denied: Project ${project}: User does not have bigquery.jobs.list permission in project ${project}.`)
+      if (refuseJobs) return denied(`Access Denied: Project ${project}: listing jobs is refused for now.`)
       if (url.searchParams.get('parentJobId') === 'script_1') return send(200, { kind: 'bigquery#jobList', jobs: children.map(child => listed(url, resource(child.id, child, 'script_1'))) })
       return send(200, { kind: 'bigquery#jobList', jobs: [...jobs].map(([id, job]) => listed(url, resource(id, job))) })
     }
@@ -450,6 +452,24 @@ try {
   await expect.poll(async () => (await rows()).map(row => row.job), { timeout: 20000 }).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
   console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held, and Custom… moves nothing.')
 
+  step = 'failed refresh'
+  // At the smallest window a failed refresh's chip has room of its own beside the scope, the stale badge and the verbs.
+  const jobsSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  refuseJobs = true
+  await frame().getByRole('button', { name: 'Refresh', exact: true }).click()
+  const unread = frame().getByRole('button', { name: 'Jobs not read', exact: true })
+  await expect(unread).toBeVisible({ timeout: 20000 })
+  const scope = await frame().getByRole('radio', { name: 'My jobs', exact: true }).boundingBox(), chip = await unread.boundingBox()
+  expect(chip.x + chip.width <= scope.x || chip.y + chip.height <= scope.y).toBe(true)
+  await unread.click()
+  refuseJobs = false
+  await page.getByRole('dialog', { name: 'Jobs', exact: true }).getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(unread).toHaveCount(0, { timeout: 20000 })
+  await expect.poll(async () => (await rows()).map(row => row.job), { timeout: 20000 }).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
+  await resizeContent(app, page, ...jobsSize)
+  console.log('Failed refresh passed: the header names it beside the scope at the smallest window, and Retry reads the jobs again.')
+
   step = 'view plan'
   // View Query Plan from the Job History context menu opens the standalone Query Plan tab (script_1 -> child statement script_1_b stage DAG & inspector)
   // and transfers keyboard focus out of the hidden Job History grid into the plan viewer on first open (SF5).
@@ -615,6 +635,17 @@ try {
   const zoomReset = planToolbar.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await expect(zoomReset).toBeVisible()
   expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom in', exact: true }).boundingBox()).height)
+  // In the smallest window Job details show under the jobs' own bar, which stays, and closing them brings the card's header back.
+  await resizeContent(app, page, 1024, 700)
+  await outputView(page, /^Messages/).click()
+  const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job ·/ })
+  await jobCard.getByRole('button', { name: 'Job details' }).click()
+  await expect(jobCard.getByText('Job ID', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  await jobCard.getByRole('button', { name: 'Hide job info' }).click()
+  await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
+  await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  await resizeContent(app, page, ...initialSize)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 
   step = 'save to table'

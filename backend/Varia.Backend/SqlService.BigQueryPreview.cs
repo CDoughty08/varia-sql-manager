@@ -97,7 +97,7 @@ internal sealed partial class SqlService
                 set.Complete();
                 events.Closed(set);
             }
-            messages.Add("Preview Rows read the first rows of " + name + " with tabledata.list, which is free and runs no job.");
+            messages.Add("Preview Rows read the first rows of " + name + ", which is free and runs no job.");
         }
         catch (Exception error)
         {

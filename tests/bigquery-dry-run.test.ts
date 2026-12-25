@@ -13,6 +13,7 @@ import type { ToastInput } from '../src/renderer/src/core/notifications'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { deferred, documentFixture } from './fixtures/documents'
+import { bigQueryWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { QueryService, type QueryApi, type QueryState } from '../src/renderer/src/services/queries'
 
 const connectionId = '6f1e3c1a-8b8e-4c5e-9a43-1d2b3c4d5e6f'
@@ -142,6 +143,25 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   return { parameters, connection, connections, queryState, runs, execute, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
+
+it('sends nothing to Google as an untouched welcome query connects, whose text becomes BigQuery\'s sample', () => {
+  const f = fixture()
+  const connect = [(id: string) => f.docs.documents.update(id, { connectionId, database: '' }), (id: string) => f.docs.documents.toMultiServer(id, [{ connectionId, provider: 'bigquery', database: '', enabled: true }])]
+  for (const attach of connect) {
+    const query = f.docs.documents.create('SQLQuery1.sql', welcomeQueryText, 'master')
+    attach(query.id)
+    const model = f.docs.model(query.id)
+    expect(model.getValue()).toBe(bigQueryWelcomeQueryText)
+    f.tick()
+    expect(f.api.bigQueryDryRun).not.toHaveBeenCalled()
+    // The user's own edit is estimated.
+    model.edit('SELECT 1 AS edited')
+    f.tick()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+    f.api.bigQueryDryRun.mockClear()
+  }
+  f.service.dispose()
+})
 
 describe('matching BigQuery query hint evidence', () => {
   const epoch = '7'.repeat(64)

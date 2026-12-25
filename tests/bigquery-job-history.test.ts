@@ -205,9 +205,9 @@ const options = (project = 'varia-alpha') => ({ provider: 'bigquery' as const, p
 
 /** A LiveGrid stand-in whose active row is one job: its cells in the probe's column order. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
-  /** `others`: further rows by index, which a menu may be opened on while row 0 stays active. */
   /** The active row moved to one the grid has not read yet, as right after a press. */
   unread() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
+  /** `others`: further rows by index, which a menu may be opened on while row 0 stays active. */
   select(cells: Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>> | undefined, others: Record<number, Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>>> = {}) {
     if (!cells) { this.publish({ newRows: 0, following: true, lost: false } as unknown as LiveGridSnapshot); return }
     const textOf = (row: Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>>) => jobHistoryColumns.map(column => row[column.id] ?? '')

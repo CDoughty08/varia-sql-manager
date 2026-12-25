@@ -184,6 +184,28 @@ describe('StateChipPopover', () => {
     }
   })
 
+  it('leaves Tab to the browser in a date field, which has parts of its own, and closes once it moves past either end', () => {
+    let open = true
+    mountIn(document, createElement(function Harness() {
+      const [shown, setShown] = useState(false)
+      open = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'info', autoFocusPopover: true, tabCloses: true, triggerContent: 'Range',
+        children: ['from', 'to'].map(id => createElement('input', { key: id, id, type: 'datetime-local' })) })
+    }))
+    const trigger = document.querySelector<HTMLButtonElement>('.state-chip-trigger')!
+    for (const [id, shiftKey, edge] of [['from', true, 0], ['to', false, -1]] as const) {
+      act(() => trigger.click())
+      expect(document.activeElement!.id).toBe('from')
+      document.getElementById(id)!.focus()
+      expect([tab(shiftKey)[0], open]).toEqual([false, true])
+      // What the browser focuses next, once it has left the field's last part.
+      const edges = [...document.querySelectorAll<HTMLElement>('.state-chip-popover > [data-popover-edge]')], popover = document.querySelector('.state-chip-popover')!
+      expect([edges.length, edges[0] === popover.firstElementChild, edges[1] === popover.lastElementChild]).toEqual([2, true, true])
+      act(() => edges.at(edge)!.focus())
+      expect([open, document.activeElement]).toEqual([false, trigger])
+    }
+  })
+
   it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {
     const popoutDoc = document.implementation.createHTMLDocument('popout')
     let openState = true

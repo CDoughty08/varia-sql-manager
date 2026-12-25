@@ -617,6 +617,13 @@ describe('forced colors', () => {
     expect(value('.bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsInfoIcon-foreground)')
   })
 
+  it('spaces the cost prompt\'s blocks, and draws a grid\'s plain strip as a description', () => {
+    expect([value('.bigquery-cost-copy', 'display'), value('.bigquery-cost-copy', 'flex-direction'), value('.bigquery-cost-copy', 'gap')]).toEqual(['flex', 'column', 'var(--varia-space-2)'])
+    // The rule above holds the prompt's text only while the prompt draws it in that box.
+    expect(readFileSync('src/renderer/src/BigQueryCostPrompt.tsx', 'utf8')).toContain('className="bigquery-cost-copy"')
+    expect([value('.rg-strip.plain', 'color'), value('.rg-strip', 'color')]).toEqual(['var(--varia-descriptionForeground)', 'var(--varia-resultsGrid-truncationForeground)'])
+  })
+
   it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
     expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
     // The widths CrossEngineEditor counts with.

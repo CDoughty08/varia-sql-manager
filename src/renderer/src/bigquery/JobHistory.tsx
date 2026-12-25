@@ -31,7 +31,7 @@ const noSubscribe = () => () => {}
 const noLive: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: '' }
 const noLiveSnapshot = () => noLive
 const scopes = [{ value: 'mine', label: 'My jobs' }, { value: 'all', label: 'All users' }] as const
-const readingText = 'Reading jobs…'
+const readingText = 'Reading jobs…', pausedText = 'Paused before the jobs of this scope and range were read'
 const rangeFieldId = (documentId: string) => `${documentId}-jobs-range`
 /** The details pane's actions, in the grid menu's order. */
 const paneActions: readonly { readonly action: JobHistoryAction; readonly command: 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.viewJobPlan' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'; readonly label: string }[] = [
@@ -211,7 +211,7 @@ function pressedRow(container: Element, from: Element): number | undefined {
 
 /** The status line, at its height from the start: a custom range's ends, how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
  *  locations not read. */
-function StatusLine({ state, unread }: { readonly state: JobHistoryState; /** What it says before the range has a sample. */ readonly unread: string }) {
+function StatusLine({ state, unread, onResume }: { readonly state: JobHistoryState; /** What it says before the range has a sample. */ readonly unread: string; /** Offered while paused before that, over jobs of what was read last. */ readonly onResume?: () => void }) {
   const { status, filters: { custom } } = state
   const meter = !!status?.loading && status.progress < 100
   const text = [...custom ? [`${gridTime(custom.from)} to ${gridTime(custom.to)}`] : [], ...status ? jobHistoryStatusParts(status, gridTime) : unread ? [unread] : []].join(' · ')
@@ -219,10 +219,11 @@ function StatusLine({ state, unread }: { readonly state: JobHistoryState; /** Wh
     {status && meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}
       aria-valuetext={`${status.progress}% of the range`}><i style={{ width: `${status.progress}%` }} /></span>}
     <p title={text || undefined} aria-hidden={status && !meter || undefined}>{text}</p>
+    {onResume && <button type="button" className="link-button" onClick={onResume}>Resume</button>}
     {/* The line for screen readers (the visible one is hidden from them while this holds it): always live, so a change is heard,
         and empty while the range loads (its counts change every sample; the meter reports progress), so the line is heard once
         the range is whole. */}
-    <span className="visually-hidden" role="status">{!status || meter ? '' : text}</span>
+    <span className="visually-hidden" role="status">{(status ? meter : !onResume) ? '' : text}</span>
   </div>
 }
 
@@ -321,6 +322,8 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   // An empty list is only called empty once the range and filters it shows have been read.
   const complete = service.complete(documentId), reading = !complete && (live.status === 'connecting' || live.status === 'live')
   const held = !complete && live.pausedBy === 'user'
+  // The button goes with the pause: the focus moves to the jobs, not nowhere.
+  const resume = () => { service.togglePause(documentId); service.focus(documentId) }
   // With no job to keep in place a failed read is what the list's area says; after that it is a chip in the header.
   const listError = failure && !rows && !complete ? failure : undefined, failureChip = listError ? undefined : failure
   const refusedAll = service.refused(documentId).all
@@ -352,14 +355,14 @@ export default function JobHistory({ documentId }: { readonly documentId: string
       <JobConfirm state={state} service={service} root={() => page.current?.closest<HTMLElement>('[data-bq-jobs]') ?? null} />
       {end ? <Ended end={end} onRetry={() => service.refresh(documentId)} /> : <>
         <Filters state={state} service={service} clearSeq={clearSeq} onClear={clearAll} />
-        <StatusLine state={state} unread={failure ? 'Jobs not read' : reading ? readingText : ''} />
+        <StatusLine state={state} unread={failure ? 'Jobs not read' : reading ? readingText : held ? pausedText : ''} {...held && rows && !state.status ? { onResume: resume } : {}} />
         <div className="bq-jobs-body">
           <div className="agent-jobs-grid" ref={menuTarget}>
             <LiveGridPane live={handle} probe={jobHistoryProbe} label="Jobs" contextMenu={false} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
               toneLabel={tone => tone === 'running' ? 'running' : tone === 'error' ? 'failed' : tone === 'muted' ? 'canceled' : undefined} />
             {listError ? <div className="empty-state agent-jobs-empty"><InlineError role="status" message={listError.message} code={listError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} /></div>
               : !rows && reading ? <EmptyState className="agent-jobs-empty" icon="history" title={readingText} />
-              : !rows && held ? <EmptyState className="agent-jobs-empty" icon="debug-pause" title="Paused before the jobs were read" actions={[{ label: 'Resume', run: () => service.togglePause(documentId) }]} />
+              : !rows && held ? <EmptyState className="agent-jobs-empty" icon="debug-pause" title="Paused before the jobs were read" actions={[{ label: 'Resume', run: resume }]} />
               : rows === 0 && complete && <EmptyState className="agent-jobs-empty" icon="history"
                 title={filtered ? 'No jobs match the filters' : state.filters.scope === 'all' ? 'No jobs in this range' : 'You ran no jobs in this range'}
                 detail="Job History lists the billing project's jobs from BigQuery's own job history, which keeps 180 days."

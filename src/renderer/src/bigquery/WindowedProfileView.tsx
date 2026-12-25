@@ -315,7 +315,7 @@ export default function WindowedProfileView({
         failureMessage = res.error
       }
     } catch (err) {
-      failureMessage = err instanceof Error ? err.message : 'Push-down profile failed.'
+      failureMessage = err instanceof Error ? err.message : 'The profile could not be read.'
     } finally {
       if (failureMessage !== undefined && !flightEntry.released) {
         writeWindowedProfileCache(cacheKey, { error: { columnsKey: runColumnsKey, message: failureMessage } })
@@ -326,8 +326,8 @@ export default function WindowedProfileView({
           workbench?.notifications?.notify({
             severity: isCancelled ? 'warning' : 'error',
             message: isCancelled
-              ? `Push-down column profile canceled: ${failureMessage}`
-              : `Push-down column profile failed: ${failureMessage}`
+              ? `Column profile canceled: ${failureMessage}`
+              : `Column profile failed: ${failureMessage}`
           })
         }
       }

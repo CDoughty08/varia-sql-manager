@@ -2064,9 +2064,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // The name's form keeps a line for this, so a refused name moves no folder.
   const folderNameNote = <div className="connect-folder-note"><NoteSpace notes={folderNameNotes}><p className="field-note" id="connect-folder-name-error" role="alert" data-tone="warning">{folderNameError && <><Icon name="warning" />{folderNameError}</>}</p></NoteSpace></div>
   const folderNameInvalid = folderNameError ? { 'aria-invalid': true, 'aria-describedby': 'connect-folder-name-error' } as const : {}
-  /** What an out-of-range Advanced value says on the buttons it disables. */
   // BigQuery's Advanced tab says it under the field itself.
   const footerAdvancedError = isBigQuery && properties === 'advanced' ? '' : activeAdvancedError
+  /** What an out-of-range Advanced value says on the buttons it disables. */
   const advancedBlocked = activeAdvancedError ? { 'aria-describedby': advancedErrorId } : {}
 
   return <DialogWindow kind="connect" onClose={requestClose} raise={raise}>

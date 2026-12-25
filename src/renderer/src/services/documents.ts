@@ -374,6 +374,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (this.disposed || !document || !isQueryDocument(document) || document.multiMode || !provider) return
     const switched = provider !== (document.provider ?? 'sqlserver')
     if (switched && model) this.options.setLanguage?.(model, queryLanguages[provider])
+    const welcomed = switched && this.welcomeFor(id, provider)
     this.replace(id, {
       multiMode: 'same', multiTargets: targets.map(target => ({ ...target })), provider: provider === 'sqlserver' ? undefined : provider,
       ...this.multiReadOnlyDefault(targets, document),
@@ -381,7 +382,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
     })
     const now = switched && this.get(id)
-    if (now && !this.welcomeFor(id, provider) && (model?.getValueLength() ?? 0) > 0) this.options.providerChanged?.(now)
+    if (now && !welcomed && (model?.getValueLength() ?? 0) > 0) this.options.providerChanged?.(now)
   }
   updateMultiTarget(id: string, match: number | ((target: MultiDocumentTarget, index: number) => boolean),
     patch: Partial<MultiDocumentTarget> | ((target: MultiDocumentTarget) => MultiDocumentTarget)): void {
@@ -658,15 +659,17 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const { name, ...rest } = patch
     const previous = this.get(id)
     const switched = patch.connectionId ? this.switchProvider(id, patch.connectionId) : undefined
+    const welcomed = !!switched && this.welcomeFor(id, switched)
     const applyDefaultReadOnly = patch.connectionId && patch.connectionId !== previous?.connectionId
       && previous?.readOnlyLock === undefined && patch.readOnlyLock === undefined
       && !previous?.multiMode && !isCustomKind(previous?.kind) && this.options.readOnly?.(patch.connectionId)
     this.replace(id, { ...rest, ...applyDefaultReadOnly ? { readOnlyLock: true } : {}, ...name === undefined ? {} : this.named(id, name), ...switched ? { provider: switched === 'sqlserver' ? undefined : switched } : {} })
     const document = switched && this.get(id)
-    if (switched && document && !this.welcomeFor(id, switched) && (this.entries.get(id)?.model.getValueLength() ?? 0) > 0) this.options.providerChanged?.(document)
+    if (document && !welcomed && (this.entries.get(id)?.model.getValueLength() ?? 0) > 0) this.options.providerChanged?.(document)
   }
   /** Gives an untouched welcome query its new engine's own sample, and says whether it was one. Its text is Varia's, so no undo brings the
-   *  other engine's back and the tab stays as saved as it was. */
+   *  other engine's back and the tab stays as saved as it was. Called before the new connection is published: what follows the text of a
+   *  connected tab (BigQuery's dry runs) would take the swap for the user's edit. */
   private welcomeFor(id: string, provider: ProviderId): boolean {
     const document = this.get(id), model = this.entries.get(id)?.model
     if (!document || document.file || !model || !mayBeWelcomeQuery(model.getValueLength()) || !isWelcomeQuery(model.getValue())) return false

@@ -506,7 +506,7 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
   return <>
     <div className="bq-props-fill-toolbar">
       <span className="bq-props-toolbar-title">Preview Rows</span>
-      <StatusPill tone="success" size="small" icon={null} label="Free · tabledata.list (0 B billed)" />
+      <StatusPill tone="success" size="small" icon={null} label="Free preview (0 B billed)" />
       <span className="bq-props-toolbar-spacer" />
       <button type="button" className="bq-props-tool-btn" disabled={!live || preview?.status === 'loading'}
         onClick={() => controller.reloadPreview()}>
@@ -517,7 +517,7 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
 
     {!preview || preview.status === 'loading'
       ? <div className="bq-props-center" role="status">
-        <p className="bq-props-loading-row"><Icon name="loading" spin /><span>Reading preview rows via tabledata.list…</span></p>
+        <p className="bq-props-loading-row"><Icon name="loading" spin /><span>Reading preview rows…</span></p>
         {preview?.status === 'loading' && <button type="button" className="bq-props-tool-btn outline" onClick={() => controller.cancelPreview()}>Cancel</button>}
       </div>
       : preview.status === 'error'
