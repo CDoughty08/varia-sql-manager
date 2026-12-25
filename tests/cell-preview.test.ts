@@ -119,7 +119,7 @@ describe('cell preview helpers', () => {
 })
 
 describe('cell preview commands and menus', () => {
-  it('offers dock moves in its own context menu and checks Cell Preview on Left in the toolbar overflow menu', async () => {
+  it('offers dock moves in its own context menu and checks Cell Preview: Dock on Left in the toolbar overflow menu', async () => {
     const { menus, commands, settings, documents } = fixture()
     const tabId = documents.create('query.sql', '', 'master').id
     expect(menuForTarget.cellPreview).toBe('output.preview.context')
@@ -127,7 +127,7 @@ describe('cell preview commands and menus', () => {
     const titles = () => menus.resolve('output.preview.context', target).map(item => item.kind === 'separator' ? '-' : item.title)
     const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId }).find(item => item.kind === 'command' && item.id === 'output.toggleCellPreviewLeft')
     expect(titles()).toEqual(['Move to Left', '-', 'Close Cell Preview'])
-    expect(onLeft()).toMatchObject({ title: 'Cell Preview on Left', checked: false })
+    expect(onLeft()).toMatchObject({ title: 'Cell Preview: Dock on Left', checked: false })
 
     await commands.execute('output.moveCellPreviewLeft', undefined, 'menu')
     expect(settings.getSnapshot().values['queryResults.grid.cellPreviewPosition']).toBe('left')

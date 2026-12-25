@@ -8,6 +8,7 @@ import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
@@ -52,6 +53,34 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     act(() => dismissOutput(container))
     expect(menu('White space')).toBeNull()
     expect(document.activeElement).not.toBe(trigger('White space'))
+  })
+
+  it('names each tool as the ⋯ menu and the grid menu do, and offers BigQuery items only for a query that can return its results', async () => {
+    const f = await setupToolbar()
+    const names = [...f.container.querySelectorAll('button')].map(button => button.getAttribute('aria-label')?.replace(/ \(.*\)$/, ''))
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const items = () => f.menus.resolve('output.tools', f.menuTargets.targetFor(more)!.target).flatMap(item => item.kind === 'command' ? [item] : [])
+    const tools = ['output.toggleCellPreview', 'output.toggleColumnProfile', 'output.toggleRowSize', 'output.pivot', 'output.columnPicker', 'output.compare', 'output.toggleResultsTabs', 'output.exportAllExcel', 'output.closeResults'] as const
+    for (const id of tools) {
+      const title = commandDescriptor(id).title
+      expect(names, id).toContain(title.replace(/…$/, ''))
+      expect(items().find(item => item.id === id)?.title, id).toBe(title)
+      // The grid's menu and its submenus reword none of them either.
+      for (const placement of commandDescriptor(id).menus ?? []) if (placement.menu.startsWith('output.')) expect(placement.title, `${id} in ${placement.menu}`).toBeUndefined()
+    }
+    const bigQuery = ['output.loadIntoMemory', 'output.loadSample', 'bigquery.saveResultsToTable']
+    expect(items().filter(item => bigQuery.includes(item.id))).toEqual([])
+    const document = f.documents.get(f.tab.id)!
+    vi.spyOn(f.documents, 'get').mockReturnValue({ ...document, provider: 'bigquery' })
+    expect(items().filter(item => bigQuery.includes(item.id)).map(item => item.id)).toEqual(bigQuery)
+  })
+  it('draws Close Results and Choose Columns with icons of their own', async () => {
+    const { container } = await setupToolbar()
+    const icon = (name: string) => container.querySelector(`button[aria-label="${name}"] .codicon, button[aria-label="${name}"] .icon`)?.outerHTML
+    expect(icon('Close Results')).toContain('codicon-clear-all')
+    expect(commandDescriptor('output.closeResults').icon).toBe('clear-all')
+    expect(icon('Choose Columns')).toBeTruthy()
+    expect(icon('Choose Columns')).not.toBe(icon('Columns'))
   })
 
   it('keeps the More results tools menu tied to its run and focused grid across a rerun', async () => {
@@ -300,7 +329,7 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     input.focus()
     await act(async () => { results.begin(tab.id, 'q2') })
     expect(names()).toEqual(before)
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Pivot"]')!.disabled).toBe(true)
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Pivot Results"]')!.disabled).toBe(true)
     expect([document.activeElement === input, input.readOnly, input.disabled]).toEqual([true, true, false])
     const set = descriptor(2, { rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
     await act(async () => { resultClient.emit('q2', { type: 'resultSet.opened', descriptor: set }); await results.finish(tab.id, 'q2', { summary: summaryOf([set]) }) })

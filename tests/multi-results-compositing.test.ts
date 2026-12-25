@@ -330,8 +330,8 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
 
     const ws = host.querySelector<HTMLButtonElement>('button[aria-label^="White space:"]')!
     const sortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Sort text by:"]')!
-    const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
-    const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row size"]')!
+    const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
+    const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row Size"]')!
     const moreBtn = host.querySelector<HTMLButtonElement>('.results-more')!
     const searchInput = host.querySelector<HTMLInputElement>('.results-search input')!
 
@@ -4215,7 +4215,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
       workbench: f as unknown as Workbench,
       children: createElement(ResultsToolbar, { tabId: doc.id })
     }))
-    expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')?.title).toBe('Column profile: unavailable on Summary')
+    expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')?.title).toBe('Column Profile: unavailable on Summary')
     expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Transposed"]')?.title).toBe('Transposed: unavailable on Summary')
 
     // #3 & #4: Open trigger hover rule & forced-colors native disabled buttons.

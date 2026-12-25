@@ -1186,6 +1186,11 @@ export const searchPlaceholderFit = page => resultsToolbar(page).locator(`${part
 export const fitsAcross = locator => locator.evaluate(element => element.scrollWidth <= element.clientWidth + 1)
 export const resultsSearchAnnouncer = page => resultsToolbar(page).getByRole('status')
 export const outputStatus = page => outputPane(page).locator(part.outputStatus)
+/** The parts of the run summary drawn whole on its one line: the outcome, then its facts. */
+export const runSummaryShown = page => outputStatus(page).evaluate(status => {
+  const box = status.getBoundingClientRect()
+  return [...status.children].filter(child => { const drawn = child.getBoundingClientRect(); return drawn.bottom <= box.bottom + 1 && drawn.width > 1 && drawn.left >= box.left - 0.5 }).map(child => child.textContent.trim())
+})
 /** The column profile panel beside a run's grids, and one column's card in it. */
 export const columnProfile = page => outputPane(page).getByRole('complementary', { name: 'Column profile', exact: true })
 export const profileCard = (page, column) => columnProfile(page).getByRole('region', { name: column, exact: true })

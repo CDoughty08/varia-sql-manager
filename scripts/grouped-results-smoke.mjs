@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -66,16 +66,16 @@ try {
   await enlargeOutput(page)
   await expect(resultTabs(page)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(1)
-  await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Results as Tabs')).toHaveAttribute('aria-pressed', 'true')
   // Three tabs fit: no overflow button.
   await expect(resultsOverflow(page)).toHaveCount(0)
-  await show('Tabs').click()
-  await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'false')
+  await show('Results as Tabs').click()
+  await expect(show('Results as Tabs')).toHaveAttribute('aria-pressed', 'false')
   expect(await page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(3)
   // Every group of the toolbar fits, its last one (with Tabs) clear of the status after it; report geometry and fonts if not.
-  const toolsLayout = await show('Tabs').evaluate(button => {
+  const toolsLayout = await show('Results as Tabs').evaluate(button => {
     const tools = button.closest('[role="toolbar"]'), right = tools.getBoundingClientRect().right
     return { fits: tools.scrollWidth <= tools.clientWidth && button.getBoundingClientRect().right <= right + 0.5, right, width: tools.clientWidth, scroll: tools.scrollWidth, font: getComputedStyle(tools).font }
   })
@@ -88,8 +88,8 @@ try {
   await searchIn('Both').click()
   await expect.poll(() => searchPlaceholderFit(page)).toMatchObject({ fits: true, placeholder: 'Search cells & columns' })
   await searchIn('Cells').click()
-  await show('Tabs').click()
-  await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
+  await show('Results as Tabs').click()
+  await expect(show('Results as Tabs')).toHaveAttribute('aria-pressed', 'true')
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(0)
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2', 'Result 3'])
   await expect(resultTab(page, 'Result 1')).toHaveAttribute('aria-selected', 'true')
@@ -116,13 +116,13 @@ try {
   console.log('Grouped results checks: switching tabs, by click or arrow keys, keeps each grid\'s selection.')
 
   // Column Profile follows the selected tab, without a grid taking the focus.
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(columnProfile(page)).toContainText('· 100 rows')
   await resultTab(page, 'Result 2').click()
   await expect(columnProfile(page)).toContainText('· 10 rows')
   await resultTab(page, 'Result 1').click()
   await expect(columnProfile(page)).toContainText('· 100 rows')
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(columnProfile(page)).toHaveCount(0)
   console.log('Grouped results checks: Column Profile follows the selected tab.')
 
@@ -144,7 +144,7 @@ try {
   console.log('Grouped results checks: Find Next, from the search box or F3 in a grid, selects the tab that holds the match, reveals it and keeps the grid focused.')
 
   // 4. A Pivot of Result 1 is a view tab beside its Table; Result 1's tab returns to the view it showed last.
-  await show('Pivot').click()
+  await show('Pivot Results').click()
   const pivoting = pivotPanel(page)
   await expect(pivotSource(page)).toHaveText('Result 1')
   await pivoting.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ label: 'active' })
@@ -326,7 +326,7 @@ try {
   await page.keyboard.press('Escape')
   // The Compare picker on Result 2 offers each other Table by its name, with its number beside it.
   await gridCell(resultGrid(page, 'Result 2'), 0, 0).click({ button: 'right' })
-  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   const comparePicker = page.getByRole('dialog', { name: 'Compare', exact: true })
   await expect(comparePicker.getByRole('radio')).toHaveCount(3)
   await expect(comparePicker.getByRole('radio', { name: /^Totals\s*Result 1\b/ })).toHaveCount(1)
@@ -350,7 +350,7 @@ try {
   // Re-run with a different row count so the source result is released; the pinned baseline must survive.
   await run('-- varia-fake: sets=N1*7 names=AfterRun')
   await gridCell(namedResultGrid(page, 'AfterRun', 1), 0, 0).click({ button: 'right' })
-  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(comparePicker).toBeVisible()
   await expect(comparePicker).toContainText('Pinned Baselines (1)')
   await expect(comparePicker.getByRole('radio', { name: /Smoke Baseline/ })).toBeChecked()
@@ -392,7 +392,7 @@ try {
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(resultTabs(page)).toHaveCount(0)
   await expect(anyResultGrid(page)).toHaveCount(2)
-  await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'false')
+  await expect(show('Results as Tabs')).toHaveAttribute('aria-pressed', 'false')
   console.log('Grouped results checks: Stacked again from the palette, with every grid drawn.')
 
   // 9. Narrow and short panes and popouts (grouped results PR 15), with a name of the longest a marker gives (128
@@ -406,7 +406,7 @@ try {
   const narrow = await resultsToolbarFit(page)
   expect(narrow.fold, JSON.stringify(narrow)).toMatch(/^layout\b/)
   expect(await searchPlaceholderFit(page)).toMatchObject({ fits: true })
-  await expect(show('Tabs')).toBeHidden()
+  await expect(show('Results as Tabs')).toBeHidden()
   await moreResultsTools(page).click()
   const tabsItem = () => resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Results as Tabs', exact: true })
   await expect(tabsItem()).toHaveAttribute('aria-checked', 'false')
@@ -452,7 +452,7 @@ try {
   // stays whole inside the builder.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
   await moreResultsTools(page).click()
-  await resultsToolsMenu(page).getByRole('menuitem', { name: 'Pivot…', exact: true }).click()
+  await resultsToolsMenu(page).getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
   const builder = pivotPanel(page)
   await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
   await builder.getByRole('button', { name: 'Build Pivot', exact: true }).click()
@@ -511,6 +511,8 @@ try {
   await expect.poll(available).toBe(1000)
   await checkWidth(600)
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^layout/)
+  // The run summary shows the outcome and its rows whole beside the tools that fold.
+  expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed( with errors)?( · [\d,]+ rows?)?/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
   // A group growing from inside a toolbar already as wide as its pane (Headers appearing, a pressed choice turning bold;
@@ -543,11 +545,11 @@ try {
   const folded = name => outputPane(popout).getByRole('button', { name: 'Show ' + name, exact: true })
   await gridCell(result, 0, 0).dblclick()
   await cellPreview(popout).getByRole('button', { name: 'Pin Cell Preview', exact: true }).click()
-  await toggle('Profile').click()
+  await toggle('Column Profile').click()
   await expect(columnProfile(popout)).toBeVisible()
   await expect(cellPreview(popout).getByText(/Pinned to/)).toBeVisible()
   await expect.poll(gridWidth).toBeGreaterThanOrEqual(160)
-  await toggle('Pivot').click()
+  await toggle('Pivot Results').click()
   await expect(pivotPanel(popout)).toBeVisible()
   await expect(cellPreview(popout)).toHaveCount(0)
   await popout.keyboard.press('Escape')
@@ -590,16 +592,16 @@ try {
     await expect(button).toBeFocused()
   }
   await checkWidth(600)
-  await toggle('Pivot').click()
+  await toggle('Pivot Results').click()
   await expect(cellPreview(popout).getByText(/Pinned to/)).toBeVisible()
-  await toggle('Profile').click()
+  await toggle('Column Profile').click()
   await checkWidth(240)
   await gridCell(result, 0, 0).dblclick()
   await expect(cellPreview(popout)).toBeVisible()
   await expect(cellPreview(popout).getByText(/Pinned to/)).toHaveCount(0)
   await cellPreview(popout).getByRole('button', { name: 'Pin Cell Preview', exact: true }).click()
   await checkWidth(600)
-  await toggle('Profile').click()
+  await toggle('Column Profile').click()
   await popoutWidth(440)
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'horizontal')
   await sizeOutput(popout, 120)
@@ -610,8 +612,8 @@ try {
   await expect.poll(async () => (await previewEditor.boundingBox())?.height ?? 0).toBeGreaterThan(0)
   await popoutWidth(wideWindow)
   await checkWidth(600)
-  await toggle('Profile').click()
-  await toggle('Cell Preview').click()
+  await toggle('Column Profile').click()
+  await toggle('Cell Preview Panel').click()
   await expect(cellPreview(popout)).toHaveCount(0)
   console.log('Folded Results panels keep a usable grid, return focus on Escape and preserve a pinned cell across widths.')
   await checkWidth(400)
@@ -658,9 +660,9 @@ try {
   await expect.poll(async () => Math.round((await outputPane(popout).boundingBox()).height)).toBeCloseTo(120, -1)
   // These choices follow the query back to its group and through a rerun.
   const selectedOnly = scope => columnProfile(scope).getByRole('button', { name: 'Selected Columns Only', exact: true })
-  await toggle('Profile').click()
+  await toggle('Column Profile').click()
   await selectedOnly(popout).click()
-  await toggle('Row size').click()
+  await toggle('Row Size').click()
   await dockQueryPopoutBack(popout)
   await expect(resultTab(page, `${name128}, Result 1`)).toBeVisible()
   await expect(selectedOnly(page)).toHaveAttribute('aria-pressed', 'true')
@@ -670,7 +672,7 @@ try {
   await resizeContent(application, page, 1500, 900)
   await enlargeOutput(page)
   const tool = name => resultsToolsMenu(page).getByRole('menuitemcheckbox', { name, exact: true })
-  for (const name of ['Results as Tabs', 'Show Spaces and Tabs', 'Sort Text by Bytes']) {
+  for (const name of ['Results as Tabs', 'Show Spaces and Tabs', 'Sort Text by Length in Bytes']) {
     await moreResultsTools(page).click()
     await tool(name).click()
   }
@@ -699,13 +701,13 @@ try {
   await moreResultsTools(first).click()
   await expect(tool('Row Size')).toHaveAttribute('aria-checked', 'false')
   await expect(tool('Show Spaces and Tabs')).toHaveAttribute('aria-checked', 'true')
-  await expect(tool('Sort Text by Bytes')).toHaveAttribute('aria-checked', 'true')
+  await expect(tool('Sort Text by Length in Bytes')).toHaveAttribute('aria-checked', 'true')
   await page.keyboard.press('Escape')
   await moreResultsTools(second).click()
   await expect(tool('Row Size')).toHaveAttribute('aria-checked', 'true')
   await expect(tool('Show Spaces and Tabs')).toHaveAttribute('aria-checked', 'false')
-  await expect(tool('Sort Text by Bytes')).toHaveAttribute('aria-checked', 'false')
-  await expect(tool('Profile Selected Columns Only')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Sort Text by Length in Bytes')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Column Profile: Selected Columns Only')).toHaveAttribute('aria-checked', 'false')
   await expect(tool('Column Profile')).toHaveAttribute('aria-checked', 'false')
   await tool('Column Profile').click()
   await expect(selectedOnly(second)).toHaveAttribute('aria-pressed', 'false')

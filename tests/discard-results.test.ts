@@ -285,6 +285,38 @@ describe('discard results after execution', () => {
     } finally { act(() => root.unmount()); host.remove() }
   })
 
+  it('pulses Output progress, whose popover is closed, each time a held control is clicked, and points Hide output where the pane goes', () => {
+    const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const item = { id: 1, tabId: 't1', kind: 'sort', target: 'Result 1', shown: true, pulse: 0 }
+    let operations: unknown = { t1: { notice: '', items: [item] } }
+    const heard = new Set<() => void>()
+    const state = { shown: true, available: [], visible: true, position: 'below' }
+    const workbench = {
+      settings: settingsStore({}), panes: {}, queries: Object.assign(store({}), { statistics: store({}) }), output: Object.assign(store(0), { get: () => state, register: () => () => {} }), connections: store([]), resultVisibility: { outputChanged: vi.fn() },
+      results: Object.assign(store({}), { operations: { subscribe: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener) }, getSnapshot: () => operations }, panelRequests: new Emitter<PanelRequest>() }),
+      queryPlans: store({}), retainedPlans: store({ entries: [] }), pivot: store({ tabs: {} }),
+      compare: Object.assign(store({ pickers: {}, actionable: {} }), { actionableReason: () => undefined }),
+      menus: { openContext: vi.fn(), menuFor: store(null) }, menuTargets: { register: () => {} },
+      commands: { execute: vi.fn(async () => true), canExecute: () => true, subscribe: () => () => {} },
+      documents: Object.assign(store({ documents: [] }), { focusActive: vi.fn() })
+    } as unknown as Workbench
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    onTestFinished(() => { act(() => root.unmount()); host.remove() })
+    const draw = (axis: 'below' | 'right') => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis, cross: false, activate: () => {} }) })) })
+    const click = (pulse: number) => act(() => { operations = { t1: { notice: '', items: [{ ...item, pulse }] } }; for (const listener of heard) listener() })
+    const pulse = () => host.querySelector<HTMLElement>('button[aria-label="Output progress"]')!.dataset.pulse
+    draw('below')
+    expect(pulse()).toBeUndefined()
+    click(1)
+    expect(pulse()).toBe('a')
+    click(2)
+    expect(pulse()).toBe('b')
+    const hide = () => host.querySelector('[data-output-hide] .codicon')!.className
+    expect(hide()).toContain('codicon-chevron-down')
+    draw('right')
+    expect(hide()).toContain('codicon-chevron-right')
+  })
+
   it('omits the .output-views tablist box before a query has any output views', () => {
     const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
     const settings = settingsStore({})

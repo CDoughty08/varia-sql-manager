@@ -192,7 +192,7 @@ export type MenuTarget =
   | SearchHitTarget
   | InputTarget
   /** The results toolbar's ⋯ button (More results tools): its items act on the toolbar's query, as its buttons do. */
-  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry']; readonly state?: CommandArgs['state'] }
+  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly bigQuery?: boolean; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry']; readonly state?: CommandArgs['state'] }
   /** Peek's Properties pane: Copy writes `text`, the facts read when the menu opened (`PeekPropertiesTarget`). */
   | PeekPropertiesTarget
   | PlanOutlineTarget
@@ -294,6 +294,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),
     outputGridBare: target?.kind === 'output' && target.view === 'grid' && !!target.bare,
+    outputToolsBigQuery: target?.kind === 'resultsTools' && !!target.bigQuery,
     outputGridComparison: target?.kind === 'output' && target.view === 'grid' && target.resultKind === 'diff',
     outputLiveSortable: target?.kind === 'output' && !!target.live?.sortable,
     outputLiveFilterable: target?.kind === 'output' && !!target.live?.filterable,

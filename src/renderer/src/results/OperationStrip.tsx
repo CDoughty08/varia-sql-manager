@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useTicker } from '../core/useTicker'
 import { gridLimits as g } from '../grid/constants'
-import { operationNoun, phaseText, type OperationKind, type ResultOperation } from './operations'
+import { operationNoun, phaseText, pulseName, type OperationKind, type ResultOperation } from './operations'
 import { formatElapsed } from './status'
 
 const cancelNames: Readonly<Record<OperationKind, string>> = { sort: 'Cancel sort', filter: 'Cancel filter', profile: 'Cancel profile', pivot: 'Cancel Pivot', compare: 'Cancel comparison' }
@@ -45,7 +45,7 @@ function Strip({ item, now, cancel, onFocus, onBlur }: { item: ResultOperation; 
   const name = `${operationNoun(item.kind)} ${item.target}`, phase = item.ending ? 'Done' : phaseText(item.phase)
   const elapsed = Math.max(now, item.updatedAt) - item.startedAt
   const percent = item.percent
-  return <div className="op-strip" data-operation={item.kind} data-pulse={item.pulse === 0 ? undefined : item.pulse % 2 === 1 ? 'a' : 'b'}>
+  return <div className="op-strip" data-operation={item.kind} data-pulse={pulseName(item.pulse)}>
     <span className="op-what">{name}</span>
     <span className="op-phase">{phase}</span>
     <span className={'op-meter' + (percent === undefined ? ' indeterminate' : '')} role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100}

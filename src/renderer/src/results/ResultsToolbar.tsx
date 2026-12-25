@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { CommandId } from '../../../shared/commands/catalog'
+import { commandDescriptor, type CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting } from './useGridSetting'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
+import { documentProvider } from '../documents'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
 import { isDefaultColumnLayout } from '../grid/column-layout'
@@ -14,9 +15,17 @@ import { visibleColumnCount } from '../grid/hidden-columns'
 import ColumnPickerPopover, { columnPickerRequests, type ColumnPickerRequest } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
+import { heldReason } from './operations'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
 import { compactCount, formatCount } from './status'
+
+/** A tool's name: its command's, as the ⋯ menu, the grid's menu and the palette show it, without the ellipsis. */
+const nameOf = (id: CommandId): string => commandDescriptor(id).title.replace(/…$/, '')
+const names = {
+  preview: nameOf('output.toggleCellPreview'), profile: nameOf('output.toggleColumnProfile'), rowSize: nameOf('output.toggleRowSize'), pivot: nameOf('output.pivot'),
+  columns: nameOf('output.columnPicker'), compare: nameOf('output.compare'), tabs: nameOf('output.toggleResultsTabs')
+} as const
 
 interface Choice<T> { readonly mode: T; readonly label: string; readonly hint: string; readonly title: string; readonly command?: CommandId }
 
@@ -111,7 +120,8 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
  * ⋯ menu, and Tabs is also in the Window menu), the
  * groups tighten (no icons beside them, the search box's magnifier and Previous and Next go: Enter, Shift+Enter and F3 still
  * step), then Transposed, Headers and Compare, then Sort text by, White space, and the Show group. The search field never
- * narrows past its placeholder until every group has folded; only then does it give up width. Search, Close Results
+ * narrows past its placeholder until every group has folded, and the run summary keeps its outcome and rows until then; only
+ * then do they give up width. Search, Close Results
  * and ⋯ (which holds every tool) stay. The toolbar measures its own width, not the window's, so a pane docked beside the
  * editor or popped out into a window of its own folds as a narrow window does, whatever the fonts.
  */
@@ -157,7 +167,8 @@ function widthWithGap(element: HTMLElement, view: Window | null, selector: strin
 /**
  * Horizontal space `.results-toolbar` can occupy in `head`. Because `.results-toolbar` has `flex-grow: 0` while
  * `.output-status` / `.output-spacer` has `flex: 1`, widening a folded toolbar sends the new space into those siblings;
- * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads.
+ * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads. The run
+ * summary's flex basis is what the outcome and its rows need, so groups fold before they go.
  */
 export function availableWidth(head: HTMLElement, element: HTMLElement, view: Window | null, headDisplay: string): number {
   let avail = element.clientWidth
@@ -168,6 +179,10 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
     if (!style || style.display === 'none') continue
     if ((parseFloat(style.flexGrow) || 0) <= 0) continue
     const width = child.getBoundingClientRect().width || child.clientWidth
+    // The run summary asks for its room even where it already has less, once every group has folded: counted as room, the
+    // difference would unfold a group and fold it again.
+    const room = style.flexBasis?.endsWith('px') ? parseFloat(style.flexBasis) : 0
+    if (room > 0) { avail += width - room; continue }
     const minWidth = parseFloat(style.minWidth) || 0
     if (width > minWidth) avail += width - minWidth
   }
@@ -476,7 +491,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
   const triggerTitle = disabled
     ? `${label}: ${unavailable}`
     : held
-      ? `${label}: ${activeChoice.label} — Waits until the sort or filter being built finishes`
+      ? `${label}: ${activeChoice.label} — ${heldReason}`
       : `${label}: ${activeChoice.label} — ${activeChoice.title}`
 
   return <>
@@ -494,7 +509,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
           const checked = choice.mode === current
           return <button key={choice.mode} type="button" role="menuitemradio" className="results-choice-item" aria-checked={checked}
             aria-disabled={held || undefined} tabIndex={index === activeIndex ? 0 : -1}
-            title={held ? 'Waits until the sort or filter being built finishes' : choice.title}
+            title={held ? heldReason : choice.title}
             onMouseEnter={() => setActiveIndex(index)}
             onClick={() => pick(choice.mode)}>
             <span className="results-choice-text">
@@ -516,16 +531,20 @@ function toolEntry(tab: TabResults) {
 }
 
 /** The ⋯ at the toolbar's end: More results tools, every tool of the toolbar as a menu (`output.tools`), so whatever a narrow
- *  pane folded away is a click away, Show Results as Tabs among them. */
+ *  pane folded away is a click away, Results as Tabs among them. */
 function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
-  const { menus, results, compare } = useWorkbench()
+  const { menus, results, compare, documents } = useWorkbench()
   const button = useRef<HTMLButtonElement | null>(null)
   const register = useMenuTarget<HTMLButtonElement>(() => {
     const tab = results.getSnapshot()[tabId]
     if (!queryId || tab?.queryId !== queryId) return null
     const comparison = results.comparing.getSnapshot()[tabId], toggles = compare.toggles.getSnapshot()[tabId]
+    // A query on several servers can return BigQuery results whichever engine its editor is on.
+    const document = documents.get(tabId)
+    const bigQuery = documentProvider(document) === 'bigquery' || !!document?.multiTargets?.some(target => target.provider === 'bigquery')
+      || selectedEntry(tab)?.handle.getSnapshot().residence === 'remote'
     return {
-      kind: 'resultsTools', tabId, queryId, entry: toolEntry(tab),
+      kind: 'resultsTools', tabId, bigQuery, queryId, entry: toolEntry(tab),
       state: {
         resultsGridTransposed: !!results.turned.getSnapshot()[tabId],
         resultsGridComparison: !!comparison, comparisonInputsOpen: !!comparison?.inputsOpen,
@@ -537,7 +556,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
   return <button type="button" ref={ref} className="results-icon-toggle results-more" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
-    tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away, and Show Results as Tabs"
+    tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away"
     // Enter and Space click with no detail: the menu then opens as the keyboard opens menus, its first item active.
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
 }
@@ -606,8 +625,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     ? (activeHiddenCount > 0 ? `${activeVisibleCount}/${activeTotalCols}` : activePinnedCount > 0 ? `${activePinnedCount} pinned` : 'Reordered')
     : ''
   const columnsAriaLabel = columnsModified
-    ? `Columns (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
-    : 'Columns'
+    ? `${names.columns} (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
+    : names.columns
   const pickerEntry = columnsOpen?.tabId === tabId && columnsOpen.current() ? entryOf(tab?.sets, columnsOpen.entry) : undefined
   const pickerValid = !!pickerEntry && !gridDisabled && visibleColumnCount(pickerEntry.descriptor) > 0
   useEffect(() => { if (gridDisabled && openMenu !== null) setOpenMenu(null) }, [gridDisabled, openMenu])
@@ -678,32 +697,32 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
     <div className="results-segments results-show" role="group" aria-label="Show">
-      <button type="button" className="results-icon-toggle" aria-label="Cell Preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? `Cell preview: ${unavailable}` : 'Cell preview: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor'}
+      <button type="button" className="results-icon-toggle" aria-label={names.preview} aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? `${names.preview}: ${unavailable}` : `${names.preview}: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor`}
         onClick={() => void commands.execute('output.toggleCellPreview', closeArgs, 'toolbar')}><Icon name="eye" /></button>
-      <button type="button" className="results-icon-toggle" aria-label="Profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? `Column profile: ${unavailable}` : 'Column profile: NULLs, distinct values, lowest and highest, lengths and a histogram for each column'}
+      <button type="button" className="results-icon-toggle" aria-label={names.profile} aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? `${names.profile}: ${unavailable}` : `${names.profile}: NULLs, distinct values, lowest and highest, lengths and a histogram for each column`}
         onClick={() => void commands.execute('output.toggleColumnProfile', closeArgs, 'toolbar')}><Icon name="graph" /></button>
-      <button type="button" className="results-icon-toggle" aria-label="Row size" aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? `Row size: ${unavailable}` : 'Row size: a bar behind each row number; hover it for the exact bytes'}
+      <button type="button" className="results-icon-toggle" aria-label={names.rowSize} aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? `${names.rowSize}: ${unavailable}` : `${names.rowSize}: a bar behind each row number; hover it for the exact bytes`}
         onClick={() => void commands.execute('output.toggleRowSize', closeArgs, 'toolbar')}><Icon name="list-flat" /></button>
-      <button type="button" className="results-icon-toggle" aria-label="Pivot" aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
-        title={gridDisabled ? `Pivot: ${unavailable}` : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
+      <button type="button" className="results-icon-toggle" aria-label={names.pivot} aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
+        title={gridDisabled ? `${names.pivot}: ${unavailable}` : `${names.pivot}: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result`}
         onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
       <button type="button" ref={columnsBtnRef} className="results-choice-trigger results-columns" data-active={columnsModified ? 'true' : undefined}
         aria-label={columnsAriaLabel} aria-haspopup="dialog" aria-expanded={pickerValid} aria-controls={pickerValid ? columnsPickerId : undefined}
         tabIndex={-1} disabled={columnsDisabled}
-        title={columnsDisabled ? (turned ? 'Columns: unavailable while transposed' : `Columns: ${unavailable}`) : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
+        title={columnsDisabled ? (turned ? `${names.columns}: unavailable while transposed` : `${names.columns}: ${unavailable}`) : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
         onClick={() => {
           if (columnsDisabled || !activeEntry) return
           if (pickerValid) { setColumnsOpen(null); return }
           setOpenMenu(null)
           void commands.execute('output.columnPicker', toolArgs, 'toolbar')
         }}>
-        <Icon name="search-columns" />{columnsBadge && <span>{columnsBadge}</span>}
+        <Icon name="choose-columns" />{columnsBadge && <span>{columnsBadge}</span>}
       </button>
-      <button type="button" className="results-icon-toggle results-compare" aria-label="Compare" aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
-        title={activeRemote ? 'Compare: Load result into memory first (windowed BigQuery result)' : "Compare: compare the focused grid's result with another result, a pinned baseline, or an open result in another tab"}
+      <button type="button" className="results-icon-toggle results-compare" aria-label={names.compare} aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
+        title={activeRemote ? `${names.compare}: Load result into memory first (windowed BigQuery result)` : `${names.compare}: compare the focused grid's result with another result, a pinned baseline, or an open result in another tab`}
         onClick={event => { if (compareOpen) compare.close(tabId); else void commands.execute('output.compare', { ...toolArgs, anchor: event.currentTarget }, 'toolbar') }}><Icon name="git-compare" /></button>
       <button type="button" className="results-choice-trigger results-pin-baseline" data-active={pinnedCount > 0 ? 'true' : undefined}
         aria-label={pinnedCount > 0 ? `Pin as Baseline (${pinnedCount} pinned)` : 'Pin as Baseline'} aria-haspopup="dialog" aria-expanded={pinOpen}
@@ -725,11 +744,11 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         title="Save Results to BigQuery Table… (zero-requery free copy job)" onClick={() => void commands.execute('bigquery.saveResultsToTable', toolArgs, 'toolbar')}><Icon name="save-as" /></button>}
       <button type="button" className="results-icon-toggle results-export" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
-      <button type="button" className="results-icon-toggle results-layout" aria-label="Tabs" aria-pressed={tabs} tabIndex={-1}
-        title="Tabs: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked"
+      <button type="button" className="results-icon-toggle results-layout" aria-label={names.tabs} aria-pressed={tabs} tabIndex={-1}
+        title={`${names.tabs}: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked`}
         onClick={() => void commands.execute('output.toggleResultsTabs', closeArgs, 'toolbar')}><Icon name="window" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Close Results" tabIndex={-1} disabled={!canClose}
-        title="Close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="close" /></button>
+        title="Close Results: close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="clear-all" /></button>
       <MoreTools tabId={tabId} queryId={tab?.queryId} />
     </div>
     {pickerEntry && pickerCols && pickerLayout && (

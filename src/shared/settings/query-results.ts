@@ -39,7 +39,7 @@ export const queryResultsSettings = [
     key: 'queryResults.grid.cellPreviewPosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview position', type: 'enum',
     values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
     keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'position', 'move'],
-    description: 'Which side of the results the cell preview panel docks on. When Cell Preview and Column Profile share a side, Column Profile stays closest to the grid. The Move button in the panel\'s head, its right-click menu, More results tools (Cell Preview on Left) and the command palette change this too.'
+    description: 'Which side of the results the cell preview panel docks on. When Cell Preview and Column Profile share a side, Column Profile stays closest to the grid. The Move button in the panel\'s head, its right-click menu, More results tools (Cell Preview: Dock on Left) and the command palette change this too.'
   },
   {
     key: 'queryResults.grid.cellPreviewWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview width', type: 'integer', min: 220, max: 900, default: 380, unit: 'px',
@@ -55,7 +55,7 @@ export const queryResultsSettings = [
     key: 'queryResults.grid.columnProfilePosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile position', type: 'enum',
     values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
     keywords: ['profile', 'side', 'left', 'right', 'dock', 'position', 'move'],
-    description: 'Which side of the results the column profile panel docks on. The Move button in the panel\'s head, its right-click menu, the results toolbar\'s More results tools menu (Column Profile on Left) and the command palette change this too. Pivot stays on the right.'
+    description: 'Which side of the results the column profile panel docks on. The Move button in the panel\'s head, its right-click menu, the results toolbar\'s More results tools menu (Column Profile: Dock on Left) and the command palette change this too. Pivot stays on the right.'
   },
   {
     key: 'queryResults.grid.columnProfileWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile width', type: 'integer', min: 200, max: 800, default: 300, unit: 'px',

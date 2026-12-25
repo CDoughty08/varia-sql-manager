@@ -449,10 +449,10 @@ try {
       await btn.click()
     } else {
       await moreResultsTools(page).click()
-      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Columns…', exact: true }).click()
+      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Choose Columns…', exact: true }).click()
     }
   }
-  await openColumnsPicker('Columns')
+  await openColumnsPicker('Choose Columns')
   const colPicker = page.getByRole('dialog', { name: 'Columns', exact: true })
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Pin c000', exact: true }).click()
@@ -474,7 +474,7 @@ try {
       pinnedCellsInRow1: pinnedCells.length
     }
   }, gridPart)).toEqual({ headAligned: true, rowAligned: true, pinnedCellsInRow1: 2 })
-  await openColumnsPicker(/^Columns \(/)
+  await openColumnsPicker(/^Choose Columns \(/)
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Unpin All', exact: true }).click()
   await page.keyboard.press('Escape')
@@ -1496,7 +1496,7 @@ try {
   const localMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   const localItems = await menuItemNames(localMenu)
   for (const item of ['Copy', 'Copy with Headers', 'Select All', 'Sort Ascending', 'Sort Descending', 'Clear Sort', 'Fit Column']) expect(localItems).toContain(item)
-  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'Column Profile', 'Close Results']) expect(localItems).not.toContain(item)
+  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'View', 'Close Results']) expect(localItems).not.toContain(item)
   expect(await menuItemNames(localMenu, { disabled: true })).toContain('Save Results As…')
   await page.keyboard.press('Escape')
   // A page saves through main's dialog: the same CSV a results grid writes, in the order shown.
@@ -2187,7 +2187,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'View', 'Save Results As…', 'Export All Results to Excel…', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next
@@ -2233,12 +2233,12 @@ try {
   await run('-- varia-fake: sets=W1*100')
   await settled()
   const show = name => resultsToolbar(page).getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name, exact: true })
-  await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
   // The toolbar fits the output pane at the window's size (the runners' 1024 px included): nothing in it is clipped.
   expect(await resultsToolbar(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
-  await expect(show('Profile')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'true')
   await expect(columnProfile(page)).toContainText('100 rows')
   await expect.poll(() => profileFigures(profileCard(page, 'id'))).toMatchObject({ NULLs: '0', Distinct: '100 · unique', Min: '0', Max: '99' })
   await expect.poll(() => profileFigures(profileCard(page, 'score'))).toMatchObject({ NULLs: '20 (20%)' })
@@ -2324,7 +2324,7 @@ try {
   // The query keeps the width when the panel closes. Double-clicking the sash restores the Options default.
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await sash.dblclick()
   await expect(sash).toHaveAttribute('aria-valuenow', '300')
@@ -2334,14 +2334,14 @@ try {
   await resize(...fullSize)
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
-  await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
-  await expect(show('Row size')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
+  await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'true')
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: [\d,]+ bytes/)
   expect(Number(await rowNumber(0).evaluate(element => element.style.getPropertyValue('--rg-rs')))).toBeGreaterThan(0)
-  await show('Row size').click()
-  await expect(show('Row size')).toHaveAttribute('aria-pressed', 'false')
+  await show('Row Size').click()
+  await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'false')
   await expect(rowNumber(0)).not.toHaveAttribute('title', /bytes/)
-  await show('Row size').click()
+  await show('Row Size').click()
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: /)
   console.log('Results checks: the column profile panel shows the figures the backend computes for each column, docks left or right with one resizable width, and the row-size bar shows and hides with its bytes.')
 
@@ -2349,10 +2349,10 @@ try {
   // resizes via its inner sash, and when sharing a side with Column Profile, Column Profile stays closest to the grid.
   await cell(0, 1).dblclick()
   await expect(cellPreview(page)).toBeVisible()
-  await expect(show('Cell Preview')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Cell Preview Panel')).toHaveAttribute('aria-pressed', 'true')
   await expect(cellPreview(page)).toContainText('Row 1')
   // Both on right: grid < column profile < cell preview.
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
   const rightOrder = async () => {
     const [gBox, pBox, cBox] = await Promise.all([grid().boundingBox(), columnProfile(page).boundingBox(), cellPreview(page).boundingBox()])
@@ -2381,11 +2381,11 @@ try {
   // id) with a Count of rows and a Max of id, built in the backend (results.pivot), shows as the group's Pivot, under its
   // Table. The builder names its source and has nothing to pick; from the Pivot's own grid it edits that Pivot, and
   // building again replaces it, so no pivot is made of a pivot and a group never has two.
-  await expect(show('Pivot')).toHaveAttribute('aria-pressed', 'false')
-  await show('Pivot').click()
+  await expect(show('Pivot Results')).toHaveAttribute('aria-pressed', 'false')
+  await show('Pivot Results').click()
   const pivoting = pivotPanel(page)
   await expect(pivoting).toBeVisible()
-  await expect(show('Pivot')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Pivot Results')).toHaveAttribute('aria-pressed', 'true')
   await expect(pivotSource(page)).toHaveText('Result 1')
   // The rows its source holds, not the none it had when it opened.
   await expect(pivotFacts(page)).toHaveText('100 rows')
@@ -2522,13 +2522,13 @@ try {
   await expect(resultClose(page, 'Result 1')).toHaveAttribute('title', 'Close Result 1')
   await pivoting.getByRole('button', { name: 'Close Pivot', exact: true }).click()
   await expect(pivotPanel(page)).toHaveCount(0)
-  await expect(show('Pivot')).toHaveAttribute('aria-pressed', 'false')
+  await expect(show('Pivot Results')).toHaveAttribute('aria-pressed', 'false')
   // A pivot past its bounds is refused, not shown in part: 300 ids as column groups say so in the panel, which keeps the
   // draft, and add no result. Running again releases the pivot with the run's other results.
   await run('-- varia-fake: sets=W1*300')
   await settled()
   await expect(anyResultGrid(page)).toHaveCount(1)
-  await show('Pivot').click()
+  await show('Pivot Results').click()
   await expect(pivoting.getByRole('button', { name: 'Remove row group active', exact: true })).toBeVisible()
   await pivoting.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'id' })
   await pivoting.getByRole('button', { name: 'Build Pivot', exact: true }).click()
@@ -2933,7 +2933,8 @@ try {
   const whitespaceFolded = !(await whitespaceButton.isVisible())
   const fromGridMenu = async name => {
     await cell(1, 0).click({ button: 'right' })
-    await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitemcheckbox', { name }).click()
+    await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'View', exact: true }).click()
+    await page.getByRole('menuitemcheckbox', { name }).click()
   }
   const cellText = (row, column) => cell(row, column).evaluate(element => element.textContent)
   await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Off')
@@ -2968,7 +2969,8 @@ try {
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe('😀 astral')
   await page.keyboard.press('Shift+F10')
-  const shownAll = page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitemcheckbox', { name: /^Show All White Space/ })
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'View', exact: true }).click()
+  const shownAll = page.getByRole('menuitemcheckbox', { name: /^Show All White Space/ })
   await expect(shownAll).toHaveAttribute('aria-checked', 'true')
   await shownAll.click()
   await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Off')
@@ -3183,7 +3185,7 @@ try {
   expect(toolsLayout.fits, JSON.stringify(toolsLayout)).toBe(true)
   // Tabs gives way in a narrow window (it stays in the palette and the Window menu), so the rest of the toolbar fits
   // (including Close Results); narrower panes fold Compare and Transposed too (grouped-results-smoke.mjs).
-  await expect(resultsToolbar(page).getByRole('button', { name: 'Tabs', exact: true })).toBeHidden()
+  await expect(resultsToolbar(page).getByRole('button', { name: 'Results as Tabs', exact: true })).toBeHidden()
   await expect(resultsToolbar(page).getByRole('button', { name: 'Close Results', exact: true })).toBeInViewport({ ratio: 1 })
   await cell(0, 0).click()
   await page.keyboard.press('Control+F')
@@ -3314,7 +3316,7 @@ try {
   // (a real browser refuses the focus to a menu not placed yet, which the vitest checks cannot show).
   const toolPlaces = () => resultsToolbar(page).getByRole('button').filter({ visible: true }).evaluateAll(buttons => buttons.filter(button => button.getAttribute('aria-label') !== 'Clear search')
     .map(button => { const box = button.getBoundingClientRect(); return `${button.getAttribute('aria-label')} ${Math.round(box.left)} ${Math.round(box.width)}` }))
-  const pivotTool = resultsToolbar(page).getByRole('button', { name: 'Pivot', exact: true })
+  const pivotTool = resultsToolbar(page).getByRole('button', { name: 'Pivot Results', exact: true })
   await run('-- varia-fake: sets=W1*2000')
   await expect(cell(0, 1)).toHaveText(w1(0)[1])
   await expect(pivotTool).toBeEnabled()
@@ -3568,7 +3570,7 @@ try {
   // the comparison the run has, so Show It goes to it and the popover closes; opened again it offers that choice again, and
   // the other way round makes a second one, whose strip links to its inputs and reads one closed once it is closed.
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   const picker = page.getByRole('dialog', { name: 'Compare', exact: true })
   await expect(picker).toBeVisible()
   // At the top right of Result 1's grid (opened from its menu).
@@ -3586,7 +3588,7 @@ try {
   await expect(grid('Result 1')).toBeFocused()
   // The toolbar folds Compare into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
   await resize(1280, 800)
-  const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare', exact: true })
+  const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare Results', exact: true })
   // A hidden window unmounts its result tools. Restore must recreate Compare in its enabled state.
   // Restore native focus as well so subsequent Monaco input reaches this query.
   await focusQueryWindow(application, page)
@@ -3614,7 +3616,7 @@ try {
   await expect(compareTool).toHaveAttribute('aria-expanded', 'false')
   await resize(...fullSize)
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await picker.getByRole('button', { name: 'Swap old and new' }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 1')
   await picker.getByRole('button', { name: 'Show It', exact: true }).click()
@@ -3622,7 +3624,7 @@ try {
   await expect(picker).toHaveCount(0)
   // Opened again on Result 1 it offers the last choice made there: swapped, Show It.
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 1')
   await expect(picker.getByRole('button', { name: 'Show It', exact: true })).toBeVisible()
   await picker.getByRole('button', { name: 'Swap old and new' }).click()
@@ -3675,7 +3677,7 @@ try {
   await expect(cell(3, 1, grid('Result 2'))).toHaveText('online')
   await expect(outputAnnouncer(page)).toContainText('Query executed successfully. 2 result sets, 8 rows.')
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toHaveText(/Result 2\s*4 rows$/)
   await expect(picker.getByRole('group', { name: 'New side' })).toHaveText(/Result 1\s*4 rows$/)
   await picker.getByRole('button', { name: 'Compare', exact: true }).click()
@@ -3753,7 +3755,7 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Close Just This Result', exact: true }).click()
   await expect(grid('Result 3')).toHaveCount(0)
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker).toContainText('Match rows by: ⚷ high (remembered)')
   await picker.getByRole('button', { name: 'Compare', exact: true }).click()
   await expect(picker).toHaveCount(0)

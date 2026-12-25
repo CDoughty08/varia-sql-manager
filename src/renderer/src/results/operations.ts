@@ -58,6 +58,9 @@ export type OperationOutcome = 'done' | 'cancelled' | 'dropped' | { readonly can
 
 interface Entry { operation: ResultOperation; readonly cancel: () => void; show?: unknown; hide?: unknown; shownAt?: number; closed?: boolean }
 
+/** `data-pulse` for a count of refused clicks: the two names take turns, so each click plays the pulse again. */
+export const pulseName = (pulse: number): 'a' | 'b' | undefined => pulse === 0 ? undefined : pulse % 2 === 1 ? 'a' : 'b'
+
 function buildsView(operation: ResultOperation, tabId: string, entry?: EntryKey): boolean {
   return operation.tabId === tabId && (entry === undefined || operation.entry === entry)
     && !operation.ending && (operation.kind === 'sort' || operation.kind === 'filter')
@@ -70,6 +73,9 @@ const nouns: Readonly<Record<OperationKind, { readonly doing: string; readonly d
   pivot: { doing: 'Building Pivot of', done: 'Pivot built', cancelled: 'Pivot canceled.' },
   compare: { doing: 'Comparing', done: 'Compared', cancelled: 'Comparison canceled.' }
 }
+
+/** Why a sort or filter control waits, as its tooltip says it. */
+export const heldReason = 'Waits until the sort or filter being built finishes'
 
 /** The words the toolbar uses for an operation kind. */
 export const operationNoun = (kind: OperationKind): string => nouns[kind].doing

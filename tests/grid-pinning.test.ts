@@ -658,7 +658,7 @@ describe('ColumnPickerPopover and toolbar command routing', () => {
     const entryKey = entry.key
     const outputEntry = { key: entryKey, result: entry.handle.key }
     const colsBtn = () => container.querySelector<HTMLButtonElement>('button.results-columns')!
-    expect(colsBtn().getAttribute('aria-label')).toBe('Columns')
+    expect(colsBtn().getAttribute('aria-label')).toBe('Choose Columns')
     expect(colsBtn().hasAttribute('data-active')).toBe(false)
 
     // Open Column Picker via command.

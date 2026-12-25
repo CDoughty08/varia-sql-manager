@@ -170,10 +170,15 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     const fakePopoutView = { getComputedStyle: () => ({ display: 'block', flexGrow: '1', minWidth: '96px' }) } as unknown as Window
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'flex')).toBe(220 + (500 - 96))
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'grid')).toBe(220)
+    // The run summary asks for its room even when, with every group folded, it has less: a group unfolds only when both fit.
+    const roomView = { getComputedStyle: () => ({ display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: '150px' }) } as unknown as Window
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (500 - 150))
+    ;(foreignStatus as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({ width: 40 } as DOMRect)
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 - 150))
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
     const createsBefore = roCreates, observesBefore = roObserves
-    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
+    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
     for (let i = 0; i < 6; i++) {
       profileBtn.setAttribute('aria-pressed', i % 2 === 0 ? 'true' : 'false')
       await new Promise(r => setTimeout(r, 0))

@@ -3,6 +3,7 @@ import { onUnexpectedError } from '../core/errors'
 import { observeResize } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { ColumnFilterPopover, type ColumnFilterSource, type ColumnFilterTarget } from '../results/ColumnFilterPopover'
+import { heldReason } from '../results/operations'
 import { gridLimits as g } from './constants'
 import { GridView, type GridStatus, type GridViewOptions, type HeaderNotes, type HeaderSortKey } from './GridView'
 import { scrollbarSize } from './scrollbar'
@@ -231,12 +232,13 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
   useEffect(() => { if (expiredSeen) seen?.() }, [expiredSeen, seen])
   const resultCount = update?.resultCount ?? 1, showTypes = update?.showTypes, rowSize = update?.rowSize, headerColumn = update?.headerColumn
   const filtered = funnels?.filtered, filterable = funnels?.filterable, notes = funnels?.notes
+  const holding = !!busy?.held && busy.shown
   const ring = busy?.shown && busy.column !== undefined ? busy.column : undefined, ringPercent = ring === undefined ? undefined : busy?.percent
   useEffect(() => {
     viewRef.current?.update({ resultCount, whitespace, sort, ...showTypes !== undefined ? { showTypes } : {}, ...rowSize !== undefined ? { rowSize } : {}, ...filtered ? { filtered } : {}, ...filterable ? { filterable } : funnels ? { filterable: null } : {}, ...headerColumn !== undefined ? { headerColumn } : {},
-      notes: notes ?? null,
+      notes: notes ?? null, held: holding ? heldReason : null,
       busy: ring === undefined ? null : { column: ring, ...ringPercent === undefined ? {} : { percent: ringPercent } } })
-  }, [resultCount, showTypes, whitespace, sort, rowSize, filtered, filterable, headerColumn, notes, mountKey, gone, ring, ringPercent])
+  }, [resultCount, showTypes, whitespace, sort, rowSize, filtered, filterable, headerColumn, notes, mountKey, gone, ring, ringPercent, holding])
   // A popover opened before the sort or filter began closes: its condition would wait anyway.
   const heldNow = !!busy?.held
   // Marked busy and dimmed only once the operation shows: one quicker than the delay holds clicks off without a flash.

@@ -31,6 +31,7 @@ import CompareNotice from './CompareNotice'
 import MessagesView from './MessagesView'
 import ResultsToolbar from './ResultsToolbar'
 import OperationStrip from './OperationStrip'
+import { pulseName } from './operations'
 import type { OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
@@ -66,16 +67,16 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
     const time = tab.status === 'running' ? '' : timeOfDay(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
     const sentence = [outcome.label, ...facts].join(' · ')
-    return <span className="output-status" data-status={tab.status} data-tone={tone} title={sentence}>
-      <Icon name={outcome.icon} spin={outcome.icon === 'loading'} /><strong>{outcome.label}</strong>{facts.map((fact, index) => <span key={index}> · {fact}</span>)}
+    return <span className="output-status run-summary" data-status={tab.status} data-tone={tone} title={sentence}>
+      <span className="run-outcome"><Icon name={outcome.icon} spin={outcome.icon === 'loading'} /><strong>{outcome.label}</strong></span>{facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
     </span>
   }
   const summary = runSummary({
     status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
     bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
   })
-  return <span className="output-status" data-status={tab.status} data-tone={summary.tone} title={summary.sentence}>
-    <Icon name={summary.icon} spin={summary.icon === 'loading'} /><strong>{summary.outcome}</strong>{summary.facts.map((fact, index) => <span key={index}> · {fact}</span>)}
+  return <span className="output-status run-summary" data-status={tab.status} data-tone={summary.tone} title={summary.sentence}>
+    <span className="run-outcome"><Icon name={summary.icon} spin={summary.icon === 'loading'} /><strong>{summary.outcome}</strong></span>{summary.facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
   </span>
 }
 
@@ -353,6 +354,8 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   const positionTitle = 'Toggle output position. ' + position + ' for ' + name
   const jobs = tab?.jobs.filter(job => job.visible) ?? []
   const busy = jobs.length || operation?.items.some(item => item.shown)
+  // A click on a control an operation holds off pulses the progress button: the operation's own strip is in its popover.
+  const refused = operation?.items.reduce((sum, item) => sum + (item.shown ? item.pulse : 0), 0) ?? 0
   const trigger = useRef<HTMLButtonElement>(null)
   const tools = useRef<HTMLDivElement>(null)
   // Only move feedback into the popover when the toolbar's container query hides its inline slot.
@@ -409,7 +412,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   return <div className="output-tools" ref={tools} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpened(false); trigger.current?.focus() }
   }}>
-    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger}
+    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger} data-pulse={pulseName(refused)}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpened(!open)}>
       <Icon name={busy ? 'loading' : comparison ? 'warning' : 'info'} spin={!!busy} />
     </button>}
@@ -426,7 +429,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
     {!cross && <button className="icon-button output-position" data-axis={axis} aria-label={positionTitle} title={positionTitle}
       onClick={() => output.togglePosition(tabId)}><Icon name="split-horizontal" /></button>}
     <button className="icon-button" data-output-hide="" aria-label={'Hide output for ' + name} title="Hide output"
-      onClick={() => { output.hide(tabId); focusQuery(workbench, tabId) }}><Icon name="close" /></button>
+      onClick={() => { output.hide(tabId); focusQuery(workbench, tabId) }}><Icon name={axis === 'right' ? 'chevron-right' : 'chevron-down'} /></button>
   </div>
 }
 

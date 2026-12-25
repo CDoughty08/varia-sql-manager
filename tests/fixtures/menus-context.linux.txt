@@ -551,8 +551,9 @@ explorer.context, for an SSIS Catalog folder
 output.context, for a results grid with selected cells
   &Copy  Ctrl+C  ++++
   Copy with &Headers  Ctrl+Shift+C  ++++
-  Copy Raw  ++++
   Copy &Special >
+    Copy &Raw  ++++
+    ---
     Copy as &Quoted TSV (Excel)  ++++
     &Copy as CSV  ++++
     Copy as &JSON  ++++
@@ -598,8 +599,8 @@ output.context, for a results grid with selected cells
     &Clear Highlight  ++++
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ++++
-  Com&pare…  ++++
-  Pin as Baseline…  ++++
+  Com&pare Results…  ++++
+  Pin as &Baseline…  ++++
   Pivot Results…  ++++
   &Update Pivot  ----
   Tra&nspose >
@@ -619,23 +620,25 @@ output.context, for a results grid with selected cells
     &Show All Columns  ----
     ---
     &Choose Columns…  ++++
+  Vie&w >
+    Show Spaces and Ta&bs [ ]  ++++
+    Show All &White Space [ ]  ++++
+    ---
+    &Cell Preview Panel [ ]  ++++
+    Column Pro&file [ ]  ++++
+    Row Si&ze [x]  ++++
   ---
   Sa&ve Results As…  Ctrl+S  ++++
   E&xport All Results to Excel…  ++++
-  ---
-  Show Spaces and Ta&bs [ ]  ++++
-  Show All &White Space [ ]  ++++
-  Cell Preview [ ]  ++++
-  Column Pro&file [ ]  ++++
-  Show Row Si&ze [x]  ++++
   ---
   Close &Just This Result  +++-
   C&lose Results  +++-
 output.context, for a results grid without
   &Copy  Ctrl+C  ----
   Copy with &Headers  Ctrl+Shift+C  ----
-  Copy Raw  ----
   Copy &Special >
+    Copy &Raw  ----
+    ---
     Copy as &Quoted TSV (Excel)  ----
     &Copy as CSV  ----
     Copy as &JSON  ----
@@ -681,8 +684,8 @@ output.context, for a results grid without
     &Clear Highlight  ++++
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ----
-  Com&pare…  ++++
-  Pin as Baseline…  ++++
+  Com&pare Results…  ++++
+  Pin as &Baseline…  ++++
   Pivot Results…  ++++
   &Update Pivot  ----
   Tra&nspose >
@@ -702,15 +705,16 @@ output.context, for a results grid without
     &Show All Columns  ----
     ---
     &Choose Columns…  ++++
+  Vie&w >
+    Show Spaces and Ta&bs [ ]  ++++
+    Show All &White Space [ ]  ++++
+    ---
+    &Cell Preview Panel [ ]  ++++
+    Column Pro&file [ ]  ++++
+    Row Si&ze [x]  ++++
   ---
   Sa&ve Results As…  Ctrl+S  ++++
   E&xport All Results to Excel…  ++++
-  ---
-  Show Spaces and Ta&bs [ ]  ++++
-  Show All &White Space [ ]  ++++
-  Cell Preview [ ]  ++++
-  Column Pro&file [ ]  ++++
-  Show Row Si&ze [x]  ++++
   ---
   Close &Just This Result  +++-
   C&lose Results  +++-

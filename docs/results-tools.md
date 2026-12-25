@@ -57,16 +57,19 @@ on the new result. Reopen the grid menu after a sort or filter changes which row
 to column commands in Tools > Options > Environment > Shortcuts.
 
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
-- **Copy Raw** copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
-- **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), **Copy as JSON** (JSON array of row objects, one object per line), **Copy as SQL IN** / **Copy as SQL IN (Distinct)** (single-column selections formatted as dialect-aware `IN (...)` predicates, omitting `NULL`s cleanly), **Copy as INSERT INTO** (dialect-aware multi-row `INSERT INTO ... VALUES` statements using `#Name` or a clean fallback table name, chunked at 1,000 rows per statement for SQL Server), and **Copy as Markdown Table** (pipe/HTML-escaped GFM tables with numeric columns right-aligned).
+- **Copy Raw** (under **Copy Special**) copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
+- **Copy Special** also offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), **Copy as JSON** (JSON array of row objects, one object per line), **Copy as SQL IN** / **Copy as SQL IN (Distinct)** (single-column selections formatted as dialect-aware `IN (...)` predicates, omitting `NULL`s cleanly), **Copy as INSERT INTO** (dialect-aware multi-row `INSERT INTO ... VALUES` statements using `#Name` or a clean fallback table name, chunked at 1,000 rows per statement for SQL Server), and **Copy as Markdown Table** (pipe/HTML-escaped GFM tables with numeric columns right-aligned).
 - **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
-- **Columns** (grid menu › **Columns**, results toolbar **Columns** button, **More results tools**, or Command Palette):
+- **Columns** (grid menu › **Columns**, results toolbar **Choose Columns** button, **More results tools**, or Command Palette):
   the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
   **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
   **Choose Columns…**, **Unpin All Columns**, and **Show All Columns**.
+- **View** (grid menu) holds the switches for what the grids show: **Show Spaces and Tabs**, **Show All White Space**,
+  **Cell Preview Panel**, **Column Profile** and **Row Size**. A tool has the same name in the toolbar, both menus and the
+  palette.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
   BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
@@ -81,7 +84,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   gutter while scrolling horizontally, scroll vertically in lockstep with the rest of the grid, and support seamless
   keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `Shift+Arrow`, `Ctrl+A`), drag selection, sorting,
   filtering, and column resizing across the pinned divider.
-- **Columns picker & jump-to-column:** Click the **Columns** button in the results toolbar (or run **Choose Columns…**)
+- **Columns picker & jump-to-column:** Click the **Choose Columns** button in the results toolbar (or run **Choose Columns…**)
   to open a searchable floating picker listing every column with its SQL data type. Filter live by column name or SQL type,
   tick or untick visibility checkboxes (at least one column always remains visible), pin or unpin columns, move columns up
   or down within their group, click a column name (or press Enter in the search box) to scroll straight to it (unhiding it
@@ -174,7 +177,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   return to its button. Widening the group brings the panels back beside the grid at their previous widths.
 - **Panel widths.** Drag the edge of Column Profile or Cell Preview facing the grid to resize that panel in the
   current query tab. Double-click the edge to use the width in Options again and follow future changes to it.
-- **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
+- **Column Profile** (results toolbar, or **View** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
   result keeps it; it is computed again when the filters change, the result finishes loading or the query runs again.
@@ -187,7 +190,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   The panel follows the grid's selection: the cards of the selected columns are tinted, the active cell's column's card
   is shaded and scrolled into view, and a click, Enter or Space on a card selects its column in the grid. The cards are
   one Tab stop (the active column's card), with the arrows, Home and End between them. **Selected Columns Only** (the
-  panel's filter button, the ⋯ menu's Profile Selected Columns Only, or the palette;
+  panel's filter button, or Column Profile: Selected Columns Only in the ⋯ menu or the palette;
   `queryResults.grid.columnProfileSelectedOnly`) lists only the selected columns' cards. Holding Ctrl (⌘ on macOS) with
   the pointer on the panel peeks at the other list while it is held: only the selected columns, or every column when
   Selected Columns Only is on; a strip says so, and Ctrl with another key (Ctrl+C) is not a peek. The modifier can be
@@ -195,11 +198,11 @@ to column commands in Tools > Options > Environment > Shortcuts.
   with transform and opacity only, and not at all under reduced motion.
   The panel docks on the right of the grids, or on the left (`queryResults.grid.columnProfilePosition`): the **Move to
   Left** / **Move to Right** button in its head, its right-click menu (Move to Left or Right, Selected Columns Only, Close
-  Column Profile), the ⋯ menu's Column Profile on Left, or the palette's Column Profile: Dock on Left. Docked left, it
+  Column Profile), or Column Profile: Dock on Left in the ⋯ menu or the palette. Docked left, it
   comes before the grids in Tab order too. Pivot stays on the right. Column Profile keeps the same width on either
   side (`queryResults.grid.columnProfileWidth`, 200 to 800 px). With the divider focused, the arrow keys adjust
   the width in steps of 16 px (48 with Shift).
-- **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview** or **Preview Cell** on the grid menu, clicking a
+- **Cell preview** (results toolbar's **Cell Preview Panel** button, **Preview Cell** or **View › Cell Preview Panel** on the grid menu, clicking a
   JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel in that query tab with a read-only
   Monaco editor for inspecting full cell contents without leaving the grid. Execution-plan links still open directly in a
   plan tab, and the header's **Open Value in New Tab** button promotes JSON, XML or plan values to a full tab on demand.
@@ -224,7 +227,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Hiding the preview releases its editor and unpinned text. When you return, the preview reads the
   current cell or shows its pin. **Copy Raw** preserves the stored line breaks. Selecting and copying
   text in the editor uses the displayed line breaks, with Windows clipboard conventions on Windows.
-- **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
+- **Row Size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.
 
@@ -317,7 +320,7 @@ are not rebuilt.
   The builder shows when a build is waiting. If the backend is busy, Varia retries after 1, 4 and 16 seconds.
 - A failed build's message stays until the draft is edited or built again.
 - The builder closes with the results (Close Results, a run with none, closing the last result) and the next run does not
-  reopen it; drafts stay for the next **Pivot…**.
+  reopen it; drafts stay for the next **Pivot Results…**.
 - A Pivot's strip says when its result holds only part of the query's rows.
 - Two large Pivot builds of one query can refuse each other with `TOO_LARGE`, and a replacement counts the old Pivot's
   memory against the new one until it is built.
@@ -350,8 +353,8 @@ Update Pivot takes access key **U**; Pivot Results… has none (arrows and type-
 
 ## Comparisons
 
-**Compare…** (grid menu; **Compare Results…** in the palette, not offered while Results is hidden; toolbar **Compare**,
-hidden when narrow) opens the Compare popover under the toolbar button or at the grid's top right. That grid is new (+),
+**Compare Results…** (grid menu; palette, not offered while Results is hidden; toolbar **Compare Results**, hidden when
+narrow) opens the Compare popover under the toolbar button or at the grid's top right. That grid is new (+),
 the picked result old (−); **Swap old and new** turns them. Names read old → new ("Differences: Result 1 → Result 3"),
 with " (exact text)" after them when Exact text is on.
 
@@ -517,9 +520,9 @@ the changed, added and removed rows are; pressing a mark scrolls there. A sort o
 
 ## Tabs
 
-The toolbar's **Tabs** button switches the current query between one group at a time and **Stacked**, which shows
-all groups together. You can also use **Show Results as Tabs** in the palette or **Window › Results as Tabs**.
-**Show results** (`queryResults.grid.layout`) in Options sets the default. **Tabs** is among the first buttons to
+The toolbar's **Results as Tabs** button switches the current query between one group at a time and **Stacked**, which shows
+all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu.
+**Show results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
 fold in [narrow panes](#narrow-and-short-panes).
 
 ![Results as tabs in the Dark theme: three result tabs, Result 1 selected, with its Table and Pivot view tabs and the Pivot shown](images/results-tabs-dark.png)
@@ -633,24 +636,28 @@ The same name is used when suggesting a file name.
 
 The results toolbar uses borderless icon groups separated by hairline dividers, and collapses **White space** and **Sort
 text by** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
-only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so the run summary stays visible at desktop
-widths.
+only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active. The run summary keeps the outcome and the row
+count while a tool group is left to fold, and drops whole facts as its room shrinks: the time it ended, then the
+duration, then the rows. Once every group has folded it may shrink to the outcome's icon.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
 result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last
 run's rows needed when the columns are the same, and fit themselves to the new rows; widths you set are not carried over.
 
-Each toolbar folds to fit its own editor group. **Export All Results to Excel** and **Tabs** move to
+Each toolbar folds to fit its own editor group. **Export All Results to Excel** and **Results as Tabs** move to
 **⋯** (More results tools) first. The search box then loses its magnifier, Previous and Next buttons.
-Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Columns**,
-**Transposed**, **Headers** and **Compare** fold next, followed by **Sort text by**, **White space** and
-finally Profile, Row size and Pivot. The search field narrows last. Below 400 px the tools move to a second
+Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Choose Columns**,
+**Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
+finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second
 row so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
 pane's Pivot builder drops its explanations so **Build Pivot** stays visible.
 
-Use **⋯** to reach folded tools, including **Results as Tabs**, **Columns…** for the column picker and
+Use **⋯** to reach folded tools, including **Results as Tabs**, **Choose Columns…** and
 **Choose Headers…** while transposed. The menu also includes **Go to Result…**, the Cell Preview and
 Column Profile settings, and actions for the active comparison.
+
+When results do not fit the tab row, its tabs scroll and the overflow list holds the rest, so the selected result's rows
+and columns stay whole. A pinned column's header shows its name first and ends its type in an ellipsis.
 
 Long names end in ellipses in tabs, captions and Go to Result…; popouts show the same names as the main window.
 

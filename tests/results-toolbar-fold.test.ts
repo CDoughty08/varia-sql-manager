@@ -19,7 +19,7 @@ describe('results toolbar in a narrow pane', () => {
     expect(toolbarFolds.map((_, fold) => moreIsTabStop(fold + 1))).toEqual([false, false, false, false, true, true])
     expect(moreIsTabStop(0)).toBe(false)
   })
-  it('keeps every tool in reach from the ⋯ menu, Show Results as Tabs first, acting on the toolbar\'s query', () => {
+  it('keeps every tool in reach from the ⋯ menu, Results as Tabs first, acting on the toolbar\'s query', () => {
     expect(contextMenuIds).toContain('output.tools')
     expect(menuForTarget.resultsTools).toBe('output.tools')
     expect(argsFor({ kind: 'resultsTools', tabId: 't1' })).toEqual({ tabId: 't1' })
@@ -32,6 +32,31 @@ describe('results toolbar in a narrow pane', () => {
         'output.compareMatch', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.compareSwapSides', 'output.compareGoToOld', 'output.compareGoToNew', 'output.saveResultsAs', 'output.compareNextDifference', 'output.comparePreviousDifference', '-', 'output.exportAllExcel', 'bigquery.saveResultsToTable', '-', 'output.closeResults'
       ])
     }
+  })
+  it('keeps the outcome and its rows while a group is left to fold, and drops whole facts from the end', () => {
+    const rules = stylesheetRules().filter(rule => rule.at.length === 0)
+    const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
+    const beside = '.output-toolbar:has(.results-toolbar) > .output-status', folded = '.output-toolbar:has(> .results-toolbar[data-fold~="show"]) > .output-status'
+    // In characters, so a wider font keeps "Completed · 999,999 rows" too.
+    expect(value(beside, '--run-room')).toMatch(/^2[4-9]ch$/)
+    expect([value(beside, 'flex-basis'), value(beside, 'min-width')]).toEqual(['var(--run-room)', 'var(--run-room)'])
+    // Only once the last group has folded may the summary shrink to its icon.
+    expect(toolbarFolds.at(-1)).toBe('show')
+    expect(value(folded, 'min-width')).toBe('var(--varia-glyph-sm)')
+    // A fact that does not fit wraps below the one line drawn.
+    expect([value('.run-summary', 'flex-wrap'), value('.run-summary', 'height'), value('.output-status', 'overflow')]).toEqual(['wrap', 'var(--varia-line-xs)', 'hidden'])
+    expect(value('.run-outcome > strong', 'text-overflow')).toBe('ellipsis')
+  })
+  it('gives a pinned or sorting header its name first, and the selected result its facts before the tabs', () => {
+    const rules = stylesheetRules().filter(rule => rule.at.length === 0)
+    const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
+    const header = '.rg-ch:is(.is-pinned, :has(> .rg-cs.busy))'
+    expect(value(header, 'display')).toBe('flex')
+    expect(value(`${header} > :is(.rg-cn, .rg-ct)`, 'text-overflow')).toBe('ellipsis')
+    // Any weight that is not far greater takes a fraction of a pixel from the other, which already ends it in an ellipsis.
+    expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
+    expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
+    expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
   })
   it('keeps the progress popover by the trigger and inside its own window in a narrow split', () => {
     const progress = stylesheetRules().find(rule => rule.selector === '.output-progress')

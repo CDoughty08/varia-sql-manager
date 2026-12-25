@@ -70,7 +70,8 @@ export const svgIcons = {
   'dock-right': { path: 'M2.5 3.5h11v9h-11ZM9.5 3.5v9M10.5 6.5h2M10.5 8.5h2M10.5 10.5h2', use: 'Dock a side panel on the right: a window with its right strip marked (the column profile\'s Move to Right).' },
   'agent-schedule': { path: 'M2.5 3.5h11v10h-11ZM2.5 6.5h11M5.5 2v3M10.5 2v3M4.5 9.5h2M7 9.5h2M9.5 9.5h2M4.5 11.5h2M7 11.5h2', use: 'SQL Server Agent: schedules (a calendar page).' },
   'search-cells': { path: 'M2.5 2.5h4v4h-4ZM9.5 2.5h4v4h-4ZM2.5 9.5h4v4h-4ZM9.5 9.5h4v4h-4Z', use: 'Cells mode in the results toolbar search box.' },
-  'search-columns': { path: 'M2.5 2.5h4v11h-4ZM9.5 2.5h4v11h-4ZM2.5 5.5h4M9.5 5.5h4', use: 'Columns mode in the results toolbar search box.' }
+  'search-columns': { path: 'M2.5 2.5h4v11h-4ZM9.5 2.5h4v11h-4ZM2.5 5.5h4M9.5 5.5h4', use: 'Columns mode in the results toolbar search box.' },
+  'choose-columns': { path: 'M8.5 13.5h-5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v4M6.5 2.5v11M10.5 2.5v5M9.5 11.5l1.5 1.5 3-3.5', use: 'Choose Columns: the results toolbar\'s column picker and its command (columns with a check).' }
 } as const satisfies Record<string, { readonly path: string; readonly use: string }>
 export type SvgIconId = keyof typeof svgIcons
 /** The stroke width of Varia's icons, in px at the 16 px grid. */

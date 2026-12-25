@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (59)
+## Varia's icons (60)
 
 | Id | Use |
 | --- | --- |
@@ -72,6 +72,7 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `agent-schedule` | SQL Server Agent: schedules (a calendar page). |
 | `search-cells` | Cells mode in the results toolbar search box. |
 | `search-columns` | Columns mode in the results toolbar search box. |
+| `choose-columns` | Choose Columns: the results toolbar's column picker and its command (columns with a check). |
 
 ## Codicons (139)
 

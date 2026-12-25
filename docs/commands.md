@@ -232,7 +232,7 @@ keys it uses are listed below.
 | Describe Output Schema… | `editor.describeOutputSchema` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | — |
 | Copy (not in the palette) | `output.copy` | Ctrl+C (`outputGridFocus`) | Ctrl+C (`outputGridFocus`) | ⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy |
 | Copy with Headers (not in the palette) | `output.copyWithHeaders` | Ctrl+Shift+C (`outputGridFocus`) | Ctrl+Shift+C (`outputGridFocus`) | ⇧⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy with Headers |
-| Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Raw |
+| Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Special › Copy Raw |
 | Copy as Quoted TSV (Excel) (not in the palette) | `output.copyAsQuotedTsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as Quoted TSV (Excel) |
 | Copy as CSV (not in the palette) | `output.copyAsCsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as CSV |
 | Copy as JSON (not in the palette) | `output.copyAsJson` | — | — | — | Always | Query Output context menu › Copy Special › Copy as JSON |
@@ -245,15 +245,15 @@ keys it uses are listed below.
 | Save Results As… | `output.saveResultsAs` | Ctrl+S (`outputGridFocus`) | Ctrl+S (`outputGridFocus`) | ⌘S (`outputGridFocus`) | Always | Query Output context menu › Save Results As…; Results toolbar › More results tools › Save Results As… |
 | Close Results | `output.closeResults` | — | — | — | `!documentBusy` | Query Output context menu › Close Results; Results toolbar › More results tools › Close Results |
 | Close Result | `output.closeResult` | — | — | — | `!documentBusy` | Query Output context menu › Close Just This Result |
-| Show Spaces and Tabs in Results | `output.showSpaces` | — | — | — | Always; checked when `resultsWhitespaceSpaces` | Query Output context menu › Show Spaces and Tabs; Results toolbar › More results tools › Show Spaces and Tabs |
-| Show All White Space in Results | `output.showAllWhitespace` | — | — | — | Always; checked when `resultsWhitespaceAll` | Query Output context menu › Show All White Space; Results toolbar › More results tools › Show All White Space |
+| Show Spaces and Tabs in Results | `output.showSpaces` | — | — | — | Always; checked when `resultsWhitespaceSpaces` | Query Output context menu › View › Show Spaces and Tabs; Results toolbar › More results tools › Show Spaces and Tabs |
+| Show All White Space in Results | `output.showAllWhitespace` | — | — | — | Always; checked when `resultsWhitespaceAll` | Query Output context menu › View › Show All White Space; Results toolbar › More results tools › Show All White Space |
 | Sort Ascending (not in the palette) | `output.sortAscending` | — | — | — | Always | Query Output context menu › Sort Ascending |
 | Sort Descending (not in the palette) | `output.sortDescending` | — | — | — | Always | Query Output context menu › Sort Descending |
 | Then Sort Ascending (not in the palette) | `output.thenSortAscending` | — | — | — | Always | Query Output context menu › Then Sort Ascending |
 | Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort Descending |
 | Clear Sort (not in the palette) | `output.clearSort` | — | — | — | Always | Query Output context menu › Clear Sort |
 | Fit Column (not in the palette) | `output.fitColumn` | — | — | — | Always | Query Output context menu › Fit Column |
-| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Columns… |
+| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Choose Columns… |
 | Pin or Unpin Column (not in the palette) | `output.pinColumn` | — | — | — | Always | Query Output context menu › Columns › Pin / Unpin Column |
 | Pin Columns Up to Here (not in the palette) | `output.pinColumnsUpToHere` | — | — | — | Always | Query Output context menu › Columns › Pin Columns Up to Here |
 | Unpin All Columns | `output.unpinAllColumns` | — | — | — | Always | Query Output context menu › Columns › Unpin All Columns |
@@ -272,8 +272,8 @@ keys it uses are listed below.
 | Filter for Duplicate Rows (not in the palette) | `output.filterDuplicateRows` | — | — | — | Always | Query Output context menu › Filter › Filter for Duplicate Rows |
 | Keep Selected Rows (not in the palette) | `output.keepSelectedRows` | — | — | — | Always | Query Output context menu › Filter › Keep Selected Rows |
 | Clear Filters (not in the palette) | `output.clearFilters` | Ctrl+Shift+L (`outputGridFocus`) | Ctrl+Shift+L (`outputGridFocus`) | ⇧⌘L (`outputGridFocus`) | Always | Query Output context menu › Filter › Clear Filters |
-| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Characters |
-| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Bytes |
+| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Length in Characters |
+| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Length in Bytes |
 | Highlight Rows (not in the palette) | `output.highlightRows` | Ctrl+Shift+H (`outputGridFocus`) | Ctrl+Shift+H (`outputGridFocus`) | ⇧⌘H (`outputGridFocus`) | Always | — |
 | Highlight Rows Yellow (not in the palette) | `output.highlightYellow` | — | — | — | Always | Query Output context menu › Highlight › Yellow |
 | Highlight Rows Green (not in the palette) | `output.highlightGreen` | — | — | — | Always | Query Output context menu › Highlight › Green |
@@ -283,12 +283,12 @@ keys it uses are listed below.
 | Clear Highlight (not in the palette) | `output.clearHighlight` | — | — | — | Always | Query Output context menu › Highlight › Clear Highlight |
 | Clear All Highlights (not in the palette) | `output.clearAllHighlights` | — | — | — | Always | Query Output context menu › Highlight › Clear All Highlights |
 | Compare with Previous Result | `output.compareWithPrevious` | — | — | — | Always | Query Output context menu › Compare with Previous Result |
-| Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare…; Results toolbar › More results tools › Compare… |
+| Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare Results…; Results toolbar › More results tools › Compare Results… |
 | Pin as Baseline… | `output.pinBaseline` | — | — | — | Always | Query Output context menu › Pin as Baseline…; Results toolbar › More results tools › Pin as Baseline… |
-| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot Results…; Results toolbar › More results tools › Pivot… |
+| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot Results…; Results toolbar › More results tools › Pivot Results… |
 | Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Update Pivot |
 | Transpose Results | `output.transpose` | — | — | — | Always; checked when `resultsGridTransposed` | Query Output context menu › Transpose › Transposed; Results toolbar › More results tools › Transposed |
-| Load Result into Memory | `output.loadIntoMemory` | — | — | — | Always | Results toolbar › More results tools › Load into Memory |
+| Load into Memory | `output.loadIntoMemory` | — | — | — | Always | Results toolbar › More results tools › Load into Memory |
 | Load Sample… | `output.loadSample` | — | — | — | Always | Results toolbar › More results tools › Load Sample… |
 | Transpose Selected Rows | `output.transposeSelectedRows` | — | — | — | Always | Query Output context menu › Transpose › Selected Rows |
 | Transpose Using Column as Headers | `output.transposeWithHeaders` | — | — | — | Always | Query Output context menu › Transpose › Using Column as Headers |
@@ -305,18 +305,18 @@ keys it uses are listed below.
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
 | Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
-| Show Cell Preview | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
+| Cell Preview Panel | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › View › Cell Preview Panel; Results toolbar › More results tools › Cell Preview Panel |
 | Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | `activeDocumentIsQuery` | Cell preview context menu › Close Cell Preview |
-| Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |
+| Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview: Dock on Left |
 | Cell Preview: Move to Left (not in the palette) | `output.moveCellPreviewLeft` | — | — | — | Always | Cell preview context menu › Move to Left |
 | Cell Preview: Move to Right (not in the palette) | `output.moveCellPreviewRight` | — | — | — | Always | Cell preview context menu › Move to Right |
-| Show Column Profile | `output.toggleColumnProfile` | — | — | — | `activeDocumentIsQuery`; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
+| Column Profile | `output.toggleColumnProfile` | — | — | — | `activeDocumentIsQuery`; checked when `resultsColumnProfile` | Query Output context menu › View › Column Profile; Results toolbar › More results tools › Column Profile |
 | Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | `activeDocumentIsQuery` | Column profile context menu › Close Column Profile |
-| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | `activeDocumentIsQuery`; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
-| Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile on Left |
+| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | `activeDocumentIsQuery`; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Column Profile: Selected Columns Only; Column profile context menu › Selected Columns Only |
+| Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile: Dock on Left |
 | Column Profile: Move to Left (not in the palette) | `output.moveProfileLeft` | — | — | — | Always | Column profile context menu › Move to Left |
 | Column Profile: Move to Right (not in the palette) | `output.moveProfileRight` | — | — | — | Always | Column profile context menu › Move to Right |
-| Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | `activeDocumentIsQuery`; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
+| Results as Tabs | `output.toggleResultsTabs` | — | — | — | `activeDocumentIsQuery`; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
 | Next Result | `output.nextResult` | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | ⌃⌥⇟ | `hasResultSets` | — |
 | Previous Result | `output.previousResult` | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | ⌃⌥⇞ | `hasResultSets` | — |
 | Go to Result 1 | `output.goToResult1` | Ctrl+1 (`resultsFocus && multipleResults`) | Ctrl+1 (`resultsFocus && multipleResults`) | ⌘1 (`resultsFocus && multipleResults`) | `hasResults` | — |
@@ -331,7 +331,7 @@ keys it uses are listed below.
 | Next Result View | `output.nextResultView` | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | ⌃⌥⇧⇟ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
-| Show Row Size in Results | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Row Size | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › View › Row Size; Results toolbar › More results tools › Row Size |
 | Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
@@ -1405,7 +1405,6 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `0_session` | View Cached Plan | `activity.viewCachedPlan` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `1_copy` | **C**opy | `output.copy` | Always |
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Cop**y** Column Name | `output.copyColumnName` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare` |
@@ -1418,23 +1417,19 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | Filt**e**r › | Submenu: Query Output context menu › Filter | `outputView == 'grid' \|\| outputLiveFilterable` |
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Com**p**are… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pin as Baseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Com**p**are Results… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Pin as **B**aseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Pivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `2_width` | Columns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_width` | Vie**w** › | Submenu: Query Output context menu › View | `outputView == 'grid' \|\| outputView == 'live'` |
 | `3_compare` | Go to Ne**x**t Difference | `output.compareNextDifference` | `outputGridComparison` |
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
 
@@ -1442,6 +1437,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_raw` | Copy **R**aw | `output.copyRaw` | Always |
 | `1_formats` | Copy as **Q**uoted TSV (Excel) | `output.copyAsQuotedTsv` | Always |
 | `1_formats` | **C**opy as CSV | `output.copyAsCsv` | Always |
 | `1_formats` | Copy as **J**SON | `output.copyAsJson` | Always |
@@ -1495,6 +1491,16 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_visibility` | **H**ide Column | `output.hideColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `2_visibility` | **S**how All Columns | `output.showAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `3_picker` | **C**hoose Columns… | `output.columnPicker` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+
+#### Query Output context menu › View
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_text` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `1_text` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `2_show` | **C**ell Preview Panel | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
+| `2_show` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
+| `2_show` | Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
 
 #### Panel tab context menu (`dockTab.context`)
 
@@ -1711,24 +1717,24 @@ Click ⋯ (More results tools) on the results toolbar or press Enter or Space on
 | --- | --- | --- | --- |
 | `1_layout` | Results as Ta**b**s | `output.toggleResultsTabs` | Always |
 | `1_layout` | **G**o to Result… | `output.goToResult` | Always |
-| `2_view` | **P**ivot… | `output.pivot` | Always |
-| `2_view` | **C**ompare… | `output.compare` | Always |
+| `2_view` | **P**ivot Results… | `output.pivot` | Always |
+| `2_view` | **C**ompare Results… | `output.compare` | Always |
 | `2_view` | Pin as Baseline… | `output.pinBaseline` | Always |
 | `2_view` | **T**ransposed | `output.transpose` | Always |
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
-| `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
-| `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
-| `2_view` | Columns… | `output.columnPicker` | Always |
-| `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
-| `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
+| `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | `outputToolsBigQuery` |
+| `2_view` | Load Sa**m**ple… | `output.loadSample` | `outputToolsBigQuery && !resultsGridComparison` |
+| `2_view` | Choose Columns… | `output.columnPicker` | Always |
+| `3_show` | Cell Preview Panel | `output.toggleCellPreview` | Always |
+| `3_show` | Cell Preview: Doc**k** on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
-| `3_show` | Profile Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
-| `3_show` | Column Profile on Left | `output.toggleProfileLeft` | Always |
+| `3_show` | Column Profile: Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
+| `3_show` | Column Profile: Dock on Left | `output.toggleProfileLeft` | Always |
 | `3_show` | Row Si**z**e | `output.toggleRowSize` | Always |
 | `4_text` | **S**how Spaces and Tabs | `output.showSpaces` | Always |
 | `4_text` | Show All **W**hite Space | `output.showAllWhitespace` | Always |
-| `4_text` | So**r**t Text by Characters | `output.sortTextByChars` | Always |
-| `4_text` | Sort Text b**y** Bytes | `output.sortTextByBytes` | Always |
+| `4_text` | So**r**t Text by Length in Characters | `output.sortTextByChars` | Always |
+| `4_text` | Sort Text b**y** Length in Bytes | `output.sortTextByBytes` | Always |
 | `5_compare` | **M**atch Rows By… | `output.compareMatch` | `resultsGridComparison` |
 | `5_compare` | Chang**e**s Only | `output.compareChangesOnly` | `resultsGridComparison` |
 | `5_compare` | O**n**e Row per Entry | `output.compareOneRow` | `resultsGridComparison` |
@@ -1740,7 +1746,7 @@ Click ⋯ (More results tools) on the results toolbar or press Enter or Space on
 | `5_compare` | Go to Next Difference | `output.compareNextDifference` | `resultsGridComparison` |
 | `5_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `resultsGridComparison` |
 | `6_export` | Export All Results to Excel… | `output.exportAllExcel` | Always |
-| `6_export` | Save Results to Big**Q**uery Table… | `bigquery.saveResultsToTable` | Always |
+| `6_export` | Save Results to Big**Q**uery Table… | `bigquery.saveResultsToTable` | `outputToolsBigQuery` |
 | `z_close` | C**l**ose Results | `output.closeResults` | Always |
 
 #### Peek Properties context menu (`peek.properties.context`)
@@ -1851,7 +1857,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (259)
+## Context keys (260)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1991,14 +1997,14 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsWhitespaceAll` | boolean | state | The results grid marks every white space character, line breaks included (Show All White Space in Results). |
 | `resultsSortTextChars` | boolean | state | Sorted results grids order text columns by their length in characters (Sort Text by Length in Characters). |
 | `resultsSortTextBytes` | boolean | state | Sorted results grids order text and binary columns by their length in bytes (Sort Text by Length in Bytes). |
-| `resultsCellPreview` | boolean | state | The cell preview panel shows beside the results (Show Cell Preview). |
-| `resultsCellPreviewLeft` | boolean | state | The cell preview docks on the left of the results (Cell Preview on Left). |
-| `resultsColumnProfile` | boolean | state | The column profile panel shows beside the results (Show Column Profile). |
-| `resultsProfileLeft` | boolean | state | The column profile docks on the left of the results (Column Profile on Left). |
+| `resultsCellPreview` | boolean | state | The cell preview panel shows beside the results (Cell Preview Panel). |
+| `resultsCellPreviewLeft` | boolean | state | The cell preview docks on the left of the results (Cell Preview: Dock on Left). |
+| `resultsColumnProfile` | boolean | state | The column profile panel shows beside the results (Column Profile). |
+| `resultsProfileLeft` | boolean | state | The column profile docks on the left of the results (Column Profile: Dock on Left). |
 | `resultsProfileSelectedOnly` | boolean | state | The column profile lists only the selected columns (Column Profile: Selected Columns Only). |
 | `resultsGridTransposed` | boolean | state | The results grid that last had the focus in the active query is drawn transposed (Transpose Results); in a results grid's own menu, that grid is. |
-| `resultsTabs` | boolean | state | Results show as tabs, one at a time, rather than stacked (Show Results as Tabs). |
-| `resultsRowSize` | boolean | state | A bar behind each row number shows the row's size (Show Row Size in Results). |
+| `resultsTabs` | boolean | state | Results show as tabs, one at a time, rather than stacked (Results as Tabs). |
+| `resultsRowSize` | boolean | state | A bar behind each row number shows the row's size (Row Size). |
 | `hasBookmarks` | boolean | state | An open document has a bookmark. |
 | `activeDocumentHasBookmarks` | boolean | state | The active document has a bookmark. |
 | `anyDocumentDirty` | boolean | state | Some open document has unsaved changes. |
@@ -2114,6 +2120,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasTargetIsScript` | boolean | target | The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
+| `outputToolsBigQuery` | boolean | target | The results toolbar's menu is for a query that can return BigQuery results: a BigQuery query, or one that also runs on a BigQuery connection. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |
 | `comparisonExactText` | boolean | state | That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle). |
 | `comparisonOneRow` | boolean | state | That comparison shows one row per entry (its Layout is One row). |

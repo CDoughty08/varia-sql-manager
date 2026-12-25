@@ -404,6 +404,8 @@ export class GridView {
   private filtered: ReadonlySet<number>
   private filterable: ReadonlySet<number> | undefined
   private notes: HeaderNotes | undefined
+  /** Why every sort button and funnel waits, while a sort or filter building the view holds them off. */
+  private held: string | undefined
   /** The row-size bar's sizes for the handle shown, while the bar is on. */
   private sizes: RowSizes | undefined
   private rowHeader = 0
@@ -721,9 +723,11 @@ export class GridView {
     this.schedule()
   }
   /** `headerColumn` (a transposed grid's): a column, or null for none; absent leaves it as it is. */
-  update(o: { resultCount: number; showTypes?: boolean; whitespace?: WhitespaceMode; sort?: readonly HeaderSortKey[]; rowSize?: boolean; filtered?: ReadonlySet<number>; filterable?: ReadonlySet<number> | null; headerColumn?: number | null; busy?: GridBusy | null; notes?: HeaderNotes | null }): void {
-    if (o.notes !== undefined && (o.notes ?? undefined) !== this.notes) {
-      this.notes = o.notes ?? undefined
+  update(o: { resultCount: number; showTypes?: boolean; whitespace?: WhitespaceMode; sort?: readonly HeaderSortKey[]; rowSize?: boolean; filtered?: ReadonlySet<number>; filterable?: ReadonlySet<number> | null; headerColumn?: number | null; busy?: GridBusy | null; notes?: HeaderNotes | null; held?: string | null }): void {
+    const notes = o.notes === undefined ? this.notes : o.notes ?? undefined, held = o.held === undefined ? this.held : o.held ?? undefined
+    if (notes !== this.notes || held !== this.held) {
+      this.notes = notes
+      this.held = held
       // Every sort button and funnel paints its tooltip again.
       for (const header of this.headerSlots) { if (header.sort) header.sort.state = '0000'; if (header.funnel) header.funnel.note = '0000' }
       for (const header of this.pinnedHeaderSlots) { if (header.sort) header.sort.state = '0000'; if (header.funnel) header.funnel.note = '0000' }
@@ -3131,13 +3135,13 @@ export class GridView {
   /** A column's funnel, filled while the column has a filter. */
   private paintFunnel(funnel: FunnelButton, column: number): void {
     const on = this.filtered.has(column)
-    const note = this.notes?.where ?? ''
+    const note = this.held ?? this.notes?.where ?? ''
     if (on === funnel.on && note === (funnel.note ?? '')) return
     funnel.note = note
     funnel.on = on
     funnel.el.classList.toggle('on', on)
     funnel.glyph.className = codiconClass(on ? 'filter-filled' : 'filter')
-    funnel.el.title = `Filter column values${note}${on ? ' (filtered)' : ''}`
+    funnel.el.title = this.held ?? `Filter column values${note}${on ? ' (filtered)' : ''}`
   }
 
   /** Whether a column's header has a funnel. */
@@ -3170,7 +3174,7 @@ export class GridView {
    *  while its header is hovered. */
   private paintSort(target: HTMLElement, sort: SortButton, column: number): void {
     const key = this.sortKeys.get(column), busy = this.busy?.column === column ? this.busy : undefined
-    const state = (key ? `${key.at}:${key.descending ? 1 : 0}:${this.sortKeys.size}` : '') + (busy ? `|${busy.percent ?? '-'}` : '') + (this.notes ? `|${this.notes.where}|${this.notes.refused.get(column) ?? ''}` : '')
+    const state = (key ? `${key.at}:${key.descending ? 1 : 0}:${this.sortKeys.size}` : '') + (busy ? `|${busy.percent ?? '-'}` : '') + (this.notes ? `|${this.notes.where}|${this.notes.refused.get(column) ?? ''}` : '') + (this.held ? '|held' : '')
     if (state === sort.state) return
     sort.state = state
     sort.el.classList.toggle('on', !!key)
@@ -3181,7 +3185,7 @@ export class GridView {
     sort.glyph.className = codiconClass(key?.descending ? 'arrow-down' : 'arrow-up')
     sort.order.nodeValue = key && this.sortKeys.size > 1 ? String(key.at + 1) : ''
     const refused = this.notes?.refused.get(column)
-    sort.el.title = refused ?? (!key ? 'Sort ascending' : key.descending ? 'Clear sort' : 'Sort descending') + (this.notes?.where ?? '')
+    sort.el.title = this.held ?? refused ?? (!key ? 'Sort ascending' : key.descending ? 'Clear sort' : 'Sort descending') + (this.notes?.where ?? '')
     if (key && key.at === 0) target.setAttribute('aria-sort', key.descending ? 'descending' : 'ascending')
     else target.removeAttribute('aria-sort')
   }
