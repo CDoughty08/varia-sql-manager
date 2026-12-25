@@ -391,7 +391,7 @@ describe('designer layout rules', () => {
     // With every button folded, separators and the spacer give their room before Close or More actions is cut off, in the
     // Data Viewers bar too (the smoke suite measures the other bars), and below the narrowest editor pane so does the state's name.
     expect(css).toMatch(/\n:is\(\.ssis-exec-log-toolbar, \.ssis-problems-toolbar, \.ssis-dv-bar\):not\(:has\(\[data-overflow-item\]:not\(\[data-overflowed\]\)\)\) \{\n  & > \.ssis-bar-sep \{ display: none; \}\n  & > \.ssis-bar-spacer \{ min-width: 0; \}/)
-    expect(rule('.ssis-dv-panel')).toContain('container: ssis-dv / inline-size;')
+    expect(css).toContain('\n.ssis-dv-panel {\n  container: ssis-dv / inline-size;')
     expect(inContainer('ssis-dv (max-width: 319px)')).toMatch(/\.ssis-pill\[role="status"\] > \.reserved-label \{ position: absolute;/)
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
     // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
