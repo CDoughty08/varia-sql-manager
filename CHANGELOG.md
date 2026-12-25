@@ -194,7 +194,10 @@
 - **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it, and after a run it goes back to the section you were in. Restore Files and Filegroups asks you to check a file in a neutral line instead of an error, and checking one no longer moves the list.
 - **Tidier grids:** New Database shows File Type and Filegroup in full for the files you add and lists its steps in the size of the text around them. Table Designer's column grid no longer shows part of a second outline, and rows fill User Mapping and Securables to the edge.
 
-<!-- ui-fixes:diffs -->
+- **Table Designer stays still while it saves:** Saving, **Stop**, errors and "was created" no longer push the column grid down and back. What is running shows on the designer's toolbar, and how it ended shows in a notification: an error stays until you change the design, save again or dismiss it, and names its table when you are in another tab. A created table has a **Read-only** label, and a design kept from the last session a **Restored** one, that say why. After **Stop** the keyboard is back in the grid.
+- **Comparisons keep the layout you choose:** **Side by side** in Query History's **Diff with Active Tab**, in **Compare With…** and in SSIS Studio's comparisons now shows two columns at any width. Before, a narrower pane silently turned to the inline view while the switch still said otherwise.
+- **Query History's comparison fits its pane:** It follows the window's height, so its last lines can be scrolled to in a smaller window and no empty strip is left in a larger one.
+- **Compare With… says which side is which:** Each side's heading sits exactly over its own script and follows the divider as you drag it. In the inline view the two headings are one, a line for each side. In a narrow pane the toolbar shows icons, with **Left** and **Right** on the two that open a query, instead of a scroll bar and a cut-off **Copy Diff**.
 
 #### Monitoring
 

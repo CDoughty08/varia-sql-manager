@@ -196,7 +196,12 @@ export const designerStrings = {
   changeScriptTitle: 'Save Change Script',
   /** Not verified against SSMS 22. */
   changeScriptPrompt: 'Do you want to save this change script to a text file?',
-  saved: (label: string) => `${label} was created. Changing an existing table in the designer is not available yet.`,
+  saved: (label: string) => `${label} was created.`,
+  savedChip: 'Read-only',
+  savedDetail: (label: string) => `${label} was created. Changing an existing table in the designer is not available yet.`,
+  restoredChip: 'Restored',
+  reading: 'Reading the database…',
+  savingStatus: 'Saving the table…',
   stopped: 'The save was stopped. SQL Server rolled back the table; nothing was created.',
   stoppedUnknown: 'The save was stopped, but SQL Server did not confirm it in time, so whether the table was created is unknown. Refresh Object Explorer to check.',
   disconnected: 'The server was disconnected. Reconnect it to save this table.',

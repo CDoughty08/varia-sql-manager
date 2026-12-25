@@ -4,6 +4,7 @@ import { expect, it } from 'vitest'
 
 it('attaches Monaco diff editors only through ownDiffEditor', () => {
   const offenders: string[] = []
+  const drawn: string[] = []
   const creators: string[] = []
   for (const file of readdirSync('src', { recursive: true, encoding: 'utf8' })) {
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue
@@ -14,6 +15,10 @@ it('attaches Monaco diff editors only through ownDiffEditor', () => {
     const created = source.match(/\bcreateDiffEditor\s*(?:\?\.)?\s*\(/g)?.length ?? 0
     if (!created) continue
     creators.push(file.replace(/\\/g, '/'))
+    // Every diff has a switch that names its layout, so Monaco must not change it in a narrow pane; and Monaco's layout()
+    // without a size measures the height it last wrote, so a diff sizes itself or is given its host's size.
+    if ((source.match(/\buseInlineViewWhenSpaceIsLimited: false\b/g)?.length ?? 0) < created) drawn.push(file + ' goes inline by itself')
+    if (!/\bautomaticLayout: true\b/.test(source) && !/\.layout\?\.\(\{ width: host\.clientWidth, height: host\.clientHeight \}\)/.test(source)) drawn.push(file + ' keeps its first height')
     const importsOwner = /\bimport\s*\{[^}]*\bownDiffEditor\b[^}]*\}\s*from\s*['"][^'"]*\/own-diff-editor['"]/.test(source)
     if (!importsOwner || (source.match(/\bownDiffEditor\s*\(/g)?.length ?? 0) < created) {
       offenders.push(file + ' creates a diff editor without ownDiffEditor')
@@ -21,4 +26,5 @@ it('attaches Monaco diff editors only through ownDiffEditor', () => {
   }
   expect(creators).toContain('renderer/src/diff/ObjectDiffDocument.tsx')
   expect(offenders).toEqual([])
+  expect(drawn).toEqual([])
 })

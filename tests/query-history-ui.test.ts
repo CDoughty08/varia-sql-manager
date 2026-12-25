@@ -700,8 +700,9 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     const releases: string[] = []
     const view = { dispose: () => { releases.push('view') } }
     const setModel = vi.fn((value: unknown) => { if (value === null) releases.push('detach') })
+    const options: unknown[] = []
     const editor = {
-      createDiffEditor: () => ({
+      createDiffEditor: (_host: HTMLElement, chosen: unknown) => (options.push(chosen), {
         createViewModel: () => view,
         setModel,
         updateOptions: vi.fn(),
@@ -720,6 +721,8 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(toggle().disabled).toBe(false))
     await act(async () => { toggle().click() })
     expect(setModel.mock.calls[0]?.[0]).toBe(view)
+    // It follows the pane's height as well as its width, in the layout the switch names.
+    expect(options).toMatchObject([{ automaticLayout: true, renderSideBySide: true, useInlineViewWhenSpaceIsLimited: false }])
     expect(releases).toEqual([])
     await act(async () => { toggle().click() })
     expect(releases).toEqual(['detach', 'editor', 'view', 'SELECT 42;', 'SELECT 0;'])

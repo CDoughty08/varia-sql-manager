@@ -3796,10 +3796,12 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .table-designer { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .table-designer-toolbar { display: flex; align-items: center; gap: 2px; padding: 2px 6px; background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-toolbar-border); }
 .table-designer-toolbar .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
-.table-designer-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: var(--varia-size-sm); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border-bottom: 1px solid var(--varia-editorWidget-border); overflow-wrap: anywhere; }
-.table-designer-bar.error { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
-.table-designer-bar.warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.table-designer-bar > span:not(.codicon) { flex: 1; min-width: 0; }
+/* What is running and the design's state keep to the toolbar's right end, in its height: the grid below never moves. */
+.table-designer-status { flex: 0 1 auto; min-width: 0; margin-inline: auto var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
+.table-designer-toolbar > .ui-button { flex: none; }
+.table-designer-chip { font-size: var(--varia-size-sm); }
+.table-designer-chip-detail { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
+.table-designer-problem { flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: safe center; padding: var(--varia-space-4); overflow: auto; }
 .table-designer-main { flex: 1; min-height: 0; display: flex; }
 .table-designer-content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .table-designer-top { flex: 0 0 55%; min-height: 60px; display: flex; overflow: hidden; }
@@ -14669,9 +14671,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   .tab-studio-live-dot { forced-color-adjust: none; background: CanvasText; }
 }
 /* Object / Schema Diff document (QOL-14): fixed-height toolbar & metadata headers above Monaco Diff Editor. */
-.object-diff-document { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: clip; }
-.object-diff-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-editorGroup-border); font-size: var(--varia-size-xs); overflow-x: auto; overflow-y: hidden; }
-.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.object-diff-document { container: object-diff / inline-size; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: clip; }
+.object-diff-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-editorGroup-border); font-size: var(--varia-size-xs); overflow: hidden; }
+.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
 .object-diff-toolbar-actions { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .object-diff-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); white-space: nowrap; cursor: pointer; }
 .object-diff-btn:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
@@ -14680,6 +14682,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-btn-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-focusBorder); }
 .object-diff-sep { width: 1px; height: 14px; background: var(--varia-editorGroup-border); margin: 0 2px; flex-shrink: 0; }
 .object-diff-headers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex-shrink: 0; background: var(--varia-editorWidget-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+/* Side by side, each header covers its own editor and follows the divider; until there are editors, where Monaco first puts it (its overview is 30 px). */
+.object-diff-headers[data-layout="split"] { grid-template-columns: minmax(0, var(--object-diff-left, calc((100% - 30px) / 2))) minmax(0, 1fr); }
 .object-diff-side-header { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px var(--varia-space-3); }
 .object-diff-side-header + .object-diff-side-header { border-left: 1px solid var(--varia-editorGroup-border); }
 .object-diff-side-top { display: flex; align-items: center; gap: var(--varia-space-1); min-height: 18px; min-width: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-wrap: nowrap; overflow: hidden; }
@@ -14687,6 +14691,17 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-side-server { font-weight: 500; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-diff-side-db { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-diff-side-object { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Inline there is one editor, so the two sides are one header over all of it: a line each, in the height the columns have. */
+.object-diff-headers[data-layout="inline"] { grid-template-columns: minmax(0, 1fr); align-content: center; row-gap: 2px; padding: 4px var(--varia-space-3); }
+.object-diff-headers[data-layout="inline"] > .object-diff-side-header { flex-direction: row; align-items: center; gap: var(--varia-space-2); padding: 0; border-left: 0; }
+.object-diff-headers[data-layout="inline"] .object-diff-side-role { min-width: 7ch; }
+.object-diff-headers[data-layout="inline"] .object-diff-side-top { flex: 0 1 auto; }
+.object-diff-headers[data-layout="inline"] .object-diff-side-object { flex: 0 1 auto; min-width: 0; }
+/* A narrow comparison shows its verbs as icons, and which side the two that open a query are for. */
+@container object-diff (max-width: 900px) {
+  .object-diff-btn { position: relative; }
+  .object-diff-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
 .object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
 .object-diff-monaco-host { position: absolute; inset: 0; }

@@ -132,6 +132,8 @@ export default function MonacoDiffField({
       readOnly: true,
       originalEditable: false,
       renderSideBySide: sideBySideRef.current,
+      // The switch says which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
       enableSplitViewResizing: true,
       ignoreTrimWhitespace: false,
       automaticLayout: false,

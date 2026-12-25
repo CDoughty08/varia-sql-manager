@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
@@ -1204,6 +1205,19 @@ describe('ObjectDiffService actions & error handling', () => {
   })
 })
 
+describe('Object diff layout', () => {
+  it('fits its toolbar by showing icons in a narrow pane, and keeps the headers one height in both layouts', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\n\.object-diff-toolbar \{[^}]*overflow: hidden; \}/)
+    expect(css).toMatch(/\n\.object-diff-document \{ container: object-diff \/ inline-size;/)
+    expect(css).toMatch(/\n@container object-diff \(max-width: 900px\) \{[^@]*\n {2}\.object-diff-wide \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\);/)
+    expect(css).toMatch(/\n\.object-diff-headers\[data-layout="split"\] \{ grid-template-columns: minmax\(0, var\(--object-diff-left, calc\(\(100% - 30px\) \/ 2\)\)\) minmax\(0, 1fr\); \}/)
+    // Two lines of 18 px and 2 px between them: 12 px of padding beside each other, 8 px in one column.
+    expect(css).toMatch(/\n\.object-diff-headers\[data-layout="inline"\] \{ grid-template-columns: minmax\(0, 1fr\);[^}]*row-gap: 2px; padding: 4px /)
+    expect(css).toMatch(/\n\.object-diff-side-header \{[^}]*gap: 2px;[^}]*padding: 6px /)
+  })
+})
+
 describe('ObjectDiffDocument Monaco lifecycle', () => {
   it('mounts Monaco Diff Editor and cleanly disposes models and editor on unmount with zero leaks', async () => {
     const fixture = workbenchFixture()
@@ -1232,8 +1246,10 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     const disposeDiffEditor = vi.fn(() => { teardownOrder.push('diff.dispose') })
     let diffUpdateCb: (() => void) | undefined
     const getLineChanges = vi.fn(() => [{ originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 1, modifiedEndLineNumber: 2 }])
+    let leftWidth = 560, laidOut: (() => void) | undefined
     const createDiffEditor = vi.fn(() => ({
       createViewModel,
+      getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: leftWidth }), onDidLayoutChange: (listener: () => void) => { laidOut = listener; return { dispose: vi.fn() } } }),
       setModel: vi.fn((model: unknown) => {
         setModelCalls.push(model)
         if (model === null) teardownOrder.push('diff.setModel(null)')
@@ -1297,7 +1313,17 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     })
 
     expect(createDiffEditor).toHaveBeenCalledTimes(1)
-    expect(createDiffEditor).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ selectionClipboard: false }))
+    expect(createDiffEditor).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ selectionClipboard: false, useInlineViewWhenSpaceIsLimited: false }))
+    // Each header covers its own editor, also after the divider moves; inline, they are one header over the one editor.
+    const headers = container.querySelector<HTMLElement>('.object-diff-headers')!
+    const split = () => [headers.dataset.layout, headers.style.getPropertyValue('--object-diff-left')]
+    expect(split()).toEqual(['split', '560px'])
+    leftWidth = 310
+    laidOut!()
+    expect(split()).toEqual(['split', '310px'])
+    await act(async () => { fixture.objectDiff.toggleSideBySide(docId) })
+    expect(headers.dataset.layout).toBe('inline')
+    await act(async () => { fixture.objectDiff.toggleSideBySide(docId) })
     expect(createdModels).toHaveLength(2)
     expect(container.textContent).toContain('sql-prod')
     expect(container.textContent).toContain('sql-stage')
@@ -1403,6 +1429,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
         editor: {
           ...fixture.monaco.editor,
           createDiffEditor: vi.fn(() => ({
+            getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: 0 }), onDidLayoutChange: () => ({ dispose: vi.fn() }) }),
             createViewModel: vi.fn(() => ({ dispose: vi.fn() })),
             setModel: vi.fn(),
             updateOptions: vi.fn(),

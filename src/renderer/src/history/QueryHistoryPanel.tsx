@@ -141,7 +141,9 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     const diff = monaco.editor.createDiffEditor(container, {
       readOnly: true,
       renderSideBySide: sideBySide,
-      automaticLayout: false,
+      // The switch says which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
+      automaticLayout: true,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       contextmenu: false,
@@ -161,12 +163,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
       const next = editorOptions.getSnapshot()
       diff.updateOptions({ fontSize: next.fontSize ?? typeScale.md.size })
     })
-    const resize = observeResize(container, () => { diff.layout?.() })
-    const view = windowOf(container)
-    const raf = typeof view.requestAnimationFrame === 'function' ? view.requestAnimationFrame(() => diff.layout?.()) : null
     return () => {
-      if (raf !== null && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(raf)
-      resize.dispose()
       unsubOptions()
       models.dispose()
       diffRef.current = null
