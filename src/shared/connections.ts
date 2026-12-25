@@ -156,6 +156,10 @@ export function connectionKey(options: ProviderConnectionOptions): string {
     clean.encrypt ?? 'mandatory', clean.trustServerCertificate, clean.hostNameInCertificate ?? '', { ...otherDefaults, ...clean.advanced }, timeout])
 }
 
+/** The settings without the labels, which no key includes: one the schema refuses (a Custom environment still blank) must not
+ *  hide which connection they name. */
+export const unlabelled = <T extends ProviderConnectionOptions>(options: T): T => ({ ...options, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })
+
 /** Among profiles with matching connection settings, a selected alias owns its metadata. Otherwise use the sole
  *  matching entry or the one uniquely identified by the connection's current labels. */
 export function matchingAlias<T extends { id: string; options: ProviderConnectionOptions }>(matches: readonly T[], options: ProviderConnectionOptions, selectedId?: string): T | undefined {

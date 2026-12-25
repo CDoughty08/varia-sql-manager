@@ -102,9 +102,10 @@ keep their place.
 - **Outcomes** (a save, a switch, a send, a delete, a recycle, or why one failed) are a notification named for the
   object, or for the document and its server where there is no one object. There is one per document, the newest
   replacing the last. An error stays until the document no longer has it (for a link or a fix that failed, until one
-  works), and Reload clears what it made out of date. A second one stands beside it only when unsaved schedule changes
-  were dropped because their schedule was deleted. A started job has the one notification every Start has (**View
-  activity**).
+  works), and Reload clears what it made out of date. In jobs, alerts, operators, proxies and credentials, Reload with
+  unsaved changes asks first (`ReloadQuestion.tsx`), as closing the tab does. A second one stands beside it only when
+  unsaved schedule changes were dropped because their schedule was deleted. A started job has the one notification every
+  Start has (**View activity**).
 - **Progress** shows in the room the header has left over, or as a spinner alone, except in Agent Overview and the Log
   File Viewer.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
@@ -113,6 +114,24 @@ keep their place.
   document waits for.
 - **Narrow headers** give way in order: the path a step at a time (the server's name last), the words after the title,
   the state's words down to its icon, then the title. A job's **Compare…** and **Copy to Server…** become icons.
+- **Something new opens clean**, the same for New Job, New Alert, New Operator, New Proxy, New Credential and a new
+  schedule (`src/shared/agent/required.ts`). A required field says that it is empty once it is left empty (picking
+  another schedule leaves the one shown) or Save (Ctrl+S) is tried, in room kept for it, so neither the error nor Create
+  moves the fields. Create stays unavailable with what is missing in its tooltip. The tab's dot, the question on closing
+  and hot exit count it as unsaved only once it differs from how it opened (or a password is typed); a copy is unsaved
+  from the start. A value that is wrong rather than missing is said at once, and a password's confirmation that differs
+  once **Confirm password** was left, also when the password changes afterwards.
+- **Section marks.** A section with an error has a red mark after its tab's name, one with only warnings an amber
+  triangle. A new object shows none until something is typed, a required field is left empty or Save is tried, unless it
+  opened as a copy; until then `Problems` in Vitals says what a new job or schedule still needs, under the other
+  problems.
+- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `ObjectInspectorFrame` and Schedules)
+  while a save or a read turns its controls off. The control has it back once it can take it, or the one drawn in its
+  place, or else the section's tab; in Schedules the selected schedule's row, so a schedule just created has it. A
+  button that opens a part in its own place passes it into that part, and back when the part closes (`useFocusNext`): a
+  proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as
+  fields**. New Job's first choice passes it to the new job's Name, and attaching, removing, restoring or copying a
+  job's schedule to that schedule's row.
 - Only an error with no content to show, the choice a save against a changed object asks for, and the Log File Viewer's
   line about removed last runs are in the document.
 
@@ -299,6 +318,7 @@ Activity…**) opens one monitor over several servers (`src/shared/agent/fleet.t
 
 - Connected servers are filtered through `agentPlatform()`: Standard, Enterprise/Developer, Personal and Managed
   Instance.
+- A page opened for selected servers keeps to them through Disconnect and Reconnect; **Include all servers** ends that.
 - To protect the live-stream and statement budgets (`live.portStreams`, `live.statements`), at most 16 servers are
   followed at once (1 to 24: **Servers read at once** in **Environment › Live Data › Fleet Job Activity** and on the
   toolbar), with **Refresh every** at 15 to 300 s (30 s minimum for `agent.jobs.service`). Slots open in waves of 3
@@ -429,8 +449,8 @@ outcome), Start with a step menu (Start once at step, which leaves the job's sta
 Vitals rail (`Live Status`, `Identity`, `Problems`), Reload and Save, above tiles for `Last Run`, `Duration`, `Next Run`
 and `Owner`. The tabs (Ctrl+1 to 5):
 
-- **General**: name, owner (only sysadmin changes it), category, description, enabled, and **Targets**, which shows this
-  server only.
+- **General**: name, owner (only sysadmin changes it), category, description, enabled, and **Target Server**, always
+  this server.
 - **Steps**, **Schedules** and **History** (below). Changes from source replaces History while copying a job.
 - **Notifications & Alerts**: e-mail, page, net send, Windows event log and delete, each a level and an operator, with
   warnings for an operator's missing address or pager duty hours. Whether Database Mail can send is read through
@@ -439,8 +459,13 @@ and `Owner`. The tabs (Ctrl+1 to 5):
   grants `sp_update_alert` to no Agent role), and `New alert for this job…` opens New Alert with the job as its
   response.
 
+`Last Run` and `Duration` are always of one run: the outcome and start come from the same live sample, and the duration
+from that run's row in [History](#history), a dash until it is read (its tooltip says why, a missing connection
+included). The strip, Save and the tabs keep room for their longest usual words, so nothing beside them moves when a
+value arrives, Save starts to count or a section is marked.
+
 Another owner's job below sysadmin opens read-only with the reason. Edits mark the tab dirty, Save counts them ("Save ·
-2 changes") and closing asks to save.
+2", whose name and tooltip say "2 changes") and closing asks to save.
 
 #### Steps
 
@@ -448,8 +473,9 @@ A resizable list and editor. The list shows each step's number, type badge (`TSQ
 and where it goes on success and on failure, and marks the Start step. Reorder by drag, Move up and Move down, or Alt+Up
 and Alt+Down (Move Step Up, Move Step Down; not in a field or the command editor, where the keys open a list or move
 lines); moving the step shown keeps it shown. The draft keys steps rather than numbering them, so go-to targets follow
-the step they name. Delete acts at once; its banner names the steps that went to the deleted one and now quit reporting
-failure (as SSMS does), and Undo puts it all back.
+the step they name. Delete acts at once and moves the focus to the list (in Flow, to the docked editor), so Enter again
+deletes nothing. Its notification names the steps that went to the deleted one and now quit reporting failure (as SSMS
+does); Undo puts it all back, and the focus on the steps again.
 
 The editor shows the step's name and type, then the type's fields. The types come from the server's `syssubsystems`,
 within the [platform gates](#platform-gates).
@@ -457,6 +483,7 @@ within the [platform gates](#platform-gates).
 - **T-SQL**: a Monaco editor that completes against the step's database, with **Parse** and **Open in query window** (a
   new query tab on the job's connection and the step's database). Parse is `language.parse`: ScriptDom's parser on a
   large-stack backend thread, nothing runs; text nested more than 128 parentheses deep is reported too deep to parse.
+  Another command or type drops its result.
 - **PowerShell** and **CmdExec**: their own editors, with Run as (the SQL Server Agent service account, or a proxy
   granted to the step's type, `sp_help_proxy @subsystem_name`) and CmdExec's success exit code. **Load from file…**
   opens main's own dialog filtered to the type's scripts (`.ps1`, `.psm1`, `.psd1`; `.bat`, `.cmd`) plus All files. The
@@ -524,35 +551,40 @@ camera, zoom and label pool.
   Never runs, which is not said in a job with more steps than Varia reads: there Reached from adds "perhaps steps Varia
   does not read", and a Start past the steps read is named under Flow checks.
 - An action changed since the job was read is drawn in the accent and tagged "changed".
-- Beside the graph (under it in a narrow pane): the selected step's summary with **Reached from**, the **Flow checks**
-  and the key.
+- Beside the graph (under it in a narrow pane, which then scrolls, also with the wheel over a command that has nothing
+  more to scroll): the selected step's summary with **Reached from**, the **Flow checks** and the key.
 
 **Flow checks** are warnings that never block Save, and List tags the same steps: a step that never runs (Make Start
 step when its paths lead to the current Start step), a loop (Agent does not count passes), a loop with no way out, and
 the last step going to the next step (Quit reporting success).
 
-**Editing.** Click selects. Double-click, Enter or Edit step docks List's step editor beside the graph. Right-click
-(Control+click on macOS) or Shift+F10 opens the step's menu: Edit step, Start job at this step, Make Start step, On
-success ›, On failure ›, Add step after ›, Move up, Move down and Delete step (also Delete on the graph, ⌘⌫ on macOS).
-On macOS, whose native menus show no items built when they open, the three submenus are pickers. Dragging a port onto a
-step sets Go to step; dropping it on empty space opens that action's list; released off the canvas or without moving, it
-does nothing. Steps are never reordered by dragging nodes. Empty canvas, an edge or a pill has no menu.
+**Editing.** Click selects. Double-click, Enter or Edit step docks List's step editor beside the graph. Where the pane
+scrolls, the docked editor comes into view with the focus in it when it opens, and the graph when it closes, with the
+focus on the step; an editor beside the graph, opened from it, leaves the focus there. Right-click (Control+click on
+macOS) or Shift+F10 opens the step's menu: Edit step, Start job at this step, Make Start step, On success ›, On failure
+›, Add step after ›, Move up, Move down and Delete step (also Delete on the graph, ⌘⌫ on macOS). On macOS, whose native
+menus show no items built when they open, the three submenus are pickers. Dragging a port onto a step sets Go to step;
+dropping it on empty space opens that action's list; released off the canvas or without moving, it does nothing. Steps
+are never reordered by dragging nodes. Empty canvas, an edge or a pill has no menu.
 
 **View and keyboard.** The wheel scrolls, Ctrl+wheel zooms, and the toolbar has the shared zoom group: out, the
 percentage (back to 100%), in, and Fit to view (which goes below 25% for a long job). A visually hidden tree of the
 steps holds focus over the nodes and names each step with both actions, so the keyboard and screen readers have the
-whole graph; the selection comes into view as arrows move it. Scrolled out of view, the graph releases its canvas and
-GPU context and comes back where it was. Edits stay with the draft when the backend is lost; Start job at this step does
-not work then. Edit step links from History and the copy review open Flow's docked editor when Flow shows. Forced
-colors, or a GPU that cannot draw, leave List, and Flow says why.
+whole graph; the selection comes into view as arrows move it. When its pane changes size, the graph is placed again as
+it opened, or fitted again after Fit to view; a view the user panned or zoomed stays, moving only to keep a selected
+step it showed. Scrolled out of view, the graph releases its canvas and GPU context and comes back where it was. Edits
+stay with the draft when the backend is lost; Start job at this step does not work then. Edit step links from History
+and the copy review open Flow's docked editor when Flow shows. Forced colors, or a GPU that cannot draw, leave List, and
+Flow says why.
 
 **Show: Steps | Run | Live run** (`FlowRunPanel.tsx`, rules in `src/shared/agent/flow-run.ts`) draws a run over the
 graph from History's own `agent.history` view, which runs while an overlay shows even with History closed.
 
-- **Run** draws the run in the run box, which is History's selected run: picking in either picks in both. History has
-  **Show in Flow**, the panel **Open in History**. The path is bold with the order on each edge ("1 · 3" for an edge
-  taken twice). Each step says how its passes ended and how long they took: ×N with the last two passes, and its
-  retries. A pass is a step's rows up to its first row that is not a Retry. Steps never reached fade and say Not run.
+- **Run** draws the run in the run box at the top of its panel, which is History's selected run: picking in either picks
+  in both. History has **Show in Flow**, the panel **Open in History**. The path is bold with the order on each edge ("1
+  · 3" for an edge taken twice). Each step says how its passes ended and how long they took: ×N with the last two
+  passes, and its retries. A pass is a step's rows up to its first row that is not a Retry. Steps never reached fade and
+  say Not run.
 - A run whose rows History cut short draws no last edge and shows — for the steps past them. An edge the draft has
   changed since the run is left off rather than drawn wrong. A pass of a deleted step (even when a later step took its
   id), or of a step past those Varia reads, is counted in the panel.
@@ -647,7 +679,10 @@ copy as the template (`src/shared/agent/create-several.ts`).
   and delete levels, and each step's name, command, retries, retry minutes, output file and Run as. A row that copies a
   schedule names it after the row's job ("Job – Schedule") unless it was renamed.
 - Fill: Add row, Duplicate row, Paste rows (tab-separated lines, one cell per visible column, also when pasted into a
-  cell; at most 100 rows) and Fill names (`{n}`, `{package}`, `{database}`, `{source}`).
+  cell; at most 100 rows) and Fill names (`{n}`, `{package}`, `{database}`, `{source}`). Fill names, Paste rows and
+  Columns open over the table, and what is typed in them stays when they close.
+- Check, the last column, stays in view while the others scroll under it, and a field reached with the keyboard scrolls
+  clear of it.
 - The selected row's details list every field that differs from the template, with Reset for those not in a visible
   column. **Open full editor** opens the row as an unsaved job tab ("Row n · name") whose edits go straight back to the
   row (shown as Other changes). Save and Reload are off there, it is read-only while the table shows its review or
@@ -658,22 +693,27 @@ copy as the template (`src/shared/agent/create-several.ts`).
 - **Review and create** lists what each row sends and the rows it skips. Create sends each row as its own New Job save,
   one after another. Created rows lock with Open; a failed row says msdb's error and was rolled back; a lost connection
   marks the row on its way unknown and sends no more; while the server is gone the header says **Disconnected** and the
-  rows stay where they are. Back to the table keeps the rows not created. **Enable the created jobs** reads the job list
-  once for their ids, then enables each with its own result.
+  rows stay where they are. **Back to the table** keeps the rows not created. **Enable the created jobs** reads the job
+  list once for their ids, then enables each with its own result.
+- The focus: **Create several…** and a row's **Back to the table** put it in the selected row's Name, **Open full
+  editor** in the editor, **Reset** on the next difference's Reset (after the last one, in Name), and the review and the
+  results on **Back to the table**.
 
 #### Schedules section
 
-The job's schedules in a resizable list, each with its short "when" and whether other jobs share it, and the selected
-one edited in place (`src/shared/agent/schedule.ts` for the encoding, sentences, presets, runs and free-slot check;
+The job's schedules in a resizable list, each with its short "when" and whether other jobs share it (or, in its place,
+what stops Save) on two lines that are cut rather than wrapped, and the selected one edited in place
+(`src/shared/agent/schedule.ts` for the encoding, sentences, presets, runs and free-slot check;
 `src/shared/actions/agent-schedule.ts` for the saves).
 
 - **Editor.** SSMS's fields (Occurs, Daily frequency, Duration), with [time fields](#time-fields) and the platform's
-  date field, preset chips that only fill those fields ("Every day at…", "Weekdays at…", "Weekly on…", "Every N
-  minutes", "Monthly on day…", and under More… agent start, CPU idle and one time), SSMS's sentence and the next five
-  runs in server time. Disabled, agent-start and idle schedules say why they have none. An ending time of 00:00 is
-  23:59:59, as msdb stores it. Past SSMS's own limits that msdb accepts, such as every 365 days, the editor warns
-  instead of refusing. A schedule as read is checked only once it is changed. Managed Instance offers no CPU idle and
-  refuses a schedule set to it; an idle schedule warns where Agent has no idle CPU condition.
+  date field, preset chips that only fill those fields, without moving them, as choosing a frequency does not either
+  ("Every day at…", "Weekdays at…", "Weekly on…", "Every N minutes", "Monthly on day…", and under More… agent start, CPU
+  idle and one time), SSMS's sentence and the next five runs in server time. Disabled, agent-start and idle schedules
+  say why they have none. An ending time of 00:00 is 23:59:59, as msdb stores it. Past SSMS's own limits that msdb
+  accepts, such as every 365 days, the editor warns instead of refusing. A schedule as read is checked only once it is
+  changed. Managed Instance offers no CPU idle and refuses a schedule set to it; an idle schedule warns where Agent has
+  no idle CPU condition.
 - **Free-slot check** (sysadmin): this schedule's next runs, each lasting the job's usual duration (the median of its
   last 10 successful runs, or a minute when it has none, never under a second), against the runs of every other enabled
   job's schedules lasting theirs.
@@ -704,21 +744,26 @@ nothing to compare: its attached schedules are read again and take the new versi
 Run analytics above a resizable list and detail (rules in `src/shared/agent/job-history.ts`; `JobHistoryService`,
 `JobHistory.tsx`).
 
-- **KPI tiles**: success rate, failures and the last failure's date, median and P90 duration, trend and current success
-  streak. The trend compares recent successes with earlier ones and warns when the recent runs are more than 10% slower.
-  Running and unknown outcomes do not count toward the rate or streak.
-- **Duration chart** (`ChartView`, `variant: 'bars'`): bars colored by outcome, a dashed line at the median and a band
-  over the middle 50% (P25 to P75). Succeeded is `charts.succeeded`, as in SSIS run history, and Unknown a gray outline,
-  so it reads as no outcome. In high contrast each outcome has its own pattern in the chart, its key and the step bars.
-  Click a bar, or use the arrow keys, Home, End, Enter and Escape. Dense bars are grouped by pixel column. Choose 20,
-  50, 100 or All (up to 1,000 runs); each sample reads at most `max(window, 50)` rows, and unchanged samples skip
-  rendering.
+- **KPI tiles**: success rate, failures and the last failure's date, median duration of the succeeded runs shown, P90
+  duration, trend and current success streak. The trend compares recent successes with earlier ones and warns when the
+  recent runs are more than 10% slower. Running and unknown outcomes do not count toward the rate or streak.
+- **Duration chart** (`ChartView`, `variant: 'bars'`): bars colored by outcome, a dashed line at the median, named in
+  the margin at its end, and a band over the middle 50% (P25 to P75). Succeeded is `charts.succeeded`, as in SSIS run
+  history, and Unknown a gray outline, so it reads as no outcome. In high contrast each outcome has its own pattern in
+  the chart, its key and the step bars. Click a bar, or use the arrow keys, Home, End, Enter and Escape. Dense bars are
+  grouped by pixel column, and a bar is at most 40 px wide, in the middle of its place. Choose 20, 50, 100 or All (up to
+  1,000 runs); each sample reads at most `max(window, 50)` rows, and unchanged samples skip rendering.
 - **Runs list** (All or Failed): up to 200 runs at first; **Show more** does not change the chart or tiles. Under
-  **Failed**, the header shows when **All** was last sampled and flags any newer failure in the list.
+  **Failed**, the header shows, after the chart's key, when **All** was last sampled and flags any newer failure in the
+  list. The tab's count is of every run read, whatever the filter and the window list. A failed run says the step that
+  failed once its steps were read; until then only the last step that ran, which is all Agent's outcome message names.
 - **Per-step breakdown**: the run's start in server time, duration against the usual time, invoker and outcome message,
   then each step with a bar colored by outcome, a marker at its usual duration, the difference and a retry count. The
-  slowest step is named. The last failed step opens with its full message (`agent.historyMessage` for text cut in the
-  grid), **Copy**, **Edit step** (the step of that name as the job is now) and **Start at step**.
+  usual time (here, in the header, in Vitals and in the run view, always as hh:mm:ss) is the median of the last 10
+  successful runs, so it can differ from the Median tile. A step's usual duration is of its passes together: for a step
+  that ran more than once the difference is on its last pass only, marked **total**. The slowest step is named. The last
+  failed step opens with its full message (`agent.historyMessage` for text cut in the grid), **Copy**, **Edit step**
+  (the step of that name as the job is now) and **Start at step**.
 
 **SSIS execution.** A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**:
 choose the connected server that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution
@@ -736,9 +781,12 @@ and Stop. A step or the run ending reads History again at once while it shows. S
 which the view says.
 
 The section is one `agent.history` view with one checked job and `usual: true`, which adds a table of the usual
-durations (a step's rows in a run added up). It opens when the section first shows, runs while the document is active
-with History open, and pauses otherwise. A job not saved yet has no History. All jobs' history in Log File Viewer opens
-the viewer with this job checked.
+durations (a step's rows in a run added up). It opens with a job that has run, for the header's duration and usual time,
+else when a run ends or something first draws from it. While the document is active it runs with History open, under a
+Flow overlay that draws a run, and, whichever tab shows, while the header waits for the last run (up to three more
+samples when a run ends, and again after a reconnect, Reload or Save while the duration is missing); otherwise it rests.
+Under **Failed**, a second, unfiltered view runs only while the header waits for a run the filter hides. A job not saved
+yet has no History. All jobs' history in Log File Viewer opens the viewer with this job checked.
 
 ### Compare and copy jobs across servers
 
@@ -747,9 +795,11 @@ Both compose `actions.describe`, `actions.execute` and `actions.script`; there i
 
 **Compare Job Across Servers…** (`agent.compareJob`: Object Explorer's job menu, Job Activity Monitor, Fleet, where two
 selected rows compare directly, Job Properties and the palette) picks a job on any connected server that runs Agent,
-starting with those of the same name. The document compares **General**, **Steps** (aligned, with an inline read-only
-Monaco diff of the command), **Schedules** and **Notifications & Alerts**, with **Swap Sides**, **Refresh** and **Copy
-Diff Summary**. Jobs with more than 50 steps or a cut command never report Identical. It then offers one of:
+starting with those of the same name. The document, under the shared header (both servers and the path before the job's
+name, the number of differences, then the verbs), compares **General**, **Steps** (aligned, with a read-only Monaco diff
+of the command, `Side by side | Inline` at any width), **Schedules** and **Notifications & Alerts**, with **Swap
+Sides**, **Refresh** and **Copy Diff Summary**. Jobs with more than 50 steps or a cut command never report Identical. It
+then offers one of:
 
 - **Update Right Job…** when the right server has a job of that name. It matches steps by name onto the destination's
   step IDs and keeps the destination's owner, enabled state, notification and cleanup settings, schedules, and a matched
@@ -1026,9 +1076,10 @@ no archives, as on Linux, Current shows alone.
 
 A modal dialog on the Agent node (docs/object-actions.md).
 
-- **General** shows the service account, whether it starts automatically and the error log (read-only), with switches
-  for SSMS's "Auto restart SQL Server if it stops unexpectedly" and "Auto restart SQL Server Agent if it stops
-  unexpectedly".
+- **General** shows the service account, whether it starts automatically and the error log (read-only; a note names
+  `msdb.dbo.sp_set_sqlagent_properties` for it and for the Advanced, Alert System, Job System and Connection settings,
+  which the dialog does not have), with switches for SSMS's "Auto restart SQL Server if it stops unexpectedly" and "Auto
+  restart SQL Server Agent if it stops unexpectedly".
 - **History** shows a **Current log usage** meter, SSMS's "Limit size of job history log" switch, "Maximum job history
   log size" (2 to `historyMaxRows`, or no limit) and "Maximum job history rows per job" (1 to the log's size).
 - **What this keeps** lists the jobs with the most history, with the rate written over the last `retentionDays` days and
@@ -1078,9 +1129,12 @@ Search Objects' details pane shows the same CREATE script beside an object's liv
   Notifications tabs), so no surface nests vertical scrollbars. The job document's Vitals rail reuses
   `workbench.inspector.vitals`. Job Activity Monitor, Agent Overview, Log File Viewer, Schedules, Create several and New
   Job's start panel use `DocumentFrame`. Agent Properties is a modal dialog (`AgentPropertiesPages.tsx`).
-- **Alignment.** Forms align labels on a `160 px` `PropertyField` column, and the overview's fix buttons on a `156 px`
-  right column. Step cards (`.agent-step-flow`) use a `44px minmax(0, 1fr) minmax(0, 1fr)` grid with a mono type badge
-  (full name in the tooltip) and equal single-line `✓` / `✗` columns.
+- **Alignment.** Forms align labels on a `160 px` `PropertyField` column, `FactGrid` rows start their values in the same
+  place, and dialogs (Add Recommended Alerts, Delete operator) use the same rows. A value that cannot be edited (an
+  existing credential's name) is a read-only `.property-input` marked `data-fixed`, drawn as text; a read-only field
+  that a button fills stays a box. The overview's fix buttons align on a `156 px` right column. Step cards
+  (`.agent-step-flow`) use a `44px minmax(0, 1fr) minmax(0, 1fr)` grid with a mono type badge (full name in the tooltip)
+  and equal single-line `✓` / `✗` columns.
 - **Shared classes.** `.agent-eyebrow`, `.agent-mono` (`tabular-nums`) and `.agent-table` (`.borderless` for full-bleed
   panes). `.properties-table` stays in `styles.css` for `tests/property-sheet.test.ts`. Log File Viewer (`.lfv-*`) and
   Job History (`.agent-job-history-*`) keep their own namespaces, and `ScheduleEditor`'s card rules stay under

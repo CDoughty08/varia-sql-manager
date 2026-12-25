@@ -68,8 +68,10 @@ export function computed(simple: readonly string[], forcedColors = false, ancest
   rules.forEach((rule, order) => {
     if (rule.at.length && !(forcedColors && rule.at.join(' ') === forced)) return
     for (const part of selectorParts(rule.selector)) {
-      if (!applies(part, [...ancestors, simple])) continue
-      const rank = specificity(part)
+      const alternatives = selectorAlternatives(part)
+      if (!alternatives.some(alternative => applies(alternative, [...ancestors, simple]))) continue
+      // `:is()` counts as its most specific argument, whichever one applies.
+      const rank = alternatives.map(specificity).sort(compare).at(-1)!
       for (const { property, value } of rule.declarations) {
         const name = colorProperty[property] ?? property, current = winners.get(name)
         if (!current || compare(rank, current.rank) > 0 || (compare(rank, current.rank) === 0 && order >= current.order)) winners.set(name, { value, rank, order })

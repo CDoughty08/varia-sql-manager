@@ -3,7 +3,7 @@ import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor,
 import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
 import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
-import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState } from '../../../shared/connection-folders.ts'
+import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState, type GroupedConnections } from '../../../shared/connection-folders.ts'
 import { isPinnableObjectRef, pinObjectPathKey, serverTargetKey, type PinnedExplorerObject, type PinObjectInput } from '../../../shared/explorer/pins.ts'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { explorerNodeProvider, type ProviderContext, type ProviderId } from '../../../shared/providers.ts'
@@ -1148,18 +1148,15 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!node || !this.attached(node) || node.syntheticKind === 'connectionFolder') return undefined
     return this.folderMemberKeyFor(node.connectionId)
   }
-  /** All Explorer server nodes currently grouped under `folderId`. */
+  /** All Explorer server nodes currently grouped under `folderId`, in the order the folder shows them. */
   folderServerNodes(folderId: string): readonly TreeNode[] {
     const state = this.connectionFolders?.getSnapshot()
     if (!state) return []
-    const result: TreeNode[] = []
-    for (const rootId of this.roots) {
-      const root = this.nodes.get(rootId)
-      if (!root) continue
-      const key = this.folderMemberKeyFor(root.connectionId)
-      if (key && Object.hasOwn(state.assignments, key) && state.assignments[key] === folderId) result.push(root)
-    }
-    return result
+    return this.groupedServers(state).groups.find(group => group.folder.id === folderId)?.items ?? []
+  }
+  private groupedServers(state: ConnectionFoldersState): GroupedConnections<TreeNode> {
+    const servers = this.roots.map(id => this.nodes.get(id)).filter((node): node is TreeNode => !!node)
+    return groupConnectionsByFolder(state, servers, node => this.folderMemberKeyFor(node.connectionId) ?? '')
   }
   /** Metadata required to pin/unpin a live pinnable object row. */
   pinNodeInfo(rowId: number | undefined): { readonly serverKey: string; readonly input: PinObjectInput; readonly pinKey: string } | undefined {
@@ -1614,8 +1611,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       this.topRoots = [...this.roots]
       return
     }
-    const serverNodes = this.roots.map(id => this.nodes.get(id)).filter((node): node is TreeNode => !!node)
-    const grouped = groupConnectionsByFolder(state, serverNodes, node => this.folderMemberKeyFor(node.connectionId) ?? '')
+    const grouped = this.groupedServers(state)
     const keptFolderIds = new Set<string>()
     const nextTopRoots: number[] = []
     for (const { folder, items } of grouped.groups) {

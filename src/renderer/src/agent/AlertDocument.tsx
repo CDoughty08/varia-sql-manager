@@ -1,7 +1,7 @@
 // The SQL Server Agent alert document (AG-7, docs/sql-server-agent.md › Alerts): one screen of When / Then / Options, the alert's history
 // in the header, the counter's current values beside a performance condition, and operator chips with an inline new operator.
 // AlertOperatorDocumentService keeps every state; this only draws it.
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   alertComparators, alertKindLabels, alertKindsOffered, agentAlertText, blankInstanceRefused, changedAgentAlertFields, notifyEmail, notifyNetSend, notifyPager,
   type AgentAlertDocumentModel, type AgentAlertDraft, type AgentAlertField, type AgentAlertKind, type AgentAlertProblem, type AgentComparator
@@ -9,9 +9,10 @@ import {
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusNext } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
@@ -20,6 +21,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { type AgentObjectState, type AlertDocumentService } from './AlertOperatorDocumentService'
 
@@ -46,7 +48,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
   const update = (patch: Partial<AgentAlertDraft>) => service.updateDraft(state.id, current => ({ ...current, ...patch }))
   const ids = { name: fieldId(state.id, 'name'), kind: fieldId(state.id, 'kind'), when: fieldId(state.id, 'when'), database: fieldId(state.id, 'database'), keyword: fieldId(state.id, 'keyword'), enabled: fieldId(state.id, 'enabled') }
   const kinds: AgentAlertKind[] = model.alert ? [model.alert.kind] : alertKindsOffered(model.platform)
-  const wmi = draft.kind === 'wmi'
+  const wmi = draft.kind === 'wmi', roomy = !model.alert || state.created
   const isChanged = (field: AgentAlertField) => changed.has(field)
   const name = { description: 'The alert\'s name, unique on this server.', ...fieldText('name', problems) }
   const database = { description: 'Only events in this database; all databases when empty.', ...fieldText('database', problems) }
@@ -56,7 +58,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
   const counters = (model.counters ?? []).filter(counter => counter.object === draft.object).map(counter => counter.counter)
   const reading = state.counters?.key === `${draft.object}|${draft.counter}` ? state.counters : undefined
   return <div className="properties-fields agent-alert-when">
-    <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name}>
+    <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...roomy ? { reserve: agentAlertText.nameRequired } : {}}>
       <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-object-focus={!model.alert || undefined}
         data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
     </PropertyField>
@@ -69,7 +71,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
       </select>
     </PropertyField>
     {draft.kind === 'event' && <>
-      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when}>
+      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when} onLeave={() => service.leaveField(state.id, 'errorNumber')} {...roomy && draft.raiseOn === 'message' ? { reserve: agentAlertText.messageRequired } : {}}>
         <div className="agent-field-stack">
           <span className="agent-alert-raise">
             <Segmented id={ids.when} labelledBy={`${ids.when}-label`} segments={[{ value: 'severity', label: 'Severity' }, { value: 'message', label: 'Error number' }]} value={draft.raiseOn} disabled={!editable}
@@ -93,7 +95,8 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
         <input id={ids.keyword} className="property-input" type="text" maxLength={agentLimits.alertKeywordChars + 1} value={draft.keyword} disabled={!editable} data-changed={isChanged('keyword') || undefined} {...fieldAria(ids.keyword, { ...keyword, changed: isChanged('keyword') })} onChange={event => update({ keyword: event.target.value })} />
       </PropertyField>
     </>}
-    {draft.kind === 'performance' && <PropertyField id={ids.when} label="Condition" changed={isChanged('when')} {...when} {...!model.counters ? { note: agentAlertText.countersTyped } : {}}>
+    {draft.kind === 'performance' && <PropertyField id={ids.when} label="Condition" changed={isChanged('when')} {...when} {...!model.counters ? { note: agentAlertText.countersTyped } : {}}
+      onLeave={() => service.leaveField(state.id, 'condition')} {...roomy ? { reserve: agentAlertText.objectRequired } : {}}>
       <div className="agent-field-stack">
         <span className="agent-alert-condition">
           <input id={ids.when} className="property-input" type="text" list={`${ids.when}-objects`} data-changed={isChanged('when') || undefined} {...fieldAria(ids.when, { ...when, changed: isChanged('when') })} aria-label="Object" placeholder="Object" maxLength={128} value={draft.object} disabled={!editable} onChange={event => update({ object: event.target.value, counter: '' })} />
@@ -140,6 +143,11 @@ function CounterValues({ state, draft, service }: Pick<Props, 'state' | 'draft' 
 function ThenSection({ state, model, draft, editable, problems, changed, service }: Props) {
   const update = (patch: Partial<AgentAlertDraft>) => service.updateDraft(state.id, current => ({ ...current, ...patch }))
   const [adding, setAdding] = useState<{ name: string; email: string; pager: string } | undefined>()
+  // New operator goes while its fields show: the focus passes to their Name, and back to it when they close.
+  const newName = useRef<HTMLInputElement>(null), newOperator = useRef<HTMLButtonElement>(null)
+  const focusNext = useFocusNext()
+  const openNew = () => { focusNext(() => newName.current); setAdding({ name: '', email: '', pager: '' }) }
+  const closeNew = () => { focusNext(() => newOperator.current); setAdding(undefined) }
   const ids = { job: fieldId(state.id, 'job'), notify: fieldId(state.id, 'notify') }
   const notify = { description: 'Who hears about it, and how. Save adds, changes and removes the notifications.', ...fieldText('notify', problems) }
   const known = new Set([...(model.operators ?? []).map(operator => operator.name), ...draft.newOperators.map(operator => operator.name)])
@@ -173,19 +181,19 @@ function ThenSection({ state, model, draft, editable, problems, changed, service
               <option value="">Add an operator…</option>
               {offered.map(name => <option key={name} value={name}>{name}</option>)}
             </select>}
-            {!adding && model.sysadmin && <button type="button" disabled={!editable || draft.newOperators.length >= agentLimits.newOperators} onClick={() => setAdding({ name: '', email: '', pager: '' })}><Icon name="add" />New operator</button>}
+            {!adding && model.sysadmin && <button type="button" ref={newOperator} disabled={!editable || draft.newOperators.length >= agentLimits.newOperators} onClick={openNew}><Icon name="add" />New operator</button>}
           </span>}
         </div>
         {adding && <div className="agent-alert-new-operator" role="group" aria-label="New operator">
-          <input className="property-input" type="text" aria-label="New operator name" placeholder="Name" maxLength={agentLimits.nameChars} value={adding.name} onChange={event => setAdding({ ...adding, name: event.target.value })} />
+          <input ref={newName} className="property-input" type="text" aria-label="New operator name" placeholder="Name" maxLength={agentLimits.nameChars} value={adding.name} onChange={event => setAdding({ ...adding, name: event.target.value })} />
           <input className="property-input" type="email" aria-label="New operator e-mail" placeholder="E-mail address" maxLength={agentLimits.addressChars} value={adding.email} onChange={event => setAdding({ ...adding, email: event.target.value })} />
           <input className="property-input" type="text" aria-label="New operator pager" placeholder="Pager address" maxLength={agentLimits.addressChars} value={adding.pager} onChange={event => setAdding({ ...adding, pager: event.target.value })} />
           <button type="button" className="primary" disabled={!adding.name.trim() || known.has(adding.name.trim())} onClick={() => {
             const name = adding.name.trim()
             update({ newOperators: [...draft.newOperators, { name, email: adding.email.trim(), pager: adding.pager.trim() }], notify: [...draft.notify, { operator: name, methods: adding.pager.trim() && !adding.email.trim() ? notifyPager : notifyEmail }] })
-            setAdding(undefined)
+            closeNew()
           }}>Add</button>
-          <button type="button" onClick={() => setAdding(undefined)}>Cancel</button>
+          <button type="button" onClick={closeNew}>Cancel</button>
           <p className="field-note">{agentAlertText.newOperatorHint}</p>
         </div>}
         {model.operatorsTruncated && <p className="field-note">Only the first {agentLimits.operatorRows} operators are offered.</p>}
@@ -236,11 +244,10 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const state = documents[documentId]
   if (!state) return <div className="agent-alert-document" />
   const { model, draft } = state
-  const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.problems(state.id) as readonly AgentAlertProblem[]
+  const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.shownProblems(state.id) as readonly AgentAlertProblem[]
   const changed = model?.alert && state.base && draft ? new Set<AgentAlertField>(changedAgentAlertFields(state.base, draft)) : new Set<AgentAlertField>()
   const args = { tabId: state.id }
-  const saveLabel = model?.alert ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const flowContent = !model || !draft
     ? state.phase === 'loading' ? <Skeleton rows={4} label="Reading the alert" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the alert could not be read.' : ''}</p>
     : (() => {
@@ -264,10 +271,10 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const tabs: InspectorTab[] = [{
     id: 'alert', title: 'Alert', layout: 'flow',
     modified: state.changes > 0,
-    problem: problems.some(problem => problem.severity === 'error'),
+    problem: worstProblem(...alertDocuments.markedProblems(state.id).map(problem => problem.severity)),
     content: flowContent
   }]
-  const name = model?.alert?.name ?? (draft?.name || 'New Alert')
+  const saved = state.target.kind === 'agentAlert', name = model?.alert?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Alert')
   const phaseLabel = state.phase === 'loading' ? 'Reading the alert…' : state.phase === 'saving' ? 'Saving the alert…' : undefined
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => alertDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
@@ -275,7 +282,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
     {failure && <InlineError message={failure.message} code={failure.code} context={`Alert ${name} on ${state.server}`} actions={recovery} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
-  return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert ? 'Alert Properties' : 'New Alert'}
+  return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert || saved ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
     state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'alert', alertDocuments.live(state.id))}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}
@@ -283,5 +290,5 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => alertDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => alertDocuments.setFrame(state.id, resizeScript(state.frame, size))}
-    hint={<FieldHintStrip />} /></FieldHints>
+    hint={<FieldHintStrip />} /><ReloadQuestion state={state} service={alertDocuments} noun="alert" /></FieldHints>
 }

@@ -3,6 +3,9 @@ export interface CustomDocumentTargetOptions {
   readonly targetIdOf?: (connectionId: string) => string | undefined
 }
 
+/** For a service whose pages follow a reconnect: without the resolver they would stay on the lost connection, so leaving it out is a type error. */
+export type FollowingDocumentTargetOptions = Required<CustomDocumentTargetOptions>
+
 /** A custom document keeps the target it opened on even while its live handle is absent or replaced. */
 export class CustomDocumentTargets {
   private readonly bindings = new Map<string, { readonly connectionId: string; readonly targetId?: string }>()

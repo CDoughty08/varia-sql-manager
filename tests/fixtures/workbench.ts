@@ -133,7 +133,7 @@ import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } fro
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
-import { createAgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
+import { createAgentJobStarts, followMergedTargets } from '../../src/renderer/src/agent/AgentJobStarts'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
@@ -610,7 +610,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
+  const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
@@ -658,7 +658,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
-  const deadlocks = new DeadlockService(documents, connections, api, notifications)
+  const deadlocks = new DeadlockService(documents, connections, api, notifications, targetIdOf)
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
   const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
@@ -675,7 +675,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt, ...options.holds ? { holds: options.holds } : {} })
   queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
-  const bigQueryPlans = new BigQueryPlanService(documents)
+  const bigQueryPlans = new BigQueryPlanService(documents, { targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications, openPlan: params => { bigQueryPlans.open(params); documents.focusActive() } })
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const unbindOutput = output.bind({
@@ -767,7 +767,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
-  const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
+  const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const sqlFormatting = new SqlFormattingService(
     api,
@@ -1012,7 +1012,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     suspendSnapshots.dispose()
     logViewer.dispose()
     agentOverview.dispose()
-    stopStartMigration()
+    stopTargetMigration()
     starts.dispose()
     agentJobs.dispose()
     objectSearch.dispose()

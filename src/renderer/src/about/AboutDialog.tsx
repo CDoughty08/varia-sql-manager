@@ -54,7 +54,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
           {update.percent !== undefined && <span style={{ width: `${update.percent}%` }} />}
         </div>}
         {(action || update.busy) && <button type="button" className="about-update-action" aria-disabled={!action || !actionEnabled || undefined}
-          onClick={() => { if (action && actionEnabled) void run(action.command) }}>{action?.label ?? 'Update in progress'}<Icon name={action?.command === 'help.openDownloads' ? 'link-external' : 'chevron-right'} /></button>}
+          onClick={() => { if (action && actionEnabled) void run(action.command) }}>{action?.label ?? 'Update in progress'}{action && <Icon name={action.command === 'help.openDownloads' ? 'link-external' : 'chevron-right'} />}</button>}
       </section>
       <div className="about-links">
         <button type="button" onClick={() => { void run('help.releaseNotes') }}>Release Notes<Icon name="chevron-right" /></button>

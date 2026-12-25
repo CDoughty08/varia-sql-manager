@@ -187,9 +187,12 @@ export const jobScheduleText = {
   jobsReading: 'Reading which jobs use it…',
   attachHint: 'Attaching adds it to this job when you save; nothing changes on the server until then.',
   noneYet: 'This job has no schedule, so it runs only when started.',
+  listNone: 'None yet.',
   listFailed: 'The shared schedules could not be read, so only New schedule is offered.'
 } as const
 
+/** A new entry's Name among the job's required fields (required.ts). */
+export const scheduleNameField = (key: string) => `schedule:${key}`
 /** The schedule entries' problems, by entry key: errors stop Save. A job may already hold more than agentLimits.schedulesPerJob (msdb
  *  sets no limit); only adding one past it is refused. A picked schedule without the version its guard names cannot be attached. */
 export function jobScheduleProblems(entries: readonly JobScheduleEntry[], now?: AgentMoment, records: readonly AgentScheduleRecord[] = [], server?: ScheduleServer): { readonly key?: string; readonly problem: ScheduleProblem }[] {

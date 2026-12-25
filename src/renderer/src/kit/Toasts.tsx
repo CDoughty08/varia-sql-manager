@@ -68,7 +68,7 @@ export const toastSeverities: Readonly<Record<ToastSeverity, { readonly icon: Ic
 }
 const mainClipboard: Clipboard = text => typeof window !== 'undefined' && window.varia ? window.varia.writeClipboardText(text) : Promise.resolve({ ok: false })
 
-function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toast; notifications: Notifications; writeClipboard: Clipboard; leave: (element: HTMLElement | null) => void }) {
+function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toast; notifications: Notifications; writeClipboard: Clipboard; leave: (element: HTMLElement | null, acted?: boolean) => void }) {
   const [copied, setCopied] = useState<CopyRecord>()
   const box = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => box.current ? toast.onMount?.(box.current) : undefined, [toast.onMount])
@@ -101,7 +101,7 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
     <div className="toast-body">
       <p id={messageId} className="toast-message" data-whole={toast.whole ? '' : undefined} title={toast.whole ? undefined : toast.full}>{toast.whole ? toast.full ?? toast.message : toast.message}</p>
       {(!!toast.actions?.length || details !== undefined) && <div className="toast-actions">
-        {toast.actions?.map(action => <button key={action.label} type="button" onClick={() => { leave(box.current); notifications.run(toast.id, action) }}>{action.label}</button>)}
+        {toast.actions?.map(action => <button key={action.label} type="button" onClick={() => { leave(box.current, true); notifications.run(toast.id, action) }}>{action.label}</button>)}
         {details !== undefined && <button type="button" onClick={() => { void copyText(writeClipboard, details).then(setCopied) }}>Copy details</button>}
         {details !== undefined && <span className="toast-status" role="status">{copyStatus(copied, details)}</span>}
       </div>}
@@ -154,11 +154,12 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
     const current = owner.activeElement
     if (!previous || !current || current === owner.body || current.closest('.toast-stack')) focusFallback?.()
   }
-  const leave = (element: HTMLElement | null) => {
+  // An action (Undo, Reload) is about the work the focus came from, so it goes back there past any other toast.
+  const leave = (element: HTMLElement | null, acted = false) => {
     const active = element?.ownerDocument.activeElement
     if (!element || !isNode(active) || !element.contains(active)) return
     // The header and the waiting count are neighbours too, but focus belongs on a toast.
-    const sibling = [element.nextElementSibling, element.previousElementSibling].find(node => node?.classList.contains('toast')) as HTMLElement | undefined
+    const sibling = acted ? undefined : [element.nextElementSibling, element.previousElementSibling].find(node => node?.classList.contains('toast')) as HTMLElement | undefined
     if (sibling) sibling.focus()
     else returnFocus(element.ownerDocument)
   }

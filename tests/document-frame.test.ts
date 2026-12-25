@@ -5,8 +5,8 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import DocumentFrame, { DocumentFrameView, DocumentHeader, FactLine, FrameSectionView, headerVerbs, placeAfterPath, useHeaderVerbs, type FrameSection, type HeaderVerb, type Verb } from '../src/renderer/src/kit/DocumentFrame'
-import { frameLimits, initialFrameState, resizeScript, restoredSection, revealBy, revealSection, scriptLinesLabel, scriptPreview, scriptPreviewNote, scriptSizeKey, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, verbTooltip, type FrameState } from '../src/renderer/src/kit/document-frame'
+import DocumentFrame, { DocumentFrameView, DocumentHeader, FactLine, FrameSectionView, headerVerbs, placeAfterPath, useHeaderVerbs, VerbButton, type FrameSection, type HeaderVerb, type Verb } from '../src/renderer/src/kit/DocumentFrame'
+import { frameLimits, initialFrameState, resizeScript, restoredSection, revealBy, revealSection, scriptLinesLabel, scriptPreview, scriptPreviewNote, scriptSizeKey, scrolledTo, saveVerbLabel, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, verbTooltip, type FrameState, worstProblem } from '../src/renderer/src/kit/document-frame'
 import ScriptDrawer, { scriptDrawerActions, type ScriptContent } from '../src/renderer/src/kit/ScriptDrawer'
 import { scriptDestinations, scriptDestinationSpecs } from '../src/shared/scripting/catalog'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
@@ -151,9 +151,26 @@ describe('document frame markup', () => {
       // Only the first primary verb is filled.
       + '<button type="button" class="document-verb primary" title="Save (Ctrl+S)">Save</button>'
       + '<button type="button" class="document-verb" title="Apply" disabled="">Apply</button></div></header>')
+    // A subtitle that only repeats the title or a step of the path is left out.
+    for (const [title, subtitle] of [['New Alert', 'New Alert'], ['Job Activity Monitor', 'SQL Server Agent']])
+      expect(html(createElement(DocumentHeader, { id: 'd', title: title!, subtitle, crumbs: [{ label: 'server-a' }, { label: 'SQL Server Agent' }] }))).not.toContain('document-subtitle')
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
   })
+  it('keeps room for the longest words of a verb whose label changes, and the worse of two problems', () => {
+    expect([saveVerbLabel(true, 0), saveVerbLabel(true, 1), saveVerbLabel(true, 12), saveVerbLabel(false, 3)]).toEqual([
+      { label: 'Save', reserve: 'Save · 10' }, { label: 'Save · 1 change', short: 'Save · 1', reserve: 'Save · 10' }, { label: 'Save · 12 changes', short: 'Save · 12', reserve: 'Save · 10' }, { label: 'Create' }
+    ])
+    // The button draws the number alone, which leaves the path and the title their room; its name says what it counts.
+    const save = html(createElement(VerbButton, { className: 'document-verb', verb: { ...verb('Save'), icon: 'save', ...saveVerbLabel(true, 2) } }))
+    expect(save).toContain('data-reserve="Save · 10"')
+    expect(save).toContain('<span class="document-verb-label">Save · 2<span class="visually-hidden"> changes</span></span>')
+    expect(valueOf('.document-verb[data-reserve]::after', 'content')).toContain('attr(data-reserve)')
+    // One that keeps the focus while it cannot run looks as a disabled one does.
+    expect(valueOf('.document-verb[aria-disabled="true"], .document-verb[aria-disabled="true"]:hover:not(:disabled)', 'opacity')).toBe('.4')
+    expect([worstProblem(undefined, 'warning'), worstProblem('warning', 'error'), worstProblem(undefined)]).toEqual(['warning', 'error', undefined])
+  })
+
   it('moves the title up to the last step of the path that shows', () => {
     const gapOf = (width: number, steps: readonly (readonly [top: number, right: number])[]) => {
       const set = vi.fn(), box = (top: number, right: number) => ({ getBoundingClientRect: () => ({ left: 100, top, bottom: top + 16, right: 100 + right }) })

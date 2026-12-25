@@ -293,6 +293,40 @@ describe('A job whose save could not be read back', () => {
     expect(pill()).toContain('Idle')
     expect(jobDocuments.canEdit(id)).toBe(true)
   })
+  it('asks in a dialog before Reload drops unsaved changes, with the focus on Keep Editing', async () => {
+    const fixture = workbenchFixture(), { jobDocuments, api } = fixture
+    cleanups.push(() => fixture.dispose())
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    api.describeObject.mockImplementation(async () => ({ ok: true, value: { elapsedMs: 1, agentJobDocument: sourceJob } }))
+    const id = jobDocuments.openJob('c1', 'Nightly')
+    await settled()
+    jobDocuments.updateDraft(id, { description: 'Mine' })
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const reads = api.describeObject.mock.calls.length
+    const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+    const button = (name: string) => Array.from(dialog()!.querySelectorAll('button')).find(item => item.textContent === name)!
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(dialog()?.textContent).toContain('Discard your changes and read the job again?')
+    expect(document.activeElement).toBe(button('Keep Editing'))
+    await act(async () => { button('Keep Editing').click(); await settled() })
+    expect(dialog()).toBeNull()
+    expect(api.describeObject.mock.calls.length).toBe(reads)
+    expect(jobDocuments.get(id)?.draft?.description).toBe('Mine')
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(button('Discard and Reload').disabled).toBe(false)
+    await act(async () => { button('Discard and Reload').click(); await settled() })
+    expect(dialog()).toBeNull()
+    expect(api.describeObject.mock.calls.length).toBe(reads + 1)
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0 })
+    expect(host.isConnected).toBe(true)
+    // Nothing to read from: the edits are not thrown away for a read that cannot come.
+    jobDocuments.updateDraft(id, { description: 'Mine again' })
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    await act(async () => { fixture.connections.remove('c1'); await settled() })
+    expect(button('Discard and Reload').disabled).toBe(true)
+    expect(button('Keep Editing').disabled).toBe(false)
+  })
   it('names a job it renamed as it is called now', async () => {
     const { host, pill, saveButton } = await saved(service => service.openJob('c1', 'Nightly'), (service, id) => service.updateDraft(id, { name: 'Purge old rows' }))
     expect(pill()).toBe('Reload to edit')
@@ -350,6 +384,22 @@ describe('Create several without its server', () => {
 })
 
 describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJobActivity)', () => {
+  it('says the selected servers are not connected and still offers every server', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const documentId = fixture.fleetJobActivity.open({ connectionIds: ['gone'] })
+    fixture.connections.add({ ...connectionInfo('other'), engineEdition: 3 }, connectionOptions)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    expect(host.querySelector('.empty-state-title')?.textContent).toBe('The selected servers are not connected')
+    // Another Agent server is connected, so the header must not deny it.
+    expect(host.querySelector('.document-header .live-pill')?.textContent).toBe('Not connected')
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Include all servers')!.click() })
+    expect(host.querySelector('.empty-state-title')?.textContent).not.toContain('not connected')
+    expect(fixture.fleetJobActivity.getSnapshot().servers.map(server => server.connectionId)).toEqual(['other'])
+    expect(host.querySelector('.document-header .live-pill')?.textContent).toContain('1 server')
+  })
+
   it('SuspendJobsDialog sanitizes labels with multiple hidden/bidi characters, treats unknown enabled as disabled, and handles errors cleanly', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

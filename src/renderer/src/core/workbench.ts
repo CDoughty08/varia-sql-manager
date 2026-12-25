@@ -66,7 +66,7 @@ import { RetainedPlansService } from '../plans/RetainedPlansService'
 import { PlanPreparationCache } from '../plans/preparation'
 import { ActivityMonitorService } from '../activity/ActivityMonitorService'
 import { activityContribution } from '../contributions/activity'
-import { QueryStoreService } from '../query-store/QueryStoreService'
+import { focusQueryStorePage, QueryStoreService } from '../query-store/QueryStoreService'
 import { queryStoreContribution } from '../contributions/query-store'
 import { DeadlockService } from '../deadlocks/DeadlockService'
 import { deadlocksContribution } from '../contributions/deadlocks'
@@ -174,8 +174,8 @@ import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
-import { createAgentJobStarts, type AgentJobStarts } from '../agent/AgentJobStarts'
-import { JobDocumentService } from '../agent/JobDocumentService'
+import { createAgentJobStarts, followMergedTargets, type AgentJobStarts } from '../agent/AgentJobStarts'
+import { focusJobDocument, JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec, type AlertDocumentService, type OperatorDocumentService, type OperatorsDocumentService } from '../agent/AlertOperatorDocumentService'
@@ -856,7 +856,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const launchCapacity = new LaunchCapacity()
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
+  const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
     // Database Properties documents of a database a dialog took offline or brought online follow it.
@@ -982,6 +982,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     })
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
+    targetIdOf,
     api,
     revealDocument: id => editorGroups.revealDocument(id),
     unavailable: () => notifications.notify({ severity: 'info', message: 'No execution plan is available for this BigQuery job.' }),
@@ -1016,10 +1017,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobDocuments = new JobDocumentService({
     api, starts, documents, files, connections, notices: notifications, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
-    focus: id => focusLater(() => {
-      const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
-      ;(root?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
-    })
+    focus: (id, part) => focusLater(() => { focusJobDocument(id, part) })
   })
   // The alert and operator documents and the grid (AG-7): the first field of a new one, otherwise the section list.
   const agentObjectFocus = (attribute: string) => (id: string) => focusLater(() => {
@@ -1044,7 +1042,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
-  const deadlocks = new DeadlockService(documents, connections, api, notifications)
+  const deadlocks = new DeadlockService(documents, connections, api, notifications, targetIdOf, id => focusLater(() => {
+    const root = findInWindows(`[data-deadlocks-document="${CSS.escape(id)}"]`)
+    ;(root?.querySelector<HTMLElement>('[role="option"][tabindex="0"]') ?? root?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
+  }))
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
@@ -1147,7 +1148,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
   const bigQueryProperties = new BigQueryPropertiesService({
-    api, documents, connections, results, scriptingOptions,
+    api, documents, connections, results, scriptingOptions, targetIdOf,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-bigquery-properties="${CSS.escape(id)}"]`)
@@ -1163,7 +1164,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }),
     focusQueryEditor: () => focusLater(() => documents.focusActive())
   })
-  const queryStore = new QueryStoreService({ documents, connections, notifications, files })
+  const queryStore = new QueryStoreService({
+    documents, connections, targetIdOf, notifications, files,
+    focus: id => focusLater(() => { focusQueryStorePage(id) })
+  })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
     onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {
@@ -1670,7 +1674,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       suspendSnapshots.dispose()
       logViewer.dispose()
       agentOverview.dispose()
-      stopStartMigration()
+      stopTargetMigration()
       starts.dispose()
       agentJobs.dispose()
       jobDocuments.dispose()

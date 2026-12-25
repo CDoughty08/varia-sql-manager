@@ -8,15 +8,17 @@ import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
-import { resizeScript, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
+import PropertyField from '../kit/PropertyField'
 import ResizableSplit from '../kit/ResizableSplit'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { agentObjectText, type AgentObjectState, type OperatorsDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
@@ -135,12 +137,12 @@ function DeleteOperator({ state, model, operator, service, onClose }: { readonly
     onOk={() => { void service.deleteOperator(state.id, operator, reassign || undefined).then(ok => { if (ok) onClose() }) }} onCancel={onClose}>
     <div id={textId}>
       <p>{uses.alerts + uses.jobs ? agentOperatorText.deleteUses(uses.alerts, uses.jobs) : agentOperatorText.deleteUnused}</p>
-      {uses.alerts + uses.jobs > 0 && <label className="agent-operator-reassign">{agentOperatorText.reassign}{' '}
-        <select className="property-input" value={reassign} onChange={event => setReassign(event.target.value)} aria-label={agentOperatorText.reassign}>
+      {uses.alerts + uses.jobs > 0 && <PropertyField id={`${textId}-reassign`} label={agentOperatorText.reassign}>
+        <select id={`${textId}-reassign`} className="property-input" value={reassign} onChange={event => setReassign(event.target.value)}>
           <option value="">{agentOperatorText.dropAll}</option>
           {others.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}
         </select>
-      </label>}
+      </PropertyField>}
       <p className="field-note">{agentOperatorText.deleteNow}</p>
     </div>
   </SubDialog>
@@ -153,6 +155,7 @@ function AddRecommended({ state, model, service, onClose }: { readonly state: St
   const [operator, setOperator] = useState(model.operators.find(item => item.enabled && item.email)?.name ?? '')
   const [methods, setMethods] = useState(notifyEmail)
   const [delay, setDelay] = useState(5)
+  const fieldId = `agent-recommended-${state.id}`
   const save: AgentRecommendedSave = {
     alerts: entries.filter(entry => !entry.exists && chosen.has(entry.name)).map(({ name, messageId, severity }) => ({ name, messageId, severity })),
     ...operator && methods ? { operator, methods } : { methods: 0 }, delay: delay * 60
@@ -161,15 +164,24 @@ function AddRecommended({ state, model, service, onClose }: { readonly state: St
     onOk={() => { void service.addRecommended(state.id, save).then(ok => { if (ok) onClose() }) }} onCancel={onClose} className="agent-recommended">
     <p className="field-note">Severity 17 and 19 to 25, and errors 823 to 825: the alerts most servers should have. Ones the server already has are left as they are.</p>
     <ul className="agent-recommended-list" aria-label="Recommended alerts">{entries.map(entry => <li key={entry.name}>
-      <label><input type="checkbox" checked={entry.exists || chosen.has(entry.name)} disabled={entry.exists}
-        onChange={() => setChosen(current => { const next = new Set(current); if (next.has(entry.name)) next.delete(entry.name); else next.add(entry.name); return next })} /> {entry.name}{entry.exists && <span className="field-note"> · already on the server</span>}</label>
+      <label className="checkbox-label"><input type="checkbox" checked={entry.exists || chosen.has(entry.name)} disabled={entry.exists}
+        onChange={() => setChosen(current => { const next = new Set(current); if (next.has(entry.name)) next.delete(entry.name); else next.add(entry.name); return next })} /><span>{entry.name}{entry.exists && <span className="field-note"> · already on the server</span>}</span></label>
     </li>)}</ul>
-    <label>Notify <select className="property-input" value={operator} onChange={event => setOperator(event.target.value)} aria-label="Notify operator">
-      <option value="">(Nobody)</option>
-      {model.operators.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}
-    </select></label>
-    {operator && <span role="group" aria-label="Notify by">{[notifyEmail, notifyPager].map(bit => <label key={bit}><input type="checkbox" checked={(methods & bit) !== 0} onChange={() => setMethods(methods ^ bit)} /> {bit === notifyEmail ? 'E-mail' : 'Pager'}</label>)}</span>}
-    <label>Delay between responses (minutes) <input className="property-input" type="number" min={0} max={agentLimits.alertDelaySeconds / 60} value={delay} onChange={event => setDelay(Math.max(0, Math.min(agentLimits.alertDelaySeconds / 60, Math.round(Number(event.target.value) || 0))))} /></label>
+    <div className="properties-fields">
+      <PropertyField id={`${fieldId}-operator`} label="Notify operator">
+        <select id={`${fieldId}-operator`} className="property-input" value={operator} onChange={event => setOperator(event.target.value)}>
+          <option value="">(Nobody)</option>
+          {model.operators.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}
+        </select>
+      </PropertyField>
+      {/* Listed for nobody too, unavailable: choosing an operator moves nothing below it. */}
+      <PropertyField id={`${fieldId}-by`} label="Notify by" labelFor={false}>
+        <span role="group" aria-label="Notify by" className="agent-recommended-by">{[notifyEmail, notifyPager].map(bit => <label key={bit} className="checkbox-label"><input type="checkbox" checked={!!operator && (methods & bit) !== 0} disabled={!operator} onChange={() => setMethods(methods ^ bit)} /><span>{bit === notifyEmail ? 'E-mail' : 'Pager'}</span></label>)}</span>
+      </PropertyField>
+      <PropertyField id={`${fieldId}-delay`} label="Delay between responses (minutes)">
+        <input id={`${fieldId}-delay`} className="property-input" type="number" min={0} max={agentLimits.alertDelaySeconds / 60} value={delay} onChange={event => setDelay(Math.max(0, Math.min(agentLimits.alertDelaySeconds / 60, Math.round(Number(event.target.value) || 0))))} />
+      </PropertyField>
+    </div>
   </SubDialog>
 }
 
@@ -213,7 +225,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   const { model, draft } = state
   const editable = operatorsDocuments.canEdit(state.id)
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentOperators.reload', args, label: 'Reload' }, { command: 'agentOperators.save', args, label: state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save', emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentOperators.reload', args, label: 'Reload' }, { command: 'agentOperators.save', args, ...saveVerbLabel(true, state.changes), emphasis: 'primary' }]
   const operator = model?.operators.find(item => item.name === selected) ?? model?.operators[0]
   const notifyingJobs = (model?.jobs ?? []).filter(job => job.email || job.page || job.netSend)
   const loadingOrError = state.phase === 'loading'
@@ -232,7 +244,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
     {
       id: 'matrix', title: 'Alerts Matrix', layout: 'fill',
       count: model?.alerts?.length, modified: state.changes > 0,
-      problem: operatorsDocuments.problems(state.id).some(problem => problem.severity === 'error'),
+      problem: worstProblem(...operatorsDocuments.problems(state.id).map(problem => problem.severity)),
       content: matrixContent
     },
     {
@@ -253,7 +265,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
     <button type="button" onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
   </span> : null
   return <>
-    <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications" subtitle="SQL Server Agent"
+    <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
       state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
@@ -261,7 +273,12 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
       onScriptToggle={() => operatorsDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
       onScriptResize={size => operatorsDocuments.setFrame(state.id, resizeScript(state.frame, size))} />
+    <ReloadQuestion state={state} service={operatorsDocuments} noun="notifications" />
     {dialog === 'delete' && operator && model && <DeleteOperator state={state} model={model} operator={operator} service={operatorsDocuments} onClose={() => setDialog(undefined)} />}
-    {dialog === 'recommended' && model && <AddRecommended state={state} model={model} service={operatorsDocuments} onClose={() => { setDialog(undefined); operatorsDocuments.setAsk(state.id, undefined) }} />}
+    {dialog === 'recommended' && model && <AddRecommended state={state} model={model} service={operatorsDocuments} onClose={() => {
+      setDialog(undefined)
+      // Asked for from another document, the button the dialog would give the focus back to is behind this one.
+      if (state.ask) { operatorsDocuments.setAsk(state.id, undefined); operatorsDocuments.focus(state.id) }
+    }} />}
   </>
 }

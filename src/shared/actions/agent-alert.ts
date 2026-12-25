@@ -295,7 +295,7 @@ export function agentAlertSaveProblems(save: AgentAlertSave, create: boolean): s
 
 // --- Problems ------------------------------------------------------------------------------------------------------------
 
-export interface AgentAlertProblem { readonly field: AgentAlertField; readonly severity: 'error' | 'warning'; readonly message: string }
+export interface AgentAlertProblem { readonly field: AgentAlertField; readonly severity: 'error' | 'warning'; readonly message: string; /** The empty field of a new object it is about (required.ts). */ readonly required?: string }
 
 export const agentAlertText = {
   platformAlerts: 'SQL Server Agent alerts need SQL Server on Windows; this server has none.',
@@ -317,7 +317,7 @@ export const agentAlertText = {
   delayRange: 'The delay is 0 to 86,400 seconds (a day).',
   noResponse: 'This alert runs no job and notifies no one, so it only counts occurrences.',
   readOnly: 'Read-only. SQL Server Agent\'s roles may view alerts, not change them; only sysadmin can.',
-  wmiReadOnly: 'WMI event alerts are shown read-only: When cannot be changed here yet; Then and Options can.',
+  wmiReadOnly: 'WMI event alerts are shown read-only: Then and Options can be changed, When cannot.',
   kindFixed: 'An alert keeps its type: to change it, create a new alert.',
   newOperatorName: 'The new operator needs a name.',
   newOperatorTaken: (name: string) => `${name} is already an operator on this server.`,
@@ -337,19 +337,21 @@ export function agentAlertProblems(model: AgentAlertDocumentModel, draft: AgentA
   const problems: AgentAlertProblem[] = []
   const error = (field: AgentAlertField, message: string) => problems.push({ field, severity: 'error', message })
   const warning = (field: AgentAlertField, message: string) => problems.push({ field, severity: 'warning', message })
-  if (!draft.name.trim()) error('name', agentAlertText.nameRequired)
+  // What a new alert still needs is said once its field was left; an alert on the server says it at once.
+  const empty = (field: AgentAlertField, required: string, message: string) => problems.push({ field, severity: 'error', message, ...model.alert ? {} : { required } })
+  if (!draft.name.trim()) empty('name', 'name', agentAlertText.nameRequired)
   if (alertNotifyChanges(initialAgentAlertDraft(model), draft).length > agentLimits.notificationChanges) error('notify', agentAlertText.tooManyChanges)
   if (draft.kind === 'event') {
     if (draft.raiseOn === 'message') {
       const id = draft.messageId.trim()
-      if (!id) error('when', agentAlertText.messageRequired)
+      if (!id) empty('when', 'errorNumber', agentAlertText.messageRequired)
       else if (!/^[0-9]{1,10}$/.test(id) || Number(id) < 1 || Number(id) > 2_147_483_647) error('when', agentAlertText.messageInvalid)
     } else if (!Number.isInteger(draft.severity) || draft.severity < 1 || draft.severity > 25) error('when', agentAlertText.severityRange)
     if (draft.keyword.length > agentLimits.alertKeywordChars) error('keyword', agentAlertText.keywordTooLong)
   } else if (draft.kind === 'performance') {
-    if (!draft.object.trim()) error('when', agentAlertText.objectRequired)
-    else if (!draft.counter.trim()) error('when', agentAlertText.counterRequired)
-    else if (!draft.value.trim()) error('when', agentAlertText.valueRequired)
+    if (!draft.object.trim()) empty('when', 'condition', agentAlertText.objectRequired)
+    else if (!draft.counter.trim()) empty('when', 'condition', agentAlertText.counterRequired)
+    else if (!draft.value.trim()) empty('when', 'condition', agentAlertText.valueRequired)
     else if (!conditionValue.test(draft.value.trim())) error('when', agentAlertText.valueInvalid)
     else if ([draft.object, draft.counter, draft.instance].some(pipe)) error('when', agentAlertText.conditionPipe)
     else if (conditionOf(draft).length > agentLimits.conditionChars) error('when', agentAlertText.conditionTooLong)

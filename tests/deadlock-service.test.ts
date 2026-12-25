@@ -13,6 +13,7 @@ import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import RecentDeadlocksDocument from '../src/renderer/src/deadlocks/RecentDeadlocksDocument'
 import { deadlocksGetResultSchema, type DeadlocksGetResult, type DeadlocksListResult } from '../src/shared/deadlocks/schema'
 import { liveErrorCodes } from '../src/shared/live/schema'
+import { documentFixture } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const sampleDeadlockXml = `<deadlock-list>
@@ -311,7 +312,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
       cancelActivity: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
     }
 
-    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, notifications)
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, notifications, () => undefined)
     const tabId = service.open('c1')
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(deadlocksGet).toHaveBeenCalledTimes(1) // rb:a fetched
@@ -324,6 +325,51 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
 
     service.dispose()
     notifications.dispose()
+  })
+
+  it('takes the focus given to its tab', () => {
+    const { documents } = documentFixture(), focus = vi.fn(), listeners = { getSnapshot: () => [], subscribe: () => () => {} }
+    const service = new DeadlockService(documents, listeners as never, {} as never, undefined, () => undefined, focus)
+    const tab = documents.openCustom('deadlocks', 'Deadlocks', 'c1', '')
+    documents.activate(tab.id)
+    focus.mockClear()
+    documents.focusActive()
+    expect(focus).toHaveBeenCalledExactlyOnceWith(tab.id)
+    service.dispose()
+    documents.dispose()
+  })
+
+  it('follows its server to a new connection, and never to another server', async () => {
+    const fixture = workbenchFixture()
+    const targetId = '00000000-0000-4000-8000-000000000001', first = '00000000-0000-4000-8000-000000000010', second = '00000000-0000-4000-8000-000000000011'
+    const options = { server: 'srv', database: '', authentication: 'windows' as const, trustServerCertificate: true }, auth = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' } }
+    const accept = (id: string, generation: number) => fixture.connections.accept({ ...connectionInfo(id), generation, targetId, authentication: auth }, options, targetId, auth, fixture.connections.beginConnect(options, generation, targetId)!)
+    try {
+      accept(first, 1)
+      const tab = fixture.deadlocks.open(first)
+      await vi.waitFor(() => expect(fixture.deadlocks.get(tab)?.loading).toBe(false))
+      expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(true)
+      expect(fixture.documents.canFollowTarget(tab, '00000000-0000-4000-8000-000000000002')).toBe(false)
+      // A connection of another server does not take the page over.
+      fixture.connect(connectionInfo('00000000-0000-4000-8000-000000000012'))
+      fixture.documents.update(tab, { connectionId: '00000000-0000-4000-8000-000000000012' })
+      expect(fixture.deadlocks.get(tab)?.connectionId).toBe(first)
+
+      fixture.connections.markLostBefore(2)
+      accept(second, 2)
+      fixture.documents.update(tab, { connectionId: second })
+      expect(fixture.deadlocks.get(tab)?.connectionId).toBe(second)
+      await vi.waitFor(() => expect(fixture.api.deadlocksList).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: second })))
+      expect(fixture.deadlocks.open(second)).toBe(tab)
+      // Its server turned out to be one that is open already: the page is that target's now.
+      const other = '00000000-0000-4000-8000-000000000002', open = '00000000-0000-4000-8000-000000000003'
+      expect([fixture.documents.coalesceTarget(tab, other, open), fixture.documents.coalesceTarget(tab, targetId, open)]).toEqual([false, true])
+      expect([fixture.documents.canFollowTarget(tab, targetId), fixture.documents.canFollowTarget(tab, open)]).toEqual([false, true])
+      fixture.documents.close(tab)
+      expect(fixture.documents.canFollowTarget(tab, open)).toBe(false)
+    } finally {
+      fixture.dispose()
+    }
   })
 
   it('DeadlockDocument renders a selector for multi-deadlock <deadlock-list> files and switches graphs', async () => {

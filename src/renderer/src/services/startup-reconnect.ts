@@ -6,6 +6,9 @@ import type { ConnectionTargetService } from './connection-targets'
 
 export interface StartupReconnectAttempt {
   readonly explicit: boolean
+  /** The user asked for it (Reconnect, Reconnect All, Connect Folder): open pages of the target come back with its queries. The
+   *  automatic pass brings back queries only. */
+  readonly requested: boolean
   readonly generation: number
   readonly signal: AbortSignal
   readonly mode: 'background'
@@ -315,7 +318,7 @@ export class StartupReconnectService implements Disposable {
     const currentAttempt = () => !this.disposed && !pending.controller.signal.aborted && (pending.explicit || pending.generation === this.generation)
     try {
       const result = await this.connect(pending.target, {
-        explicit: pending.explicit,
+        explicit: pending.explicit, requested: pending.explicit || !!pending.bulk || !!pending.targetBulk,
         generation: pending.generation, signal: pending.controller.signal, mode: 'background', credentialIntent: 'preserve',
         beginAcceptance: () => {
           if (!currentAttempt()) return false

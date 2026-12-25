@@ -6,17 +6,21 @@ import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared
 import { agentLimits } from '../src/shared/agent/catalog'
 import {
   computeJobHistoryAnalytics, computeStepBreakdown, durationText, formatHistoryDelta, formatHistoryPercent,
-  jobHistoryDurationCeiling, jobHistoryPercentile, jobRunOutcomeKind, sliceHistoryWindow,
+  jobHistoryDurationCeiling, jobHistoryPercentile, jobRunOutcomeKind, sliceHistoryWindow, usualTimeHint,
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
-import JobHistory, { AgentHistoryChart, AgentHistoryLegend, AgentHistoryTiles, outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
+import type { StepsFlow } from '../src/shared/agent/flow'
+import { LiveRunPanel, type FlowRun } from '../src/renderer/src/agent/FlowRunPanel'
+import JobDocument from '../src/renderer/src/agent/JobDocument'
+import JobHistory, { AgentHistoryChart, AgentHistoryLegend, AgentHistoryTiles, jobHistoryCopy, outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { ChartView } from '../src/renderer/src/live/ChartView'
 import { formatClock } from '../src/renderer/src/live/chart-format'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -103,6 +107,10 @@ const sampleModel: AgentJobDocumentModel = {
   ],
   alerts: [], alertsEditable: true, mail: { checked: false, sysadmin: true }
 }
+/** The same job after a run whose row History may list. */
+const ranModel: AgentJobDocumentModel = { ...sampleModel, job: { ...sampleModel.job!, lastRun: '2026-11-25T02:30:00', lastOutcome: 1 } }
+/** One fact of the job's header strip. */
+const kpi = (host: HTMLElement, label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === label)!
 
 describe('QOL-20 Agent Run History analytics math & edge cases', () => {
   it('handles 0 runs cleanly with undefined stats and 0 streak', () => {
@@ -316,8 +324,12 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
     ]
     // Usual for step 1 is 5s; combined step 1 duration across retries is 4 + 6 = 10s (+5s, slower: true).
     const breakdown = computeStepBreakdown(steps, { bySteps: { 0: 15, 1: 5, 3: 10 }, job: 15, runs: 10 })
-    expect(breakdown.items[0]).toMatchObject({ deltaSeconds: 5, slower: true })
-    expect(breakdown.items[1]).toMatchObject({ deltaSeconds: 5, slower: true })
+    // The total is said once, on the step's last pass, not beside each pass's own duration.
+    expect(breakdown.items[0]).toMatchObject({ earlier: true, slower: false })
+    expect(breakdown.items[0]!.deltaSeconds).toBeUndefined()
+    expect(breakdown.items[1]).toMatchObject({ deltaSeconds: 5, slower: true, passes: 2 })
+    expect(breakdown.items[3]).toMatchObject({ deltaSeconds: -2, slower: false })
+    expect(breakdown.items[3]!.passes).toBeUndefined()
     expect(breakdown.slowest?.step.stepId).toBe(3)
   })
 })
@@ -372,7 +384,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
-    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: ranModel, elapsedMs: 1 } })
 
     const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
     await settled()
@@ -440,6 +452,17 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(chartGroup.querySelectorAll('canvas')).toHaveLength(1)
     expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(0)
 
+    // The tile is of the runs shown; elsewhere the usual time is of the last 10 successes, in one format.
+    expect(host.querySelector('[role="group"][aria-label="Run history metrics"]')!.textContent).not.toMatch(/usual/i)
+    expect(host.querySelector(`[title="${usualTimeHint}"]`)?.textContent).toBe(' · usual 00:01:30')
+    const jobHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
+    expect([...jobHost.querySelectorAll('.inspector-kpi-sub')].map(sub => sub.textContent)).toContain('usual 00:01:30')
+    // And says what it is wherever it shows.
+    expect(kpi(jobHost, 'Duration').title).toBe('Usual: median duration of the last 10 successful runs')
+    expect([...jobHost.querySelectorAll<HTMLElement>('.inspector-vitals-body dd')].find(value => value.textContent!.startsWith('00:01:30'))!.title).toBe(usualTimeHint)
+    const historyCount = () => jobHost.querySelector('[data-inspector-tab="history"] .inspector-tab-count')!.textContent
+    expect(historyCount()).toBe('25')
+
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')
     expect(host.querySelectorAll('.agent-step-track')).toHaveLength(3)
@@ -451,6 +474,15 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     })
     expect(fixture.jobDocuments.history.get(docId)?.step).toBe(103)
     expect(host.querySelector('.agent-ssis-link')?.textContent).toContain('SSIS execution 42001')
+
+    // Failed lists fewer runs; the tab still counts what was read, and the sample's time comes after the key, which stays where it was.
+    const list = (label: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === label)!.click(); await settled() })
+    await list('Failed')
+    expect(fixture.jobDocuments.history.get(docId)?.runs).toHaveLength(1)
+    expect(historyCount()).toBe('25')
+    expect(host.querySelector('.agent-job-history-legend')!.nextElementSibling?.textContent).toMatch(/^from All at/)
+    expect(host.querySelector('.agent-job-history-legend')!.previousElementSibling?.textContent).toBe('Last 25 runs')
+    await list('All')
 
     // Switch window to 20 -> analytics subtitle and chart label slice down to 20 runs
     const btn20 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '20')!
@@ -485,6 +517,96 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       await settled()
     })
     expect(host.querySelector('[role="tooltip"]')).toBeNull()
+  })
+
+  it("says In progress for the duration while the job runs, never the last run's time beside Running", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: ranModel, elapsedMs: 1 } })
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load')
+    await settled()
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
+    const view = (source: string) => (fixture.live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === source)!
+    const history = view('agent.history')
+    history.tables.set('agent.history.list:0', makeTable(0, [{ runDate: '2026-11-25 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded', runDuration: '00:00:40', runSteps: '2', runMessage: 'x', runKey: `${jobId}:25`, runJobId: jobId, runTone: '' }]))
+    history.tables.set('agent.history.list:1', makeTable(1, []))
+    history.tables.set('agent.history.list:3', makeTable(3, []))
+    await act(async () => { history.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000 }] }); await settled() })
+    const shown = () => ['Last Run', 'Duration'].map(label => kpi(host, label).querySelector('dd')!.textContent)
+    expect(shown()).toEqual([expect.stringContaining('Succeeded'), '00:00:40'])
+    // Status, step, steps and start of the run in progress; the last outcome and run are still the earlier one's.
+    const metrics: (number | null)[] = Array.from({ length: 19 }, () => null)
+    metrics.splice(0, 4, 1, 1, 2, 20261126023000)
+    metrics[18] = 20261126023010
+    await act(async () => { view('agent.jobs').deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: metrics as number[] }] }); await settled() })
+    expect(shown()).toEqual([expect.stringMatching(/^Running.*Step 1 of 2$/), 'In progress'])
+  })
+
+  it('says why the last run has no duration or steps: not listed, not readable, or waiting for the connection', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: ranModel, elapsedMs: 1 } })
+    const service = fixture.jobDocuments, docId = service.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+    const row = (instance: number) => ({ runDate: `2026-11-${instance} 02:30:00`, runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded', runDuration: '00:00:40', runSteps: '2', runMessage: 'x', runKey: `${jobId}:${instance}`, runJobId: jobId, runTone: '' })
+    handle.tables.set('agent.history.list:0', makeTable(0, [row(20), row(19)]))
+    handle.tables.set('agent.history.list:1', makeTable(1, []))
+    handle.tables.set('agent.history.list:3', makeTable(3, []))
+    for (const seq of [1, 2, 3]) await act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    const duration = () => [kpi(host, 'Duration').querySelector('dd')!.textContent, kpi(host, 'Duration').title]
+    expect(duration()).toEqual(['—', 'History does not list this run.'])
+    await act(async () => { service.history.selectRun(docId, { job: jobId, instance: 19 }); await settled() })
+    const steps = () => host.querySelector('.agent-job-history-detail-top')!
+    expect(steps().textContent).toContain("Reading the run's steps")
+    await act(async () => { handle.set({ status: 'ended', ended: { ended: 'failed', code: 'SQL_ERROR', message: 'Timed out.' } as never }); await settled() })
+    expect(duration()).toEqual(['—', 'The run history could not be read. Timed out.'])
+    await act(async () => { handle.set({ status: 'live', ended: undefined }); fixture.connections.disconnected('c1'); await settled() })
+    expect(steps().textContent).not.toContain('Reading')
+    expect(steps().textContent).toContain(jobHistoryCopy.disconnected)
+    // Flow's panel of a run in progress waits in the same words.
+    const run = { overlay: 'live', rows: [], passes: [], drawing: {}, reading: true, known: true } as unknown as FlowRun
+    const live = await mount(fixture as unknown as Workbench, createElement(LiveRunPanel, { state: service.get(docId)!, model: ranModel, run, flow: {} as StepsFlow, service }))
+    expect(live.textContent).toContain(jobHistoryCopy.disconnected)
+    expect(live.textContent).not.toContain('Reading')
+  })
+
+  it("says a retried step's comparison is of all its passes, once, and the chart which step failed", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const state = fixture.jobDocuments.get(docId)!
+    const host = await mount(fixture as unknown as Workbench, createElement(JobHistory, { state, model: sampleModel, service: fixture.jobDocuments }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+    const step = (instance: number, stepId: number, stepOutcome: string, stepDuration: string, stepTone: string) =>
+      ({ stepId: String(stepId), stepName: ['(Job outcome)', 'Extract', 'Transform'][stepId]!, stepOutcome, stepStarted: '2026-11-20 02:30:00', stepDuration, stepRetries: '0', stepMessage: 'x', stepInstance: String(instance), stepJobId: jobId, stepTone })
+    handle.tables.set('agent.history.list:0', makeTable(0, [{ runDate: '2026-11-20 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Failed', runDuration: '00:00:40', runSteps: '2', runMessage: 'The job failed.', runKey: `${jobId}:20`, runJobId: jobId, runTone: 'error' }]))
+    handle.tables.set('agent.history.list:1', makeTable(1, [step(20, 0, 'Failed', '00:00:40', 'error'), step(17, 1, 'Succeeded', '00:00:10', ''), step(18, 2, 'Retry', '00:00:12', 'warning'), step(19, 2, 'Failed', '00:00:12', 'error')]))
+    handle.tables.set('agent.history.list:3', makeTable(3, [{ usualStep: '1', usualSeconds: '10', usualRuns: '10' }, { usualStep: '2', usualSeconds: '10', usualRuns: '10' }]))
+    // The run's steps come with the sample after the one that chose it.
+    for (const seq of [1, 2]) await act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    const cells = [...host.querySelectorAll<HTMLElement>('.agent-step-delta')]
+    expect(cells.map(cell => cell.textContent)).toEqual([expect.not.stringContaining('total'), '', expect.stringMatching(/14 s total$/)])
+    expect(cells.map(cell => cell.title)).toEqual(['', '', 'All 2 passes of this step together against its usual 00:00:10'])
+    // On one line: a second one would make the rows with a total taller than the rest.
+    expect(stylesheetRules().find(rule => rule.selector === '.agent-step-delta')?.declarations).toContainEqual({ property: 'white-space', value: 'nowrap' })
+    await act(async () => { host.querySelector<HTMLCanvasElement>('[role="group"][aria-label^="Duration of the last"] canvas')!.focus(); await settled() })
+    expect(host.querySelector('[role="group"][aria-label^="Duration of the last"]')!.textContent).toContain('Failed at step 2')
   })
 
   it('H3: reads bounded to max(window, 50) per tick, skips covered setWindow reads, labels Failed sample time, and says Newest 1,000 runs when capped', async () => {

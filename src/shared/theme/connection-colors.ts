@@ -19,7 +19,7 @@ export const connectionPresets: readonly ConnectionPreset[] = connectionColorNam
  * state, since their connection edge stays while a query runs or fails.
  */
 export const connectionAccentSurfaces: readonly ColorKey[] = ['sideBar.background', 'documentTabs.background', 'editor.background', 'statusBar.background',
-  'statusBar.executingBackground', 'statusBar.disconnectedBackground', 'statusBar.errorBackground', 'queryStatusBar.background', 'queryStatusBar.executingBackground',
+  'statusBar.executingBackground', 'statusBar.disconnectedBackground', 'statusBar.errorBackground', 'banner.warningBackground', 'queryStatusBar.background', 'queryStatusBar.executingBackground',
   'queryStatusBar.errorBackground']
 
 /**

@@ -109,6 +109,12 @@ try {
   await expect(deadlockInspector(page)).toContainText('OrderService')
   console.log('Deadlocks checks: View Recent Deadlocks… loaded fake backend deadlocks.list + deadlocks.get graph.')
 
+  // The page takes the focus it is given: coming back to it from Object Explorer lands on the selected deadlock.
+  await page.getByRole('tree', { name: 'Object Explorer', exact: true }).getByRole('treeitem').first().click()
+  await expect(deadlockEvents(page).getByRole('option').first()).not.toBeFocused()
+  await runPaletteCommand(page, 'Show Query Editor', 'Show Query Editor')
+  await expect(deadlockEvents(page).getByRole('option').first()).toBeFocused()
+
   const toolbar = deadlockToolbar(page)
   const zoom = toolbar.getByRole('button', { name: 'Reset zoom to 100%' })
   const canvas = page.getByLabel('Deadlock graph canvas', { exact: true }).filter({ visible: true })

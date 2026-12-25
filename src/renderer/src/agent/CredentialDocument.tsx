@@ -5,7 +5,7 @@ import { credentialText, subsystemLabel, type CredentialDocumentModel, type Cred
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
@@ -16,6 +16,7 @@ import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
 import { dateText } from '../properties/fields'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
 
@@ -30,7 +31,7 @@ interface SectionProps {
   readonly service: CredentialDocumentService
 }
 function fieldText(field: CredentialField, { state, problems }: Pick<SectionProps, 'state' | 'problems'>): { error?: string; note?: string } {
-  const own = problems.filter(problem => problem.field === field)
+  const own = problems.filter(problem => problem.field === field && problem.required !== 'confirm')
   const error = (state.error?.field === field ? state.error.message : undefined) ?? own.find(problem => problem.severity === 'error')?.message
   const warnings = own.filter(problem => problem.severity === 'warning').map(problem => problem.message)
   return { ...error ? { error } : {}, ...warnings.length ? { note: warnings.join(' ') } : {} }
@@ -40,33 +41,35 @@ function CredentialSection(props: SectionProps) {
   const { state, model, draft, editable, service } = props
   const credential = model.credential
   const ids = { name: fieldId(state.id, 'name'), identity: fieldId(state.id, 'identity'), change: fieldId(state.id, 'change'), secret: fieldId(state.id, 'secret'), confirm: fieldId(state.id, 'confirm'), provider: fieldId(state.id, 'provider') }
-  const open = !credential || draft.change
+  const open = !credential || draft.change, roomy = !credential || state.created
   const name = { description: credential ? 'A credential\'s name cannot change.' : 'The credential\'s name, unique on this server.', ...fieldText('name', props) }
   const identity = { description: 'The account the credential holds: a Windows account (DOMAIN\\user) for proxies, or what the provider expects.', ...fieldText('identity', props) }
   const secret = { description: 'Sent once when you save, never read back.', ...fieldText('secret', props) }
   const provider = { description: credentialText.providerHint, ...fieldText('provider', props) }
   const identityChanged = !!credential && draft.identity !== credential.identity
-  const mismatch = state.secrets.secret === 'set' && !state.secrets.matches
+  const mismatch = props.problems.find(problem => problem.required === 'confirm')?.message
+  const confirm = { description: 'The password again.', ...mismatch ? { error: mismatch } : {} }
+  const leave = (field: string) => () => service.leaveField(state.id, field)
   return <div className="agent-object-flow credential-flow">
     <h2 className="agent-eyebrow">Credential</h2>
     <div className="properties-fields credential-general">
-      <PropertyField id={ids.name} label="Name" {...name}>
-        <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} readOnly={!!credential}
+      <PropertyField id={ids.name} label="Name" {...name} onLeave={leave('name')} {...roomy ? { reserve: credentialText.nameRequired } : {}}>
+        <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} readOnly={!!credential} data-fixed={credential ? '' : undefined}
           data-credential-focus={!credential || undefined} {...fieldAria(ids.name, name)} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
       </PropertyField>
       {credential && <PropertyField id={ids.change} label={credentialText.changeBoth} changed={draft.change} description={credentialText.neverRead}>
         <Switch id={ids.change} checked={draft.change} disabled={!editable} changed={draft.change} data-credential-focus onChange={checked => service.setChange(state.id, checked)} />
       </PropertyField>}
-      <PropertyField id={ids.identity} label="Identity" changed={identityChanged} {...identity}>
+      <PropertyField id={ids.identity} label="Identity" changed={identityChanged} {...identity} onLeave={leave('identity')} {...roomy ? { reserve: credentialText.identityRequired } : {}}>
         <input id={ids.identity} className="property-input" type="text" maxLength={agentLimits.credentialIdentityChars + 1} spellCheck={false} value={draft.identity} disabled={!editable || !open}
           data-changed={identityChanged || undefined} {...fieldAria(ids.identity, { ...identity, changed: identityChanged })} onChange={event => service.updateDraft(state.id, { identity: event.target.value })} />
       </PropertyField>
       {open && <>
-        <PropertyField id={ids.secret} label="Password" {...secret}>
-          <PasswordField key={`secret-${state.secretEpoch}`} id={ids.secret} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} onValue={value => service.setSecret(state.id, 'secret', value)} />
+        <PropertyField id={ids.secret} label="Password" {...secret} onLeave={leave('secret')} reserve={credentialText.secretRequired}>
+          <PasswordField key={`secret-${state.secretEpoch}`} id={ids.secret} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.secret, secret)} onValue={value => service.setSecret(state.id, 'secret', value)} />
         </PropertyField>
-        <PropertyField id={ids.confirm} label="Confirm password" description="The password again.">
-          <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} aria-invalid={mismatch || undefined}
+        <PropertyField id={ids.confirm} label="Confirm password" {...confirm} onLeave={leave('confirm')} reserve={credentialText.secretMismatch}>
+          <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.confirm, confirm)}
             onValue={value => service.setSecret(state.id, 'confirm', value)} />
         </PropertyField>
         {draft.change && <p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p>}
@@ -115,34 +118,33 @@ export default function CredentialDocument({ documentId }: { documentId: string 
   const state = documents[documentId]
   if (!state) return <div className="credential-document" />
   const { model, draft } = state
-  const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.problems(state.id)
+  const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.shownProblems(state.id)
   const args = { tabId: state.id }
-  const saveLabel = model?.credential ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, ...saveVerbLabel(!!model?.credential, state.changes), reason: credentialDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the credential…' : state.phase === 'saving' ? 'Saving the credential…' : undefined
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the credential" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the credential could not be read.' : ''}</p>
     const props: SectionProps = { state, model, draft, editable, problems, service: credentialDocuments }
     return section === 'credential' ? <CredentialSection {...props} /> : <UsedBySection state={state} model={model} draft={draft} />
   }
-  const errorSection = problems.some(problem => problem.severity === 'error') || !!state.error?.field
+  const problem = state.error?.field ? 'error' : worstProblem(...credentialDocuments.markedProblems(state.id).map(item => item.severity))
   const visibleSections = credentialSections.filter(section => section.id !== 'usedBy' || !!model?.credential)
   const activeTab = visibleSections.some(section => section.id === state.frame.section) ? state.frame.section : 'credential'
   const tabs: InspectorTab[] = visibleSections.map(section => ({
     id: section.id,
     title: section.title,
     layout: 'flow',
-    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem: errorSection } : { count: model?.usedBy?.length },
+    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem } : { count: model?.usedBy?.length },
     content: content(section.id)
   }))
-  const name = model?.credential?.name ?? (draft?.name || 'New Credential')
+  const saved = state.target.kind === 'credential', name = model?.credential?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Credential')
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => credentialDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Credential ${name} on ${state.server}`} actions={recovery} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
-  const header = { title: name, subtitle: model?.credential ? 'Credential Properties' : 'New Credential', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Security' }, { label: 'Credentials' }] }
+  const header = { title: name, subtitle: model?.credential || saved ? 'Credential Properties' : 'New Credential', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Security' }, { label: 'Credentials' }] }
   return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'credential', credentialDocuments.live(state.id))} />} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => credentialDocuments.setFrame(state.id, selectSection(state.frame, visibleSections, id))}
     attributes={{ 'data-credential': state.id }}
@@ -150,5 +152,5 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => credentialDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => credentialDocuments.setFrame(state.id, resizeScript(state.frame, size))}
-    hint={<FieldHintStrip />} /></FieldHints>
+    hint={<FieldHintStrip />} /><ReloadQuestion state={state} service={credentialDocuments} noun="credential" /></FieldHints>
 }

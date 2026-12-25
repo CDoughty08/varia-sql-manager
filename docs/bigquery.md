@@ -36,8 +36,8 @@ See [query hints](language-services.md#query-hints) for result navigation and wh
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
 last (across both libraries; SQL Server when there is none). The arrow keys only move between the two types; Enter, Space or a
-click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and the note under it
-offers **Undo** back to the previous type. Choosing a history row switches to its type. BigQuery has no Connection String
+click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and a note above the
+footer offers **Undo** back to the previous type until the first edit, Reset, attempt or switch back. Choosing a history row switches to its type. BigQuery has no Connection String
 tab, no Encrypt, TLS or SqlClient options and no Register server.
 
 | Field | What it does |
@@ -53,7 +53,10 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
 principal pin), with Labels & Custom Properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
-and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret.
+and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret. Typing a saved connection's project,
+dataset and sign-in fills in its Location and Maximum bytes billed unless you set them in the form; settings that name no
+other saved connection show the ones the form began with. Connect and Test Connection always use the values shown. Save from a
+dialog opened for an existing connection keeps a saved Location or cap that connection lacks, and then shows it.
 
 A federation configuration whose `credential_source` is a file: when it is picked, the dialog asks **Use
 this token file?**, naming the token file; a file source main cannot show as one full local path is refused. **Use It** records the confirmation (`connections-confirm-source`); main
@@ -979,7 +982,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   truncation if over 1,000,000 characters). Native, external, snapshot and clone tables (and routines with no stored body,
   such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
   a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
-  before reading the CREATE statement.
+  before reading the CREATE statement. Refresh clears the loaded statement; a reconnect, and Retry after a failed
+  read, keep it unless the object was modified since its metadata was last read.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,
   require partition filter, clustering, base table and snapshot time).
