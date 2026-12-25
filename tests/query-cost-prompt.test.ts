@@ -1194,6 +1194,33 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(document.activeElement).toBe(search)
   })
 
+  it('gives focus back beside a control that is unavailable as the prompt closes: to its popover, its output\'s tab, or the editor', async () => {
+    const { costPrompts, workbench } = makeWorkbench({ editors: true })
+    const view = mountQuery(workbench, 't1')
+    const output = view.host().querySelector<HTMLElement>('[data-output-panel]')!
+    const popover = document.body.appendChild(document.createElement('div'))
+    popover.dataset.outputOwner = 't1'
+    popover.tabIndex = -1
+    cleanups.push(() => popover.remove())
+    const cases: [HTMLElement, () => Element][] = [
+      [popover, () => popover],
+      [output, () => output.querySelector('[data-output-tab]')!],
+      [view.host().querySelector<HTMLElement>('.query-split')!, () => view.editor()]
+    ]
+    for (const [parent, expected] of cases) {
+      const control = parent.appendChild(document.createElement('button'))
+      control.focus()
+      let answer!: Promise<CostPromptAnswer>
+      await act(async () => { answer = costPrompts.ask(request('t1', 'unavailable')) })
+      expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
+      control.disabled = true
+      await act(async () => { button(view.form()!, 'Cancel').click() })
+      await expect(answer).resolves.toEqual({ run: false })
+      expect(document.activeElement).toBe(expected())
+      control.remove()
+    }
+  })
+
   it('lets Tab leave the prompt: it is not a modal', async () => {
     const { costPrompts, workbench } = makeWorkbench()
     const view = mountQuery(workbench, 't1')

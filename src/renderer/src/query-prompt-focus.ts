@@ -76,6 +76,14 @@ function setAsideOverlays(host: HTMLElement, tabId: string, more: readonly HTMLE
   }
 }
 
+/** `target`, or what stands in for a control that is unavailable while its query asks, and so cannot take the focus as the
+ *  prompt closes: its popover, or its output's shown tab. Null when neither is there (the editor then takes it). */
+function focusableAgain(target: HTMLElement): HTMLElement | null {
+  if (!target.matches(':disabled')) return target
+  const owner = target.closest<HTMLElement>('[data-output-owner]')
+  return owner?.hasAttribute('tabindex') ? owner : owner?.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]') ?? null
+}
+
 /** What a query's prompt queue keeps for its open prompts (`TabPromptQueue`, `CostPromptService`): whether focus was in
  *  one (so the query, drawn again in another window, takes it back), whether the query was focused before it was drawn,
  *  and where it is drawn (for the notice one out of sight gets). */
@@ -267,7 +275,8 @@ export function useQueryPromptFocus({ tabId, host, place, shownId, announce, mem
       const active = doc.activeElement
       if (isElement(active) && active !== doc.body) return
       const raise = userInWindow(doc)
-      if (target?.isConnected && target.ownerDocument === doc) returnFocusTo(target, undefined, { raise })
+      const back = target?.isConnected && target.ownerDocument === doc ? focusableAgain(target) : null
+      if (back) returnFocusTo(back, undefined, { raise })
       else documents?.editorOf?.(tabId)?.focus()
     }
   }, [open, host, documents, tabId, memory])

@@ -239,6 +239,8 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
 
     const chip = () => host.querySelector<HTMLButtonElement>('[data-estimated-plan-mode]')!
     const btn = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Estimate in query session')!
+    // Never `disabled`: the button keeps the focus, and takes it back from a prompt of its query.
+    const unavailable = () => { expect(btn().disabled).toBe(false); return btn().getAttribute('aria-disabled') === 'true' }
     expect(chip().textContent).toBe('Estimated · Isolated')
     // A narrow pane cuts the chip's text off: its tooltip names the mode and the state whole.
     expect(chip().title).toBe('How this plan was estimated: Isolated')
@@ -250,7 +252,7 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(host.contains(btn())).toBe(false)
     expect(focusFacts(document.activeElement, undefined).activePanel).toBe('output')
     expect(focusedOutputOwner(document.activeElement)).toBe(tabA.id)
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Clicking Estimate in Tab A's pane must estimate tabA, NOT active tabB.
     await act(async () => { btn().click() })
@@ -260,35 +262,39 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
 
     // Disconnecting Tab A's connection disables Tab A's button reactively even though Tab B is active.
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: undefined }) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
 
     // Reattaching Tab A re-enables the button reactively.
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Running a document task disables the button reactively, and finishing re-enables it.
     const task = deferred<void>()
     let runningTask: Promise<void> | undefined
     await act(async () => { runningTask = fixture.documents.runTask(() => task.promise) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
     await act(async () => { task.resolve(); await runningTask })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Starting a query on Tab A disables Tab A's estimate button reactively even while Tab B stays idle.
     const pendingQuery = deferred<{ ok: true; value: QueryResult }>()
     fixture.api.execute.mockReturnValueOnce(pendingQuery.promise)
     let execPromise: Promise<void> | undefined
     await act(async () => { execPromise = fixture.queries.execute(tabA.id) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
+    estimateSpy.mockClear()
+    await act(async () => { btn().focus(); btn().click() })
+    expect(estimateSpy).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(btn())
     await act(async () => { pendingQuery.resolve({ ok: true, value: { status: 'completed', elapsedMs: 1, messages: [], resultSets: [] } as unknown as QueryResult }); await execPromise })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Switching Tab A to BigQuery disables Tab A's estimate button reactively (SQL Server only).
     fixture.connect({ ...connectionInfo('bq1'), providerId: 'bigquery' })
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'bq1' }) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
   })
 
   it('restores the chosen execution per tab and grid selection and scroll per report across remounts', async () => {

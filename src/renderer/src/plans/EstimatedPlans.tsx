@@ -53,8 +53,9 @@ export function EstimatedPlanChip({ state, tabId }: { readonly state: EstimatedP
             ? 'Uses this tab’s temporary objects, SET options, impersonation and uncommitted changes. Capture resets @@ROWCOUNT and @@ERROR. SQL Server can roll back a transaction on cancellation or error, including with XACT_ABORT ON. Database context is restored. If cleanup fails, the session closes and its open transaction is rolled back.'
             : 'Uses an isolated connection with the query database and Varia defaults; local temporary objects, prior session SET options and uncommitted changes are unavailable.'}</p>
         <div className="estimated-plan-popover-actions">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={!canEstimate} title={session ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
-            onClick={() => { dismiss(); void queries.estimate(tabId, session ? 'isolated' : 'session') }}>
+          {/* aria-disabled, not disabled: it is unavailable while the query asks or runs, and a disabled button cannot take the focus back. */}
+          <button type="button" className="ui-button" data-control-variant="secondary" aria-disabled={!canEstimate || undefined} title={session ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
+            onClick={() => { if (!canEstimate) return; dismiss(); void queries.estimate(tabId, session ? 'isolated' : 'session') }}>
             {session ? 'Estimate in isolation' : 'Estimate in query session'}
           </button>
         </div>

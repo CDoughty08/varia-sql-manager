@@ -537,6 +537,7 @@ describe('forced colors', () => {
     expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])
     // A disabled one of the buttons that stay in the tab order is gray, as the system's.
     expect(having('.qh-options-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
+    expect(having('.estimated-plan-popover-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
   })
 
   it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {
