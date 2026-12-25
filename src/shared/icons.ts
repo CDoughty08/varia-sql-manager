@@ -4,9 +4,12 @@
 // document kind cannot point at a glyph that does not exist. docs/icons.md is generated from this file
 // (npx vitest run tests/icons.test.ts -u). Erasable TypeScript, so Node's type stripping can load it with the catalogues.
 
+/** A rounded square that the stylesheet fills with the color its icon names. */
+const colorChip = 'M4.5 3.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z'
+
 /**
  * Varia's icons, drawn to codicon metrics: a 16 px grid with the drawing inside 1-15 px, `iconStroke` px strokes with
- * round caps and joins, `currentColor`, no fills. Straight lines sit on half pixels, so they are sharp at 100 % zoom where
+ * round caps and joins, `currentColor`, no fills (only the highlight chips are filled, by styles.css). Straight lines sit on half pixels, so they are sharp at 100 % zoom where
  * the icon's box starts on a whole pixel, which is why the document tab strip rounds each tab's name up to whole pixels.
  * An id here replaces the codicon of the same name (server, database, table, key): objects look the same in Object
  * Explorer, menus, the palette and dialogs.
@@ -76,7 +79,13 @@ export const svgIcons = {
   'dock-right': { path: 'M2.5 3.5h11v9h-11ZM9.5 3.5v9M10.5 6.5h2M10.5 8.5h2M10.5 10.5h2', use: 'Dock a side panel on the right: a window with its right strip marked (the column profile\'s Move to Right).' },
   'agent-schedule': { path: 'M2.5 3.5h11v10h-11ZM2.5 6.5h11M5.5 2v3M10.5 2v3M4.5 9.5h2M7 9.5h2M9.5 9.5h2M4.5 11.5h2M7 11.5h2', use: 'SQL Server Agent: schedules (a calendar page).' },
   'search-cells': { path: 'M2.5 2.5h4v4h-4ZM9.5 2.5h4v4h-4ZM2.5 9.5h4v4h-4ZM9.5 9.5h4v4h-4Z', use: 'Cells mode in the results toolbar search box.' },
-  'search-columns': { path: 'M2.5 2.5h4v11h-4ZM9.5 2.5h4v11h-4ZM2.5 5.5h4M9.5 5.5h4', use: 'Columns mode in the results toolbar search box.' }
+  'search-columns': { path: 'M2.5 2.5h4v11h-4ZM9.5 2.5h4v11h-4ZM2.5 5.5h4M9.5 5.5h4', use: 'Columns mode in the results toolbar search box.' },
+  'choose-columns': { path: 'M8.5 13.5h-5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v4M6.5 2.5v11M10.5 2.5v5M9.5 11.5l1.5 1.5 3-3.5', use: 'Choose Columns: the results toolbar\'s column picker and its command (columns with a check).' },
+  'highlight-yellow': { path: colorChip, use: 'Highlight › Yellow in the results grid menu: a chip filled with that highlight\'s color.' },
+  'highlight-green': { path: colorChip, use: 'Highlight › Green in the results grid menu: a chip filled with that highlight\'s color.' },
+  'highlight-blue': { path: colorChip, use: 'Highlight › Blue in the results grid menu: a chip filled with that highlight\'s color.' },
+  'highlight-purple': { path: colorChip, use: 'Highlight › Purple in the results grid menu: a chip filled with that highlight\'s color.' },
+  'highlight-red': { path: colorChip, use: 'Highlight › Red in the results grid menu: a chip filled with that highlight\'s color.' }
 } as const satisfies Record<string, { readonly path: string; readonly use: string }>
 export type SvgIconId = keyof typeof svgIcons
 /** The stroke width of Varia's icons, in px at the 16 px grid. */
@@ -134,7 +143,7 @@ export function renderIconDocs(): string {
     '',
     'Catalogues (commands, Object Explorer kinds and folders, document kinds, dialog pages) name icons only by these ids, and',
     'the renderer draws them only through `Icon.tsx`. Varia\'s own icons are drawn to codicon metrics: a 16 px grid with the',
-    `drawing inside 1-15 px, ${iconStroke} px strokes with round caps and joins, \`currentColor\` and no fills. Straight lines sit on`,
+    `drawing inside 1-15 px, ${iconStroke} px strokes with round caps and joins, \`currentColor\` and no fills, except the highlight chips, which show their color. Straight lines sit on`,
     'half pixels, so they are sharp at 100 % zoom where the icon\'s box starts on a whole pixel. An id below replaces the codicon of the',
     'same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured',
     'with theme keys; Microsoft\'s SSMS icons are never used.',

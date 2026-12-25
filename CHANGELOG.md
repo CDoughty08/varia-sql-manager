@@ -4,7 +4,7 @@
 
 ### New and improved
 
-- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row Size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
 - **Resize the messages under your results** by dragging the divider above them. Double-click it to return to automatic sizing. Each query tab keeps its own height.
 
 ### Fixes
@@ -179,7 +179,39 @@
 
 #### Results and output
 
-<!-- ui-fixes:results -->
+- **A results toolbar that holds still:** Running a query again keeps **Results** and its toolbar in place, disabled until
+  the first rows arrive, instead of taking them away and bringing them back. The keyboard focus stays in the toolbar,
+  on **More results tools** when the tool that had it is disabled, and moves to **Messages** if the run returns no rows to
+  show. Typing in the results search no longer pushes the other tools sideways. A short search text stays whole beside
+  its count, and long totals are shortened (`1 of 103K`, `1 of 8` for columns), with the whole count in the tooltip.
+- **Steadier columns on a re-run:** When a query returns the same columns again, its grid opens at the widths the last
+  run needed, so the headers no longer jump when the first rows arrive.
+- **Cut numbers say so:** A number too long for a narrowed column now ends in an ellipsis, so it cannot be mistaken for a
+  smaller one. Column names do the same.
+- **White space and Sort text by from the keyboard:** Both menus take the focus when they open, so the arrow keys, Enter
+  and Escape work in them, and Tab goes on to the next control.
+- **Readable headers while searching:** Column headers that a search dims stay solid, so rows no longer show through
+  them as you scroll.
+- **A steady column filter:** The filter popover keeps its size while its values load and as you type, and actions that
+  would touch no value are off.
+- **A waiting click gets an answer:** While a sort or filter is being built, clicking another sort or filter button pulses
+  **Output progress** once, with reduced motion as a brief color, and those buttons say in their tooltips what they wait for.
+- **The run summary stays readable:** The outcome and row count now stay beside the results toolbar while its tools fold,
+  a run that ended with errors included, instead of shrinking to an icon. The end time goes first, then
+  the duration, then the rows, and the tooltip keeps every fact, a BigQuery job's bytes and cost too. A running sort or a
+  copy's notice does not fold or move a tool, and neither pinning a column nor showing white space folds the
+  tools while the summary has room to give. To make that room **Export All Results to Excel** is the first tool to move
+  into **More**. In a pane too narrow for one row it stays beside the view tabs, and in **Messages**, **Execution plan** and **Client Statistics** it has the second row, which leaves the view names more room. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
+  **Transposed** stays under the pointer when you press it, with **Headers** cut short beside it where room is tight.
+- **Headers and result tabs keep what matters:** A pinned, sorted or filtered column ends its name or type in an ellipsis
+  instead of cutting it mid-word under the pin, arrow or funnel, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.
+- **One name for the main results tools:** **Cell Preview Panel**, **Column Profile**, **Row Size**, **Pivot Results**,
+  **Compare Results**, **Choose Columns** and **Results as Tabs** now read the same in the toolbar, the menus and the
+  command palette. The grid's menu fits the smallest window: **Copy Raw** moved into
+  **Copy Special**, the display switches into **View**, the two commands that sort by a further column
+  into **Then Sort**, and **Pivot Results** and **Update Pivot** into **Pivot**, which shows on cells and not on a column header. BigQuery items no longer show for SQL Server results.
+- **Clearer results icons:** **Close Results**, **Hide output** and **Choose Columns** each have an icon of their own, so
+  the X only closes a result's tab. **Highlight** in the grid's menu shows each color beside its name on Windows and Linux.
 
 <!-- ui-fixes:output -->
 
@@ -392,8 +424,8 @@
 - **Getting Started reads like a page:** Guide titles, section titles and text now go down in size in that order. A setting or gesture named in a sentence is a link to its Options page instead of a button that breaks the line, and a command without a shortcut no longer says so each time. The header is one row of the same height in the list of guides and in every guide, also in a narrow tab, where the title is smaller so that it is not cut off. The summary scrolls away with the text, so a small window shows more of the guide. Buttons keep their distance from the next sentence, and **Read guide** looks like a link.
 - **Samples stay put:** Trying an option in a guide's sample no longer changes the sample's height or moves the text and buttons after it. Only the filter of the SSIS compatibility list still shortens its list.
 - **SSIS Studio guide fits its pane:** Names stay inside their boxes in the drawings, steps stack in a narrow window, and the guide no longer scrolls sideways. A status label that has no room beside its title goes to the right end of the next line.
-- **Clearer menus:** A check mark in a menu now always means switched on. **Parse** now has a page with a check mark, in the menus and on the Query Bar. **Cut** has scissors, **Commit Open Transaction** has a commit icon and **Add Recommended Alerts…** has a plus sign. The grid menu and **More results tools** use the same names: **Pivot…**, **Row Size** and **Cell Preview Panel**, which is no longer easy to confuse with **Preview Cell**.
-- **Shorter menu on a column header:** Right-clicking a header in the results no longer lists **Preview Cell**, **Compare…**, **Pin as Baseline…**, **Pivot…**, the display switches other than **Column Profile**, **Export All Results to Excel…** or **Close Results**. They stay in the menu on the cells, and all but **Preview Cell** in **More results tools**.
+- **Clearer menus:** A check mark in a menu now always means switched on. **Parse** now has a page with a check mark, in the menus and on the Query Bar. **Cut** has scissors, **Commit Open Transaction** has a commit icon and **Add Recommended Alerts…** has a plus sign. The grid menu and **More results tools** use the same names: **Pivot Results…**, **Row Size** and **Cell Preview Panel**, which is no longer easy to confuse with **Preview Cell**.
+- **Shorter menu on a column header:** Right-clicking a header in the results no longer lists **Preview Cell**, **Compare Results…**, **Pin as Baseline…**, **Pivot Results…**, the **View** switches other than **Column Profile**, **Export All Results to Excel…** or **Close Results**. They stay in the menu on the cells, and all but **Preview Cell** in **More results tools**.
 - **One focus ring in Query History:** The ring goes around the whole entry instead of a part of it.
 
 ## [0.13.1] - 2026-12-17

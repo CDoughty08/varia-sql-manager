@@ -51,9 +51,9 @@ function cachedWhen(clause: string) {
 }
 /**
  * Menu items left without an access key. The result grid's menu shows more items than its titles have letters (none has
- * k, q or x), so Update Pivot takes 'u' and Pivot… goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile on Left, and Edit › Advanced has used all 15 distinct letters appearing in Format Statement at Caret and Format With Profile… while keeping every existing item's key, so those go without too.
+ * k, q or x), so Pivot goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile: Dock on Left, and Edit › Advanced has used all 15 distinct letters appearing in Format Statement at Caret and Format With Profile… while keeping every existing item's key, so those go without too.
  */
-const keylessItems: Partial<Record<MenuId, readonly string[]>> = { window: ['Toggle Output Position'], 'documentTab.context': ['Pin Tab'], 'editor.context': ['Format Document'], 'edit.advanced': ['Format Statement at Caret', 'Format With Profile…'], 'output.context': ['View Live Plan', 'View Cached Plan', 'Copy Raw', 'Then Sort Descending', 'Pin as Baseline…', 'Pivot…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview Panel', 'Export All Results to Excel…', 'Columns'], 'output.tools': ['Columns…', 'Pin as Baseline…', 'Go to Next Difference', 'Go to Previous Difference', 'Cell Preview Panel', 'Cell Preview on Left', 'Column Profile on Left', 'Export All Results to Excel…'], 'explorer.tools': ['Reconnect All'] }
+const keylessItems: Partial<Record<MenuId, readonly string[]>> = { window: ['Toggle Output Position'], 'documentTab.context': ['Pin Tab'], 'editor.context': ['Format Document'], 'edit.advanced': ['Format Statement at Caret', 'Format With Profile…'], 'output.context': ['View Live Plan', 'View Cached Plan', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Export All Results to Excel…', 'Pivot'], 'output.tools': ['Choose Columns…', 'Pin as Baseline…', 'Go to Next Difference', 'Go to Previous Difference', 'Cell Preview Panel', 'Column Profile: Dock on Left', 'Export All Results to Excel…'], 'explorer.tools': ['Reconnect All'] }
 /** Whether two placements' `when` clauses can both hold: for Object Explorer's menu, on some node, with any other keys. */
 function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean {
   const entries = clauses.flatMap(clause => clause === undefined ? [] : [cachedWhen(clause)])
@@ -88,6 +88,9 @@ function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean
   }
   return false
 }
+
+/** The results grid's menu, with its submenus. */
+const gridMenus = menuIds.filter(menu => menuRoots(menu).includes('output.context'))
 
 describe('command catalogue', () => {
   it('lets keys on a focused tab name it only to the query tab menu’s commands', () => {
@@ -147,17 +150,17 @@ describe('command catalogue', () => {
     for (const id of ['query.parse', 'query.commitTransaction', 'edit.cut', 'edit.copy', 'edit.paste'] as const) expect([undefined, 'check'], id).not.toContain(commandDescriptor(id).icon)
   })
   it('gives a command one name in the grid menu and in More results tools', () => {
-    const names = (menu: MenuId) => new Map(commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).filter(placement => placement.menu === menu).map(placement => [id, placement.title ?? commandDescriptor(id).title] as const)))
-    const grid = names('output.context'), tools = names('output.tools'), shared = [...grid.keys()].filter(id => tools.has(id))
+    const names = (...menus: MenuId[]) => new Map(commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).filter(placement => menus.includes(placement.menu)).map(placement => [id, placement.title ?? commandDescriptor(id).title] as const)))
+    const grid = names(...gridMenus), tools = names('output.tools'), shared = [...grid.keys()].filter(id => tools.has(id))
     expect(shared.length).toBeGreaterThan(8)
     expect(shared.filter(id => grid.get(id) !== tools.get(id))).toEqual([])
     // Preview Cell acts on a cell; the switch beside it says that it is a panel.
     expect([grid.get('output.previewCell'), grid.get('output.toggleCellPreview')]).toEqual(['Preview Cell', 'Cell Preview Panel'])
   })
-  it('leaves out of a column header\'s menu only what More results tools or a cell offers', () => {
-    const hidden = commandIds.filter(id => (commandDescriptor(id).menus ?? []).some(placement => placement.menu === 'output.context' && placement.when?.includes('!outputGridHeader')))
+  it('leaves out of a column header\'s menu only what More results tools, a cell or a Pivot\'s caption offers', () => {
+    const hidden = commandIds.filter(id => (commandDescriptor(id).menus ?? []).some(placement => gridMenus.includes(placement.menu) && placement.when?.includes('!outputGridHeader')))
     expect(hidden.length).toBeGreaterThan(8)
-    expect(hidden.filter(id => !(commandDescriptor(id).menus ?? []).some(placement => placement.menu === 'output.tools'))).toEqual(['output.previewCell'])
+    expect(hidden.filter(id => !(commandDescriptor(id).menus ?? []).some(placement => placement.menu === 'output.tools'))).toEqual(['output.updatePivot', 'output.previewCell'])
   })
   it('names icons of the registry', () => {
     // tests/icons.test.ts checks the registry against the bundled codicon font.
@@ -314,7 +317,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
       'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'explorerNodePinnable', 'explorerNodePinned', 'explorerPinnedFolder', 'explorerConnectionFolder',
-      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputGridHeader', 'outputGridComparison'
+      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputToolsBigQuery', 'outputGridHeader', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
     expect(isContextKey('constructor')).toBe(false)

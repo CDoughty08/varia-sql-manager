@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultColumn, ResultDescriptor } from '../src/shared/contracts'
+import { gridLimits } from '../src/renderer/src/grid/constants'
 import { GridView } from '../src/renderer/src/grid/GridView'
 import type { GridSelection } from '../src/renderer/src/grid/selection'
 import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
@@ -152,6 +153,15 @@ describe('a comparison\'s grid', () => {
     price.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
     expect(price.title).toBe('Price (nvarchar(max), null)\nHas changes')
     view.dispose()
+  })
+
+  it('starts a column wide enough for its key or change mark beside the name, so neither ends in an ellipsis', () => {
+    const short = (name: string, role?: ResultColumn['role']): ResultColumn => ({ ...column(name, role), dataType: 'int' })
+    const columns = [short('Order identifier'), short('Unit price per item'), short('Order identifier', 'old'), short('Unit price per item', 'old'), ...suffix]
+    const widths = (o: Parameters<typeof mount>[2]) => { const { view, state } = mount(columns, entryRows, o); view.dispose(); return [...state.widths!.slice(0, 2)] }
+    const plain = widths({}), mark = 7 + gridLimits.headerMarkGap
+    expect(widths({ diffKeys: [true, false] })).toEqual([plain[0] + mark, plain[1]])
+    expect(widths({ diffKeys: [true, false], diffChanged: [true, true] })).toEqual([plain[0] + 2 * mark, plain[1] + mark])
   })
 
   it('draws a hidden run of unchanged rows as a dashed rule and names it, in Changes only with no sort or filter', async () => {

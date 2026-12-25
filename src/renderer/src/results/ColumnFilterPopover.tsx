@@ -41,6 +41,7 @@ const fallbackRow = 22
 /** The list's top padding, which the rows start below. */
 const padOf = (element: HTMLElement) => parseFloat((element.ownerDocument.defaultView ?? window).getComputedStyle(element).paddingTop) || 0
 const shown = (value: DistinctValue) => value.text === '' ? '(empty)' : value.text
+const choosingAmong = (offered: number, total: number) => `Choosing among the first ${formatCount(offered)} of ${formatCount(total)} values. Search to find others.`
 const message = (failure: unknown, fallback: string) => failure instanceof Error ? failure.message : fallback
 
 /** What a row of the checklist's listbox needs to be one of its options: its id (the listbox's active descendant), its
@@ -193,7 +194,9 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   // Windows of the list in this order and search, by block; a new order or search starts again from the top.
   const blocks = useRef(new Map<number, readonly DistinctValue[]>()), reading = useRef(new Map<number, AbortController>())
   const [version, setVersion] = useState(0)
-  const [total, setTotal] = useState<number | undefined>()
+  // Counted for one search only, so the count of the last is never taken for the next one's.
+  const [counted, setCounted] = useState<{ readonly needle: string; readonly total: number } | undefined>()
+  const total = counted?.needle === needle ? counted.total : undefined
   const [readError, setReadError] = useState<string | undefined>()
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(0)
@@ -219,7 +222,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     blocks.current = new Map()
     for (const read of reading.current.values()) read.abort()
     reading.current = new Map()
-    setTotal(needle ? undefined : summary?.distinct)
+    setCounted(needle || !summary ? undefined : { needle, total: summary.distinct })
     setReadError(undefined)
     setScrollTop(0)
     setActive(0)
@@ -306,7 +309,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
         if (epoch.current === sent) {
           blocks.current.set(block, answer.values)
           for (const drop of blocksToDrop(blocks.current.keys(), inView.current.firstBlock, inView.current.lastBlock, maxBlocks)) blocks.current.delete(drop)
-          setTotal(answer.total)
+          setCounted({ needle, total: answer.total })
           ticksStale.current = false
           setTicks({ checked: answer.checked, nullChecked: answer.nullsChecked })
         }
@@ -570,11 +573,19 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const ranged = !!source.ranged?.(column)
   const sourceNote = source.note?.(column)
   const selectedRows = selectedCount(selection)
-  const note = !summary ? undefined
-    : (needle && total !== undefined ? `${formatCount(total)} of ${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} match. ${formatCount(ticks.checked)} ticked`
-      : `${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} in ${formatCount(summary.rows)} ${plural(summary.rows, 'row')}. ${formatCount(ticks.checked)} ticked`)
-      + (selectedRows > 1 ? `, ${formatCount(selectedRows)} selected.` : '.')
+  // The counts last read stay while a search's are pending, so the line does not come and go with every key.
+  const known = useRef('')
+  if (summary && total !== undefined) known.current = needle ? `${formatCount(total)} of ${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} match.`
+    : `${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} in ${formatCount(summary.rows)} ${plural(summary.rows, 'row')}.`
+  const note = !summary ? '' : [known.current, `${formatCount(ticks.checked)} ticked${selectedRows > 1 ? `, ${formatCount(selectedRows)} selected` : ''}.`,
+    summary.complete ? '' : 'Values in rows still arriving will be shown.', summary.approximate ? 'Long values were compared by their first characters.' : '', sourceNote ?? ''].filter(Boolean).join(' ')
   const empty = !!summary && total === 0 && !showNull
+  // Equals and Between offer one window of the values. The note that says so keeps its place, unseen, while a search leaves
+  // no more than a window, so nothing under the list moves as you type.
+  const cut = !!choices && choices.total > choices.values.length
+  const choiceNote = useRef('')
+  if (cut) choiceNote.current = choosingAmong(choices.values.length, choices.total)
+  else if (!choiceNote.current && summary && summary.distinct > wire.distinct.maxWindow) choiceNote.current = choosingAmong(wire.distinct.maxWindow, summary.distinct)
   const listRows = nullRows + valueRows
 
   /** Makes `row` the active row and scrolls the list by the least that shows it. */
@@ -664,7 +675,9 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const actionList = actionGroups.flatMap(group => group.actions)
   const actHere = Math.max(0, Math.min(actionList.length - 1, act))
   const acting = listing && !!summary
-  const runAt = (at: number) => { const item = actionList[at]; if (item) runAction(item.action) }
+  /** An action with no value to act on (a search that matches nothing) is off. */
+  const actionOff = (item: { readonly count?: number }) => !acting || item.count === 0
+  const runAt = (at: number) => { const item = actionList[at]; if (item && !actionOff(item)) runAction(item.action) }
   /** The action list's keys: Up and Down, Home and End move the highlight (Up from the first goes to the search); Enter or
    *  Space runs it and the focus stays; Right goes back to the values; typing goes to the search. */
   const actionsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -675,7 +688,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     else if (event.key === 'Home') { event.preventDefault(); setAct(0) }
     else if (event.key === 'End') { event.preventDefault(); setAct(last) }
     else if (event.key === 'ArrowRight') { event.preventDefault(); if (summary && listRows > 0) viewport.current?.focus({ preventScroll: true }) }
-    else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (acting) runAt(actHere) }
+    else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); runAt(actHere) }
     else if (typed(event)) { event.preventDefault(); typeIntoSearch(event.key) }
   }
   /** Scrolls the highlighted action into view while the action list has the focus (it stays on the list, which does not
@@ -710,50 +723,52 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
         // Down from the search goes to the list, as in Excel's filter list.
         else if (event.key === 'ArrowDown' && summary && listRows > 0) { event.preventDefault(); viewport.current?.focus({ preventScroll: true }) }
       }} />
-    {load.status === 'loading' && <p className="column-filter-note" role="status">Listing values…</p>}
-    {load.status === 'error' && <p className="column-filter-note error" role="alert">{load.message}</p>}
-    {readError && <p className="column-filter-note error" role="alert">{readError}</p>}
-    {empty && <p className="column-filter-note">No values match.</p>}
     <div className="column-filter-body">
-    {/* Reached with Left from the values (no Tab stop of its own, so Tab still goes from the search to the values). */}
-    <div ref={actionsBox} className="column-filter-actionlist" role="listbox" aria-label="Actions" tabIndex={-1} aria-disabled={!acting || undefined}
-      aria-activedescendant={actionList.length ? `${rowId}-act-${actHere}` : undefined} onKeyDown={actionsKeyDown}>
-      {(() => {
-        let at = -1
-        return actionGroups.map((group, index) => <div key={group.label ?? 'every'} role="group" aria-label={group.label} className="column-filter-actiongroup">
-          {group.label && <div className="column-filter-actionhead" aria-hidden="true">{group.label}</div>}
-          {group.actions.map(item => {
-            const mine = ++at
-            return <div key={item.label} id={`${rowId}-act-${mine}`} role="option" aria-selected={mine === actHere} aria-disabled={!acting || undefined}
-              aria-label={item.count === undefined ? item.label : `${item.label} (${formatCount(item.count)})`} className={'column-filter-action' + (mine === actHere ? ' active' : '')}
-              onMouseDown={event => { event.preventDefault(); actionsBox.current?.focus({ preventScroll: true }); setAct(mine) }} onClick={() => { if (acting) runAt(mine) }}>
-              <span className="column-filter-text">{item.label}</span>{item.count !== undefined && <span className="column-filter-count" aria-hidden="true">{formatCount(item.count)}</span>}
-            </div>
-          })}
-          {index < actionGroups.length - 1 && <div className="column-filter-actionsep" role="presentation" />}
-        </div>)
-      })()}
+      {/* Reached with Left from the values (no Tab stop of its own, so Tab still goes from the search to the values). */}
+      <div ref={actionsBox} className="column-filter-actionlist" role="listbox" aria-label="Actions" tabIndex={-1} aria-disabled={!acting || undefined}
+        aria-activedescendant={actionList.length ? `${rowId}-act-${actHere}` : undefined} onKeyDown={actionsKeyDown}>
+        {(() => {
+          let at = -1
+          return actionGroups.map((group, index) => <div key={group.label ?? 'every'} role="group" aria-label={group.label} className="column-filter-actiongroup">
+            {group.label && <div className="column-filter-actionhead" aria-hidden="true">{group.label}</div>}
+            {group.actions.map(item => {
+              const mine = ++at
+              return <div key={item.label} id={`${rowId}-act-${mine}`} role="option" aria-selected={mine === actHere} aria-disabled={actionOff(item) || undefined}
+                aria-label={item.count === undefined ? item.label : `${item.label} (${formatCount(item.count)})`} className={'column-filter-action' + (mine === actHere ? ' active' : '')}
+                onMouseDown={event => { event.preventDefault(); actionsBox.current?.focus({ preventScroll: true }); setAct(mine) }} onClick={() => runAt(mine)}>
+                <span className="column-filter-text">{item.label}</span>{item.count !== undefined && <span className="column-filter-count" aria-hidden="true">{formatCount(item.count)}</span>}
+              </div>
+            })}
+            {index < actionGroups.length - 1 && <div className="column-filter-actionsep" role="presentation" />}
+          </div>)
+        })()}
+      </div>
+      {/* One Tab stop: the arrows move the active row inside it (aria-activedescendant), so focus never sits on a row the
+          list may stop drawing. */}
+      <div className="column-filter-values">
+        <div ref={viewport} className="column-filter-list" role="listbox" aria-multiselectable="true" aria-label="Values" aria-busy={load.status === 'loading' || (!!summary && total === undefined)}
+          tabIndex={summary && listRows > 0 ? 0 : -1} aria-activedescendant={summary && active >= firstRow && active < lastRow ? `${rowId}-${active}` : undefined}
+          onScroll={event => setScrollTop(event.currentTarget.scrollTop)} onKeyDown={listKeyDown} onFocus={event => { if (event.target === event.currentTarget) listFocused() }}>
+          {summary && <div className="column-filter-space" role="presentation" style={{ height: win.space }}>
+            {rows.map(({ index: row, value }) => {
+              const spot: RowPlace = { id: `${rowId}-${row}`, row, rows: listRows, active: row === active, selected: isSelected(selection, row), top: win.offset(row), height: rowHeight }
+              return row < nullRows
+                ? <Row key="null" place={spot} label={`${nullText} (${formatCount(summary.nulls)})`} checked={ticks.nullChecked} disabled={!listing} className="null" onToggle={event => { if (plainClick(event)) toggleNull() }} onPick={pick}>
+                  <span className="column-filter-text">{nullText}</span><span className="column-filter-count" aria-hidden="true">{formatCount(summary.nulls)}</span>
+                </Row>
+                : value ? <Item key={value.group} value={value} place={spot} checked={value.checked} disabled={!listing} onToggle={clickToggle} onPick={pick} />
+                  : <div key={'row' + row} id={spot.id} role="option" aria-checked={false} aria-selected={spot.selected} aria-disabled="true" aria-label="Reading values…" aria-posinset={row + 1} aria-setsize={listRows}
+                    className={'column-filter-item pending' + (spot.active ? ' active' : '') + (spot.selected ? ' selected' : '')} style={{ top: spot.top, height: rowHeight }} />
+            })}
+          </div>}
+        </div>
+        {/* Said over the empty list, so the popover keeps its size while it loads and as a search narrows it. */}
+        {load.status === 'error' ? <p className="column-filter-note column-filter-empty error" role="alert">{load.message}</p>
+          : <p className="column-filter-note column-filter-empty" role="status">{load.status === 'loading' ? 'Listing values…' : empty ? 'No values match.' : ''}</p>}
+      </div>
     </div>
-    {/* One Tab stop: the arrows move the active row inside it (aria-activedescendant), so focus never sits on a row the
-        list may stop drawing. */}
-    <div ref={viewport} className="column-filter-list" role="listbox" aria-multiselectable="true" aria-label="Values" aria-busy={load.status === 'loading' || (!!summary && total === undefined)}
-      tabIndex={summary && listRows > 0 ? 0 : -1} aria-activedescendant={summary && active >= firstRow && active < lastRow ? `${rowId}-${active}` : undefined}
-      onScroll={event => setScrollTop(event.currentTarget.scrollTop)} onKeyDown={listKeyDown} onFocus={event => { if (event.target === event.currentTarget) listFocused() }}>
-      {summary && <div className="column-filter-space" role="presentation" style={{ height: win.space }}>
-        {rows.map(({ index: row, value }) => {
-          const spot: RowPlace = { id: `${rowId}-${row}`, row, rows: listRows, active: row === active, selected: isSelected(selection, row), top: win.offset(row), height: rowHeight }
-          return row < nullRows
-            ? <Row key="null" place={spot} label={`${nullText} (${formatCount(summary.nulls)})`} checked={ticks.nullChecked} disabled={!listing} className="null" onToggle={event => { if (plainClick(event)) toggleNull() }} onPick={pick}>
-              <span className="column-filter-text">{nullText}</span><span className="column-filter-count" aria-hidden="true">{formatCount(summary.nulls)}</span>
-            </Row>
-            : value ? <Item key={value.group} value={value} place={spot} checked={value.checked} disabled={!listing} onToggle={clickToggle} onPick={pick} />
-              : <div key={'row' + row} id={spot.id} role="option" aria-checked={false} aria-selected={spot.selected} aria-disabled="true" aria-label="Reading values…" aria-posinset={row + 1} aria-setsize={listRows}
-                className={'column-filter-item pending' + (spot.active ? ' active' : '') + (spot.selected ? ' selected' : '')} style={{ top: spot.top, height: rowHeight }} />
-        })}
-      </div>}
-    </div>
-    </div>
-    {note && <p className="column-filter-note">{note}{!summary?.complete ? ' Values in rows still arriving will be shown.' : ''}{summary?.approximate ? ' Long values were compared by their first characters.' : ''}{sourceNote ? ' ' + sourceNote : ''}</p>}
+    {/* One line that is always there: what went wrong, else the last counts known, which stay while the next are read. */}
+    {error || readError ? <p className="column-filter-note error" role="alert">{error ?? readError}</p> : <p className="column-filter-note">{note}</p>}
     <div className="column-filter-condition">
       <select aria-label="Condition" value={condition} onChange={event => { setError(undefined); setCondition(event.target.value as Condition) }}>
         {offered.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -761,9 +776,8 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
       {(condition === 'equals' || condition === 'notEquals') && valueSelect('Value', first, setFirst)}
       {condition === 'between' && <>{valueSelect('Lowest value', first, setFirst)}{valueSelect('Highest value', second, setSecond)}</>}
     </div>
-    {choosing && choices && choices.total > choices.values.length && <p className="column-filter-note">Choosing among the first {formatCount(choices.values.length)} of {formatCount(choices.total)} values. Search to find others.</p>}
+    {choosing && choiceNote.current && <p className="column-filter-note column-filter-choices" style={cut ? undefined : { visibility: 'hidden' }}>{choiceNote.current}</p>}
     {ranged && choosing && <p className="column-filter-note">The column's range limits the values listed. Clear filter to choose others.</p>}
-    {error && <p className="column-filter-note error" role="alert">{error}</p>}
     <div className="column-filter-actions">
       {filtered && <button type="button" onClick={clear}>Clear filter</button>}
       <span className="column-filter-gap" />

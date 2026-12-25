@@ -324,6 +324,8 @@ export interface ResultJob {
   /** The job writes a grid drawn transposed: its progress counts the result's columns (its lines), not rows. */
   readonly columns?: boolean
 }
+/** What a run's summary says first: how it ended, and its rows. */
+export type EndedRun = Pick<TabResults, 'status' | 'closedFrom' | 'rowsRead' | 'multi' | 'parseOnly'>
 /** What the output pane shows for one query tab. */
 export interface TabResults {
   readonly queryId: string; readonly startedAt: number; readonly status: RunStatus
@@ -369,6 +371,11 @@ export interface TabResults {
   /** The run's last result was closed one at a time (not by Close Results): its status and summary stay as they were, and
    *  the Results view stays, saying so, in place of "returned no result sets". Captured plans are not affected. */
   readonly emptied?: true
+  /** While a query runs again: Results, and Execution plan when it was there, as the run before left them. They keep their
+   *  places until the run ends, so its output's tabs and tools do not come and go at every Execute. */
+  readonly heldViews?: readonly OutputViewName[]
+  /** While a query runs again: how the run before ended, whose room its summary keeps until this one ends. */
+  readonly heldRun?: EndedRun
   /** The run was made with Discard results after execution on: its sets were read and none kept (plans are), so the
    *  Results view says so in place of grids, whatever the setting is now. */
   readonly discard?: true
@@ -401,6 +408,11 @@ export interface TabResults {
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
   userSized?: Set<number>; sized: boolean;
+  /** The widths the first rows asked for, without the user's own (NaN for a column sized before them): what a re-run's grid
+   *  starts from (ResultsService.keepWidths). */
+  measured?: Float64Array
+  /** The rows the run before returned: until this result's own are all here, its row numbers keep room for theirs. */
+  rowsBefore?: number
   /** The width the values of the column that fills the grid (`fillColumn`) ask for, which it never goes under. */
   fillBase?: number; selection?: GridSelection
   /** Opt-in for this comparison's statistics. A replacement result starts without it. */
@@ -545,6 +557,8 @@ interface Run {
   readonly held: Map<EntryKey, { shown?: ResultHandle; readonly views: Set<ResultView>; pins?: Map<ResultView, number> }>
   /** Its last entry was closed by `removeEntry`. */
   emptied: boolean
+  readonly heldViews?: readonly OutputViewName[]
+  readonly heldRun?: EndedRun
   readonly discard: boolean
   readonly cellCaps?: CellCapLimits
   /** Lines written outside the execution (`addMessage`), after its own; the summary does not replace them. */
@@ -712,6 +726,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private readonly views = new Map<string, TabViewState>()
   /** Each tab's last choice to open or close the Messages strip: a strip the user opened starts open in the next run. */
   private readonly stripChoices = new Map<string, boolean>()
+  /** Each tab's measured column widths and row counts by result number (`keepWidths`). */
+  private readonly widths = new Map<string, Map<number, { readonly columns: readonly ResultColumn[]; readonly measured: Float64Array; readonly rows: number }>>()
   /** Mounted grids, by entry key. */
   private readonly controllers = new Map<EntryKey, GridController>()
   /** The grids drawn now: from a mount's first viewShown until it unregisters. */
@@ -849,6 +865,13 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     // A run that ended before it returned that group passes the wish on.
     const { focused: was, profiled } = this.views.get(tabId) ?? {}, previous = this.runs.get(tabId)
     const refocus = was === undefined || was === summaryEntryKey ? previous?.refocus : previous?.slots.get(was)?.group
+    // Parse returns no results, and a multi-server or discarding run has a Results view of its own from the start.
+    const shown = this.output?.get(tabId)
+    const heldViews = !o.bare && !o.parseOnly && !o.multi && !o.discard && shown?.available.includes('results')
+      ? shown.available.filter(view => view === 'results' || view === 'plan') : undefined
+    const heldRun: EndedRun | undefined = previous?.status === 'running' ? previous.heldRun : previous && {
+      status: previous.status, rowsRead: this.totalRows(previous), ...previous.closedFrom ? { closedFrom: previous.closedFrom } : {}, ...previous.multi ? { multi: previous.multi } : {}, ...previous.parseOnly ? { parseOnly: true as const } : {}
+    }
     this.disposeRun(tabId)
     this.clearJobNotice(tabId)
     this.selectionAnnounced.delete(tabId)
@@ -860,7 +883,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const run: Run = {
       tabId, bare: o.bare === true, preview: o.preview === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
       queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
-      completedBatches: 0, totalBatches: 0, view: multi ? 'results' : 'messages', manualView: false, strip: this.stripChoices.get(tabId) === true, stripManual: false,
+      completedBatches: 0, totalBatches: 0, view: multi || heldViews && shown?.view === 'results' ? 'results' : 'messages', manualView: false, ...heldViews ? { heldViews } : {}, ...heldRun ? { heldRun } : {}, strip: this.stripChoices.get(tabId) === true, stripManual: false,
       settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, ...o.parseOnly ? { parseOnly: true as const } : {}, notes: [], loads: new Map(),
       ...multi ? { multi } : {}, activeSummary: !!multi, rolledBackIds: new Map(), staleCombined: new Set(), baseCombineWarnings: [], combineWarnings: new Map(), combinedCounts: new Map(), combining: new Map()
     }
@@ -1089,6 +1112,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (end.notice) run.notices = [{ text: end.notice, kind: 'info' }]
     run.endedAt = this.now()
     this.openStripFor(run, run.messages)
+    // Choosing the Results view held from the run before is no choice once this run ends without one.
+    if (run.heldViews && run.view === 'results' && !run.sets.length && !run.emptied) run.manualView = false
     // A run with sets (or multi-server summary cards) stays on Results even when it failed or returned 0 sets:
     // the strip under the grids or Summary shows its errors beside them.
     // A run that discarded its sets shows the Results view's notice that it did, unless it kept a plan to show.
@@ -1143,6 +1168,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.operations.forget(tabId, { closed: true })
     this.views.delete(tabId)
     this.stripChoices.delete(tabId)
+    this.widths.delete(tabId)
     this.selectionAnnounced.delete(tabId)
     this.clearAnnouncement(tabId)
     if (!Object.hasOwn(this.getSnapshot(), tabId)) return
@@ -1178,7 +1204,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       run.messagesOnly = true
     }
     run.notes = [...run.notes, entry].slice(-resultLimits.messages)
-    if (!run.manualView && !run.sets.length && !hasMultiSummary(run)) run.view = 'messages'
+    if (!run.manualView && !run.sets.length && !hasMultiSummary(run) && !(run.heldViews && run.status === 'running')) run.view = 'messages'
     this.openStripFor(run, [entry])
     this.publishNow(tabId)
     if (this.runs.get(tabId) === run) this.events.emit({ type: 'query.note', tabId, direct })
@@ -1903,11 +1929,31 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const grids = this.viewState(tabId).grids
     let state = grids.get(key)
     if (state) return state
-    state = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
+    state = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false, ...this.seededWidths(tabId, key) }
     // Kept only for an entry the run has: a key that names none (a grid drawn from a snapshot the run has left behind)
     // gets a state of its own that nothing holds on to.
     if (this.runs.get(tabId)?.entries.has(key)) grids.set(key, state)
     return state
+  }
+
+  /** Remembers the widths the values of a run's results asked for, so that a re-run's grids open at them instead of moving
+   *  their columns when the first rows arrive. A result not drawn keeps what an earlier run left. A sample's group is never
+   *  handed out again, so no re-run could open at its widths. */
+  private keepWidths(tabId: string, gone: readonly ResultSetEntry[]): void {
+    for (const entry of gone) {
+      const measured = entry.ordinal === undefined || entry.sample ? undefined : this.views.get(tabId)?.grids.get(entry.key)?.measured
+      if (!measured) continue
+      let kept = this.widths.get(tabId)
+      if (!kept) this.widths.set(tabId, kept = new Map())
+      kept.set(entry.ordinal!, { columns: entry.descriptor.columns, measured, rows: entry.handle.getSnapshot().rowsStored })
+    }
+  }
+  /** The remembered widths, for a query's result with the same columns. Its first rows still measure it (`sized` stays
+   *  false), so values that changed get the width they need. */
+  private seededWidths(tabId: string, key: EntryKey): Pick<GridViewState, 'widths' | 'rowsBefore'> {
+    const entry = this.entry(this.runs.get(tabId), key)
+    const kept = entry?.ordinal === undefined ? undefined : this.widths.get(tabId)?.get(entry.ordinal)
+    return kept && alikeColumns(kept.columns, entry!.descriptor.columns) ? { widths: kept.measured.slice(), rowsBefore: kept.rows } : {}
   }
 
   /** Whether an entry's view can be drawn transposed: a query's rows or a pivot (never a comparison or a plan set), while its
@@ -3654,6 +3700,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private drop(tabId: string, run: Run, entries: readonly ResultSetEntry[], plans: readonly ResultSetEntry[] = []): void {
     const gone = [...entries, ...plans]
     if (gone.length === 0) return this.clearPreview(tabId)
+    if (!run.bare) this.keepWidths(tabId, entries)
     const keys = new Set(gone.map(entry => entry.key))
     const view = this.views.get(tabId)
     let sorts: Map<EntryKey, GridSort> | undefined, collapsed: Set<EntryKey> | undefined, weights: Map<EntryKey, number> | undefined
@@ -3931,7 +3978,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,
-      jobNotice: run.jobNotice?.text ?? '', sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
+      jobNotice: run.jobNotice?.text ?? '', sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.heldViews && run.status === 'running' ? { heldViews: run.heldViews } : {}, ...run.heldRun && run.status === 'running' ? { heldRun: run.heldRun } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
       ...run.messagesOnly ? { messagesOnly: true as const } : {}, ...run.loads.size ? { loads: run.loads } : {},
       ...run.multi ? { multi: run.multi } : {}, ...run.multiSummary ? { multiSummary: run.multiSummary } : {},
       ...run.parseSummary ? { parseSummary: run.parseSummary } : {},
@@ -3956,6 +4003,12 @@ function publishTabs(store: { getSnapshot(): Readonly<Record<string, true>>; set
 }
 
 const table: ViewOrientation = { transposed: false }, turnedPlain: ViewOrientation = { transposed: true }
+
+/** Whether two results have the same columns, by name and declared type. */
+const alikeColumns = (a: readonly ResultColumn[], b: readonly ResultColumn[]): boolean => a.length === b.length && a.every((column, at) => {
+  const other = b[at]
+  return column.name === other.name && column.dataType === other.dataType && column.maxLength === other.maxLength && column.precision === other.precision && column.scale === other.scale
+})
 
 /** Where each column of `from` stands in `to`, for the columns whose name is unique in both: what a rebuilt Pivot carries
  *  over (sort keys, widths, the header column). */
@@ -4048,7 +4101,7 @@ export const beyondCapText = (row: number): string =>
   `The match is in row ${formatCount(row + 1)}, and a transposed grid draws only the first ${formatCount(wire.transpose.maxRows)} rows. Filter the rows, or turn Transposed off, to see it.`
 /** What the toolbar says when Find Next lands on a match in a user-hidden column. */
 export const hiddenMatchText = (name: string | undefined): string =>
-  name ? `The match is in hidden column ${name}. Use Columns to show it.` : 'The match is in a hidden column. Use Columns to show it.'
+  name ? `The match is in hidden column ${name}. Use Choose Columns to show it.` : 'The match is in a hidden column. Use Choose Columns to show it.'
 /** A transposed grid's strip when the view has more rows than it draws as columns. */
 export const capStripText = (rows: number, pivot: boolean, windowed = false): string =>
   `Showing the first ${formatCount(wire.transpose.maxRows)} of ${formatCount(rows)} rows as columns.${windowed

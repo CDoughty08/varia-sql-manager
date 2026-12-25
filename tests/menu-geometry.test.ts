@@ -12,10 +12,18 @@ describe('menu placement', () => {
     const viewport = { width: 1024, height: 700 }, avoid = rect(880, 0, 144, 39)
     const press = { kind: 'point', x: 980, y: 656 } as const
     const size = { width: 365, height: 625 }
-    const placed = placeScrollingMenu(press, size, viewport, avoid, () => size.width + 15)
-    expect(placed.y).toBe(avoid.bottom + m)
-    expect(placed.y + placed.maxHeight).toBe(press.y)
-    expect(placed.x + size.width + 15).toBe(press.x)
+    const widthAt = () => size.width + 15
+    // Whole beside the buttons, so no command is cut off; still above the press.
+    const placed = placeScrollingMenu(press, size, viewport, avoid, widthAt)
+    expect(placed).toMatchObject({ x: avoid.left - size.width, y: press.y - size.height })
+    expect(placed.maxHeight).toBeGreaterThanOrEqual(size.height)
+    // One that fits below the buttons too stays at the press.
+    expect(placeScrollingMenu(press, { width: 365, height: 600 }, viewport, avoid, widthAt)).toMatchObject({ x: press.x - 365, y: press.y - 600 })
+    // Without room beside them it scrolls below them.
+    const wide = rect(300, 0, 724, 39), scrolled = placeScrollingMenu(press, size, viewport, wide, widthAt)
+    expect(scrolled.y).toBe(wide.bottom + m)
+    expect(scrolled.y + scrolled.maxHeight).toBe(press.y)
+    expect(scrolled.x + size.width + 15).toBe(press.x)
   })
 
   it('places a menu that scrolls by its width with the scroll bar, so one aligned right of a cell still ends at its edge', () => {

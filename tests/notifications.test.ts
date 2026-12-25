@@ -575,7 +575,7 @@ describe('notifications in the workbench', () => {
     const listener = events.subscribe(event => { if (event.type === 'query.outputSelected') results.begin(tabId, 'q2') })
     notifications.run(toast.id, toast.actions![0])
     listener.dispose()
-    expect(results.getSnapshot()[tabId]).toMatchObject({ queryId: 'q2', view: 'messages', manualView: false })
+    expect(results.getSnapshot()[tabId]).toMatchObject({ queryId: 'q2', view: 'results', manualView: false })
     expect(host.reveal).not.toHaveBeenCalled()
   })
   it('takes Show results off an existing toast once its query closes, without replaying the notice', async () => {

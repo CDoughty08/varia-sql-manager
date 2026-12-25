@@ -604,7 +604,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
    *  follows the focus: when another grid takes it, the builder moves to that grid's group, or to the first group that can
    *  be pivoted when the grid is a comparison or a plan set. It keeps its group by ordinal across runs, and moves to the
    *  first that can be pivoted once a run has ended without it. Once the tab's results are gone (`resultsGone`) the builder
-   *  closes, as the Compare popover does; its drafts stay for the group's next Pivot… */
+   *  closes, as the Compare popover does; its drafts stay for the group's next Pivot Results… */
   private sync(): void {
     const snapshot = this.results.getSnapshot()
     for (const [tabId, builds] of this.running) {

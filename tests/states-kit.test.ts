@@ -202,7 +202,8 @@ describe('states kit styles and colors', () => {
   })
   it('hold placeholders back so a quick load never flashes one, without motion of their own', () => {
     expect(motion.delay.ms).toBe(300)
-    expect(valueOf('.skeleton', 'animation')).toBe('varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both')
+    // The output pane's text while a query that showed results runs again waits as long (OutputPane).
+    for (const placeholder of ['.skeleton', '.output-waiting']) expect(valueOf(placeholder, 'animation'), placeholder).toBe('varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both')
     expect(declarationsOf('.skeleton-row::before').some(({ property }) => property.startsWith('animation'))).toBe(false)
   })
   it('pulse only a collecting live dot, and stop it under reduced motion', () => {

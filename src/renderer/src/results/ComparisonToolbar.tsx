@@ -8,6 +8,7 @@ import { observeResize } from '../core/windows'
 import MatchMenu from './MatchMenu'
 import { chipKinds, fallbackText, matchLabel, noticeId, type CompareInfo, type CompareSource, type ComparisonNotice, type NoticeAction } from './CompareService'
 import { entryName, type EntryKey, type ResultSetEntry } from './ResultsService'
+import { heldReason } from './operations'
 import { formatCount } from './status'
 import { unitsText } from '../grid/diff-navigation'
 import { useKeybindingLabel } from '../core/useCommand'
@@ -27,7 +28,7 @@ const chipSigns: Readonly<Record<Exclude<DiffKindName, 'same'>, string>> = { add
 
 /**
  * How the comparison toolbar gives way in a narrow pane, in order (plan: Narrow panes): the chips shrink to their sign and
- * count, then Exact text, Layout, Rows, Match, the sides, Profile and Save fold away; each is in ⋯ More results tools
+ * count, then Exact text, Layout, Rows, Match, the sides, Column Profile and Save fold away; each is in ⋯ More results tools
  * (Exact Text, One Row per Entry, Changes Only, Match Rows By…, Swap Sides, Go to Old Result, Go to New Result, Column
  * Profile, Save Results As…). The title and the chips never fold.
  */
@@ -36,7 +37,7 @@ type FoldGroup = typeof comparisonFolds[number]
 
 /**
  * A comparison's toolbar, above its grid: its title, its sides (each a link to that input, ⇄ swapping them), Match, Rows,
- * Layout and Exact text, the chips that filter by kind, Profile and Save; under it, its notices. Each control that runs
+ * Layout and Exact text, the chips that filter by kind, Column Profile and Save; under it, its notices. Each control that runs
  * the comparison again replaces it in place (CompareService.replace); while an input is closed they are unavailable and
  * say why (D10), as are the notices' buttons. A polite live region reads what each new or changed comparison found.
  */
@@ -108,7 +109,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
     const count = info[kind], on = pressed.includes(kind), off = count === 0 && !on
     const name = `${formatCount(count)} ${kind}`
     const chipTitle = off ? `No ${kind} rows`
-      : held ? `${on ? `Showing ${kind} rows` : `Show only ${kind} rows`} — Waits until the sort or filter being built finishes`
+      : held ? `${on ? `Showing ${kind} rows` : `Show only ${kind} rows`} — ${heldReason}`
       : on ? `Showing ${kind} rows: press again to stop` : `Show only ${kind} rows (with the other kinds pressed)`
     return <button key={kind} type="button" className={`rg-compare-chip is-${kind}`} data-control={`chip-${kind}`} data-fold-group="chips" tabIndex={-1} aria-pressed={on} aria-label={name}
       {...off || held ? { 'aria-disabled': true } : {}} title={chipTitle}
@@ -170,7 +171,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
         {positionLabel && <span className="rg-compare-position">{positionLabel}</span>}
       </span>
       <span className="rg-compare-gap" />
-      <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" aria-label="Profile" aria-pressed={profile} tabIndex={-1} title="Column profile of this comparison: each column's changes"
+      <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" aria-label="Column Profile" aria-pressed={profile} tabIndex={-1} title="Column Profile of this comparison: each column's changes"
         onClick={() => { focusGrid(); void commands.execute('output.toggleColumnProfile', { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }, 'toolbar') }}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" data-control="save" data-fold-group="save" aria-label="Save Results As" tabIndex={-1} title="Save Results As: the comparison, with its change markers and input row numbers"
         onClick={event => { focusGrid(); void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar') }}><Icon name="save-as" /></button>

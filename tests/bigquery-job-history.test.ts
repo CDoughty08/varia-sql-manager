@@ -20,6 +20,7 @@ import { costPromptText } from '../src/renderer/src/services/bigquery-cost-promp
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { ConnectionInfo } from '../src/shared/contracts'
+import { descriptor, summaryOf } from './fixtures/results'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
@@ -903,6 +904,21 @@ describe('Job History documents', () => {
     documents.activate(id)
     await service.attach(id, 'reattach')
     expect(output.get(tab)).toMatchObject({ shown: true, view: 'results' })
+    // A run again of a query that showed Results, which keeps that view, still empty: the view open now stays, chosen or not.
+    const again = (from: 'messages' | 'results') => {
+      results.finish(tab, run.queryId, { summary: summaryOf([descriptor(1)]) })
+      results.setView(tab, from)
+      results.begin(tab, run.queryId)
+      expect(output.get(tab)).toMatchObject({ view: from, available: ['results', 'messages'] })
+    }
+    const reopen = async () => { output.hide(tab); documents.activate(id); await service.attach(id, 'reattach'); return [output.get(tab).shown, output.get(tab).view, results.getSnapshot()[tab]?.manualView] }
+    results.begin(tab, run.queryId)
+    again('messages')
+    expect(await reopen()).toEqual([true, 'messages', false])
+    results.setView(tab, 'messages')
+    expect(await reopen()).toEqual([true, 'messages', true])
+    again('results')
+    expect(await reopen()).toEqual([true, 'results', false])
     expect(attach).toHaveBeenCalledTimes(1)
   })
   it('reveals the matching holder that opened while jobs.get was in flight', async () => {

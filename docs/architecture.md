@@ -786,7 +786,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   only changed grids, highlights unbind), and `addSet` releases a derived result whose source has gone. A comparison
   outlives a closed input; a Pivot does not outlive its Table. Closing never changes the run's status, summary or row
   total (the query's own rows); closing the last entry sets `TabResults.emptied`, which keeps the Results view
-  (`hasResultsView`, `OutputPane.tsx`). `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
+  (`hasResultsView`, `output-view.ts`). A re-run holds the views its tab showed (`TabResults.heldViews`) until it ends, so
+  the toolbar never unmounts at Execute, and its grids start at the widths and row count `drop` kept (`keepWidths`).
+  Focus on a tool that the wait disables moves to More results tools at once (`useDisabledFocus`); when the run ends
+  without a set, focus in the held tab or toolbar moves to the selected output tab (`useFocusLost`).
+  `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
   captured plan (Close Results stays); `hasResultSets` (`ResultsService.resultSets`) only while a grid shows a set (rows, a Pivot, a
   plan set or a comparison), and gates Find, Find Next/Previous and Save Results As.
 - **Entry keys.** A result is an entry of its run, named everywhere by the opaque `EntryKey` `ResultsService` mints (the
@@ -1384,7 +1388,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 - **Output ownership.** Each SQL query's `DocumentPanel` puts its Query Bar and `QuerySplit` around the
   editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
   The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
-  toolbar row, two below 400 px. An inactive tab reserves exactly the same bar, sash and shown output space
+  toolbar row, two below 400 px, where the run's status is in the first while the results tools have the second. An inactive tab reserves exactly the same bar, sash and shown output space
   for the first editor measure. Only the visible tab mounts viewers, and a tab shown again mounts its output
   in a task after the editor's (`useDeferredValue` in `QuerySplit`): closing or switching a tab must not do
   both in one. Code that needs the output's elements right after an activation waits for them, as
@@ -1395,7 +1399,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored
     job stays passive through completion. Job History identifies a requested attachment by project, job
     and tab, then follows the matching execution ID. Closing a query disposes its slot.
-  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row size,
+  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row Size,
     Column Profile, Selected Columns Only, Cell Preview and both panel widths. Untouched choices follow
     Options. Resetting a panel width removes that override. Dock sides stay shared. It also keeps the height given to the
     open Messages strip (`stripHeight`), which has no default in Options. Clamp it only when drawing (`stripRoom`), so a

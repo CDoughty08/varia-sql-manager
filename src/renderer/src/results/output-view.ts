@@ -8,8 +8,9 @@ export function plansOf(tab: TabResults | undefined): readonly ResultSetEntry[] 
 }
 /** Whether the run has a Results view: it has sets, multi-server summary cards (even on pure-DDL/DML with 0 sets), or had
  *  them until they were closed (all at once, or one at a time down to the last, `emptied`), which the view then says; or
- *  it was made with Discard results after execution and is running or read sets it did not keep, which the view says too. */
-export const hasResultsView = (tab: TabResults | undefined): boolean => !!tab && (tab.sets.length > 0 || hasMultiSummary(tab) || tab.status === 'closed' || !!tab.emptied
+ *  it was made with Discard results after execution and is running or read sets it did not keep, which the view says too;
+ *  or it runs again a query that showed Results, which then stays in place until the run's end (`heldViews`). */
+export const hasResultsView = (tab: TabResults | undefined): boolean => !!tab && (tab.sets.length > 0 || hasMultiSummary(tab) || tab.status === 'closed' || !!tab.emptied || !!tab.heldViews
   || !!tab.discard && (tab.status === 'running' || (tab.summary?.discardedResultSets ?? tab.multiSummary?.discardedResultSets ?? 0) > 0))
 
 /** Whether the run has a completed BigQuery job whose execution plan can be fetched on demand. */

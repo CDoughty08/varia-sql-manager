@@ -6,7 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView, type GridViewOptions } from '../src/renderer/src/grid/GridView'
 import ResultsTabs from '../src/renderer/src/grid/ResultsTabs'
-import ResultsToolbar, { availableWidth } from '../src/renderer/src/results/ResultsToolbar'
+import ResultsToolbar, { availableWidth, lentRoom, summaryKeeps } from '../src/renderer/src/results/ResultsToolbar'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
 import * as profileMotionModule from '../src/renderer/src/results/profile-motion'
@@ -146,7 +146,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     roCallback?.()
     expect(scrollReads).toBeLessThanOrEqual(2)
     expect(foldWrites).toBeLessThanOrEqual(2)
-    expect(toolbar.dataset.fold).toBe('layout tight view sort space show')
+    expect(toolbar.dataset.fold).toBe('export layout tight view sort space show')
 
     // Subsequent container resizes reuse cached fold thresholds (0 scrollWidth reads), and widening head where flex:1
     // .output-status absorbs the new space while toolbar.clientWidth stays pinned at 220px still unfolds cleanly to fold 0.
@@ -170,10 +170,35 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     const fakePopoutView = { getComputedStyle: () => ({ display: 'block', flexGrow: '1', minWidth: '96px' }) } as unknown as Window
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'flex')).toBe(220 + (500 - 96))
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'grid')).toBe(220)
+    // The run summary asks for its room even when, with every group folded, it has less: a group unfolds only when both fit.
+    // Its room is the unseen outcome and rows before and after it.
+    const roomView = { getComputedStyle: (_: Element, part?: string) => part ? { width: part === '::before' ? '100px' : '50px' } : { display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: 'max-content' } } as unknown as Window
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (500 - 150))
+    ;(foreignStatus as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({ width: 40 } as DOMRect)
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 - 150))
+    // Output progress and a notice take their width from the summary: the tools' room is the same with them as without.
+    const passing = (className: string, width: number, attribute?: string) => {
+      const element = foreignDoc.createElement('div')
+      element.className = className
+      if (attribute) element.setAttribute(attribute, '')
+      element.getBoundingClientRect = () => ({ width } as DOMRect)
+      return element
+    }
+    foreignHead.append(passing('job-notice', 90))
+    foreignHead.appendChild(passing('output-tools', 78)).append(passing('icon-button', 26, 'data-output-progress'))
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 + 90 + 26 - 150))
+
+    // The summary lends a tool's label the room of its rows, never its outcome's nor what would leave its icon alone, and nothing where it has a row of its own.
+    expect(lentRoom(foreignHead, roomView, 'flex')).toBe(0)
+    foreignHead.append(passing('run-status', 0))
+    expect(lentRoom(foreignHead, roomView, 'flex')).toBe(50)
+    const shortView = { getComputedStyle: (_: Element, part?: string) => ({ width: part === '::before' ? '60px' : '50px' }) } as unknown as Window
+    expect(lentRoom(foreignHead, shortView, 'flex')).toBe(110 - summaryKeeps)
+    expect(lentRoom(foreignHead, roomView, 'grid')).toBe(0)
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
     const createsBefore = roCreates, observesBefore = roObserves
-    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
+    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
     for (let i = 0; i < 6; i++) {
       profileBtn.setAttribute('aria-pressed', i % 2 === 0 ? 'true' : 'false')
       await new Promise(r => setTimeout(r, 0))
@@ -181,6 +206,35 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(roCreates - createsBefore).toBe(0)
     expect(roObserves - observesBefore).toBe(0)
     expect(scrollReads).toBe(0)
+
+    // A longer run summary asks for more room without resizing anything: the toolbar folds again by itself.
+    expect(toolbar.dataset.fold).toBe('')
+    headW = 400; statusW = 96
+    status.setAttribute('data-room', 'Completed with errors on 3 of 12 servers')
+    await vi.waitFor(() => expect(toolbar.dataset.fold).toBe('export layout tight view sort space show'))
+    expect(scrollReads).toBe(0)
+
+    // A label in a tool is no reason to fold while the summary can lend its room: 48 px more tools, 50 to lend.
+    status.classList.add('run-status')
+    const computed = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, part) => part ? { width: part === '::before' ? '100px' : '50px' } as CSSStyleDeclaration
+      : element === status ? { display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: 'max-content' } as CSSStyleDeclaration : computed(element))
+    const space = toolbar.querySelector<HTMLElement>('.results-space')!
+    let label = 48
+    Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, get: () => { scrollReads++; return 600 + (space.dataset.active ? label : 0) } })
+    toolbarW = 600; statusW = 150; headW = 900
+    space.dataset.active = 'true'
+    space.getBoundingClientRect = () => ({ width: 28 + label } as DOMRect)
+    const text = space.appendChild(document.createElement('span'))
+    text.getBoundingClientRect = () => ({ width: label } as DOMRect)
+    // Measured again, with the label, before it is judged.
+    scrollReads = 0
+    await vi.waitFor(() => expect(scrollReads).toBeGreaterThan(0))
+    expect(toolbar.dataset.fold).toBe('')
+    // Past that it folds as any other width does.
+    label = 54
+    space.dataset.active = 'yes'
+    await vi.waitFor(() => expect(toolbar.dataset.fold).toContain('export'))
   })
 
   it('H24 ResultsTabs: rAF-throttles scroll measurement and batches geometry reads before data-clip-* writes', async () => {

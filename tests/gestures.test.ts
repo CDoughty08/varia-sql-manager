@@ -3,18 +3,18 @@ import { commandDescriptor, isCommandId } from '../src/shared/commands/catalog'
 import { renderGestureDocs } from '../src/shared/commands/gesture-docs'
 import { gestureChoices, gestureDefault, gestureDescriptor, gestureIds, gestureLabel, gesturePhrase, gestureScopes, modifiersLabel, physicalModifiers, type GestureModifiers } from '../src/shared/commands/gestures'
 import { platforms, specForPlatform, type Platform } from '../src/shared/commands/keybindings'
-import { contextMenuIds } from '../src/shared/commands/menus'
+import { contextMenuIds, menuRoots } from '../src/shared/commands/menus'
 import { GestureService, gesturesFor, paneTabTitle, popoutTabTitle, type GestureEvent } from '../src/renderer/src/core/gestures'
 
 /** Every combination of the four modifier fields. */
 const events: GestureEvent[] = Array.from({ length: 16 }, (_, bits) => ({ ctrlKey: !!(bits & 1), metaKey: !!(bits & 2), altKey: !!(bits & 4), shiftKey: !!(bits & 8) }))
 const same = (a: GestureModifiers, b: GestureModifiers) => a.length === b.length && a.every(modifier => b.includes(modifier))
 
-/** A command the keyboard reaches on `platform`: a key of its own, or an item in a context menu that Shift+F10 opens. */
+/** A command the keyboard reaches on `platform`: a key of its own, or an item in a context menu that Shift+F10 opens, or in its submenus. */
 function keyboardReachable(id: Parameters<typeof commandDescriptor>[0], platform: Platform): boolean {
   const command = commandDescriptor(id)
   if (command.keybindings?.some(spec => specForPlatform(spec, platform) !== undefined)) return true
-  return !!command.menus?.some(placement => (contextMenuIds as readonly string[]).includes(placement.menu) && (!placement.platforms || placement.platforms.includes(platform)))
+  return !!command.menus?.some(placement => menuRoots(placement.menu).some(root => (contextMenuIds as readonly string[]).includes(root)) && (!placement.platforms || placement.platforms.includes(platform)))
 }
 
 describe('gesture catalogue', () => {

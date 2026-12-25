@@ -330,8 +330,8 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
 
     const ws = host.querySelector<HTMLButtonElement>('button[aria-label^="White space:"]')!
     const sortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Sort text by:"]')!
-    const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
-    const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row size"]')!
+    const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
+    const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row Size"]')!
     const moreBtn = host.querySelector<HTMLButtonElement>('.results-more')!
     const searchInput = host.querySelector<HTMLInputElement>('.results-search input')!
 
@@ -382,6 +382,13 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     expect(paneHost.querySelector('[data-multi-summary]')).not.toBeNull()
     expect(paneHost.querySelector('.column-profile')).toBeNull()
     expect(paneHost.querySelector('.results-folded')).toBeNull()
+    // The run summary says when it ended as a time of day, and asks for the room of its servers and rows.
+    const status = paneHost.querySelector<HTMLElement>('.output-status')!
+    expect(status.textContent).toMatch(/ · at 18:30:00$/)
+    const outcome = status.querySelector('.run-outcome')!.textContent!, facts = [...status.querySelectorAll('.run-fact')].map(fact => fact.textContent)
+    const room = status.dataset.room! + status.dataset.roomRows!, needed = outcome + facts[0] + facts[1]
+    expect(facts[1]).toMatch(/rows?$/)
+    expect(room.length).toBeGreaterThanOrEqual(needed.length)
   })
 })
 
@@ -4205,7 +4212,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(rebuildBtn().disabled).toBe(true)
     expect(rebuildBtn().title).toContain('SQL backend restarted')
 
-    // #5: ResultsToolbar swaps Profile/Row size/Pivot/Transposed titles when gridDisabled on Summary.
+    // #5: ResultsToolbar swaps Column Profile/Row Size/Pivot Results/Transposed titles when gridDisabled on Summary.
     const doc = f.documents.create('r16-toolbar.sql', 'SELECT 1;', 'SalesDB')
     f.results.begin(doc.id, 'q2', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets.slice(0, 2) } })
     void f.results.finish(doc.id, 'q2', {
@@ -4215,7 +4222,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
       workbench: f as unknown as Workbench,
       children: createElement(ResultsToolbar, { tabId: doc.id })
     }))
-    expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')?.title).toBe('Column profile: unavailable on Summary')
+    expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')?.title).toBe('Column Profile: unavailable on Summary')
     expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Transposed"]')?.title).toBe('Transposed: unavailable on Summary')
 
     // #3 & #4: Open trigger hover rule & forced-colors native disabled buttons.

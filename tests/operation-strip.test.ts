@@ -47,6 +47,23 @@ describe('operation strip', () => {
     act(() => root.unmount())
   })
 
+  it('pulses for a click made while it shows, not for one refused before its popover opened', () => {
+    const { operations, render, container, root } = fixture()
+    operations.begin('a', { kind: 'sort', target: 'Result 1', entry: 'e1' as EntryKey, cancel: () => {} })
+    operations.refused('a')
+    render('a')
+    const pulse = () => container.querySelector<HTMLElement>('.op-strip')!.dataset.pulse
+    expect(pulse()).toBeUndefined()
+    act(() => { operations.refused('a') })
+    expect(pulse()).toBe('b')
+    // One begun since the popover opened pulses for its first click.
+    act(() => { operations.begin('a', { kind: 'filter', target: 'Result 2', entry: 'e2' as EntryKey, cancel: () => {} }) })
+    act(() => { operations.refused('a', 'e2' as EntryKey) })
+    expect([...container.querySelectorAll<HTMLElement>('.op-strip')].map(strip => strip.dataset.pulse)).toEqual(['b', 'a'])
+    act(() => root.unmount())
+    operations.dispose()
+  })
+
   it('gives the focus to the tab grid when its focused Cancel goes', () => {
     const { operations, tick, render, container, root } = fixture()
     const grid = document.createElement('div')

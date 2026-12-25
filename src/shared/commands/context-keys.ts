@@ -16,7 +16,7 @@ import { workspaceIds } from '../workspace.ts'
 export type ContextKeyScope = 'static' | 'state' | 'focus' | 'target'
 interface Declared { readonly scope: Exclude<ContextKeyScope, 'target'>; readonly description: string; readonly menu?: undefined }
 /** A target key describes one kind of context-menu target, so it may appear only in that context menu's placements. */
-interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' | 'ssisExplorer.context' | 'ssisCanvas.context' }
+interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'output.tools' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' | 'ssisExplorer.context' | 'ssisCanvas.context' }
 export type ContextKeyDeclaration =
   | ({ readonly type: 'boolean' } & (Declared | DeclaredTarget))
   | ({ readonly type: 'enum'; readonly values: readonly string[] } & (Declared | DeclaredTarget))
@@ -174,14 +174,14 @@ export const contextKeys = {
   resultsWhitespaceAll: { type: 'boolean', scope: 'state', description: 'The results grid marks every white space character, line breaks included (Show All White Space in Results).' },
   resultsSortTextChars: { type: 'boolean', scope: 'state', description: 'Sorted results grids order text columns by their length in characters (Sort Text by Length in Characters).' },
   resultsSortTextBytes: { type: 'boolean', scope: 'state', description: 'Sorted results grids order text and binary columns by their length in bytes (Sort Text by Length in Bytes).' },
-  resultsCellPreview: { type: 'boolean', scope: 'state', description: 'The cell preview panel shows beside the results (Show Cell Preview).' },
-  resultsCellPreviewLeft: { type: 'boolean', scope: 'state', description: 'The cell preview docks on the left of the results (Cell Preview on Left).' },
-  resultsColumnProfile: { type: 'boolean', scope: 'state', description: 'The column profile panel shows beside the results (Show Column Profile).' },
-  resultsProfileLeft: { type: 'boolean', scope: 'state', description: 'The column profile docks on the left of the results (Column Profile on Left).' },
+  resultsCellPreview: { type: 'boolean', scope: 'state', description: 'The cell preview panel shows beside the results (Cell Preview Panel).' },
+  resultsCellPreviewLeft: { type: 'boolean', scope: 'state', description: 'The cell preview docks on the left of the results (Cell Preview: Dock on Left).' },
+  resultsColumnProfile: { type: 'boolean', scope: 'state', description: 'The column profile panel shows beside the results (Column Profile).' },
+  resultsProfileLeft: { type: 'boolean', scope: 'state', description: 'The column profile docks on the left of the results (Column Profile: Dock on Left).' },
   resultsProfileSelectedOnly: { type: 'boolean', scope: 'state', description: 'The column profile lists only the selected columns (Column Profile: Selected Columns Only).' },
   resultsGridTransposed: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is drawn transposed (Transpose Results); in a results grid's own menu, that grid is." },
-  resultsTabs: { type: 'boolean', scope: 'state', description: 'Results show as tabs, one at a time, rather than stacked (Show Results as Tabs).' },
-  resultsRowSize: { type: 'boolean', scope: 'state', description: 'A bar behind each row number shows the row\'s size (Show Row Size in Results).' },
+  resultsTabs: { type: 'boolean', scope: 'state', description: 'Results show as tabs, one at a time, rather than stacked (Results as Tabs).' },
+  resultsRowSize: { type: 'boolean', scope: 'state', description: 'A bar behind each row number shows the row\'s size (Row Size).' },
   hasBookmarks: { type: 'boolean', scope: 'state', description: 'An open document has a bookmark.' },
   activeDocumentHasBookmarks: { type: 'boolean', scope: 'state', description: 'The active document has a bookmark.' },
   anyDocumentDirty: { type: 'boolean', scope: 'state', description: 'Some open document has unsaved changes.' },
@@ -304,7 +304,8 @@ export const contextKeys = {
   ssisCanvasTargetIsScript: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component.' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },
-  outputGridHeader: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, and the commands for the whole result that More results tools also has." },
+  outputToolsBigQuery: { type: 'boolean', scope: 'target', menu: 'output.tools', description: "The results toolbar's menu is for a query that can return BigQuery results: a BigQuery query, one that also runs on a BigQuery connection, or one whose selected result is windowed in BigQuery." },
+  outputGridHeader: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, Update Pivot, and the commands for the whole result that More results tools also has." },
   outputGridComparison: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a comparison's results grid." },
   comparisonExactText: { type: 'boolean', scope: 'state', description: "That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle)." },
   comparisonOneRow: { type: 'boolean', scope: 'state', description: "That comparison shows one row per entry (its Layout is One row)." },

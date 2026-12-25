@@ -89,47 +89,47 @@ function Output({ run, view = 'results', popover }: { run: string; view?: string
 
 describe('the focus across a new run', () => {
   const shown = () => { container = document.createElement('div'); document.body.append(container); root = createRoot(container)
-    return (run: string, view?: string, popover?: string) => act(() => { root!.render(createElement(Output, { run, view, popover })) }) }
+    return (run: string, view?: string, popover?: string) => act(async () => { root!.render(createElement(Output, { run, view, popover })) }) }
   const content = () => container!.querySelector<HTMLElement>('[data-content]')!
 
-  it('stays in the output, so F5 there runs the query again and again', () => {
+  it('stays in the output, so F5 there runs the query again and again', async () => {
     const draw = shown()
-    draw('q1')
+    await draw('q1')
     content().focus()
-    draw('q2')
+    await draw('q2')
     expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
     // The run opens another view than the one it was started from.
     content().focus()
-    draw('q3', 'messages')
+    await draw('q3', 'messages')
     expect(document.activeElement?.getAttribute('data-output-tab')).toBe('messages')
-    draw('q3', 'results')
+    await draw('q3', 'results')
     expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
   })
-  it('stays in the output when a popover of it had the focus and closes with the old run', () => {
+  it('stays in the output when a popover of it had the focus and closes with the old run', async () => {
     const draw = shown(), field = () => document.querySelector<HTMLElement>('form input')!
-    draw('q1', 'results', 'a')
+    await draw('q1', 'results', 'a')
     field().focus()
-    draw('q2')
+    await draw('q2')
     expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
     // One that stays open keeps it, and another output's leaves it alone.
-    draw('q2', 'results', 'a')
+    await draw('q2', 'results', 'a')
     field().focus()
-    draw('q3', 'results', 'a')
+    await draw('q3', 'results', 'a')
     expect(document.activeElement).toBe(field())
-    draw('q3', 'results', 'b')
+    await draw('q3', 'results', 'b')
     field().focus()
-    draw('q4')
+    await draw('q4')
     expect(document.activeElement).toBe(document.body)
   })
-  it('is not taken from anywhere else', () => {
+  it('is not taken from anywhere else', async () => {
     const draw = shown(), field = document.createElement('input')
-    draw('q1')
+    await draw('q1')
     container!.append(field)
     field.focus()
-    draw('q2')
+    await draw('q2')
     expect(document.activeElement).toBe(field)
     field.blur()
-    draw('q3')
+    await draw('q3')
     expect(document.activeElement).toBe(document.body)
   })
 })

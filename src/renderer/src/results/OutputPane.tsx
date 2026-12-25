@@ -1,11 +1,12 @@
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
-import { dismissOutput, focusedOutputOwner, focusQuery } from '../contributions/output-focus'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { dismissOutput, focusedOutputOwner, focusOutput, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
 import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
 export { hasResultsView, outputViewOf } from './output-view'
 import BigQueryPlanViewer from '../bigquery/BigQueryPlanViewer'
 import { useQueryCommands } from '../QueryBar'
 import Icon from '../Icon'
+import type { IconId } from '../../../shared/icons'
 import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
@@ -20,6 +21,7 @@ import EstimatedPlans, { EstimatedPlanChip } from '../plans/EstimatedPlans'
 import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
+import { useFocusLost } from '../kit/focus-lost'
 import { SplitSash } from '../kit/ResizableSplit'
 import CellPreviewPanel from './CellPreviewPanel'
 import ColumnProfilePanel, { profiledEntry, profileTarget, profileWidthBounds } from './ColumnProfilePanel'
@@ -31,10 +33,11 @@ import CompareNotice from './CompareNotice'
 import MessagesView from './MessagesView'
 import ResultsToolbar from './ResultsToolbar'
 import OperationStrip from './OperationStrip'
-import type { OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
+import { usePulse } from './usePulse'
+import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, timeOfDay } from './status'
+import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, endedAt } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -47,7 +50,37 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
   return { what: job.kind === 'save' ? `Saving${job.fileName ? ' ' + job.fileName : ''}…` : `Copying ${job.label}…`, done }
 }
 
-/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence is its tooltip.
+type SummaryRoom = readonly [outcome: string, rows: string]
+const usualRoom: SummaryRoom = ['Completed with errors', ' · 999,999 rows']
+const roomOf = (outcome: string, facts: readonly string[]): SummaryRoom => [outcome, facts.map(fact => ' · ' + fact).join('')]
+/** How a run's summary starts, on several servers or on one: the outcome, and the facts up to its rows. */
+function summaryStart(run: EndedRun): SummaryRoom {
+  if (hasMultiSummary(run)) return roomOf(multiOutcomeInfo(run).label, multiCounts(run))
+  const { outcome, facts } = runSummary({ status: run.status, closedFrom: run.closedFrom, elapsedMs: 0, rows: run.rowsRead, completedBatches: 0, totalBatches: 0, parseOnly: run.parseOnly })
+  return roomOf(outcome, facts.slice(0, 1))
+}
+function multiCounts(run: EndedRun): string[] {
+  const targets = run.multi!.targets, okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
+  return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(run.rowsRead)} ${plural(run.rowsRead, 'row')}`]
+}
+/** The room a run's summary asks for beside the results tools: that of the longest usual outcome and its rows, so no tool
+ *  moves as a run counts its rows or ends with errors. A longer one asks for its own, and keeps it while the query runs
+ *  again (`heldRun`), so the tools do not unfold only to fold again when that run ends the same way. */
+export function summaryRoom(tab: EndedRun & Pick<TabResults, 'heldRun'>): SummaryRoom {
+  const rooms = [summaryStart(tab), ...tab.heldRun ? [summaryStart(tab.heldRun)] : []].filter(([, rows]) => rows !== '')
+  return rooms.reduce((most, room) => room.join('').length > most.join('').length ? room : most, usualRoom)
+}
+/** The run summary in its room, drawn unseen (styles.css). */
+function RunStatus({ tab, tone, sentence, icon, outcome, facts }: { tab: TabResults; tone: string; sentence: string; icon: IconId; outcome: string; facts: readonly string[] }) {
+  const [room, rows] = summaryRoom(tab)
+  return <span className="output-status run-status" data-status={tab.status} data-tone={tone} title={sentence} data-room={room} data-room-rows={rows}>
+    <span className="run-summary">
+      <span className="run-outcome"><Icon name={icon} spin={icon === 'loading'} /><strong>{outcome}</strong></span>{facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
+    </span>
+  </span>
+}
+
+/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence with every fact is its tooltip.
  *  A run that ended without a summary took until it ended, not until now. */
 function RunSummaryView({ tab }: { tab: TabResults }) {
   const { settings } = useWorkbench()
@@ -57,26 +90,20 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
   if (hasMultiSummary(tab)) {
     const outcome = multiOutcomeInfo(tab)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
-    const targets = tab.multi!.targets
-    const okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
-    const bytes = aggregateBytesProcessed(targets)
-    const facts = [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(tab.rowsRead)} ${plural(tab.rowsRead, 'row')}`]
+    const bytes = aggregateBytesProcessed(tab.multi!.targets)
+    const facts = multiCounts(tab)
     if (bytes !== undefined) facts.push(processedFact(bytes, prices))
     facts.push(tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
-    const time = tab.status === 'running' ? '' : timeOfDay(tab.multiSummary?.completedAt)
+    const time = tab.status === 'running' ? '' : endedAt(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
     const sentence = [outcome.label, ...facts].join(' · ')
-    return <span className="output-status" data-status={tab.status} data-tone={tone} title={sentence}>
-      <Icon name={outcome.icon} spin={outcome.icon === 'loading'} /><strong>{outcome.label}</strong>{facts.map((fact, index) => <span key={index}> · {fact}</span>)}
-    </span>
+    return <RunStatus tab={tab} tone={tone} sentence={sentence} icon={outcome.icon} outcome={outcome.label} facts={facts} />
   }
   const summary = runSummary({
     status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
     bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
   })
-  return <span className="output-status" data-status={tab.status} data-tone={summary.tone} title={summary.sentence}>
-    <Icon name={summary.icon} spin={summary.icon === 'loading'} /><strong>{summary.outcome}</strong>{summary.facts.map((fact, index) => <span key={index}> · {fact}</span>)}
-  </span>
+  return <RunStatus tab={tab} tone={summary.tone} sentence={summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} />
 }
 
 /** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
@@ -318,9 +345,12 @@ export function useRunFocus(root: RefObject<HTMLElement | null>, shown: string) 
     drawn.current = shown
     held.current = false
     if (!had || !element) return
-    const active = element.ownerDocument.activeElement
-    // A tab that held it follows the view: a run can show Messages first and then its results.
-    if (!active || active === element.ownerDocument.body || element.contains(active) && active.matches('[data-output-tab]')) element.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]')?.focus({ preventScroll: true })
+    // After the results tools, which keep the focus of a tool or its menu among themselves (useDisabledFocus).
+    queueMicrotask(() => {
+      const active = element.ownerDocument.activeElement
+      // A tab that held it follows the view: a run can show Messages first and then its results.
+      if (!active || active === element.ownerDocument.body || element.contains(active) && active.matches('[data-output-tab]')) element.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]')?.focus({ preventScroll: true })
+    })
   }, [root, shown])
 }
 
@@ -376,6 +406,8 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   const positionTitle = 'Toggle output position. ' + position + ' for ' + name
   const jobs = tab?.jobs.filter(job => job.visible) ?? []
   const busy = jobs.length || operation?.items.some(item => item.shown)
+  // A click on a control an operation holds off pulses the progress button: the operation's own strip is in its popover.
+  const pulse = usePulse(operation?.refused ?? 0)
   const trigger = useRef<HTMLButtonElement>(null)
   const tools = useRef<HTMLDivElement>(null)
   // Only move feedback into the popover when the toolbar's container query hides its inline slot.
@@ -432,7 +464,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   return <div className="output-tools" ref={tools} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpened(false); trigger.current?.focus() }
   }}>
-    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger}
+    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger} data-output-progress="" {...pulse}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpened(!open)}>
       <Icon name={busy ? 'loading' : comparison ? 'warning' : 'info'} spin={!!busy} />
     </button>}
@@ -449,13 +481,18 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
     {!cross && <button className="icon-button output-position" data-axis={axis} aria-label={positionTitle} title={positionTitle}
       onClick={() => output.togglePosition(tabId)}><Icon name="split-horizontal" /></button>}
     <button className="icon-button" data-output-hide="" aria-label={'Hide output for ' + name} title="Hide output"
-      onClick={() => { output.hide(tabId); focusQuery(workbench, tabId) }}><Icon name="close" /></button>
+      onClick={() => { output.hide(tabId); focusQuery(workbench, tabId) }}><Icon name={axis === 'right' ? 'chevron-right' : 'chevron-down'} /></button>
   </div>
+}
+
+function ViewTab({ onFocusLost, ...props }: ComponentProps<'button'> & { onFocusLost(): void }) {
+  return <button {...props} ref={useFocusLost<HTMLButtonElement>(onFocusLost)} />
 }
 
 function OutputPane(props: Props) {
   const { tabId, name, activate } = props
-  const { results, panes, queries, queryPlans, settings, pivot, compare, output, documents, connections, resultVisibility } = useWorkbench()
+  const workbench = useWorkbench()
+  const { results, panes, queries, queryPlans, settings, pivot, compare, output, documents, connections, resultVisibility } = workbench
   // Panel width changes should only redraw the panel, even with many results mounted.
   const pane = useServiceSelector(output, () => output.get(tabId).view ?? 'results')
   const paneVisible = useServiceSelector(output, () => output.get(tabId).visible)
@@ -548,11 +585,20 @@ function OutputPane(props: Props) {
   }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
-  const showTools = pane === 'results' && paneVisible && shown
+  // A query that runs again keeps them, disabled, until its first result arrives.
+  const waiting = !!tab?.heldViews && tab.sets.length === 0
+  const showTools = pane === 'results' && paneVisible && (shown || waiting)
   const select = (view: OutputViewName) => {
     output.show(tabId, view)
     root.current?.querySelector<HTMLElement>('[data-output-tab="' + view + '"]')?.focus({ preventScroll: true })
   }
+  // A run that ends without a result set takes the held Results tab and its tools away: the focus goes to the view shown
+  // instead. Not when the whole pane goes, as to another window: whoever moves it places the focus.
+  const focusLost = () => { if (root.current) focusOutput(workbench, tabId, 'fallback') }
+  // Tools that only wait behind another view were left by a command, which places the focus itself.
+  const hasTools = useRef(false)
+  hasTools.current = shown || waiting
+  const toolsFocusLost = () => { if (!hasTools.current) focusLost() }
   const tabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!views.length || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const at = Math.max(0, views.indexOf(pane))
@@ -572,12 +618,19 @@ function OutputPane(props: Props) {
     plan: estimated ? 'Execution plan, Estimated' : plans.length > 0 ? `Execution plan, ${formatCount(plans.length)} ${plural(plans.length, 'plan')}` : 'Execution plan',
     statistics: 'Client Statistics'
   }
+  // Beside the results tools a badge keeps its room while it has no count, so a run's counts do not move them.
+  const count = (value: number) => value > 0 ? <span className="badge">{value}</span> : (shown || waiting) && <span className="badge" data-empty="" />
   const badges: Record<OutputViewName, ReactNode> = {
-    results: sets > 0 && <span className="badge">{sets}</span>,
-    messages: errors ? <span className="badge error-count">!</span> : messages > 0 && <span className="badge">{messages}</span>,
+    results: count(sets),
+    messages: errors ? <span className="badge error-count">!</span> : count(messages),
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
     statistics: statisticsCount > 0 && <span className="badge">{statisticsCount}</span>
   }
+  // The plan tab the run before had keeps its room until this run ends, with a plan of its own or without.
+  const planBadge = useRef(false)
+  if (views.includes('plan')) planBadge.current = planCount > 0
+  const planRoom = !views.includes('plan') && !!tab?.heldViews?.includes('plan')
+  const viewTab = (view: OutputViewName) => <ViewTab key={view} {...tabProps(view)} onFocusLost={focusLost} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</ViewTab>
   // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
   // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
   const view = tab ? results.viewState(tabId) : undefined
@@ -589,7 +642,7 @@ function OutputPane(props: Props) {
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} onSummaryOpen={setSummaryOpen} />
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
-    : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
+    : <EmptyState className={waiting ? 'output-empty output-waiting' : 'output-empty'} {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   const title = 'Query output — ' + name
   // tabIndex: a press on its text or a blank part keeps the focus in the output, so F5 there runs the query.
   return <section className="output-panel" ref={root} tabIndex={-1} aria-label={title} data-output-panel={pane} data-output-owner={tabId}
@@ -597,9 +650,11 @@ function OutputPane(props: Props) {
     <div className="output-toolbar" role="toolbar" aria-label={title}>
       {views.length > 0 && <div className="output-views" role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>
         {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}
-        {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</button>)}
+        {views.filter(view => view !== 'statistics').map(viewTab)}
+        {planRoom && <button type="button" className="output-tab-room" disabled aria-hidden="true"><span className="output-tab-label tab-label" data-label={viewNames.plan}>{viewNames.plan}</span>{planBadge.current && <span className="badge" />}</button>}
+        {views.includes('statistics') && viewTab('statistics')}
       </div>}
-      {showTools && <ResultsToolbar tabId={tabId} />}
+      {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
       {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />
         : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}

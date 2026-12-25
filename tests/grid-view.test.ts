@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { heldReason } from '../src/renderer/src/results/operations'
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { gridAnchor, gridTarget } from '../src/renderer/src/grid/anchor'
@@ -394,6 +395,20 @@ describe('the grid\'s seams', () => {
     // A menu on a header is for its column alone; one on a row number takes the active cell's column, as before.
     expect(service.targetFor(grid.shown('.rg-ch')[3])!.target).not.toHaveProperty('row')
     expect(service.targetFor(grid.shown('.rg-rn')[5])!.target).toMatchObject({ row: 5, column: 1 })
+    grid.view.dispose()
+  })
+  it('says on every sort button and funnel why it waits while a sort or filter builds the view', async () => {
+    const grid = mount({ rows: 500, columns: 40 })
+    await grid.frame()
+    const titles = (selector: string) => [...new Set(grid.shown(`.rg-ch ${selector}`).map(button => button.title))]
+    const before = [titles('.rg-cs'), titles('.rg-cf')]
+    expect(before).toEqual([['Sort ascending'], ['Filter column values']])
+    grid.view.update({ resultCount: 1, held: heldReason, busy: { column: 1 } })
+    await grid.frame()
+    expect([titles('.rg-cs'), titles('.rg-cf')]).toEqual([[heldReason], [heldReason]])
+    grid.view.update({ resultCount: 1, held: null, busy: null })
+    await grid.frame()
+    expect([titles('.rg-cs'), titles('.rg-cf')]).toEqual(before)
     grid.view.dispose()
   })
   it('marks the first sort key on its column\'s header, and sorts by the header a button is in', async () => {

@@ -5,6 +5,9 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
 /** Counts in en-US grouping, as SSMS shows them. */
 export const formatCount = (value: number): string => Math.max(0, Math.floor(value)).toLocaleString('en-US')
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', roundingMode: 'floor' })
+/** A count for a narrow place whose tooltip has it whole: from 10,000 on as "103K". */
+export const compactCount = (value: number): string => value < 10_000 ? formatCount(value) : compact.format(value)
 export const plural = (count: number, noun: string): string => count === 1 ? noun : noun + 's'
 /** A result caption's row count. A filtered grid counts its view's rows of the base rows the view was built from, not the
  *  set's current count: a view built while the set streamed covers only the rows sealed then, "so far" while more arrive
@@ -48,24 +51,16 @@ export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, stri
   cancelled: 'Parse was canceled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
   detached: 'Parse was canceled.', superseded: 'Parse was canceled.'
 }
-/** The status line: "Executing query… · 00:00:03 · 1,234 rows", with " · 2/3 batches" when the script has several. */
-export function statusSentence(o: { status: StatusKind; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; parseOnly?: boolean }): string {
-  if (o.status === 'lost') return o.parseOnly ? 'The SQL backend stopped while this query was parsing.' : 'The SQL backend stopped while this query was running.'
-  const lead = o.parseOnly ? parseStatusLeads[o.status] : statusLeads[o.status]
-  const text = o.parseOnly
-    ? `${lead} · ${formatElapsed(o.elapsedMs)}`
-    : `${lead} · ${formatElapsed(o.elapsedMs)} · ${formatCount(o.rows)} ${plural(o.rows, 'row')}`
-  return o.totalBatches > 1 ? `${text} · ${o.completedBatches}/${o.totalBatches} batches` : text
-}
+const lostSentence = (parseOnly = false): string => `The SQL backend stopped while this query was ${parseOnly ? 'parsing' : 'running'}.`
 
 /** What the live region says when a run ends. */
 export function completionSentence(status: StatusKind, sets: number, rows: number, parseOnly = false): string {
   if (parseOnly) {
-    if (status === 'lost') return 'The SQL backend stopped while this query was parsing.'
+    if (status === 'lost') return lostSentence(true)
     return parseStatusLeads[status === 'running' ? 'failed' : status]
   }
   if (status === 'completed' || status === 'completedWithErrors') return `${statusLeads[status]} ${formatCount(sets)} result ${plural(sets, 'set')}, ${formatCount(rows)} ${plural(rows, 'row')}.`
-  if (status === 'lost') return 'The SQL backend stopped while this query was running.'
+  if (status === 'lost') return lostSentence()
   return statusLeads[status === 'running' ? 'failed' : status]
 }
 
@@ -78,6 +73,12 @@ export function formatDuration(ms: number): string {
 /** "22:44:51" from the backend's completion time (yyyy-MM-ddTHH:mm:ss.fffffffzzz, its local time); '' without one. */
 export function timeOfDay(completedAt: string | undefined): string {
   return completedAt ? /T(\d\d:\d\d:\d\d)/.exec(completedAt)?.[1] ?? '' : ''
+}
+
+/** When a run ended, for the results head: "at 22:44:51", so it does not read as the hh:mm:ss a running query shows there; '' without a time. */
+export function endedAt(completedAt: string | undefined): string {
+  const time = timeOfDay(completedAt)
+  return time && `at ${time}`
 }
 
 const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
@@ -95,30 +96,30 @@ export type RunIcon = 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 
 const tones: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, readonly [RunTone, RunIcon]>> = {
   running: ['running', 'loading'], completed: ['success', 'pass'], completedWithErrors: ['warning', 'warning'], failed: ['error', 'error'], cancelled: ['warning', 'debug-stop'], timedOut: ['error', 'watch'], detached: ['warning', 'watch'], superseded: ['warning', 'debug-stop']
 }
-/** The results head's one run summary: an outcome, its facts, and SSMS's sentence for the tooltip and screen readers. */
+/** The results head's one run summary: an outcome, its facts, and its tooltip: SSMS's sentence with every fact, as a narrow pane drops them. */
 export interface RunSummary { readonly tone: RunTone; readonly icon: RunIcon; readonly outcome: string; readonly facts: readonly string[]; readonly sentence: string }
 
 /** How a run ended, for a run whose results were closed: what it was before (`closedFrom`), completed when unknown. */
 export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind, 'running' | 'closed'>): Exclude<StatusKind, 'closed'> => status === 'closed' ? closedFrom ?? 'completed' : status
 
 /**
- * "Completed · 204 rows · 0.184 s · 22:44:51" (and "· 2/3 batches" for a script of several): how the run went, its rows,
+ * "Completed · 204 rows · 0.184 s · at 22:44:51" (and "· 2/3 batches" for a script of several): how the run went, its rows,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
 export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
-  const sentence = statusSentence({ status, elapsedMs: o.elapsedMs, rows: o.rows, completedBatches: o.completedBatches, totalBatches: o.totalBatches, parseOnly: o.parseOnly })
-  if (status === 'lost') return { tone: 'error', icon: 'error', outcome: sentence, facts: [], sentence }
+  if (status === 'lost') { const lost = lostSentence(o.parseOnly); return { tone: 'error', icon: 'error', outcome: lost, facts: [], sentence: lost } }
   const running = status === 'running', [tone, icon] = tones[status]
   const facts = o.parseOnly
     ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
     : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
   // A BigQuery job's bytes processed and their on-demand price, beside the row count (docs/bigquery.md, Cost).
   if (!o.parseOnly && o.bytesProcessed !== undefined) facts.splice(1, 0, processedFact(o.bytesProcessed, o.prices !== false))
-  const time = running ? '' : timeOfDay(o.completedAt)
+  const time = running ? '' : endedAt(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
+  const sentence = [(o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
   return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
 }
 

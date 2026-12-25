@@ -8,7 +8,7 @@ import { EventBus } from '../src/renderer/src/core/events'
 import type { DistinctList, ResultView } from '../src/renderer/src/results/ResultClient'
 import { CompareService } from '../src/renderer/src/results/CompareService'
 import { HighlightsService } from '../src/renderer/src/results/HighlightsService'
-import { emptyResultsText, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
+import { emptyResultsText, hasResultsView, outputViewOf, summaryRoom } from '../src/renderer/src/results/OutputPane'
 import { PivotService } from '../src/renderer/src/results/PivotService'
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import type { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
@@ -80,6 +80,85 @@ describe('closing one result', () => {
     expect(releases()).toEqual({ 2: 1 })
   })
 
+  it('opens a re-run at the widths and row numbers of the run before when its columns are the same', () => {
+    const { results, run } = fixture()
+    const state = (key: string) => results.gridState('t1', key)
+    const [first] = run(1)
+    expect(state(first).widths).toBeUndefined()
+    const columns = results.getSnapshot().t1.sets[0].descriptor.columns
+    state(first).measured = Float64Array.from(columns, (_, at) => at ? 120 : Number.NaN)
+    const [again] = run(1, 'q2', 2)
+    // Not yet sized: its own first rows still measure it. A column the user had sized starts from its type again.
+    expect(state(again)).toMatchObject({ sized: false, rowsBefore: 2 })
+    expect([...state(again).widths!]).toEqual(columns.map((_, at) => at ? 120 : Number.NaN))
+    // A run that was never drawn keeps what the one before it left.
+    const [third] = run(1, 'q3', 3)
+    expect(state(third).widths).toBeDefined()
+    const [other] = run(1, 'q4', 4, { columns: columns.map((column, at) => at ? column : { ...column, name: 'other' }) })
+    expect(state(other).widths).toBeUndefined()
+  })
+  it('keeps no widths of a closed tab: a run under its id starts from its columns\' types', () => {
+    const { results, run } = fixture()
+    const [first] = run(1)
+    results.gridState('t1', first).measured = Float64Array.from(results.getSnapshot().t1.sets[0].descriptor.columns, () => 120)
+    const [again] = run(1, 'q2', 2)
+    expect(results.gridState('t1', again).widths).toBeDefined()
+    results.release('t1')
+    const [next] = run(1, 'q3', 3)
+    expect(results.gridState('t1', next)).not.toHaveProperty('widths')
+  })
+  it('measures a re-run anew when a column of the same name has another type, length, precision or scale', () => {
+    const column = { name: 'Amount', dataType: 'decimal', wire: 'text', nullable: true, maxLength: 9, precision: 18, scale: 2 } as const
+    const widthsAfter = (next: object) => {
+      const { results, run } = fixture()
+      const [first] = run(1, 'q1', 1, { columns: [column] })
+      results.gridState('t1', first).measured = Float64Array.of(120)
+      const [again] = run(1, 'q2', 2, { columns: [{ ...column, ...next }] })
+      return results.gridState('t1', again).widths
+    }
+    expect([...widthsAfter({})!]).toEqual([120])
+    for (const next of [{ dataType: 'numeric' }, { maxLength: 17 }, { precision: 38 }, { scale: 6 }]) expect(widthsAfter(next), JSON.stringify(next)).toBeUndefined()
+  })
+  it('keeps the room of a long summary while the query runs again, and takes the new run\'s own once that ends', async () => {
+    const { client, results } = fixture()
+    const usual = ['Completed with errors', ' · 999,999 rows'], long = ['Completed with errors', ' · 1,203,299 rows']
+    const room = () => summaryRoom(results.getSnapshot().t1)
+    const end = async (id: string, resultId: number, rows: number) => {
+      const set = descriptor(resultId, { rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+      client.emit(id, { type: 'resultSet.opened', descriptor: set })
+      await results.finish('t1', id, { summary: summaryOf([set], { status: 'completedWithErrors' }) })
+    }
+    results.begin('t1', 'q1')
+    expect(room()).toEqual(usual)
+    await end('q1', 1, 1_203_299)
+    expect(room()).toEqual(long)
+    results.begin('t1', 'q2')
+    expect(room()).toEqual(long)
+    // Started again before that one ended, it still keeps it.
+    results.begin('t1', 'q3')
+    expect(room()).toEqual(long)
+    await end('q3', 3, 204)
+    expect(room()).toEqual(usual)
+  })
+  it('keeps room for the server count of a run on several servers, while it runs and while it runs again', async () => {
+    const { client, results } = fixture()
+    const targets = Array.from({ length: 1200 }, (_, index) => ({ targetKey: `s${index}`, connectionId: `c${index}`, provider: 'sqlserver' as const, label: `server-${index}` }))
+    const room = () => summaryRoom(results.getSnapshot().t1)
+    const long = ['Completed with errors', ' · 1,200/1,200 servers · 1,203,299 rows']
+    const begin = (id: string) => results.begin('t1', id, undefined, { multi: { mode: 'fireAndForget', targets } })
+    begin('q1')
+    const set = descriptor(1, { rowsRead: 1_203_299, rowsStored: 1_203_299, rowsAvailable: 1_203_299 })
+    client.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    expect(room()).toEqual(['Running', ' · 0/1,200 servers · 1,203,299 rows'])
+    await results.finish('t1', 'q1', { multiSummary: {
+      status: 'completedWithErrors', mode: 'fireAndForget', resultSets: [set], discardedResultSets: 0, messages: [], messagesTruncated: false, elapsedMs: 5,
+      targets: targets.map(({ targetKey, provider, label }) => ({ targetKey, provider, label, status: 'succeeded' as const, batchesCompleted: 1, batchesTotal: 1, rowsAffected: 0, elapsedMs: 5, resultSetIds: [] })),
+      budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }, completedAt: '2026-11-26T18:30:00.0000000+00:00'
+    } })
+    expect(room()).toEqual(long)
+    begin('q2')
+    expect(room()).toEqual(long)
+  })
   it('counts only the query\'s own rows in the run total: a derived result adds none', async () => {
     const { results, pivot, run, tab } = fixture()
     const keys = run(2, 'q1', 1, { rowsRead: 7, rowsStored: 7, rowsAvailable: 7 })

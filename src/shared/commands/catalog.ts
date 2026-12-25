@@ -835,7 +835,7 @@ export const commandCatalog = {
     title: 'Save Results to BigQuery Table…', category: 'BigQuery', icon: 'save-as', keywords: ['bigquery', 'save', 'table', 'copy', 'materialize', 'destination', 'results'],
     methods: ['bigquery.copyToTable'], providers: ['bigquery'],
     precondition: 'backendReady && hasResults', unavailableHint: 'Run a BigQuery query first to save its results to a table.',
-    menus: [{ menu: 'output.tools', group: '6_export', order: 2, title: 'Save Results to BigQuery Table…', mnemonic: 'q' }]
+    menus: [{ menu: 'output.tools', group: '6_export', order: 2, mnemonic: 'q', when: 'outputToolsBigQuery' }]
   },
   // BigQuery's Properties: a table-like object's, routine's or dataset's free metadata in a read-only document tab.
   'explorer.bigQueryProperties': {
@@ -1607,7 +1607,7 @@ export const commandCatalog = {
   'output.copyRaw': {
     title: 'Copy Raw', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'raw', 'newlines', 'crlf', 'lf', 'tabs', 'whitespace', 'verbatim'],
-    menus: [{ menu: 'output.context', group: '1_copy', order: 3, when: "outputView == 'grid' || outputView == 'live'" }]
+    menus: [{ menu: 'output.copySpecial', group: '0_raw', order: 1, mnemonic: 'r' }]
   },
   'output.copyAsQuotedTsv': {
     title: 'Copy as Quoted TSV (Excel)', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
@@ -1659,7 +1659,7 @@ export const commandCatalog = {
   },
   // Frees the active query's results in the backend; Messages stay.
   'output.closeResults': {
-    title: 'Close Results', category: 'Query', icon: 'close', keywords: ['free', 'memory', 'release', 'clear'], precondition: '!documentBusy', providers: both, methods: ['results.close'],
+    title: 'Close Results', category: 'Query', icon: 'clear-all', keywords: ['free', 'memory', 'release', 'clear'], precondition: '!documentBusy', providers: both, methods: ['results.close'],
     unavailableHint: 'There are no results to close, or the query is still running (for BigQuery, until its job has started).',
     menus: [{ menu: 'output.context', group: 'z_close', order: 2, mnemonic: 'l', when: "outputView != 'live' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: 'z_close', order: 1, mnemonic: 'l' }]
   },
@@ -1673,11 +1673,11 @@ export const commandCatalog = {
   // The results toolbar's White space choices; each turns the grid's marks off when it is already on (queryResults.grid.whitespace).
   'output.showSpaces': {
     title: 'Show Spaces and Tabs in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'spaces', 'tabs', 'grid'], toggled: 'resultsWhitespaceSpaces', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '4_view', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
+    menus: [{ menu: 'output.viewMenu', group: '1_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
   },
   'output.showAllWhitespace': {
     title: 'Show All White Space in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'crlf', 'nbsp', 'invisible', 'grid'], providers: both, workspaces: bothWorkspaces,
-    toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.context', group: '4_view', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
+    toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.viewMenu', group: '1_text', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
   },
   // Sorting a grid (results.view): the menu's column, else the active cell's. Sort replaces the grid's sort; Then Sort adds
   // the column as a further key. A header's sort button does the same with a click, and Shift+click (grid.addSortKey).
@@ -1691,11 +1691,11 @@ export const commandCatalog = {
   },
   'output.thenSortAscending': {
     title: 'Then Sort Ascending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '2_sort', order: 3, when: "outputView == 'grid' || outputLiveSortable" }]
+    menus: [{ menu: 'output.thenSort', group: '1_sort', order: 1, mnemonic: 'a', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.thenSortDescending': {
     title: 'Then Sort Descending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '2_sort', order: 4, when: "outputView == 'grid' || outputLiveSortable" }]
+    menus: [{ menu: 'output.thenSort', group: '1_sort', order: 2, mnemonic: 'd', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.clearSort': {
     title: 'Clear Sort', category: 'Query', keywords: ['order', 'unsort', 'original', 'grid'], palette: false, providers: both, workspaces: bothWorkspaces,
@@ -1707,10 +1707,10 @@ export const commandCatalog = {
   },
   // Column pinning (freeze on left), column visibility toggles, reordering and jump picker (column-layout.ts).
   'output.columnPicker': {
-    title: 'Choose Columns…', category: 'Query', icon: 'search-columns', keywords: ['columns', 'column', 'picker', 'visibility', 'hide', 'show', 'pin', 'freeze', 'reorder', 'jump', 'grid'], providers: both,
+    title: 'Choose Columns…', category: 'Query', icon: 'choose-columns', keywords: ['columns', 'column', 'picker', 'visibility', 'hide', 'show', 'pin', 'freeze', 'reorder', 'jump', 'grid'], providers: both,
     menus: [
-      { menu: 'output.columnsMenu', group: '3_picker', order: 1, title: 'Choose Columns…', mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" },
-      { menu: 'output.tools', group: '2_view', order: 8, title: 'Columns…' }
+      { menu: 'output.columnsMenu', group: '3_picker', order: 1, mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" },
+      { menu: 'output.tools', group: '2_view', order: 8 }
     ]
   },
   'output.pinColumn': {
@@ -1801,11 +1801,11 @@ export const commandCatalog = {
   // The results toolbar's Sort text by choices (queryResults.grid.sortText); each goes back to Value when it is already on.
   'output.sortTextByChars': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Sort Text by Length in Characters', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'len', 'characters', 'text', 'grid'], toggled: 'resultsSortTextChars', menus: [{ menu: 'output.tools', group: '4_text', order: 3, title: 'Sort Text by Characters', mnemonic: 'r' }], providers: both
+    title: 'Sort Text by Length in Characters', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'len', 'characters', 'text', 'grid'], toggled: 'resultsSortTextChars', menus: [{ menu: 'output.tools', group: '4_text', order: 3, mnemonic: 'r' }], providers: both
   },
   'output.sortTextByBytes': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Sort Text by Length in Bytes', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'datalength', 'bytes', 'text', 'binary', 'grid'], toggled: 'resultsSortTextBytes', menus: [{ menu: 'output.tools', group: '4_text', order: 4, title: 'Sort Text by Bytes', mnemonic: 'y' }], providers: both
+    title: 'Sort Text by Length in Bytes', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'datalength', 'bytes', 'text', 'binary', 'grid'], toggled: 'resultsSortTextBytes', menus: [{ menu: 'output.tools', group: '4_text', order: 4, mnemonic: 'y' }], providers: both
   },
   // Highlights (results PR 8): the selected rows of a grid whose result has every row take a colour, kept on each row by its
   // identity (a unique key column, else the whole row) through sorts and re-runs. Highlight Rows uses the last colour
@@ -1815,23 +1815,23 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+shift+h', when: 'outputGridFocus' }]
   },
   'output.highlightYellow': {
-    title: 'Highlight Rows Yellow', category: 'Query', keywords: ['highlight', 'mark', 'color', 'yellow', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Yellow', category: 'Query', icon: 'highlight-yellow', keywords: ['highlight', 'mark', 'color', 'yellow', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 1, title: 'Yellow', mnemonic: 'y', when: "outputView == 'grid'" }]
   },
   'output.highlightGreen': {
-    title: 'Highlight Rows Green', category: 'Query', keywords: ['highlight', 'mark', 'color', 'green', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Green', category: 'Query', icon: 'highlight-green', keywords: ['highlight', 'mark', 'color', 'green', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 2, title: 'Green', mnemonic: 'g', when: "outputView == 'grid'" }]
   },
   'output.highlightBlue': {
-    title: 'Highlight Rows Blue', category: 'Query', keywords: ['highlight', 'mark', 'color', 'blue', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Blue', category: 'Query', icon: 'highlight-blue', keywords: ['highlight', 'mark', 'color', 'blue', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 3, title: 'Blue', mnemonic: 'b', when: "outputView == 'grid'" }]
   },
   'output.highlightPurple': {
-    title: 'Highlight Rows Purple', category: 'Query', keywords: ['highlight', 'mark', 'color', 'purple', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Purple', category: 'Query', icon: 'highlight-purple', keywords: ['highlight', 'mark', 'color', 'purple', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 4, title: 'Purple', mnemonic: 'p', when: "outputView == 'grid'" }]
   },
   'output.highlightRed': {
-    title: 'Highlight Rows Red', category: 'Query', keywords: ['highlight', 'mark', 'color', 'red', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Red', category: 'Query', icon: 'highlight-red', keywords: ['highlight', 'mark', 'color', 'red', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 5, title: 'Red', mnemonic: 'r', when: "outputView == 'grid'" }]
   },
   'output.clearHighlight': {
@@ -1849,32 +1849,31 @@ export const commandCatalog = {
   },
   // Opens the Compare popover (CompareService) on the grid's Table, else the focused one: another group's Table of the run
   // that shares a column is picked as the old side, the popover can swap them, and Compare adds their diff (results.diff) as
-  // a comparison. Tables only: never a Pivot, a comparison, a plan set or a Peek grid. Every letter of "Compare…" had an access
-  // key in the grid menu, so Copy Column Name takes y and Transpose n, leaving p for it.
+  // a comparison. Tables only: never a Pivot, a comparison, a plan set or a Peek grid. Its access key in the
+  // grid menu is p, so Copy Column Name takes y and Transpose n.
   'output.compare': {
     title: 'Compare Results…', category: 'Query', icon: 'git-compare', keywords: ['diff', 'compare', 'difference', 'changes', 'grid', 'result', 'table', 'pick', 'swap', 'baseline', 'crosstab'], providers: both, methods: ['results.diff'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 9, title: 'Compare…', mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 2, title: 'Compare…', mnemonic: 'c' }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 9, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 2, mnemonic: 'c' }]
   },
   // Pins a complete in-memory result Table as an immutable baseline under the backend's bounded BaselineBudget (max 8, 25% of result memory)
   // so it survives tab re-execution and can be compared from any query tab. Disabled on windowed BigQuery results (REMOTE_RESULT).
   'output.pinBaseline': {
     title: 'Pin as Baseline…', category: 'Query', icon: 'pin', keywords: ['pin', 'baseline', 'snapshot', 'compare', 'diff', 'crosstab', 'grid', 'result', 'table'], providers: both, methods: ['results.pinBaseline'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 10, title: 'Pin as Baseline…', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 3, title: 'Pin as Baseline…' }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 10, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 3 }]
   },
   // Opens the pivot builder on the grid's group (PivotService); Build Pivot there shows the pivot (results.pivot) under
   // the group's Table, in place of the Pivot it had. Offered for a Table or its Pivot, never for a Peek grid.
   'output.pivot': {
     title: 'Pivot Results…', category: 'Query', icon: 'pivot', keywords: ['pivot', 'group', 'aggregate', 'summarize', 'crosstab', 'count', 'sum', 'average', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 11, title: 'Pivot…', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 1, title: 'Pivot…', mnemonic: 'p' }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 1, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 1, mnemonic: 'p' }]
   },
   // A group's Pivot is out of date once its Table's filters differ from those its last build read; Update builds it again
   // from its own recipe over the Table as filtered now, replacing it atomically (the old one stays until the new one is
-  // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu below Pivot…, where that menu
-  // shows more items than its titles have letters, so Update takes 'u' and Pivot… is left without an access key
-  // (arrow keys and type-ahead still reach it); every other item keeps the key it had.
+  // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu's Pivot submenu
+  // after Pivot Results…, except on a column's header: alone there it would mostly be a dimmed submenu that cannot open.
   'output.updatePivot': {
     title: 'Update Pivot', category: 'Query', icon: 'refresh', keywords: ['pivot', 'update', 'rebuild', 'refresh', 'outdated', 'stale', 'filters', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 12, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
   },
   // Transposed is a way a grid is drawn, kept with the view and stored nowhere (ResultsService.setOrientation): the result's
   // columns as rows and its first limits.transpose.maxRows rows as columns, following its sort and filters. Transpose
@@ -1888,15 +1887,15 @@ export const commandCatalog = {
   // A windowed BigQuery result of a finished run read into result memory (results.remoteQuery `load`), in place: its grid's
   // strip offers it too, and Stop while it runs.
   'output.loadIntoMemory': {
-    title: 'Load Result into Memory', category: 'Query', icon: 'cloud-download', keywords: ['bigquery', 'windowed', 'load', 'memory', 'remote', 'rows', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
-    menus: [{ menu: 'output.tools', group: '2_view', order: 6, title: 'Load into Memory', mnemonic: 'i' }]
+    title: 'Load into Memory', category: 'Query', icon: 'cloud-download', keywords: ['bigquery', 'windowed', 'load', 'memory', 'remote', 'rows', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
+    menus: [{ menu: 'output.tools', group: '2_view', order: 6, mnemonic: 'i', when: 'outputToolsBigQuery' }]
   },
   // Some rows of a windowed BigQuery result read into a new result in memory (results.remoteQuery `sample`): its first rows,
   // free, or a random sample, billed after its estimate. The dialog asks how many and how. A comparison is never windowed,
   // so its menu leaves it out (and Match Rows By keeps its M).
   'output.loadSample': {
     title: 'Load Sample…', category: 'Query', icon: 'beaker', keywords: ['bigquery', 'windowed', 'sample', 'tablesample', 'random', 'first', 'rows', 'memory', 'remote', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
-    menus: [{ menu: 'output.tools', group: '2_view', order: 7, title: 'Load Sample…', mnemonic: 'm', when: '!resultsGridComparison' }]
+    menus: [{ menu: 'output.tools', group: '2_view', order: 7, mnemonic: 'm', when: 'outputToolsBigQuery && !resultsGridComparison' }]
   },
   'output.transposeSelectedRows': {
     title: 'Transpose Selected Rows', category: 'Query', icon: 'transpose', keywords: ['transpose', 'rotate', 'record', 'selected', 'rows', 'details', 'keep', 'grid'], providers: both,
@@ -1965,12 +1964,12 @@ export const commandCatalog = {
   // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
   'output.previewCell': {
     title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
-    menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
+    menus: [{ menu: 'output.context', group: '1_preview', order: 1, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
   },
   'output.toggleCellPreview': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Cell Preview', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
-    toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview Panel', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview Panel' }]
+    title: 'Cell Preview Panel', category: 'Query', icon: 'eye', keywords: ['show', 'preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
+    toggled: 'resultsCellPreview', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 1, mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 1 }]
   },
   'output.closeCellPreview': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
@@ -1979,7 +1978,7 @@ export const commandCatalog = {
   },
   'output.toggleCellPreviewLeft': {
     title: 'Cell Preview: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
-    toggled: 'resultsCellPreviewLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Cell Preview on Left' }]
+    toggled: 'resultsCellPreviewLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 2 }]
   },
   'output.moveCellPreviewLeft': {
     title: 'Cell Preview: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
@@ -1989,11 +1988,11 @@ export const commandCatalog = {
     title: 'Cell Preview: Move to Right', category: 'Query', icon: 'dock-right', keywords: ['preview', 'cell', 'side', 'right', 'dock', 'move'], providers: both, palette: false,
     menus: [{ menu: 'output.preview.context', group: '1_dock', order: 2, title: 'Move to Right', mnemonic: 'm', when: 'resultsCellPreviewLeft' }]
   },
-  // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
+  // The results toolbar's Column Profile and Row Size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile', mnemonic: 'f' }]
+    title: 'Column Profile', category: 'Query', icon: 'graph', keywords: ['show', 'profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 2, mnemonic: 'f', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 3, mnemonic: 'f' }]
   },
   // The column profile's Close button and its menu's Close Column Profile: a plain command, never drawn checked, as the toggle is.
   'output.closeColumnProfile': {
@@ -2006,13 +2005,13 @@ export const commandCatalog = {
   'output.toggleProfileSelectedColumns': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Column Profile: Selected Columns Only', category: 'Query', icon: 'filter', keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek', 'stats'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
+    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
   },
   // Which side of the results the column profile docks on (queryResults.grid.columnProfilePosition): the panel head's Move
   // button runs the toggle, its right-click menu offers the move to the other side, and Pivot stays on the right.
   'output.toggleProfileLeft': {
     title: 'Column Profile: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
-    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 5, title: 'Column Profile on Left' }]
+    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 5 }]
   },
   'output.moveProfileLeft': {
     title: 'Column Profile: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
@@ -2025,8 +2024,8 @@ export const commandCatalog = {
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Results as Tabs', category: 'Query', icon: 'window', keywords: ['tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
-    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 11, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
+    title: 'Results as Tabs', category: 'Query', icon: 'window', keywords: ['show', 'tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
+    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 11, mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, mnemonic: 'b' }]
   },
   // Moving through the Tabs layout without the mouse, from the grid or the editor: the next or previous result or
   // comparison tab (a result's tab shows the view it last showed), the selected result's other view (Table and Pivot), and
@@ -2096,13 +2095,13 @@ export const commandCatalog = {
   },
   'output.toggleRowSize': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
-    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Row Size', mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
+    title: 'Row Size', category: 'Query', icon: 'list-flat', keywords: ['show', 'results', 'row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
+    toggled: 'resultsRowSize', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 3, mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 6, mnemonic: 'z' }]
   },
   // Exports every in-memory result set of the query run as worksheets in a single native Excel (.xlsx) workbook.
   'output.exportAllExcel': {
     title: 'Export All Results to Excel…', category: 'Query', icon: 'export', keywords: ['export', 'excel', 'xlsx', 'workbook', 'sheets', 'save', 'all', 'results', 'spreadsheet'], providers: both, methods: ['results.export'],
-    menus: [{ menu: 'output.context', group: '3_save', order: 2, title: 'Export All Results to Excel…', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '6_export', order: 1, title: 'Export All Results to Excel…' }]
+    menus: [{ menu: 'output.context', group: '3_save', order: 2, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '6_export', order: 1 }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },

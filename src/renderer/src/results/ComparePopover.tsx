@@ -243,7 +243,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
 const drawn = new Map<string, number>()
 
 /**
- * The Compare popover: opened on a group's Table (Compare…, Compare Results…, or the toolbar's Compare), which is the new
+ * The Compare popover: opened on a group's Table (Compare Results…, or the toolbar's button), which is the new
  * side (+); the Table picked is the old side (−), and Swap turns them round. It is drawn beside what opened it, in that
  * window (the main one or a popout's): under the toolbar's Compare button, else at the top right of the Table's grid.
  *

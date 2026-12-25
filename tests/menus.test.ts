@@ -438,7 +438,7 @@ describe('menu state', () => {
       'output.highlightRows', 'output.highlightYellow', 'output.highlightGreen', 'output.highlightBlue', 'output.highlightPurple', 'output.highlightRed', 'output.clearHighlight', 'output.clearAllHighlights',
       // Search in results: the results toolbar's search box, its keys in a grid, and the palette.
       'output.find', 'output.findNext', 'output.findPrevious',
-      // The results toolbar's Preview, Profile and Row size toggles, also in the grid's menu.
+      // The results toolbar's Cell Preview Panel, Column Profile and Row Size toggles, also in the grid's menu.
       'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson', 'output.copyAsSqlIn', 'output.copyAsSqlInDistinct', 'output.copyAsSqlInsert', 'output.copyAsMarkdown',
       'output.previewCell', 'output.toggleCellPreview', 'output.closeCellPreview', 'output.toggleCellPreviewLeft', 'output.moveCellPreviewLeft', 'output.moveCellPreviewRight',
       'output.toggleColumnProfile', 'output.toggleRowSize', 'output.compareWithPrevious', 'output.compareWithPreviousExact', 'output.compare', 'output.pinBaseline', 'output.pivot', 'output.closeResult',

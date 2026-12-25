@@ -7,8 +7,10 @@ import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import { focusOutput } from '../src/renderer/src/contributions/output-focus'
 import DiscardStatus from '../src/renderer/src/results/DiscardStatus'
 import OutputPane, { DiscardNotice, discardNotice, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
+import { ResultOperations } from '../src/renderer/src/results/operations'
 import { ResultsService, type PanelRequest } from '../src/renderer/src/results/ResultsService'
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -283,6 +285,164 @@ describe('discard results after execution', () => {
       act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
       expect(progress()).toBeNull()
     } finally { act(() => root.unmount()); host.remove() }
+  })
+
+  it('pulses Output progress, whose popover is closed, each time a held control is clicked, and points Hide output where the pane goes', () => {
+    const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const operations = new ResultOperations({ timers: manualTimers().timers })
+    // Two results sorting: Sort text by waits for both, and one click on it is one pulse.
+    const [first, second] = ['Result 1', 'Result 2'].map((target, at) => operations.begin('t1', { kind: 'sort', target, entry: `e${at}`, cancel: () => {} }))
+    const state = { shown: true, available: [], visible: true, position: 'below' }
+    const workbench = {
+      settings: settingsStore({}), panes: {}, queries: Object.assign(store({}), { statistics: store({}) }), output: Object.assign(store(0), { get: () => state, register: () => () => {} }), connections: store([]), resultVisibility: { outputChanged: vi.fn() },
+      results: Object.assign(store({}), { operations, panelRequests: new Emitter<PanelRequest>() }),
+      queryPlans: store({}), retainedPlans: store({ entries: [] }), pivot: store({ tabs: {} }),
+      compare: Object.assign(store({ pickers: {}, actionable: {} }), { actionableReason: () => undefined }),
+      menus: { openContext: vi.fn(), menuFor: store(null) }, menuTargets: { register: () => {} },
+      commands: { execute: vi.fn(async () => true), canExecute: () => true, subscribe: () => () => {} },
+      documents: Object.assign(store({ documents: [] }), { focusActive: vi.fn() })
+    } as unknown as Workbench
+    const host = document.body.appendChild(document.createElement('div'))
+    let root = createRoot(host)
+    onTestFinished(() => { act(() => root.unmount()); host.remove(); operations.dispose() })
+    const draw = (axis: 'below' | 'right') => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis, cross: false, activate: () => {} }) })) })
+    const click = () => act(() => { operations.refused('t1') })
+    const pulse = () => host.querySelector<HTMLElement>('button[aria-label="Output progress"]')?.dataset.pulse
+    draw('below')
+    expect(pulse()).toBeUndefined()
+    const pulses = [1, 2, 3].map(() => { click(); return pulse() })
+    expect(pulses).toEqual(['a', 'b', 'a'])
+    // One of them ending is no click.
+    act(() => { first.end('dropped') })
+    expect(pulse()).toBe('a')
+    // Nor is coming back to the query tab, which draws its output again; the next click there pulses.
+    act(() => { root.unmount() })
+    root = createRoot(host)
+    draw('below')
+    expect(pulse()).toBeUndefined()
+    click()
+    expect(pulse()).toBe('b')
+    // Played, it goes, so moving the pane's elements to another group does not play it again.
+    act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+    expect(pulse()).toBeUndefined()
+    click()
+    expect(pulse()).toBe('a')
+    act(() => { host.querySelector('button[aria-label="Output progress"]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+    // Once every operation has ended the clicks are counted anew: the first one refused by the next sort pulses too.
+    act(() => { second.end('dropped') })
+    expect(host.querySelector('button[aria-label="Output progress"]')).toBeNull()
+    act(() => { operations.begin('t1', { kind: 'sort', target: 'Result 1', entry: 'e0', cancel: () => {} }) })
+    click()
+    expect(pulse()).toBe('a')
+    const hide = () => host.querySelector('[data-output-hide] .codicon')!.className
+    expect(hide()).toContain('codicon-chevron-down')
+    draw('right')
+    expect(hide()).toContain('codicon-chevron-right')
+  })
+
+  it("keeps the Execution plan tab's place while a query that had a plan runs again, and asks the same room for every usual outcome", async () => {
+    const f = workbenchFixture(), tab = f.documents.create('query.sql', 'SELECT 1', 'master')
+    const workbench = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => noPlans } } as unknown as Workbench
+    const noPlans = { entries: [] }
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host), release = f.output.mount(tab.id, document)
+    onTestFinished(() => { act(() => root.unmount()); host.remove(); release(); f.dispose() })
+    const planSets = [descriptor(7, { index: 0, columns: [plan], kind: 'executionPlan' })]
+    f.results.begin(tab.id, 'q1')
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([descriptor(1)], { planSets }) })
+    f.output.show(tab.id, 'results')
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: tab.id, name: tab.name, axis: 'below', cross: false, activate: () => {} }) })) })
+    const planTab = () => !!host.querySelector('[data-output-tab="plan"]'), place = () => host.querySelector('.output-tab-room')
+    const room = () => { const { room, roomRows } = host.querySelector<HTMLElement>('.output-status')!.dataset; return [room, roomRows] }
+    expect([planTab(), place()]).toEqual([true, null])
+    const usual = room()
+    // A narrow pane drops the end time first; the tooltip keeps it.
+    expect(host.querySelector<HTMLElement>('.output-status')!.title).toMatch(/^Query executed successfully\. · .* rows? · [\d.]+ s · ended at \d\d:\d\d:\d\d$/)
+    expect(usual).toEqual(['Completed with errors', ' · 999,999 rows'])
+    act(() => { f.results.begin(tab.id, 'q2') })
+    expect(planTab()).toBe(false)
+    // As wide as the tab it stands for: its name and its count.
+    expect([place()?.textContent, place()?.querySelector('.badge') === null, place()?.getAttribute('aria-hidden')]).toEqual(['Execution plan', false, 'true'])
+    expect(room()).toEqual(usual)
+    // Until its first set the pane says so, held back so that a quick run never flashes it (states-kit.test.ts has the delay).
+    const empty = () => host.querySelector('.output-empty')
+    expect([empty()?.classList.contains('output-waiting'), empty()?.textContent]).toEqual([true, expect.stringContaining('Result sets appear here')])
+    await act(async () => { await f.results.finish(tab.id, 'q2', { summary: summaryOf([descriptor(2, { rowsRead: 12_345_678, rowsStored: 1, rowsAvailable: 1 })], { status: 'completedWithErrors' }) }) })
+    expect([planTab(), place()]).toEqual([false, null])
+    // More than the usual room holds: the run asks for its own.
+    expect(room()).toEqual(['Completed with errors', ' · 12,345,678 rows'])
+    expect(empty()).toBeNull()
+    // Closed results are no wait: their text shows at once.
+    act(() => { f.results.closeResults(tab.id) })
+    expect(empty()?.classList.contains('output-waiting')).toBe(false)
+  })
+
+  it('moves the focus from the held Results tab or tools to Messages when a query that runs again ends without a result set', async () => {
+    const f = workbenchFixture(), tab = f.documents.create('query.sql', 'SELECT 1', 'master')
+    const none = { entries: [] }
+    const workbench = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => none } } as unknown as Workbench
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host), release = f.output.mount(tab.id, document)
+    // happy-dom lays nothing out: every element counts as drawn.
+    const sizes = (['offsetWidth', 'offsetHeight'] as const).map(name => vi.spyOn(HTMLElement.prototype, name, 'get').mockReturnValue(10))
+    const outside = document.body.appendChild(document.createElement('button'))
+    onTestFinished(() => { act(() => root.unmount()); host.remove(); outside.remove(); release(); f.dispose(); for (const size of sizes) size.mockRestore() })
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: tab.id, name: tab.name, axis: 'below', cross: false, activate: () => {} }) })) })
+    const focusAfter = async (held: string | HTMLElement, id: string) => {
+      act(() => { f.results.begin(tab.id, id) })
+      await act(async () => { await f.results.finish(tab.id, id, { summary: summaryOf([descriptor(1)]) }) })
+      act(() => { f.output.show(tab.id, 'results'); f.results.begin(tab.id, id + '-again') })
+      const element = typeof held === 'string' ? host.querySelector<HTMLElement>(held)! : held
+      element.focus()
+      expect(document.activeElement).toBe(element)
+      await act(async () => { await f.results.finish(tab.id, id + '-again', { summary: summaryOf([]) }) })
+      expect(host.querySelector('.results-toolbar')).toBeNull()
+      return document.activeElement
+    }
+    for (const [index, held] of ['.results-toolbar input', '.results-more', '[data-output-tab="results"]'].entries()) {
+      expect((await focusAfter(held, `q${index}`))?.getAttribute('data-output-tab'), held).toBe('messages')
+    }
+    // Someone who works elsewhere stays there.
+    expect(await focusAfter(outside, 'elsewhere')).toBe(outside)
+    // A tool that the wait disables, or whose menu it closes, hands the focus on while the run still waits.
+    const more = () => host.querySelector<HTMLElement>('.results-more')
+    const waitAfter = async (id: string, take: () => void) => {
+      act(() => { f.results.begin(tab.id, id) })
+      await act(async () => { await f.results.finish(tab.id, id, { summary: summaryOf([descriptor(1)]) }) })
+      act(() => { f.output.show(tab.id, 'results') })
+      await act(async () => take())
+      const held = document.activeElement
+      expect(held?.closest('.results-toolbar, .results-choice-menu'), id).toBeTruthy()
+      await act(async () => { f.results.begin(tab.id, id + '-again') })
+      return held as HTMLElement
+    }
+    const end = (id: string) => act(async () => { await f.results.finish(tab.id, id + '-again', { summary: summaryOf([]) }) })
+    const tool = (name: string) => host.querySelector<HTMLElement>(`.results-toolbar button[aria-label^="${name}"]`)!
+    for (const name of ['White space', 'Cell Preview Panel', 'Row Size', 'Column Profile']) {
+      expect((await waitAfter(name, () => tool(name).focus())).matches(':disabled'), name).toBe(true)
+      expect(document.activeElement, name).toBe(more())
+      await end(name)
+      expect(document.activeElement?.getAttribute('data-output-tab'), name).toBe('messages')
+    }
+    expect((await waitAfter('menu', () => tool('White space').click())).getAttribute('role')).toBe('menuitemradio')
+    expect(document.activeElement).toBe(more())
+    await end('menu')
+    // With another application in front the focus waits, and goes where it belongs by the time the user is back.
+    const front = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const away = await waitAfter('away', () => tool('Row Size').focus())
+    expect(document.activeElement).not.toBe(more())
+    away.blur()
+    await end('away')
+    front.mockRestore()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('messages')
+    // A command that goes from the tools to the messages keeps its own place for the focus.
+    act(() => { f.results.begin(tab.id, 'kept') })
+    await act(async () => { await f.results.finish(tab.id, 'kept', { summary: summaryOf([descriptor(1)]) }) })
+    host.querySelector<HTMLElement>('.results-more')!.focus()
+    await act(async () => {
+      f.output.show(tab.id, 'messages')
+      focusOutput(workbench, tab.id)
+      await vi.waitFor(() => expect(document.activeElement?.closest('[data-pane-focus="messages"]')).toBeTruthy())
+    })
   })
 
   it('omits the .output-views tablist box before a query has any output views', () => {

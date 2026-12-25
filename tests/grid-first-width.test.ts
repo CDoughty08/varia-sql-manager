@@ -21,11 +21,11 @@ async function firstWidth(chars: number, widest?: readonly (string | undefined)[
   return state.widths![0]!
 }
 /** A grid whose first rows' values are `chars` long, or cannot be measured. */
-function grid(chars: number | Error, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[], growColumns = false) {
+function grid(chars: number | Error, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[], growColumns = false, running?: { rowsBefore?: number }) {
   const root = document.body.appendChild(document.createElement('div')), scroller = root.appendChild(document.createElement('div'))
   for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300], ['offsetHeight', 300]] as const) Object.defineProperty(scroller, name, { configurable: true, value })
   const columns: ResultColumn[] = [{ name: 'Status', dataType: 'nvarchar' }, { name: 'End', dataType: 'datetimeoffset' }] as ResultColumn[]
-  const snapshot = { state: 'complete' as const, rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 0, truncatedCells: 0, incomplete: false }
+  const snapshot = { state: running ? 'open' as const : 'complete' as const, rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 0, truncatedCells: 0, incomplete: false }
   const window = { first: 0, count: 1, colStart: 0, colEnd: 2, text: ['Running', ''], flags: new Uint8Array(2) }
   const source = (longest: number | Error) => {
     const measure = vi.fn(async () => { if (longest instanceof Error) throw longest; return { rows: 1, widths: new Uint16Array([longest, 0]) } })
@@ -33,14 +33,14 @@ function grid(chars: number | Error, widest?: readonly (string | undefined)[], s
   }
   const handle = source(chars)
   const descriptor = { generation: 1, resultId: 1, batchNumber: 1, iteration: 1, index: 0, columns, kind: 'rows', ...snapshot } as ResultDescriptor
-  const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
+  const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false, ...running }
   const view = new GridView({
     root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {}, ...startMost ? { startMost } : {}, growColumns,
     descriptor,
     onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
   })
   cleanups.push(() => view.dispose())
-  return { state, view, handle, next: (longest: number) => view.swap(source(longest), { ...descriptor, resultId: 2 }, row => row) }
+  return { root, state, view, handle, next: (longest: number) => view.swap(source(longest), { ...descriptor, resultId: 2 }, row => row) }
 }
 
 it('gives a column room for the owner\'s widest text when its first rows are short, and for longer rows as before', async () => {
@@ -48,6 +48,27 @@ it('gives a column room for the owner\'s widest text when its first rows are sho
   expect(word).toBeGreaterThan(short)
   expect(word).toBe(await firstWidth('Ended unexpectedly'.length))
   expect(long).toBeGreaterThan(word)
+})
+
+it('remembers the widths its first rows asked for, without the ones the user set', async () => {
+  const { state } = grid(30)
+  await vi.waitFor(() => expect(state.sized).toBe(true))
+  expect([...state.measured!]).toEqual([...state.widths!])
+  const sized = grid(30)
+  sized.state.userSized = new Set([0])
+  await vi.waitFor(() => expect(sized.state.sized).toBe(true))
+  expect(sized.state.measured![0]).toBeNaN()
+})
+
+it('keeps the row numbers as wide as the run before needed while a re-run has fewer rows, so no header moves', async () => {
+  const corner = async (running?: { rowsBefore?: number }) => {
+    const { root, state } = grid(7, undefined, undefined, false, running)
+    await vi.waitFor(() => expect(state.sized).toBe(true))
+    return parseFloat(root.style.getPropertyValue('--rg-rhw'))
+  }
+  const few = await corner({})
+  expect(await corner({ rowsBefore: 100_000 })).toBeGreaterThan(few)
+  expect(await corner({ rowsBefore: 1 })).toBe(few)
 })
 
 it('starts a column no wider than its owner allows, so a long name leaves the next column in view', async () => {

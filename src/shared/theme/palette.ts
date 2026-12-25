@@ -51,6 +51,7 @@ const slots = {
   red: ['Red connection preset; categorical color.', '#e66767', '#c42b3c'],
   orange: ['Orange connection preset; categorical color.', '#e09358', '#b45309'],
   yellow: ['Yellow connection preset; categorical color.', '#d8bf5e', '#8f6b00'],
+  yellowFill: ['Yellow as an area rather than text or a line, which on white need the darker yellow slot: the yellow highlight chip in Varia Light.', '#d8bf5e', '#f2c230'],
   green: ['Green connection preset; categorical color.', '#6fbf8a', '#2e7d4f'],
   blue: ['Blue connection preset; categorical color.', '#6ea4ea', '#2563a8'],
   teal: ['Teal categorical color; SSIS Catalog search badges.', '#38bdb2', '#0e7c74'],

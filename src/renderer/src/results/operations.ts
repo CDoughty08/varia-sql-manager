@@ -41,6 +41,9 @@ export interface TabOperations {
   readonly announced: number
   /** How the last one ended, when it did not simply finish ("Sort cancelled. …"); '' otherwise. */
   readonly notice: string
+  /** How many clicks on held-off controls were refused, each counted once however many operations hold the control; it
+   *  starts again once nothing is shown, so Output progress pulses for a click only. */
+  readonly refused: number
 }
 
 /** The caller's handle on an operation it began. */
@@ -58,6 +61,9 @@ export type OperationOutcome = 'done' | 'cancelled' | 'dropped' | { readonly can
 
 interface Entry { operation: ResultOperation; readonly cancel: () => void; show?: unknown; hide?: unknown; shownAt?: number; closed?: boolean }
 
+/** `data-pulse` for a count of refused clicks: the two names take turns, so each click plays the pulse again. */
+export const pulseName = (pulse: number): 'a' | 'b' | undefined => pulse === 0 ? undefined : pulse % 2 === 1 ? 'a' : 'b'
+
 function buildsView(operation: ResultOperation, tabId: string, entry?: EntryKey): boolean {
   return operation.tabId === tabId && (entry === undefined || operation.entry === entry)
     && !operation.ending && (operation.kind === 'sort' || operation.kind === 'filter')
@@ -70,6 +76,9 @@ const nouns: Readonly<Record<OperationKind, { readonly doing: string; readonly d
   pivot: { doing: 'Building Pivot of', done: 'Pivot built', cancelled: 'Pivot canceled.' },
   compare: { doing: 'Comparing', done: 'Compared', cancelled: 'Comparison canceled.' }
 }
+
+/** Why a sort or filter control waits, as its tooltip says it. */
+export const heldReason = 'Waits until the sort or filter being built finishes'
 
 /** The words the toolbar uses for an operation kind. */
 export const operationNoun = (kind: OperationKind): string => nouns[kind].doing
@@ -92,6 +101,7 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
   private readonly entries = new Map<number, Entry>()
   private readonly notices = new Map<string, { text: string; timer: unknown }>()
   private readonly announcements = new Map<string, { text: string; at: number }>()
+  private readonly refusals = new Map<string, number>()
   private next = 0
   private counter = 0
   private readonly timers: Timers
@@ -152,7 +162,9 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
       item.operation = { ...item.operation, pulse: item.operation.pulse + 1 }
       this.announce(tabId, `${nouns[item.operation.kind].doing} ${item.operation.target}. Sorting and filtering wait until it finishes; Cancel stops it.`)
     }
-    if (held.length) this.publishTab(tabId)
+    if (!held.length) return
+    this.refusals.set(tabId, (this.refusals.get(tabId) ?? 0) + 1)
+    this.publishTab(tabId)
   }
 
   /** Cancels one operation (its strip's Cancel), or every one of the tab the toolbar shows (Escape in a grid): one still
@@ -182,6 +194,7 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
       this.timers.clearTimeout(item.hide)
       this.entries.delete(item.operation.id)
     }
+    if (o.closed) this.refusals.delete(tabId)
     if (![...this.entries.values()].some(item => item.operation.tabId === tabId) && tabId in this.getSnapshot()) {
       const next = { ...this.getSnapshot() }
       delete next[tabId]
@@ -194,6 +207,7 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
     for (const notice of this.notices.values()) this.timers.clearTimeout(notice.timer)
     this.entries.clear()
     this.notices.clear()
+    this.refusals.clear()
     this.clearListeners()
   }
 
@@ -258,10 +272,11 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
 
   private publishTab(tabId: string): void {
     const items = [...this.entries.values()].map(item => item.operation).filter(operation => operation.tabId === tabId)
+    if (!items.some(operation => operation.shown)) this.refusals.delete(tabId)
     const announcement = this.announcements.get(tabId), notice = this.notices.get(tabId)?.text ?? ''
     const next = { ...this.getSnapshot() }
     if (items.length === 0 && !announcement && !notice) delete next[tabId]
-    else next[tabId] = { items, announcement: announcement?.text ?? '', announced: announcement?.at ?? 0, notice }
+    else next[tabId] = { items, announcement: announcement?.text ?? '', announced: announcement?.at ?? 0, notice, refused: this.refusals.get(tabId) ?? 0 }
     this.publish(next)
   }
 }

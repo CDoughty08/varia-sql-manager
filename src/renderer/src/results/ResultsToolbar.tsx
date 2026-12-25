@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { CommandId } from '../../../shared/commands/catalog'
+import { commandDescriptor, type CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting } from './useGridSetting'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
+import { documentProvider } from '../documents'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
 import { isDefaultColumnLayout } from '../grid/column-layout'
@@ -14,9 +15,18 @@ import { visibleColumnCount } from '../grid/hidden-columns'
 import ColumnPickerPopover, { columnPickerRequests, type ColumnPickerRequest } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
+import { useDisabledFocus, useFocusLost } from '../kit/focus-lost'
+import { heldReason } from './operations'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
-import { formatCount } from './status'
+import { compactCount, formatCount } from './status'
+
+/** A tool's name: its command's, as the ⋯ menu, the grid's menu and the palette show it, without the ellipsis. */
+const nameOf = (id: CommandId): string => commandDescriptor(id).title.replace(/…$/, '')
+const names = {
+  preview: nameOf('output.toggleCellPreview'), profile: nameOf('output.toggleColumnProfile'), rowSize: nameOf('output.toggleRowSize'), pivot: nameOf('output.pivot'),
+  columns: nameOf('output.columnPicker'), compare: nameOf('output.compare'), tabs: nameOf('output.toggleResultsTabs')
+} as const
 
 interface Choice<T> { readonly mode: T; readonly label: string; readonly hint: string; readonly title: string; readonly command?: CommandId }
 
@@ -43,9 +53,10 @@ const searchModes: readonly { readonly mode: SearchMode; readonly label: string;
 /**
  * The search box: its text searches every grid of the run (ResultsSearchService), Enter and Shift+Enter step through the
  * matches, Escape clears it and, in an empty box, returns to the grid. It is its own Tab stop, so Left and Right stay with
- * its text.
+ * its text. Its width does not depend on what is typed: the text gives way to the count and the clear button inside it.
+ * While a re-run's first result is awaited (`waiting`) it is dimmed and read-only, not disabled, so it keeps the focus.
  */
-function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled?: boolean }) {
+function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId: string; disabled?: boolean; waiting?: boolean }) {
   const workbench = useWorkbench()
   const { resultsSearch } = workbench
   const search = useServiceSnapshot(resultsSearch)[tabId] ?? resultsSearch.of(tabId)
@@ -69,50 +80,62 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
     // Escape returns to the same result as F6, even if its grid is outside the mounted stack.
     focusOutput(workbench, tabId)
   }
-  const count = searchCount(search, formatCount)
+  // The last count stays, dimmed, until the next one is known, so the box does not flicker at every key.
+  const known = useRef('')
+  const pending = !!search.text && (waiting || (search.status === 'searching' && search.total === 0))
+  if (!pending) known.current = searchCount(search, compactCount)
+  const count = pending ? known.current || (waiting ? '' : searchCount(search, compactCount)) : known.current
+  const countTitle = pending ? (waiting ? undefined : 'Searching…') : searchCountTitle(search, searchCount(search, formatCount), formatCount)
+  const off = disabled || waiting
   const modeSpec = searchModes.find(choice => choice.mode === search.mode) ?? searchModes[0]
-  return <div className="search-field results-search" data-mode={search.mode} data-disabled={disabled || undefined}>
+  return <div className="search-field results-search" data-mode={search.mode} data-disabled={off || undefined}>
     <Icon name="search" className="results-search-icon" />
     {/* The field is at least as wide as its placeholder, drawn unseen beside the input (data-placeholder), so the whole
-        placeholder shows in every font; the toolbar folds its groups rather than narrow it, until none is left to fold. */}
+        placeholder shows in every font, and wide enough for a text, its count and the clear button; the toolbar folds its
+        groups rather than narrow it, until none is left to fold. */}
     <span className="results-search-field" data-placeholder={modeSpec.placeholder}>
-      <input ref={inputRef} type="text" spellCheck={false} maxLength={1024} disabled={disabled} aria-label={modeSpec.ariaLabel} placeholder={modeSpec.placeholder}
-        value={search.text} title={disabled ? 'Select a result grid to search' : search.approximate ? 'Some long values were searched only as far as they were stored.' : undefined}
-        onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
+      <span className="results-search-entry">
+        <input ref={inputRef} type="text" spellCheck={false} maxLength={1024} disabled={disabled} readOnly={waiting} aria-disabled={waiting || undefined} aria-label={modeSpec.ariaLabel} placeholder={modeSpec.placeholder}
+          value={search.text} title={waiting ? 'Search once a result arrives' : disabled ? 'Select a result grid to search' : search.approximate ? 'Some long values were searched only as far as they were stored.' : undefined}
+          onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
+        {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
+        <span className="results-search-count" data-pending={pending || undefined} title={countTitle}>{count}</span>
+        {!off && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
+        onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
+      </span>
     </span>
-    {!disabled && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
-      onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
-    {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
-    <span className="results-search-count" title={searchCountTitle(search, count, formatCount)}>{count}</span>
     <span className="visually-hidden" role="status" aria-live="polite">{search.announcement}</span>
-    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
-    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
     <span className="results-search-sep" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Search in">
       {/* Icons only, as the Show toggles: the toolbar must still fit the output pane of a 1024 px window. */}
-      {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={disabled} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}
+      {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={off} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}
         onClick={() => resultsSearch.setMode(tabId, choice.mode)}><Icon name={choice.icon} /></button>)}
     </div>
   </div>
 }
 
 /**
- * How the results toolbar gives way in a narrow pane, in order: Export All Results to Excel and Tabs go (both are in the
- * ⋯ menu, and Tabs is also in the Window menu), the
+ * How the results toolbar gives way in a narrow pane, in order: Export All Results to Excel goes, then Tabs (both are in
+ * the ⋯ menu, and Tabs is also in the Window menu), the
  * groups tighten (no icons beside them, the search box's magnifier and Previous and Next go: Enter, Shift+Enter and F3 still
  * step), then Transposed, Headers and Compare, then Sort text by, White space, and the Show group. The search field never
- * narrows past its placeholder until every group has folded; only then does it give up width. Search, Close Results
+ * narrows past its placeholder until every group has folded, and the run summary keeps its outcome and rows until then, or
+ * lends its rows' room to a tool's label (`lentRoom`); only then do they give up width. Headers, which comes and goes at a
+ * click on Transposed, moves no tool up to it (`headersFit`). Search, Close Results
  * and ⋯ (which holds every tool) stay. The toolbar measures its own width, not the window's, so a pane docked beside the
  * editor or popped out into a window of its own folds as a narrow window does, whatever the fonts.
  */
-export const toolbarFolds = ['layout', 'tight', 'view', 'sort', 'space', 'show'] as const
+export const toolbarFolds = ['export', 'layout', 'tight', 'view', 'sort', 'space', 'show'] as const
+const tightFold = toolbarFolds.indexOf('tight') + 1
 /** The least folding at which nothing overflows: `overflows` lays the toolbar out folded that far and says whether its
  *  groups still run past its edge. All of it, when even that does not fit. */
 export function fitFold(overflows: (fold: number) => boolean, most: number = toolbarFolds.length): number {
   for (let fold = 0; fold < most; fold++) if (!overflows(fold)) return fold
   return most
 }
-/** The `data-fold` words for folding that far ('layout tight view'), which styles.css hides and tightens by. */
+/** The `data-fold` words for folding that far ('export layout tight'), which styles.css hides and tightens by. */
 export const foldWords = (fold: number): string => toolbarFolds.slice(0, fold).join(' ')
 /** Whether ⋯ is the toolbar's Tab stop: once folding that far hides White space, whose chosen button is the stop. */
 export const moreIsTabStop = (fold: number): boolean => fold > toolbarFolds.indexOf('space')
@@ -144,10 +167,16 @@ function widthWithGap(element: HTMLElement, view: Window | null, selector: strin
   return sum
 }
 
+/** What shows in the output's toolbar only for a while. */
+const passing = ':scope > .job-notice, .output-tools > [data-output-progress]'
+const unseenWidth = (element: Element, view: Window | null, part: '::before' | '::after'): number => parseFloat(view?.getComputedStyle(element, part).width ?? '') || 0
+
 /**
  * Horizontal space `.results-toolbar` can occupy in `head`. Because `.results-toolbar` has `flex-grow: 0` while
  * `.output-status` / `.output-spacer` has `flex: 1`, widening a folded toolbar sends the new space into those siblings;
- * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads.
+ * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads. The run
+ * summary's flex basis is what the outcome and its rows need, so groups fold before they go. What comes and goes beside it
+ * (Output progress, a copy's notice) takes that room, never the tools': its width counts as the summary's.
  */
 export function availableWidth(head: HTMLElement, element: HTMLElement, view: Window | null, headDisplay: string): number {
   let avail = element.clientWidth
@@ -158,16 +187,65 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
     if (!style || style.display === 'none') continue
     if ((parseFloat(style.flexGrow) || 0) <= 0) continue
     const width = child.getBoundingClientRect().width || child.clientWidth
+    // The run summary asks for its room (the text drawn unseen before and after it) even where it already has less, once
+    // every group has folded: counted as room, the difference would unfold a group and fold it again.
+    const room = style.flexBasis === 'max-content' ? unseenWidth(child, view, '::before') + unseenWidth(child, view, '::after') : 0
+    if (room > 0) { avail += width - room + widthWithGap(head, view, passing); continue }
     const minWidth = parseFloat(style.minWidth) || 0
     if (width > minWidth) avail += width - minWidth
   }
   return avail
 }
 
+/** The least room a tool's label ever leaves the run summary: under it the summary shows only its icon (styles.css, the
+ *  output-summary container). */
+export const summaryKeeps = 92
+/**
+ * The room the run summary lends the tools' labels ('1 pinned', 'Spaces', 'Headers: Id'), so that choosing one folds no
+ * tool and moves none before it: that of its rows. The outcome keeps the room of the longest usual one whatever it says now,
+ * so a run that ends with errors cuts no word of it and folds nothing. Past that a label folds the toolbar as any other
+ * width does.
+ */
+export function lentRoom(head: HTMLElement, view: Window | null, headDisplay: string): number {
+  const status = headDisplay === 'grid' || headDisplay === 'inline-grid' ? null : head.querySelector(':scope > .run-status')
+  if (!status) return 0
+  const outcome = unseenWidth(status, view, '::before')
+  return Math.max(0, outcome + unseenWidth(status, view, '::after') - Math.max(summaryKeeps, outcome))
+}
+/** Under this width Headers would not show its own name whole: it is left to ⋯ and the grid's menu. */
+export const headersLeast = 88
+/** The space before it in its group (.results-toolbar .results-segments). */
+const headersGap = 2
+/**
+ * The folding, and Headers' width, once Headers joins a toolbar that without it folds to `fold`. Export and Tabs, which lie
+ * after it, make way for it; past that it gets the room there is, or none. It never tightens the groups or folds more of
+ * them: that would move or take away Transposed under the pointer that pressed it, and put another tool there.
+ * `rooms` is what each folding up to `tight` leaves Headers, its gap taken off.
+ */
+export function headersFit(fold: number, rooms: readonly number[], width: number): { readonly fold: number; readonly width: number } {
+  if (fold >= tightFold) return { fold, width: rooms[0] >= headersLeast ? Math.min(width, rooms[0]) : 0 }
+  for (let at = fold; at < rooms.length; at++) if (rooms[at] >= width - 0.5) return { fold: at, width }
+  const last = rooms.length - 1
+  return rooms[last] >= headersLeast ? { fold: last, width: rooms[last] } : { fold, width: 0 }
+}
+/** What the shown labels of the tools matching `selector` add to them: a trigger's text beside its icon. */
+export function labelWidth(element: HTMLElement, view: Window | null, selector: string): number {
+  let sum = 0
+  for (const tool of element.querySelectorAll<HTMLElement>(selector)) {
+    const width = tool.getBoundingClientRect().width
+    if (width <= 0) continue
+    const label = tool.querySelector(':scope > span:last-child')
+    const style = view?.getComputedStyle(tool)
+    if (label) sum += label.getBoundingClientRect().width + (parseFloat(style?.columnGap ?? '') || 0) + Math.max(0, (parseFloat(style?.paddingRight ?? '') || 0) - (parseFloat(style?.paddingLeft ?? '') || 0))
+  }
+  return sum
+}
+const labelled = '.results-choice-trigger[data-active]'
+
 /**
  * Folds the toolbar to its width (`fitFold`) whenever its container or toolbar content changes: the pane resized,
- * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (`fold < 2`)
- * and tight (`fold >= 2`) regimes are measured once per content change and cached across container resizes, observing
+ * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (before
+ * `tight`) and tight regimes are measured once per content change and cached across container resizes, observing
  * only the container (`head` and its direct children) to avoid `ResizeObserver` feedback loops and `aria-pressed` churn.
  */
 function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) => void {
@@ -177,11 +255,17 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     const element = toolbar.current, head = element?.parentElement
     if (!element || !head) return
     const view = head.ownerDocument.defaultView
-    let normalNeeds: readonly [number, number] | undefined
+    let normalNeeds: readonly [number, number, number] | undefined
     let normalOverflowing = false
     let tightNeeds: readonly [number, number, number, number] | undefined
     let tightOverflowing = false
     let tightGain = 0
+    // The labels' part of those widths, by fold.
+    let normalLabels = 0
+    let tightLabels: readonly number[] = []
+    // Headers whole, normal and tight, apart from those widths: the toolbar folds as it does without it.
+    let normalHeaders = 0
+    let tightHeaders = 0
     let lastFold = -1
     let lastHeadDisplay = ''
     let pendingFrame: number | undefined
@@ -195,6 +279,21 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     const updateMoreStop = (fold: number) => {
       const more = element.querySelector<HTMLButtonElement>('.results-more')
       if (more) more.tabIndex = resolveMoreTabIndex(element, fold)
+    }
+    const drawHeaders = (width?: number) => {
+      const headers = element.querySelector<HTMLElement>('.results-headers')
+      if (!headers) return
+      headers.style.display = width === 0 ? 'none' : ''
+      headers.style.maxWidth = width ? width + 'px' : ''
+    }
+    /** Headers' own width, whole, leaving it out of the toolbar for the measures that follow. */
+    const measureHeaders = () => {
+      const headers = element.querySelector<HTMLElement>('.results-headers')
+      if (!headers) return 0
+      drawHeaders()
+      const width = headers.getBoundingClientRect().width
+      drawHeaders(0)
+      return width
     }
     const fit = (remeasure = false) => {
       cancelPending()
@@ -210,39 +309,52 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
         tightOverflowing = false
         tightGain = 0
       }
+      const lent = lentRoom(head, view, headDisplay)
+      const normalNeed = (index: number) => normalNeeds![index] - Math.min(lent, normalLabels)
+      const tightNeed = (index: number) => tightNeeds![index] - Math.min(lent, tightLabels[index])
       let avail = availableWidth(head, element, view, headDisplay)
-      let availNormal = lastFold >= 2 ? avail - tightGain : avail
-      if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeeds[0] - 0.5)) {
+      let availNormal = lastFold >= tightFold ? avail - tightGain : avail
+      if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeed(0) - 0.5)) {
         if (element.dataset.fold) element.dataset.fold = ''
+        normalHeaders = measureHeaders()
         availNormal = availableWidth(head, element, view, headDisplay)
         const need0 = element.scrollWidth
-        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-layout, .results-export'))
-        normalNeeds = [need0, need1]
-        normalOverflowing = need0 > availNormal + 0.5
+        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-export'))
+        const need2 = Math.max(0, need1 - widthWithGap(element, view, '.results-layout'))
+        normalNeeds = [need0, need1, need2]
+        normalLabels = labelWidth(element, view, labelled)
+        normalOverflowing = normalNeed(0) > availNormal + 0.5
         avail = availNormal
         lastFold = 0
       }
-      let fold: number
-      if (normalNeeds[0] <= availNormal + 0.5) {
-        fold = 0
-      } else if (normalNeeds[1] <= availNormal + 0.5) {
-        fold = 1
-      } else {
-        let availTight = lastFold >= 2 ? avail : availNormal + tightGain
-        if (!tightNeeds || (!tightOverflowing && availTight < tightNeeds[0] - 0.5)) {
-          const tightWords = foldWords(2)
+      let fold = fitFold(index => normalNeed(index) > availNormal + 0.5, tightFold)
+      // What Headers could have at each folding up to 'tight', or at that one.
+      let rooms = normalNeeds.map(need => availNormal + lent - need - headersGap)
+      if (fold === tightFold) {
+        let availTight = lastFold >= tightFold ? avail : availNormal + tightGain
+        if (!tightNeeds || (!tightOverflowing && availTight < tightNeed(0) - 0.5)) {
+          const tightWords = foldWords(tightFold)
           if (element.dataset.fold !== tightWords) element.dataset.fold = tightWords
+          tightHeaders = measureHeaders()
           availTight = availableWidth(head, element, view, headDisplay)
           tightGain = Math.max(0, availTight - availNormal)
-          const need2 = element.scrollWidth
-          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-pin-baseline, .results-columns'))
-          const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-sort'))
-          const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-space'))
-          tightNeeds = [need2, need3, need4, need5]
-          tightOverflowing = need2 > availTight + 0.5
-          lastFold = 2
+          const need3 = element.scrollWidth
+          const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-pin-baseline, .results-columns'))
+          const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-sort'))
+          const need6 = Math.max(0, need5 - widthWithGap(element, view, '.results-space'))
+          tightNeeds = [need3, need4, need5, need6]
+          const space = labelWidth(element, view, `.results-space${labelled}`), sort = labelWidth(element, view, `.results-sort${labelled}`)
+          tightLabels = [labelWidth(element, view, labelled), space + sort, space, 0]
+          tightOverflowing = tightNeed(0) > availTight + 0.5
+          lastFold = tightFold
         }
-        fold = fitFold(index => tightNeeds![index] > availTight + 0.5, tightNeeds.length) + 2
+        fold = fitFold(index => tightNeed(index) > availTight + 0.5, tightNeeds.length) + tightFold
+        rooms = [availTight + lent - tightNeeds[0] - headersGap]
+      }
+      if (element.querySelector('.results-headers')) {
+        const whole = fold >= tightFold ? tightHeaders : normalHeaders, placed = headersFit(fold, rooms, whole)
+        fold = placed.fold
+        drawHeaders(placed.width < whole ? placed.width : undefined)
       }
       const words = foldWords(fold)
       if (element.dataset.fold !== words) element.dataset.fold = words
@@ -276,6 +388,9 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     watch()
     const headObserver = view ? new view.MutationObserver(() => { watch(); scheduleFit(true) }) : undefined
     headObserver?.observe(head, { childList: true })
+    // The run summary's room changes with a long outcome or row count, whatever width it already has.
+    const roomObserver = view ? new view.MutationObserver(() => scheduleFit(false)) : undefined
+    roomObserver?.observe(head, { subtree: true, attributeFilter: ['data-room', 'data-room-rows'] })
     // Ignore high-frequency text ticks (search match counts, polite live-region announcements) and aria-pressed toggles;
     // coalesce structural/width-changing mutations (Headers appearing, choice chips activating) onto one rAF.
     const isIgnoredTarget = (target: Node): boolean => {
@@ -298,6 +413,7 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
       cancelPending()
       fonts?.removeEventListener?.('loadingdone', onFonts)
       headObserver?.disconnect()
+      roomObserver?.disconnect()
       toolbarObserver?.disconnect()
       watched?.dispose()
     }
@@ -319,7 +435,7 @@ const popoverMargin = 8
  * navigable `role="menu"` popover anchored below the button (in the button's own window for popouts), returning focus to
  * the trigger on Escape or selection.
  */
-function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, open, onOpenChange, onChoose }: {
+function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, unavailable, open, onOpenChange, onChoose }: {
   readonly tabId: string
   readonly label: string
   readonly icon: 'whitespace' | 'symbol-ruler'
@@ -330,6 +446,8 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
   readonly foldClass: string
   readonly held?: boolean
   readonly disabled?: boolean
+  /** Why it is disabled ("unavailable on Summary"). */
+  readonly unavailable: string
   readonly open: boolean
   onOpenChange(open: boolean): void
   onChoose(mode: T): void
@@ -383,12 +501,13 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
     return () => { view?.removeEventListener('resize', update) }
   }, [open, host])
 
-  // Focus the initial menu item once rendered in the portal.
+  // Focus the initial menu item once the menu is placed: until then it is hidden, and a hidden item takes no focus.
+  const placed = !!place
   useLayoutEffect(() => {
-    if (!open || !host) return
+    if (!open || !host || !placed) return
     const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')
     items?.[activeIndex]?.focus({ preventScroll: true })
-  }, [open, host, activeIndex])
+  }, [open, host, placed, activeIndex])
 
   // Close on outside press, window blur, or adoption into another window.
   useEffect(() => {
@@ -442,10 +561,8 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
       closeAndFocusTrigger()
       return
     }
-    if (event.key === 'Tab') {
-      onOpenChange(false)
-      return
-    }
+    // From the button, Tab goes on to the control after it: the menu itself is at the end of the document.
+    if (event.key === 'Tab') { closeAndFocusTrigger(); return }
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const count = choices.length
     const next = event.key === 'ArrowDown' ? (activeIndex + 1) % count
@@ -461,9 +578,9 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
 
   const effectiveOpen = open && !disabled
   const triggerTitle = disabled
-    ? `${label}: unavailable on Summary`
+    ? `${label}: ${unavailable}`
     : held
-      ? `${label}: ${activeChoice.label} — Waits until the sort or filter being built finishes`
+      ? `${label}: ${activeChoice.label} — ${heldReason}`
       : `${label}: ${activeChoice.label} — ${activeChoice.title}`
 
   return <>
@@ -481,7 +598,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
           const checked = choice.mode === current
           return <button key={choice.mode} type="button" role="menuitemradio" className="results-choice-item" aria-checked={checked}
             aria-disabled={held || undefined} tabIndex={index === activeIndex ? 0 : -1}
-            title={held ? 'Waits until the sort or filter being built finishes' : choice.title}
+            title={held ? heldReason : choice.title}
             onMouseEnter={() => setActiveIndex(index)}
             onClick={() => pick(choice.mode)}>
             <span className="results-choice-text">
@@ -503,16 +620,20 @@ function toolEntry(tab: TabResults) {
 }
 
 /** The ⋯ at the toolbar's end: More results tools, every tool of the toolbar as a menu (`output.tools`), so whatever a narrow
- *  pane folded away is a click away, Show Results as Tabs among them. */
+ *  pane folded away is a click away, Results as Tabs among them. */
 function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
-  const { menus, results, compare } = useWorkbench()
+  const { menus, results, compare, documents } = useWorkbench()
   const button = useRef<HTMLButtonElement | null>(null)
   const register = useMenuTarget<HTMLButtonElement>(() => {
     const tab = results.getSnapshot()[tabId]
     if (!queryId || tab?.queryId !== queryId) return null
     const comparison = results.comparing.getSnapshot()[tabId], toggles = compare.toggles.getSnapshot()[tabId]
+    // A query on several servers can return BigQuery results whichever engine its editor is on.
+    const document = documents.get(tabId)
+    const bigQuery = documentProvider(document) === 'bigquery' || !!document?.multiTargets?.some(target => target.provider === 'bigquery')
+      || selectedEntry(tab)?.handle.getSnapshot().residence === 'remote'
     return {
-      kind: 'resultsTools', tabId, queryId, entry: toolEntry(tab),
+      kind: 'resultsTools', tabId, bigQuery, queryId, entry: toolEntry(tab),
       state: {
         resultsGridTransposed: !!results.turned.getSnapshot()[tabId],
         resultsGridComparison: !!comparison, comparisonInputsOpen: !!comparison?.inputsOpen,
@@ -524,18 +645,18 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
   return <button type="button" ref={ref} className="results-icon-toggle results-more" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
-    tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away, and Show Results as Tabs"
+    tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away"
     // Enter and Space click with no detail: the menu then opens as the keyboard opens menus, its first item active.
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
 }
 
 /**
  * The results toolbar, in the Results panel's head beside its views: what it changes applies to every grid in the run. It
- * holds search, progressive-disclosure White space and Sort text by popovers, and the Profile, Row size, Pivot, Compare,
- * Transposed, Tabs, Close Results and ⋯ tools. The controls follow the ARIA toolbar pattern: one Tab stop, Left and Right
+ * holds search, progressive-disclosure White space and Sort text by popovers, and the Column Profile, Row Size, Pivot Results,
+ * Compare Results, Transposed, Results as Tabs, Close Results and ⋯ tools. The controls follow the ARIA toolbar pattern: one Tab stop, Left and Right
  * (Home, End) move between them; the search box is a Tab stop of its own.
  */
-export default function ResultsToolbar({ tabId }: { tabId: string }) {
+export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; onFocusLost?: () => void }) {
   const { commands, results, pivot, compare } = useWorkbench()
   const [openMenu, setOpenMenu] = useState<'space' | 'sort' | null>(null)
   const [columnsOpen, setColumnsOpen] = useState<ColumnPickerRequest | null>(null)
@@ -574,12 +695,19 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const tabs = useGridSetting(tabId, 'layout') === 'tabs'
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
+  // A re-run keeps the toolbar in place, disabled, until its first result arrives.
+  const waiting = !!tab?.heldViews && tab.sets.length === 0
+  const unavailable = waiting ? 'available once a result arrives' : 'unavailable on Summary'
+  // Saving to a table waits for the run's end, so its button keeps its place, disabled, while the query runs again.
+  const couldSaveBqTable = useRef(false)
+  if (tab?.status !== 'running') couldSaveBqTable.current = canSaveBqTable
   const activeEntry = !gridDisabled ? selectedEntry(tab) : undefined
   const activeRemote = activeEntry?.handle.getSnapshot().residence === 'remote'
   const activeTotalCols = activeEntry ? visibleColumnCount(activeEntry.descriptor) : 0
   const activeColLayout = activeEntry ? results.columnLayout(tabId, activeEntry.key) : undefined
   const columnsDisabled = gridDisabled || !!turned || !activeEntry || activeTotalCols === 0
-  const columnsModified = !columnsDisabled && !!activeColLayout && !isDefaultColumnLayout(activeColLayout, activeTotalCols)
+  // Its label stays while a transposed grid disables it, so turning a grid moves no tool.
+  const columnsModified = !gridDisabled && !!activeColLayout && !isDefaultColumnLayout(activeColLayout, activeTotalCols)
   const activeHiddenCount = columnsModified && activeColLayout ? activeColLayout.hidden.length : 0
   const activePinnedCount = columnsModified && activeColLayout ? activeColLayout.pinned.length : 0
   const activeVisibleCount = Math.max(0, activeTotalCols - activeHiddenCount)
@@ -587,8 +715,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     ? (activeHiddenCount > 0 ? `${activeVisibleCount}/${activeTotalCols}` : activePinnedCount > 0 ? `${activePinnedCount} pinned` : 'Reordered')
     : ''
   const columnsAriaLabel = columnsModified
-    ? `Columns (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
-    : 'Columns'
+    ? `${names.columns} (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
+    : names.columns
   const pickerEntry = columnsOpen?.tabId === tabId && columnsOpen.current() ? entryOf(tab?.sets, columnsOpen.entry) : undefined
   const pickerValid = !!pickerEntry && !gridDisabled && visibleColumnCount(pickerEntry.descriptor) > 0
   useEffect(() => { if (gridDisabled && openMenu !== null) setOpenMenu(null) }, [gridDisabled, openMenu])
@@ -650,41 +778,49 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     items[next].focus()
   }
   const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}|${pinnedCount}`)
-  return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
-    <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
-    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
+  const box = useFocusLost<HTMLDivElement>(onFocusLost)
+  const mounted = useCallback((element: HTMLDivElement | null) => { box.current = element; fold(element) }, [box, fold])
+  // More results tools is never disabled or folded away. The toolbar may be gone by the time the user is back in the window.
+  const keepFocus = useDisabledFocus(waiting, () => {
+    const more = box.current?.querySelector<HTMLButtonElement>('.results-more')
+    if (more) more.focus({ preventScroll: true })
+    else onFocusLost?.()
+  })
+  return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown} {...keepFocus}>
+    <ResultsSearchBox tabId={tabId} disabled={gridDisabled && !waiting} waiting={waiting} />
+    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />
-    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled}
+    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'sort'} onOpenChange={next => setOpenMenu(next ? 'sort' : null)} onChoose={mode => choose(sortTextChoices, sortText, mode)} />
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
     <div className="results-segments results-show" role="group" aria-label="Show">
-      <button type="button" className="results-icon-toggle" aria-label="Cell Preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? 'Cell preview: unavailable on Summary' : 'Cell preview: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor'}
+      <button type="button" className="results-icon-toggle" aria-label={names.preview} aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? `${names.preview}: ${unavailable}` : `${names.preview}: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor`}
         onClick={() => void commands.execute('output.toggleCellPreview', closeArgs, 'toolbar')}><Icon name="eye" /></button>
-      <button type="button" className="results-icon-toggle" aria-label="Profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? 'Column profile: unavailable on Summary' : 'Column profile: NULLs, distinct values, lowest and highest, lengths and a histogram for each column'}
+      <button type="button" className="results-icon-toggle" aria-label={names.profile} aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? `${names.profile}: ${unavailable}` : `${names.profile}: NULLs, distinct values, lowest and highest, lengths and a histogram for each column`}
         onClick={() => void commands.execute('output.toggleColumnProfile', closeArgs, 'toolbar')}><Icon name="graph" /></button>
-      <button type="button" className="results-icon-toggle" aria-label="Row size" aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
-        title={gridDisabled ? 'Row size: unavailable on Summary' : 'Row size: a bar behind each row number; hover it for the exact bytes'}
+      <button type="button" className="results-icon-toggle" aria-label={names.rowSize} aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? `${names.rowSize}: ${unavailable}` : `${names.rowSize}: a bar behind each row number; hover it for the exact bytes`}
         onClick={() => void commands.execute('output.toggleRowSize', closeArgs, 'toolbar')}><Icon name="list-flat" /></button>
-      <button type="button" className="results-icon-toggle" aria-label="Pivot" aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
-        title={gridDisabled ? 'Pivot: unavailable on Summary' : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
+      <button type="button" className="results-icon-toggle" aria-label={names.pivot} aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
+        title={gridDisabled ? `${names.pivot}: ${unavailable}` : `${names.pivot}: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result`}
         onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
       <button type="button" ref={columnsBtnRef} className="results-choice-trigger results-columns" data-active={columnsModified ? 'true' : undefined}
         aria-label={columnsAriaLabel} aria-haspopup="dialog" aria-expanded={pickerValid} aria-controls={pickerValid ? columnsPickerId : undefined}
         tabIndex={-1} disabled={columnsDisabled}
-        title={columnsDisabled ? (turned ? 'Columns: unavailable while transposed' : 'Columns: unavailable on Summary') : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
+        title={columnsDisabled ? (turned ? `${names.columns}: unavailable while transposed` : `${names.columns}: ${unavailable}`) : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
         onClick={() => {
           if (columnsDisabled || !activeEntry) return
           if (pickerValid) { setColumnsOpen(null); return }
           setOpenMenu(null)
           void commands.execute('output.columnPicker', toolArgs, 'toolbar')
         }}>
-        <Icon name="search-columns" />{columnsBadge && <span>{columnsBadge}</span>}
+        <Icon name="choose-columns" />{columnsBadge && <span>{columnsBadge}</span>}
       </button>
-      <button type="button" className="results-icon-toggle results-compare" aria-label="Compare" aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
-        title={activeRemote ? 'Compare: Load result into memory first (windowed BigQuery result)' : "Compare: compare the focused grid's result with another result, a pinned baseline, or an open result in another tab"}
+      <button type="button" className="results-icon-toggle results-compare" aria-label={names.compare} aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
+        title={activeRemote ? `${names.compare}: Load result into memory first (windowed BigQuery result)` : `${names.compare}: compare the focused grid's result with another result, a pinned baseline, or an open result in another tab`}
         onClick={event => { if (compareOpen) compare.close(tabId); else void commands.execute('output.compare', { ...toolArgs, anchor: event.currentTarget }, 'toolbar') }}><Icon name="git-compare" /></button>
       <button type="button" className="results-choice-trigger results-pin-baseline" data-active={pinnedCount > 0 ? 'true' : undefined}
         aria-label={pinnedCount > 0 ? `Pin as Baseline (${pinnedCount} pinned)` : 'Pin as Baseline'} aria-haspopup="dialog" aria-expanded={pinOpen}
@@ -694,23 +830,23 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         <Icon name="pin" />{pinnedCount > 0 && <span>{pinnedCount}</span>}
       </button>
       <button type="button" className="results-icon-toggle results-transpose" aria-label="Transposed" aria-pressed={!!turned} tabIndex={-1} disabled={gridDisabled || !canTranspose}
-        title={gridDisabled ? 'Transposed: unavailable on Summary' : "Transposed: draw the focused grid's columns as rows and its rows as columns. Nothing is copied; the grid follows its sort and filters"}
+        title={gridDisabled ? `Transposed: ${unavailable}` : "Transposed: draw the focused grid's columns as rows and its rows as columns. Nothing is copied; the grid follows its sort and filters"}
         onClick={() => void commands.execute('output.transpose', toolArgs, 'toolbar')}><Icon name="transpose" /></button>
       {turned && <button type="button" className="results-transpose results-headers" aria-haspopup="listbox" tabIndex={-1} disabled={gridDisabled || !canTranspose}
-        title={gridDisabled ? 'Headers: unavailable on Summary' : `Using Column as Headers: the drawn columns are headed by ${headerColumn ? `the values of ${headers}` : 'row numbers'}. Choose another column`}
+        title={gridDisabled ? `Headers: ${unavailable}` : `Using Column as Headers: the drawn columns are headed by ${headerColumn ? `the values of ${headers}` : 'row numbers'}. Choose another column`}
         onClick={event => void commands.execute('output.transposeChooseHeaders', { ...toolArgs, anchor: event.currentTarget }, 'toolbar')}><span>Headers: {headers}</span><Icon name="chevron-down" /></button>}
     </div>
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">
-      {canSaveBqTable && <button type="button" className="results-icon-toggle results-export" aria-label="Save Results to BigQuery Table" tabIndex={-1}
+      {(canSaveBqTable || tab?.status === 'running' && couldSaveBqTable.current) && <button type="button" className="results-icon-toggle results-export" aria-label="Save Results to BigQuery Table" tabIndex={-1} disabled={!canSaveBqTable}
         title="Save Results to BigQuery Table… (free, no query runs)" onClick={() => void commands.execute('bigquery.saveResultsToTable', toolArgs, 'toolbar')}><Icon name="save-as" /></button>}
       <button type="button" className="results-icon-toggle results-export" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
-      <button type="button" className="results-icon-toggle results-layout" aria-label="Tabs" aria-pressed={tabs} tabIndex={-1}
-        title="Tabs: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked"
+      <button type="button" className="results-icon-toggle results-layout" aria-label={names.tabs} aria-pressed={tabs} tabIndex={-1}
+        title={`${names.tabs}: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked`}
         onClick={() => void commands.execute('output.toggleResultsTabs', closeArgs, 'toolbar')}><Icon name="window" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Close Results" tabIndex={-1} disabled={!canClose}
-        title="Close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="close" /></button>
+        title="Close Results: close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="clear-all" /></button>
       <MoreTools tabId={tabId} queryId={tab?.queryId} />
     </div>
     {pickerEntry && pickerCols && pickerLayout && (

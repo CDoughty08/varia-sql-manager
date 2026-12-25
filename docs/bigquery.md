@@ -545,7 +545,7 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   after a few tries show Retry (a screen reader hears their cells as not loaded); a block only read ahead stops where the cache is full, never evicting the rows on screen,
   and read-ahead counts blocks at the widest their rows have come out.
 - **Load into memory.** A windowed result of a finished run offers Load into memory on its grid's strip and in the results
-  toolbar's ⋯ menu (Load Result into Memory in the palette) while its projection (the descriptor's `projectedBytes`, its
+  toolbar's ⋯ menu (and in the palette; the menu lists it only for a query that can return BigQuery results) while its projection (the descriptor's `projectedBytes`, its
   measured row cost times its rows) fits the result memory free at that point; otherwise the strip says it is too large to
   load now, offers Load sample… (below) and says to close other results to make room. It runs `results.remoteQuery` kind `load`, which reads the whole
   table into memory under the budget (REST, or Storage Read when it qualifies; a script statement's rows always through
@@ -763,13 +763,13 @@ Messages).
   (`QueryCostPrompt` in `.query-split-host`). An editor command from the menu bar or the palette (Format, Quick Find,
   Make Uppercase, Undo, Redo, Toggle Bookmark, moving between bookmarks, from this query or onto it from another, a snippet
   picked after it appeared) and a
-  Query Output command for it (Go to Result, Next Result, Columns, Compare) or a Window menu pane command for it (Show
+  Query Output command for it (Go to Result, Next Result, Choose Columns, Compare Results) or a Window menu pane command for it (Show
   Results Pane, Ctrl+R; Switch Between Query and Results, F6; Toggle Output Position; Results, Messages) go to the
   prompt instead. While a windowed result's sort, filter, value list or sample asks, Execute (F5 or the Query Bar),
   Execute Current Statement, Inspect Query Hints and Preview CTE at Caret also focus the prompt. This keeps a second run
   from waiting behind a question with the same title. Show in editor, Expand SELECT \* on the Query Bar and Query History's
-  Insert at Caret leave the waiting query alone. Clear Bookmarks still applies to all queries. A popover the query's output opened (a column's filter, Compare, Pin as Baseline, Go to Result,
-  Columns, Output progress) or a hover its editor showed is hidden until the answer, then comes back as it was, whatever
+  Insert at Caret leave the waiting query alone. Clear Bookmarks still applies to all queries. A popover the query's output opened (a column's filter, Compare Results, Pin as Baseline, Go to Result,
+  Choose Columns, Output progress) or a hover its editor showed is hidden until the answer, then comes back as it was, whatever
   the user does elsewhere meanwhile, while the query stays in view (hiding its tab or moving it to another window closes
   its output's popovers, as at any time; a column's value list that was asking answers Cancel); a Peek card opened from
   its editor closes (or, while its own Load definition asks its cost, is set aside with it until this prompt is answered). A

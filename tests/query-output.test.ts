@@ -69,6 +69,62 @@ describe('query output', () => {
     expect(context.getState().resultsRowSize).toBe(true)
   })
 
+  it('keeps Results in place while a query that showed it runs again, and turns to Messages once, at the end, when no rows came', () => {
+    const { results, output, a } = fixture()
+    const views = () => [output.get(a).view, ...output.get(a).available]
+    results.begin(a, 'first')
+    expect(views()).toEqual(['messages', 'messages'])
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    expect(views()).toEqual(['results', 'results', 'messages'])
+    const seen: ReturnType<typeof views>[] = []
+    const stop = output.subscribe(() => { seen.push(views()) })
+    results.begin(a, 'again')
+    results.addMessage(a, 'A note while it runs.')
+    expect(views()).toEqual(['results', 'results', 'messages'])
+    expect(seen.every(value => value[0] === 'results')).toBe(true)
+    results.finish(a, 'again', { summary: summaryOf([]) })
+    stop()
+    // Ended without rows, it has no Results view, and the run after it does not either.
+    expect(views()).toEqual(['messages', 'messages'])
+    results.begin(a, 'third')
+    expect(views()).toEqual(['messages', 'messages'])
+  })
+  it('stays on Messages when the query runs again from there, with Results still beside it', () => {
+    const { results, output, a } = fixture()
+    results.begin(a, 'first')
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    output.show(a, 'messages')
+    results.begin(a, 'again')
+    expect([output.get(a).view, ...output.get(a).available]).toEqual(['messages', 'results', 'messages'])
+  })
+  it('opens Execution plan after a run that returned only a plan, though the held Results tab was clicked while it ran', () => {
+    const { results, output, a } = fixture()
+    const plan = descriptor(1, { kind: 'executionPlan' })
+    results.begin(a, 'first')
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    results.begin(a, 'again')
+    output.show(a, 'results')
+    expect(results.getSnapshot()[a]).toMatchObject({ view: 'results', manualView: true })
+    results.finish(a, 'again', { summary: { ...summaryOf([]), planSets: [plan] } })
+    expect(output.get(a).view).toBe('plan')
+    expect(results.getSnapshot()[a].manualView).toBe(false)
+  })
+  it('holds no earlier Results view for Parse, which returns none, or a discarding run, which has a view of its own', () => {
+    const { results, output, a } = fixture()
+    const showResults = (queryId: string) => {
+      results.begin(a, queryId)
+      results.finish(a, queryId, { summary: summaryOf([descriptor(1)]) })
+      expect(output.get(a).view).toBe('results')
+    }
+    showResults('first')
+    results.begin(a, 'parse', undefined, { parseOnly: true })
+    expect([output.get(a).view, ...output.get(a).available]).toEqual(['messages', 'messages'])
+    expect(results.getSnapshot()[a].heldViews).toBeUndefined()
+    showResults('second')
+    results.begin(a, 'discarding', undefined, { discard: true })
+    expect(output.get(a).available).toEqual(['results', 'messages'])
+    expect(results.getSnapshot()[a].heldViews).toBeUndefined()
+  })
   it('uses live defaults for untouched flags and opens a clicked cell only in its own query', async () => {
     const { commands, documents, settings, results, context, a, b } = fixture()
     await commands.execute('output.toggleRowSize', { tabId: a }, 'toolbar')

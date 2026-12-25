@@ -510,12 +510,12 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
       tabIndex={-1}
       className="state-chip-popover column-picker-popover"
       role="dialog"
-      aria-label="Columns"
+      aria-label="Choose Columns"
       style={place ?? { visibility: 'hidden' }}
       onKeyDown={onPopoverKeyDown}
     >
       <div className="column-picker-head">
-        <span className="column-picker-title">Columns</span>
+        <span className="column-picker-title">Choose Columns</span>
         <span className="column-picker-count">{summary}</span>
         <button type="button" className="icon-button column-picker-close" aria-label="Close columns picker" title="Close (Escape)" onClick={() => onClose(true)}>
           <Icon name="close" />

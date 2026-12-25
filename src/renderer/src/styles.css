@@ -65,6 +65,12 @@ button.primary:hover:not(:disabled) { background: var(--varia-button-hoverBackgr
 details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 /* Varia's SVG icons are 1em square, so font-size sizes them as it sizes codicons (src/shared/icons.ts). */
 .icon { display: block; width: 1em; height: 1em; flex: 0 0 1em; font-size: var(--varia-glyph-md); }
+/* A highlight chip has a solid theme color of its own: over a menu the translucent row color would hardly show. */
+.icon[data-icon="highlight-yellow"] { fill: var(--varia-resultsGrid-highlightYellowSwatch); stroke: var(--varia-resultsGrid-highlightYellowSwatchBorder); }
+.icon[data-icon="highlight-green"] { fill: var(--varia-resultsGrid-highlightGreenSwatch); stroke: var(--varia-resultsGrid-highlightGreenSwatch); }
+.icon[data-icon="highlight-blue"] { fill: var(--varia-resultsGrid-highlightBlueSwatch); stroke: var(--varia-resultsGrid-highlightBlueSwatch); }
+.icon[data-icon="highlight-purple"] { fill: var(--varia-resultsGrid-highlightPurpleSwatch); stroke: var(--varia-resultsGrid-highlightPurpleSwatch); }
+.icon[data-icon="highlight-red"] { fill: var(--varia-resultsGrid-highlightRedSwatch); stroke: var(--varia-resultsGrid-highlightRedSwatch); }
 /* Chromium gives svg preserve-parent-color, which keeps a colour set on the svg itself (a tab's kind icon) under forced
    colours, and its stroke's currentColor ignores forced-color-adjust: auto. An inherited colour is the parent's forced
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */
@@ -1863,11 +1869,26 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-views button { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: var(--varia-radius-sm); color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-sm); }
 .output-views .output-tab-label { display: block; }
 .output-views button.active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
-.output-views .badge { min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font: 600 var(--varia-size-xs)/16px var(--varia-font-ui); text-align: center; }
+/* Two digits wide at least, so the first counts of a run do not move what stands after it. */
+.output-views .badge { min-width: calc(2ch + 10px); box-sizing: border-box; height: 16px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font: 600 var(--varia-size-xs)/16px var(--varia-font-ui); font-variant-numeric: tabular-nums; text-align: center; }
+.output-views .badge[data-empty], .output-views .output-tab-room { visibility: hidden; }
+/* Held back as a placeholder is, so a quick re-run never flashes it. */
+.output-waiting { animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }
 /* One run summary: how it went, rows, time and when it ended; the icon carries the outcome's colour. */
 .output-status { flex: 1; min-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .output-status strong { font-weight: 600; color: var(--varia-foreground); }
 .output-status .codicon { margin-right: 5px; vertical-align: -2px; font-size: var(--varia-glyph-sm); }
+/* The run summary drops whole facts, the last first, as its room shrinks: each fact that does not fit wraps below the one
+   line drawn. The outcome goes last, cut in an ellipsis. */
+.run-status { position: relative; display: flex; height: var(--varia-line-xs); line-height: var(--varia-line-xs); white-space: pre; }
+/* An outcome and its rows (OutputPane's RunStatus), drawn unseen: the room the summary asks for beside the results tools, in
+   whatever font. The summary lies over them without a width of its own, so its container query cannot feed back. */
+.run-status::before, .run-status::after { flex: none; visibility: hidden; }
+.run-status::before { content: attr(data-room); padding-left: calc(var(--varia-glyph-sm) + 5px); font-weight: 600; box-sizing: border-box; }
+.run-status::after { content: attr(data-room-rows); }
+.run-summary { position: absolute; inset: 0; container: output-summary / inline-size; display: flex; flex-wrap: wrap; justify-content: flex-end; height: var(--varia-line-xs); overflow: hidden; line-height: var(--varia-line-xs); white-space: pre; }
+.run-outcome { display: inline-flex; align-items: center; max-width: 100%; }
+.run-outcome > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .output-status[data-tone="success"] .codicon { color: var(--varia-successForeground); }
 .output-status[data-tone="warning"] .codicon { color: var(--varia-warningForeground); }
 .output-status[data-tone="error"] .codicon { color: var(--varia-errorForeground); }
@@ -1882,7 +1903,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-segments button.results-icon-toggle { padding: 0 4px; }
 .results-toolbar .results-segments { gap: 2px; padding: 0; border: 0; }
 .results-toolbar .results-segments button { height: 22px; }
-/* Headers, beside Transposed while the focused grid is drawn so: a long column name is cut short. */
+/* Headers, beside Transposed while the focused grid is drawn so: a long column name is cut short, and more so, down to
+   nothing, where the toolbar has less room for it (ResultsToolbar's headersFit). */
 .results-segments button.results-headers { max-width: 180px; padding: 0 4px 0 6px; }
 .results-segments button.results-headers > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Held off while a sort or filter is built (ResultOperations): dimmed, and a click is refused, not queued. */
@@ -1915,24 +1937,31 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .results-choice-menu { border-color: CanvasText; }
   .results-choice-item:focus-visible { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
 }
-/* Search in results: the box, its clear button, count, Previous and Next, and Cells, Columns or Both. Its field gives way
+/* Search in results: the box, its count, clear button, Previous and Next, and Cells, Columns or Both. Its field gives way
    first in a narrow pane, down to the width of its whole placeholder and no further while a group is left to fold; then
    the toolbar folds (ResultsToolbar's toolbarFolds, by the toolbar's own width, so a narrow docked or popped-out pane folds
-   as a narrow window does): Tabs goes, the groups tighten (the box's magnifier and its Previous and Next go while Clear
-   stays; Enter, Shift+Enter, F3 and Shift+F3 still step), then Transposed, Headers and Compare, Sort text by, White space
+   as a narrow window does): Export goes, then Tabs, the groups tighten (the box's magnifier and its Previous and Next go while Clear
+   stays; Enter, Shift+Enter, F3 and Shift+F3 still step), then Transposed, Headers (which until then only takes the room there is) and Compare, Sort text by, White space
    and the Show group go. The ⋯ menu holds them all. */
 /* The shared search box (.search-field) with a count, steps and what to search; never narrower than its placeholder until all is folded. */
 .results-search { flex: 0 1 210px; gap: 3px; min-width: auto; }
 .results-search[data-disabled] { opacity: 1; color: var(--varia-disabledForeground); border-color: var(--varia-panel-border); background: var(--varia-panel-background); }
 .results-search[data-disabled] input { color: var(--varia-disabledForeground); cursor: default; }
-.results-search-field { display: grid; flex: 1 1 0; }
+.results-search-field { position: relative; display: grid; flex: 1 1 0; align-self: stretch; }
 /* The placeholder drawn unseen in the field's one cell sets its least width (a flex item's automatic minimum), so the
-   placeholder shows whole while any group is left to fold; the input itself has no width of its own. Once everything has
-   folded (Show, the last), the field narrows instead, so ⋯ and Close Results never run past the clipped edge. */
-.results-search-field::after { content: attr(data-placeholder); grid-area: 1 / 1; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
-.results-toolbar[data-fold~="show"] .results-search-field::after { display: none; }
-.results-search input { grid-area: 1 / 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; }
-.results-search-count { flex-shrink: 0; font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+   placeholder shows whole while any group is left to fold, with room at least for a short text, its count and the clear
+   button. Those lie over it without a width of their own, so the box is as wide empty as with a text of any count. Once everything has
+   folded (Show, the last), the field narrows and clips the placeholder instead, so ⋯ and Close Results never run past the clipped edge. */
+.results-search-field::after { content: attr(data-placeholder); width: max-content; min-width: 132px; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
+.results-toolbar[data-fold~="tight"] .results-search-field::after { min-width: 112px; }
+.results-search-entry { position: absolute; inset: 0; display: flex; align-items: center; gap: 3px; min-width: 0; }
+/* The text's own width, up to eight characters, before the count's: past that the count is whole first, its tooltip saying it
+   all where even so it is cut. */
+.results-search input { flex: 1 1 0; width: 0; field-sizing: content; min-width: calc-size(min-content, clamp(24px, size, 8ch)); padding: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; }
+.results-search-count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.results-search-count[data-pending] { color: var(--varia-disabledForeground); }
+.results-search-count:empty { display: none; }
+.results-search-entry > .icon-button { flex: none; width: 18px; height: 18px; min-height: 0; padding: 0; }
 .results-search > .results-search-nav { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 20px; height: 18px; padding: 0; border-radius: var(--varia-radius-sm); }
 .results-search > button:disabled { opacity: 0.4; }
 .results-search button:focus-visible { outline-offset: -1px; }
@@ -1943,14 +1972,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .results-search-sep { background: CanvasText; forced-color-adjust: none; }
   .results-search > button:disabled { color: GrayText; opacity: 1; }
 }
-.results-toolbar[data-fold~="layout"] .results-layout, .results-toolbar[data-fold~="layout"] .results-export { display: none; }
-.output-toolbar:has(> .results-toolbar[data-fold~="tight"]) { gap: 4px; }
+.results-toolbar[data-fold~="export"] .results-export, .results-toolbar[data-fold~="layout"] .results-layout { display: none; }
+.output-toolbar:has(> .results-toolbar[data-fold~="tight"]) { column-gap: 4px; }
 .output-toolbar:has(> :where(.results-toolbar[data-fold~="tight"])) .output-views button { padding: 0 6px; }
-.results-toolbar[data-fold~="tight"] { gap: 1px; padding-left: 6px; }
+.results-toolbar[data-fold~="tight"] { gap: 1px; padding-left: 4px; }
 .results-toolbar[data-fold~="tight"] .results-search > .results-search-icon, .results-toolbar[data-fold~="tight"] .results-search > .results-search-nav { display: none; }
 .results-toolbar[data-fold~="tight"] > .results-segments button, .results-toolbar[data-fold~="tight"] > .results-segments button.results-icon-toggle, .results-toolbar[data-fold~="tight"] .results-choice-trigger { padding: 0 3px; }
 .results-toolbar[data-fold~="tight"] .results-divider { margin: 0 1px; }
-.results-toolbar[data-fold~="tight"] .results-search { padding-left: 4px; }
+.results-toolbar[data-fold~="tight"] .results-search { gap: 1px; padding-left: 4px; }
+/* The search box gives up what is only spacing there, so its text and count keep their room. */
+.results-toolbar[data-fold~="tight"] .results-search-sep { display: none; }
+.results-toolbar[data-fold~="tight"] .results-search .results-segments { gap: 0; }
+.results-toolbar[data-fold~="tight"] .results-search .results-segments button { width: 20px; }
+.results-toolbar[data-fold~="tight"] .results-search-entry { gap: 2px; }
 .results-toolbar[data-fold~="view"] .results-transpose, .results-toolbar[data-fold~="view"] .results-compare, .results-toolbar[data-fold~="view"] .results-pin-baseline, .results-toolbar[data-fold~="view"] .results-columns,
 .results-toolbar[data-fold~="sort"] .results-sort, .results-toolbar[data-fold~="space"] .results-space, .results-toolbar[data-fold~="show"] .results-show { display: none; }
 .job-strip, .op-strip { display: flex; min-width: 0; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
@@ -1975,11 +2009,18 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-progress .job-strip, .output-progress .op-strip { flex-wrap: wrap; }
 .output-progress .job-strip:not(:has(.job-done)), .output-progress .op-notice { white-space: normal; overflow-wrap: anywhere; }
 .output-panel .output-status { min-width: 0; }
-/* Keep the outcome icon whole when only a sliver of the summary fits beside the tools. */
-.output-toolbar:has(.results-toolbar) > .output-status { min-width: var(--varia-glyph-sm); container: output-summary / inline-size; }
+/* The outcome and its rows keep their room while a tool group is left to fold: availableWidth reads the room .run-status asks
+   for and folds the tools to leave it. The summary gives way first, down to the outcome's icon: to Output progress and a
+   notice, which come and go and so must not fold a tool, and once all have folded. A tool's label ('1 pinned', 'Spaces')
+   takes the room of its facts, never the outcome's, nor so much that only the icon is left (lentRoom's summaryKeeps, the container query). Then a notice, then the search box, so
+   the output's buttons stay in view. */
+.output-toolbar:has(.results-toolbar) > .output-status { flex: 1 1e6 max-content; min-width: var(--varia-glyph-sm); }
+.output-toolbar:has(.results-toolbar) > .job-notice { flex-shrink: 1e3; }
+.results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
+.results-toolbar[data-fold~="show"] .results-search-field { min-width: var(--varia-control); overflow: clip; }
 @container output-summary (width < 92px) {
-  .output-status > .codicon { margin-right: 0; }
-  .output-status > :not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: clip; clip-path: inset(50%); }
+  .run-outcome > .codicon { margin-right: 0; }
+  .run-outcome > strong, .run-summary > .run-fact { position: absolute; width: 1px; height: 1px; overflow: clip; clip-path: inset(50%); }
 }
 @container results-panel (width < 800px) {
   .output-views .badge { display: none; }
@@ -1992,15 +2033,23 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-views { max-width: 43%; }
 }
 @container results-panel (width < 400px) {
-  .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0; }
-  .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
-  .output-toolbar > .output-tools { grid-area: 1 / 2; }
-  .output-toolbar > :is(.output-status, .output-spacer) { grid-area: 2 / 1 / auto / -1; }
-  .output-toolbar:has(.results-toolbar) > :is(.output-status, .output-spacer) { display: none; }
+  .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0 var(--varia-space-1); }
+  /* The names have the status's place too while it is in the second row, so they stay whole and in place from view to view. */
+  .output-toolbar > .output-views { grid-area: 1 / 1 / auto / span 2; max-width: none; }
+  .output-toolbar:has(> .results-toolbar) > .output-views { grid-area: 1 / 1; }
+  /* Beside the status the other names are cut first, not the chosen one. */
+  .output-toolbar:has(> .results-toolbar) > .output-views > [aria-selected="true"] { flex-shrink: 0; }
+  .output-toolbar > .output-tools { grid-area: 1 / 3; }
+  /* The status goes between the views and the output's buttons while the results tools have the second row; in the other
+     views it has that row, beside Plan history, and so room for every fact. */
+  .output-panel > .output-toolbar > .output-status { min-width: 0; grid-area: 2 / 1 / auto / -1; }
+  .output-panel > .output-toolbar:has(> .results-toolbar) > .output-status { grid-area: 1 / 2; }
+  .output-panel > .output-toolbar:has(> button) > .output-status { grid-area: 2 / 2 / auto / -1; }
+  .output-toolbar > .output-spacer { display: none; }
+  /* Plan history, the one button of the Execution plan view: its column is as wide as it, under the views. */
+  .output-panel > .output-toolbar:has(> button) { grid-template-columns: max-content minmax(0, 1fr) auto; }
+  .output-toolbar > button { grid-area: 2 / 1; justify-self: start; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
-  .results-search-count { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
-  .results-toolbar[data-fold~="show"] .results-search-field { min-width: var(--varia-control); }
 }
 /* Operations over whole results (OperationStrip, ResultOperations): the toolbar's strip with its meter and Cancel, the
    2 px bar along the top of the grid, the ring on the busy column's sort button, and held-off controls (dimmed, not-allowed). */
@@ -2014,6 +2063,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-op-bar.indeterminate > span { width: 30%; animation: op-sweep var(--varia-motion-spin) linear infinite; }
 .op-strip[data-pulse="a"] { animation: op-pulse-a calc(var(--varia-motion-base) * 5) var(--varia-motion-ease); }
 .op-strip[data-pulse="b"] { animation: op-pulse-b calc(var(--varia-motion-base) * 5) var(--varia-motion-ease); }
+/* The same pulse on Output progress, the closed popover's button. Reduced motion holds the color for a moment instead. */
+.output-tools > button[data-pulse] { --op-refused: var(--varia-chip-activeBackground); --op-refused-text: var(--varia-chip-activeForeground); border-radius: var(--varia-radius-sm); }
+.output-tools > button[data-pulse="a"] { animation: op-refused-a calc(var(--varia-motion-base) * 5) var(--varia-motion-ease); }
+.output-tools > button[data-pulse="b"] { animation: op-refused-b calc(var(--varia-motion-base) * 5) var(--varia-motion-ease); }
+:root.varia-reduced-motion .output-tools > button[data-pulse] { animation-duration: calc(var(--varia-motion-delay) * 2); animation-timing-function: step-end; }
+@media (forced-colors: active) { .output-tools > button[data-pulse] { --op-refused: Highlight; --op-refused-text: HighlightText; forced-color-adjust: none; color: ButtonText; } }
+@keyframes op-refused-a { 30% { color: var(--op-refused-text); background: var(--op-refused); } }
+@keyframes op-refused-b { 30% { color: var(--op-refused-text); background: var(--op-refused); } }
 @keyframes op-sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 @keyframes op-pulse-a { 30% { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); } }
 @keyframes op-pulse-b { 30% { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); } }
@@ -2175,7 +2232,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    selected result's view tabs with its facts (gridLimits.viewTabsHeight), and one grid. No parent scroll bar. */
 .rt-root { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .rt-results { position: relative; display: flex; flex: none; align-items: flex-end; gap: 2px; height: 28px; box-sizing: border-box; padding: 3px 4px 0; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
-.rt-strip { position: relative; display: flex; flex: 0 1 auto; align-items: flex-end; gap: 2px; min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+/* The tabs scroll and have their picker, so they give way before the selected result's facts, down to about one
+   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis. */
+.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: min(40%, var(--varia-resultTab)); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
@@ -2259,11 +2318,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
-.rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
+.rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
 .rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }
 .rg-head-pin::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; z-index: 3; background: var(--varia-resultsGrid-splitterBackground); pointer-events: none; }
-.rg-cp { margin-right: 4px; color: var(--varia-resultsGrid-headerDescriptionForeground); font-size: var(--varia-size-xs); vertical-align: -1px; }
+.rg-cp { margin-right: 4px; color: var(--varia-resultsGrid-headerDescriptionForeground); font-size: var(--varia-size-xs); flex: none; align-self: center; }
 .rg-ch.sel .rg-cp { color: inherit; }
 .rg-ch:hover, .rg-corner:hover { background: var(--varia-resultsGrid-hoverBackground); }
 .rg-ch.unnamed { color: var(--varia-resultsGrid-headerDescriptionForeground); }
@@ -2272,17 +2331,23 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-cn { unicode-bidi: isolate; font-weight: 600; }
 .rg-ch.unnamed .rg-cn, .rg[data-orientation='transposed'] .rg-rn.unnamed .rg-cn { font-weight: 400; }
 .rg-ct { margin-left: 6px; unicode-bidi: isolate; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-resultsGrid-headerDescriptionForeground); }
+/* No type, no gap: a header sized to its name alone has no room for one, and would end the name in an ellipsis. */
+.rg-ct:empty { margin-left: 0; }
 .rg-ch.sel .rg-ct { color: inherit; }
 .rg-ch.rg-ch-num { text-align: right; }
-.rg-ch.rg-ch-num:where(:has(> .rg-cf.on), :not(.fb):has(> .rg-cs.on)) { padding-right: 22px; }
-.rg-ch.rg-ch-num:where(.fb:has(> .rg-cs.on)) { padding-right: 38px; }
-/* A busy sort includes the percentage. Keep its actual width clear of the label and SQL type,
-   even on a right-aligned column. The controls stay reachable when the type is clipped. */
-.rg-ch:has(> .rg-cs.busy) { display: flex; padding-right: 0; }
-.rg-ch:has(> .rg-cs.busy) > :is(.rg-cn, .rg-ct) { overflow: hidden; text-overflow: ellipsis; }
-.rg-ch:has(> .rg-cs.busy) > .rg-ct { flex-shrink: 6; }
-.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf { position: static; flex: none; }
-.rg-ch:not(.rg-ch-num) > .rg-cs.busy, .rg-ch-num:has(> .rg-cs.busy) > .rg-cn { margin-left: auto; }
+/* A pinned, sorted, sorting or filtered header lays its parts out in flow, so its arrow (with a sort's order or
+   percentage) and funnel never lie over its text. The type gives way first, in an ellipsis, and the name only once the
+   type is gone. The gap between them is an indent, which gives way with the type as a margin would not. */
+.rg-ch.is-pinned, :is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on)) { display: flex; align-items: baseline; }
+:is(.rg-ch.is-pinned, :is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))) > :is(.rg-cn, .rg-ct) { overflow: hidden; text-overflow: ellipsis; }
+:is(.rg-ch.is-pinned, :is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))) > .rg-ct { flex-shrink: 1e6; margin-left: 0; text-indent: 6px; }
+:is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on)) { padding-right: 0; }
+/* Beside an arrow the pin shows whole or, where it would leave the name no letter and ellipsis, not at all: the line
+   after the pinned columns and the tooltip still say it. */
+.rg-ch:has(> :is(.rg-cs.on, .rg-cs.busy)) > .rg-cp { width: clamp(0px, (100% - 84px) * 999, 16px); margin-right: clamp(0px, (100% - 84px) * 999, 4px); overflow: hidden; }
+.rg-ch-num { justify-content: flex-end; }
+:is(.rg-ch:not(.rg-ch-num), .rg-rn) > .rg-ct { margin-right: auto; }
+:is(.rg-ch, .rg-rn) > :is(.rg-cs.on, .rg-cs.busy, :is(.rg-cs.on, .rg-cs.busy) + .rg-cf, .rg-cf.on) { position: static; flex: none; align-self: flex-start; }
 /* A header's sort button, over the header's right end on the header's own background; unsorted, only while hovered. */
 .rg-cs { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 1px; height: 21px; padding: 0 3px; background: inherit; color: var(--varia-resultsGrid-headerDescriptionForeground); visibility: hidden; cursor: pointer; }
 .rg-ch:hover .rg-cs, .rg-cs.on { visibility: inherit; }
@@ -2298,11 +2363,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-ch:not(.fb) .rg-cf { display: none; }
 .rg-ch:hover .rg-cf, .rg-cf.on { visibility: inherit; }
 .rg-cf.on { color: var(--varia-resultsGrid-headerForeground); }
-/* A sorted column's idle funnel still covers the header text beside the sort button, without its glyph. */
-.rg-cs.on + .rg-cf, .rg-ch.narrow:hover .rg-cs.on + .rg-cf { visibility: inherit; }
-.rg-ch:not(:hover) .rg-cs.on + .rg-cf:not(.on) > span, .rg-ch.narrow .rg-cs.on + .rg-cf:not(.on) > span { visibility: hidden; }
 .rg-ch.narrow .rg-cf { pointer-events: none; }
-.rg-ch.narrow:hover .rg-cf:not(.on) { visibility: hidden; }
+/* It never shows there, so a sorted column's name has its room. */
+.rg-ch.narrow .rg-cf:not(.on) { display: none; }
 .rg-cf:hover, .rg-cs:hover { color: var(--varia-resultsGrid-headerForeground); }
 /* The header funnel's popover (ColumnFilterPopover): a checklist of a column's distinct values, under the header. */
 .column-filter { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
@@ -2311,17 +2374,22 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .column-filter select { max-width: 100%; font: inherit; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
 .column-filter-actions, .column-filter-condition { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .column-filter-gap { flex: 1 1 auto; }
-.column-filter-body { flex: 1 1 auto; display: flex; gap: var(--varia-space-2); min-height: 0; }
-.column-filter-actionlist { flex: 0 0 42%; max-width: 190px; min-width: 0; max-height: 260px; overflow: auto; overscroll-behavior: contain; padding: 2px 0; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); }
+/* One height while the values load, are listed or do not match; a remembered size gives it the room left instead. */
+.column-filter-body { flex: 0 1 264px; display: flex; gap: var(--varia-space-2); min-height: 0; }
+.column-filter-actionlist { flex: 0 0 42%; max-width: 190px; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 2px 0; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); }
 .column-filter-actionlist:focus { outline: none; border-color: var(--varia-focusBorder); }
 .column-filter-actionlist[aria-disabled="true"] { opacity: 0.55; }
 .column-filter-actionhead { padding: 4px var(--varia-space-2) 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .column-filter-action { display: flex; align-items: center; gap: var(--varia-space-2); height: var(--varia-row); padding: 0 var(--varia-space-2); cursor: default; }
-.column-filter-action:hover { background: var(--varia-list-hoverBackground); }
+.column-filter-actionlist:not([aria-disabled]) .column-filter-action[aria-disabled] { opacity: 0.55; }
+.column-filter-action:not([aria-disabled]):hover { background: var(--varia-list-hoverBackground); }
 .column-filter-actionlist:focus .column-filter-action.active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .column-filter-actionsep { height: 1px; margin: 4px var(--varia-space-2); background: var(--varia-editorWidget-border); }
-.column-filter-list { flex: 1 1 auto; min-width: 0; min-height: 60px; max-height: 260px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: 2px 0; }
-.column-filter.sized .column-filter-list, .column-filter.sized .column-filter-actionlist { max-height: none; }
+.column-filter-values { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+.column-filter-empty { position: absolute; inset: 0; margin: var(--varia-space-1) 0; pointer-events: none; }
+.column-filter-empty.error { overflow: auto; pointer-events: auto; }
+.column-filter-list { flex: 1 1 auto; min-width: 0; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: 2px 0; }
+.column-filter.sized .column-filter-body { flex: 1 1 0; }
 /* The resize grip at the corner away from the column: two short diagonal strokes, like a window's size grip. */
 .column-filter-grip { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; touch-action: none; opacity: 0.7;
   background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%); }
@@ -2341,7 +2409,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .column-filter-item.null .column-filter-text, .column-filter-item.empty .column-filter-text { font-style: italic; color: var(--varia-descriptionForeground); }
 .column-filter-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; }
 .column-filter-count { flex-shrink: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
-.column-filter-note { margin: 0; padding: 2px var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.column-filter-note { flex: none; min-height: calc(var(--varia-line-xs) + 4px); line-height: var(--varia-line-xs); margin: 0; padding: 2px var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .column-filter-note.error { color: var(--varia-errorForeground); }
 /* Column visibility, pinning, reordering, and jump picker (ColumnPickerPopover). */
 .state-chip-popover.column-picker-popover { width: min(380px, calc(100vw - 16px)); max-width: min(380px, calc(100vw - 16px)); gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); overflow: hidden; }
@@ -2509,18 +2577,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A transposed grid (GridView's `transposed`): the frozen first column names the result's columns, each name cell with a
    header's type, sort button and funnel. A drawn column is a row of the result, so its header carries the row's
    highlight colour and row-size bar, and a highlighted row tints its column with one band over the cells in view. */
-.rg[data-orientation='transposed'] .rg-rn { padding-right: 6px; text-align: left; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/19px var(--varia-font-ui); color: var(--varia-resultsGrid-headerForeground); }
+.rg[data-orientation='transposed'] .rg-rn { text-overflow: ellipsis; text-align: left; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/19px var(--varia-font-ui); color: var(--varia-resultsGrid-headerForeground); }
 .rg[data-orientation='transposed'] .rg-rn.unnamed { color: var(--varia-resultsGrid-headerDescriptionForeground); }
 .rg[data-orientation='transposed'] .rg-rn .rg-cs, .rg[data-orientation='transposed'] .rg-rn .rg-cf { height: 19px; }
 .rg-rn.fb .rg-cs { right: 18px; }
 .rg-rn:not(.fb) .rg-cf { display: none; }
 .rg-rn:hover .rg-cs, .rg-rn:hover .rg-cf { visibility: inherit; }
-.rg-rn:not(:hover) .rg-cs.on + .rg-cf:not(.on) > span { visibility: hidden; }
 .rg-rn.sel .rg-ct, .rg-rn.sel .rg-cs, .rg-rn.sel .rg-cf { color: inherit; }
 .rg-rn.hit:not(.sel), .rg-rn.cur:not(.sel) { background: var(--varia-banner-warningBackground); }
 .rg-rn.cur { box-shadow: inset 0 -2px 0 var(--varia-warningForeground); }
 .rg:not([data-gutter='diff']) .rg-rn.cur[data-large] { box-shadow: inset 4px 0 0 var(--varia-warningForeground), inset 0 -2px 0 var(--varia-warningForeground); }
-.rg-rn.dim { opacity: 0.4; }
+.rg-rn.dim > :is(.rg-cn, .rg-ct, .rg-cp) { opacity: 0.4; }
 .rg-bands { position: sticky; top: 22px; height: 0; pointer-events: none; }
 .rg-band { position: absolute; top: 0; }
 .rg-band.hl-yellow { background: var(--varia-resultsGrid-highlightYellowColumnBackground); }
@@ -2548,7 +2615,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-c { position: absolute; top: 0; height: 20px; box-sizing: border-box; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: clip; unicode-bidi: isolate; contain: strict; border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 /* A live value outgrows its column between one look and the next, so a cut one says so. */
 .rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
-.rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
+/* A number cut without a mark would read as another number. */
+.rg-c.is-num { text-overflow: ellipsis; text-align: right; font-variant-numeric: tabular-nums; }
 /* A row still being read: a bar where its value will be, once the read has been slow (GridView's markWaiting). A read that
    failed has the strip instead. The bar takes the cell's layers too, or a selection's or highlight's fill would hide it. */
 .rg-waiting .rg-c.is-load:not(.is-err)::before { content: ''; position: absolute; top: calc(50% - 4px); left: 6px; width: min(60%, 160px); height: 8px; border-radius: var(--varia-radius-sm); background-color: var(--varia-skeleton-background);
@@ -2587,7 +2655,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    through those above it. The active cell is an outline. */
 .rg-c:is(.is-sel, .is-hit), .rg-row.hl .rg-c { background-image: linear-gradient(var(--rg-sel, transparent), var(--rg-sel, transparent)), linear-gradient(var(--rg-hit, transparent), var(--rg-hit, transparent)), linear-gradient(var(--rg-hl, transparent), var(--rg-hl, transparent)); }
 .rg-c.is-cur { box-shadow: inset 0 0 0 2px var(--varia-warningForeground); }
-.rg-c.is-dim, .rg-ch.dim { opacity: 0.4; }
+/* A header fades its text only: it is drawn over the rows, which its own background must keep hiding. */
+.rg-c.is-dim, .rg-ch.dim > :is(.rg-cn, .rg-ct, .rg-cp) { opacity: 0.4; }
 .rg-ch.hit { background: var(--varia-banner-warningBackground); }
 .rg-ch.cur { background: var(--varia-banner-warningBackground); box-shadow: inset 0 -2px 0 var(--varia-warningForeground); }
 /* Forced colours: a match is Mark, outranking a diff's colour and the layers (`.rg-row.tone-changedOld .rg-c.is-chg` is
@@ -2657,7 +2726,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-compare-bar [aria-disabled="true"] { opacity: 0.5; cursor: default; }
 .rg-compare-bar button:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 @media (forced-colors: active) { .rg-compare-exact[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; } .rg-compare-bar [aria-disabled="true"] { color: GrayText; opacity: 1; } }
-/* The comparison toolbar's Match, Rows, chips, Profile and Save; a narrow pane folds them away in order (comparisonFolds),
+/* The comparison toolbar's Match, Rows, chips, Column Profile and Save; a narrow pane folds them away in order (comparisonFolds),
    into More results tools; the chips first shrink to their sign and count. */
 .rg-compare-match { flex-shrink: 1; display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 200px; height: 22px; overflow: hidden; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-activeForeground); font: inherit; }
 .rg-compare-match > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

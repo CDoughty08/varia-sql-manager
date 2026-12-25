@@ -131,7 +131,7 @@ describe('PivotService', () => {
     expect(results.operations.getSnapshot().t1).toMatchObject({ items: [], notice: 'Pivot canceled.' })
     expect(results.getSnapshot().t1.sets).toHaveLength(3)
   })
-  it("closes the builder once its tab's results are gone, as the Compare popover does, and keeps its drafts for the next Pivot…", async () => {
+  it("closes the builder once its tab's results are gone, as the Compare popover does, and keeps its drafts for the next Pivot Results…", async () => {
     const { results, pivot, run } = fixture()
     const [first] = run(2)
     const open = () => { pivot.open('t1', keyAt(results, 't1', 1)); pivot.setDraft('t1', { rows: [0], values: [{ aggregate: 'count' }] }) }
@@ -149,7 +149,7 @@ describe('PivotService', () => {
     expect(pivot.getSnapshot().tabs.t1.open).toBe(false)
     await pivot.run('t1')
     expect(first.pivot).not.toHaveBeenCalled()
-    // The next run does not bring it back; Pivot… there finds the group's draft as it was left.
+    // The next run does not bring it back; Pivot Results… there finds the group's draft as it was left.
     run(2, { queryId: 'q2' })
     expect(pivot.getSnapshot().tabs.t1).toMatchObject({ open: false, source: keyAt(results, 't1', 1), draft: { rows: [0] } })
     open()
