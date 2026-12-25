@@ -202,7 +202,7 @@ History but are those of an open connection show that connection's labels.
 
 An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and, for SQL Server, Register server,
 Load databases and Copy on the Connection String tab. A line above the buttons says which value and what it may be, on every
-tab, and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
+tab (on BigQuery's Advanced tab it is under the field itself), and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
 the same path and limits as Load databases, so like Load databases it signs in to the login's default database first
@@ -247,8 +247,9 @@ When queries are attached, Disconnect asks to keep their tabs, close query tabs 
   edited by then, its server disconnects and that server's query tabs stay open.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay
   saved if a later choice is cancelled.
-- Running queries need an explicit cancellation choice (completed statements may already have taken effect). An active
-  restore or document Apply must finish or be stopped first.
+- Running queries need an explicit cancellation choice (completed statements may already have taken effect). A running
+  BigQuery job can be left running instead ([The prompt](bigquery.md#re-attaching-to-jobs)). An
+  active restore or document Apply must finish or be stopped first.
 - **Keep Tabs** retains text, dirty state, database, remembered target and available completed results. **Close Query
   Tabs** leaves custom-document drafts open.
 - A query disconnected through its own command keeps its target label but is not reattached by a later server reconnect.

@@ -89,6 +89,9 @@ function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean
   return false
 }
 
+/** The results grid's menu, with its submenus. */
+const gridMenus = menuIds.filter(menu => menuRoots(menu).includes('output.context'))
+
 describe('command catalogue', () => {
   it('lets keys on a focused tab name it only to the query tab menu’s commands', () => {
     // Close, Rename and the moves act on the focused tab, as its menu would; Execute and the rest follow the shown query.
@@ -139,6 +142,25 @@ describe('command catalogue', () => {
     expect([icon('layout.save'), icon('layout.load'), icon('layout.reset')]).toEqual([undefined, undefined, undefined])
     // Moving a window back in is not drawn as opening one.
     expect(icon('editor.moveToMainWindow')).not.toBe(icon('editor.moveToNewWindow'))
+  })
+  it('keeps the check mark in a menu for what is switched on, and gives paired commands an icon each', () => {
+    // A menu draws the check mark of an on item where it draws a plain command's own icon.
+    const plain = commandIds.filter(id => { const command = commandDescriptor(id); return command.icon === 'check' && command.toggled === undefined && command.menus?.length })
+    expect(plain).toEqual([])
+    for (const id of ['query.parse', 'query.commitTransaction', 'edit.cut', 'edit.copy', 'edit.paste'] as const) expect([undefined, 'check'], id).not.toContain(commandDescriptor(id).icon)
+  })
+  it('gives a command one name in the grid menu and in More results tools', () => {
+    const names = (...menus: MenuId[]) => new Map(commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).filter(placement => menus.includes(placement.menu)).map(placement => [id, placement.title ?? commandDescriptor(id).title] as const)))
+    const grid = names(...gridMenus), tools = names('output.tools'), shared = [...grid.keys()].filter(id => tools.has(id))
+    expect(shared.length).toBeGreaterThan(8)
+    expect(shared.filter(id => grid.get(id) !== tools.get(id))).toEqual([])
+    // Preview Cell acts on a cell; the switch beside it says that it is a panel.
+    expect([grid.get('output.previewCell'), grid.get('output.toggleCellPreview')]).toEqual(['Preview Cell', 'Cell Preview Panel'])
+  })
+  it('leaves out of a column header\'s menu only what More results tools or a cell offers', () => {
+    const hidden = commandIds.filter(id => (commandDescriptor(id).menus ?? []).some(placement => gridMenus.includes(placement.menu) && placement.when?.includes('!outputGridHeader')))
+    expect(hidden.length).toBeGreaterThan(8)
+    expect(hidden.filter(id => !(commandDescriptor(id).menus ?? []).some(placement => placement.menu === 'output.tools'))).toEqual(['output.previewCell'])
   })
   it('names icons of the registry', () => {
     // tests/icons.test.ts checks the registry against the bundled codicon font.
@@ -295,7 +317,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
       'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'explorerNodePinnable', 'explorerNodePinned', 'explorerPinnedFolder', 'explorerConnectionFolder',
-      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputToolsBigQuery', 'outputGridComparison'
+      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputToolsBigQuery', 'outputGridHeader', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
     expect(isContextKey('constructor')).toBe(false)

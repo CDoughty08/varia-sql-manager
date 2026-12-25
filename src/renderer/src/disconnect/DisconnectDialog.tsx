@@ -29,8 +29,10 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
     else if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); answer('cancel') }
   }
   const { servers, folder } = prompt, only = servers.length === 1 ? servers[0]! : undefined
-  const running = servers.some(server => server.tabs.some(tab => tab.running))
-  const unsent = servers.some(server => server.tabs.some(tab => tab.unsent))
+  const tabs = servers.flatMap(server => server.tabs)
+  const running = tabs.some(tab => tab.running && !tab.job), job = tabs.some(tab => tab.job), unsent = tabs.some(tab => tab.unsent)
+  // Beside other running queries the next box always asks (rememberedJobAnswer).
+  const remembered = running ? undefined : prompt.jobs
   return createPortal(<div className="modal-backdrop"><div className="connection-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id={titleId}>Disconnect {only ? only.name : `${servers.length} connections${folder ? ` in ${folder}` : ''}`}?</h2></div>
     <div className="connection-scroll" id={descriptionId}>
@@ -41,8 +43,11 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
       <p><strong>Keep Tabs</strong> leaves query tabs open with their text and results.</p>
       <p><strong>Close Query Tabs</strong> asks about unsaved changes first.</p>
       {running && <p>Running queries are canceled once you confirm. Statements that already completed may have taken effect.</p>}
+      {job && <p>{remembered === 'cancel' ? 'Running BigQuery jobs are canceled, as you chose before.' : remembered === 'leave' ? 'Running BigQuery jobs are left running, as you chose before.'
+        : 'You choose next whether to cancel a running BigQuery job or leave it running.'}</p>}
       {unsent && <p>Queries that are not sent yet are stopped, so nothing of them runs.</p>}
-      <p>You will be asked about open transactions.</p>
+      {/* A tab with a running job is asked about only through its job. */}
+      {tabs.some(tab => !tab.job) && <p>You will be asked about open transactions.</p>}
     </div>
     <DialogFooter wrap trailing={<>
       <button type="button" className="primary" onClick={() => answer('keep-tabs')}>Disconnect and Keep Tabs</button>

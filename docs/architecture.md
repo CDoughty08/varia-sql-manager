@@ -1289,10 +1289,13 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     closed on un-decrypted `<EncryptedData>`), emitting a dynamic `[DtsPipelineComponent]` subclass via `TypeBuilder` that
     resolves columns through `BufferManager.FindColumnByLineageID`. Pause/Resume/Step/Detach waits on
     `WaitHandle.WaitAny([resumeOrStep, detach, cancelToken])` so Stop or close never deadlocks. `execution.viewerBatch`
-    events chunk under `192 KiB` serialized bytes with dual-side `sensitive: true` wire zeroing (`RequestContext`/
+    events chunk under `192 KiB` serialized bytes and `MaxBatchRows` rows (main rejects a larger batch; the rows of a rejected
+    or dropped one are counted into `viewerOmitted` and named under the grid) with dual-side `sensitive: true` wire zeroing (`RequestContext`/
     `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
     32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
     and scrubbed on close, run start, solution close, and `resetRendererState`.
+    A viewer that a failure or Stop cuts short ends with a `released` status and its final counts, never `detached`, which is only the
+    user's Detach; main compares those counts with the rows it delivered, and does so once more for every viewer as a run ends.
   - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains
     a bounded cached per-session snapshot invalidated on mutations, enforces `RegexOptions.NonBacktracking` + `250 ms`
     timeouts, excludes all sensitive parameters, variables, encrypted properties, and secret connection-string keys, and
@@ -1499,7 +1502,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A focus inside goes to the trigger, also on a
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A popover whose trigger is in a
+    query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.

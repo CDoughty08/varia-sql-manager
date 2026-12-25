@@ -16,8 +16,8 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
       <p>Use <CommandRef id="view.toggleOutputPosition" context="queryEditor" /> to switch between below and to the right of the editor. If the editor gets too narrow, output moves below until you widen it. A Cross-Engine query always shares one output below both dialects.</p>
       <p>Drag the divider to resize output, or focus it and press the arrow keys. Home minimizes the space for output and End maximizes it. Double-click the divider or press Enter to reset its size. Each query remembers its choice. The next query starts with the last position you chose. Varia also remembers separate sizes for output below and to the right.</p>
       <p>The optional query status bar describes the query you see in the main window, also while you work in a query’s own window. When placed at the bottom it sits below the output. Separate query windows have their own footer.</p>
-      <p><SettingRef id="textEditor.statusBar.queryWindow" /></p>
-      <p><SettingRef id="textEditor.statusBar.location" /></p>
+      <p><SettingRef id="textEditor.statusBar.queryWindow" ownLine /></p>
+      <p><SettingRef id="textEditor.statusBar.location" ownLine /></p>
     </>,
     views: <>
       <p>Try <CommandRef id="window.results" context="queryEditor" /> for rows or <CommandRef id="window.messages" context="queryEditor" /> for errors and completion details. If the requested view has no content, the current view or an empty hint appears instead.</p>

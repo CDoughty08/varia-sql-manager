@@ -32,6 +32,8 @@ export interface InspectorKpi {
   /** The longest value (and `sub`) it usually shows: it keeps room for them, so one that arrives later moves none of the ones after it. Several,
    *  one a line, where the font decides which is longest. */
   readonly reserve?: string
+  /** Its value is still being read: a placeholder bar stands in for it. */
+  readonly pending?: boolean
 }
 
 export interface InspectorTab {
@@ -42,6 +44,8 @@ export interface InspectorTab {
   readonly content: ReactNode
   readonly count?: number | string
   readonly countLabel?: string
+  /** Keeps room for a count that is read later, so the tabs after it stay in place. */
+  readonly countRoom?: boolean
   readonly modified?: boolean
   /** The worst problem in the tab: a red error, or an amber warning. */
   readonly problem?: ProblemSeverity
@@ -402,10 +406,10 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={headerTools} verbs={verbs} />
     {surface === 'full' && kpis.length > 0 && <dl className="inspector-kpi-strip" aria-label="Key metrics">
       {kpis.map(kpi => (
-        <div key={kpi.id} className="inspector-kpi-item" title={kpi.title ?? `${kpi.label}: ${kpi.value}`}>
+        <div key={kpi.id} className="inspector-kpi-item" title={kpi.pending ? undefined : kpi.title ?? `${kpi.label}: ${kpi.value}`}>
           <dt className="inspector-kpi-label">{kpi.label}</dt>
           <dd className="inspector-kpi-value" data-reserve={kpi.reserve}>
-            <span>{kpi.value}</span>
+            {kpi.pending ? <span className="inspector-kpi-wait"><span className="visually-hidden">Loading…</span>{'\u00a0'}</span> : <span>{kpi.value}</span>}
             {kpi.sub && <span className="inspector-kpi-sub">{kpi.sub}</span>}
             {kpi.ratio && kpi.ratio.length > 0 && <RatioBar mini segments={kpi.ratio} ariaLabel={`${kpi.label}: ${kpi.value}`} />}
           </dd>
@@ -434,7 +438,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
                 {tab.problem && <Icon name={tab.problem} />}
               </span>
               <span className="inspector-tab-label tab-label" data-label={tab.title}>{tab.title}</span>
-              {tab.count !== undefined && <span className="inspector-tab-count">
+              {tab.count === undefined && tab.countRoom && <span className="inspector-tab-count" data-room="" aria-hidden="true" />}
+              {tab.count !== undefined && <span className="inspector-tab-count" data-room={tab.countRoom ? '' : undefined}>
                 {tab.countLabel
                   ? <><span aria-hidden="true">{formatTabCount(tab.count)}</span><span className="visually-hidden"> ({tab.countLabel})</span></>
                   : <span>{formatTabCount(tab.count)}</span>}

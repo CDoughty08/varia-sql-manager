@@ -722,6 +722,81 @@ output.context, for a results grid without
   ---
   Close &Just This Result  +++-
   C&lose Results  +++-
+output.context, for a results grid's column header
+  &Copy  ⌘C  ++++
+  Copy with &Headers  ⇧⌘C  ++++
+  Copy &Special >
+    Copy &Raw  ++++
+    ---
+    Copy as &Quoted TSV (Excel)  ++++
+    &Copy as CSV  ++++
+    Copy as &JSON  ++++
+    ---
+    Copy as SQL &IN  ++++
+    Copy as SQL IN (&Distinct)  ++++
+    Copy as I&NSERT INTO  ++++
+    ---
+    Copy as &Markdown Table  ++++
+  Cop&y Column Name  ++++
+  ---
+  Select &All  ⌘A  ++++
+  ---
+  S&ort Ascending  ++++
+  Sort &Descending  ++++
+  &Then Sort >
+    Then Sort &Ascending  ++++
+    Then Sort &Descending  ++++
+  Clea&r Sort  ----
+  Filt&er >
+    Filter Column &Values…  ⌥↓  ----
+    ---
+    Filter for &Selected Values  ++++
+    &Exclude Selected Values  ++++
+    Filter &Between Lowest and Highest Selected  ----
+    ---
+    Exclude &NULLs  ++++
+    ---
+    Filter for &Duplicates in Selected Columns  ++++
+    Filter for Duplicate &Rows  ++++
+    ---
+    &Keep Selected Rows  ++++
+    ---
+    &Clear Filters  ⇧⌘L  ----
+  Hi&ghlight >
+    &Yellow  ++++
+    &Green  ++++
+    &Blue  ++++
+    &Purple  ++++
+    &Red  ++++
+    ---
+    &Clear Highlight  ++++
+    Clear &All Highlights  ----
+  Co&mpare with Previous Result  ++++
+  &Pivot >
+    &Update Pivot  ----
+  Tra&nspose >
+    &Transposed [ ]  ++++
+    &Selected Rows  ++++
+    ---
+    Using Column as &Headers  ++++
+    &Choose Headers…  ++++
+  ---
+  F&it Column  ----
+  Col&umns >
+    &Pin / Unpin Column  ++++
+    Pin Columns &Up to Here  ++++
+    Unpin &All Columns  ----
+    ---
+    &Hide Column  ++++
+    &Show All Columns  ----
+    ---
+    &Choose Columns…  ++++
+  Vie&w >
+    Column Pro&file [ ]  ++++
+  ---
+  Sa&ve Results As…  ⌘S  ++++
+  ---
+  Close &Just This Result  +++-
 output.context, for Messages with selected text
   &Copy  ⌘C  ++++
   ---

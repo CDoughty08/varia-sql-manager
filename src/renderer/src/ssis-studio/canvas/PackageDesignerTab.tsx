@@ -11,6 +11,7 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
+import { ssisRunIsOver } from '../../../../shared/ssis-studio/execution'
 import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
@@ -2301,6 +2302,13 @@ export default function PackageDesignerTab({
 
   const handleClosePerfImport = useCallback(() => setPerfImportOpen(false), [])
 
+  // A run can end before the canvas saw a task of it running; the next one must not move the diagram for it.
+  const runOver = ssisRunIsOver(execState?.status ?? 'idle')
+  const runActive = startingExecution || (!!execState && execState.status !== 'idle' && !runOver)
+  useEffect(() => {
+    if (runOver) cfCanvasHandleRef.current?.cancelRunReveal()
+  }, [runOver, execState?.runId])
+
   const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
     if (!model || !graphMeta || startingExecutionRef.current) return
     setExecNotice('')
@@ -2313,6 +2321,7 @@ export default function PackageDesignerTab({
     startingExecutionRef.current = true
     setStartingAtMs(Date.now())
     setStartingExecution(true)
+    let started = false
     try {
       const saved = await ensureAllPackageChangesSaved()
       if (!saved || !mountedRef.current || launchAbortedRef.current) return
@@ -2339,6 +2348,7 @@ export default function PackageDesignerTab({
 
       if (launchAbortedRef.current) return
       if (activeDockTab !== 'timeline') setActiveDockTab('output')
+      if (!outputOpen) cfCanvasHandleRef.current?.revealNextRunningTask()
       setOutputOpen(true)
       const res = await ssisStudio.startLocalExecution({
         packageId,
@@ -2353,6 +2363,7 @@ export default function PackageDesignerTab({
         }
         return
       }
+      started = res.supported
       if (!mountedRef.current) return
       if (!res.supported) {
         setExecNotice(res.message)
@@ -2361,6 +2372,7 @@ export default function PackageDesignerTab({
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not start local SSIS execution.')
     } finally {
+      if (!started) cfCanvasHandleRef.current?.cancelRunReveal()
       startingExecutionRef.current = false
       launchAbortedRef.current = false
       if (mountedRef.current) {
@@ -2368,7 +2380,7 @@ export default function PackageDesignerTab({
         setStartingAtMs(null)
       }
     }
-  }, [model, graphMeta, projectTrusted, ensureAllPackageChangesSaved, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab])
+  }, [model, graphMeta, projectTrusted, ensureAllPackageChangesSaved, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
 
   const handleResumeExecution = useCallback(async (runId: string) => {
     setExecActionBusy(true)
@@ -3496,7 +3508,7 @@ export default function PackageDesignerTab({
       disabledReason={runDisabledReason}
       hasPerfMetrics={!!perfSnapshot}
       heatMapEnabled={heatMapEnabled}
-      perfIsLive={perfSnapshot?.isLive === true}
+      perfImported={perfSnapshot?.source === 'ssisdb'}
       perfSourceLabel={perfSourceLabel}
       onToggleHeatMap={handleToggleHeatMap}
       onOpenImportSsisDb={() => setPerfImportOpen(true)}
@@ -3521,6 +3533,7 @@ export default function PackageDesignerTab({
         ssisHostPid={execState.ssisHostPid}
         scriptProxyPid={execState.scriptProxyPid}
         targetBand={execState.targetBand}
+        targetKind={execState.targetKind}
         message={execState.pauseMessage}
         busy={execActionBusy}
         onResume={runId => { void handleResumeExecution(runId) }}
@@ -3584,6 +3597,7 @@ export default function PackageDesignerTab({
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
             nodeExecutionStatuses={execState?.nodeStatuses}
+            runActive={runActive}
             heatMapMetrics={activeHeatMapMetrics}
             portabilityTiers={portabilityEntry?.report?.nodeTiers}
             interactionMode={interactionMode}
@@ -3687,6 +3701,7 @@ export default function PackageDesignerTab({
             onSidecarLayoutUpdated: handleDataFlowSidecarLayoutUpdated,
             heatMapMetrics: activeHeatMapMetrics,
             portabilityTiers: portabilityEntry?.report?.nodeTiers,
+            runActive,
             focusComponentId: dfFocusTarget?.componentId ?? null,
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
             focusOpenEditor: dfFocusTarget?.openEditor ?? false,
@@ -3833,6 +3848,7 @@ export default function PackageDesignerTab({
       packageName={graphMeta.packageName || packageName}
       runId={execState?.runId}
       executionActive={execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'}
+      runStatus={execStatus}
       attachedSpecs={attachedViewers}
       liveViewers={liveViewers}
       onControl={async (runId, viewerId, action) => {
@@ -3858,6 +3874,7 @@ export default function PackageDesignerTab({
       errorCount={execState?.errorCount ?? 0}
       warningCount={execState?.warningCount ?? 0}
       droppedCount={execState?.droppedCount ?? 0}
+      trimmedCount={execState?.trimmedCount}
       summary={execState?.summary}
       linterDiagnostics={linterDiagnostics}
       validationDiagnostics={validationDiagnostics}

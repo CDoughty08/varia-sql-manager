@@ -93,6 +93,8 @@ export interface LiveProbeSnapshot {
   readonly effectiveIntervalMs: number
   /** The newest sample's time (the backend's clock, Unix ms). */
   readonly lastSampleAt?: number
+  /** How long after its last sample the probe is late, when a changed interval makes that another time than twice the effective one. */
+  readonly lateAfterMs?: number
   readonly costMs?: number
   readonly error?: LiveProbeError
   /** Why the backend opened the probe limited or unavailable, and its note. */
@@ -174,6 +176,9 @@ export interface LiveHandle extends ExternalStore<LiveSnapshot>, Disposable {
   /** The latest setArgs sequence number (`seq`) and the highest one already reflected in `probe`'s table (`appliedSeq`),
    *  so a pane can tell whether the rows on screen predate a filter change without clearing on an unrelated in-flight tick. */
   argsState?(probe: LiveProbeId): { readonly seq: number; readonly appliedSeq: number }
+  /** The highest setArgs sequence number a sample of `probe` has answered, one that stored no table included: whether a sample's
+   *  status values are of the args the view asks for now. */
+  sampledSeq?(probe: LiveProbeId): number
   /** Each applied tick, synchronously, before it is acknowledged. */
   onTick(listener: (tick: AppliedTick) => void): Disposable
   /** The service resized this view's rings (the history setting, the memory all views share, an interval change), which
@@ -288,6 +293,8 @@ interface ProbeRuntime {
   lastSampleAt?: number
   /** When the probe last delivered, opened or resumed, on this side's clock: what stale counts from. */
   since?: number
+  /** How long after `since` it is late, while that is not twice its interval: an interval chosen since then (`retime`). */
+  lateAfterMs?: number
   costMs?: number
   error?: LiveProbeError
 }
@@ -555,6 +562,7 @@ class Handle implements LiveHandle {
   private argsAckSeq = 0
   private argsInFlightSeq = 0
   private readonly probeArgsApplied = new Map<LiveProbeId, number>()
+  private readonly probeArgsSampled = new Map<LiveProbeId, number>()
   private refreshOnArgs = false
   private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
@@ -667,7 +675,7 @@ class Handle implements LiveHandle {
     this.clearTimer('retryTimer')
     this.status = this.runningStatus(record)
     const now = this.service.now()
-    for (const runtime of this.runtime.values()) { runtime.opened = undefined; runtime.since = now }
+    for (const runtime of this.runtime.values()) { runtime.opened = undefined; runtime.since = now; if (!sent.paused) runtime.lateAfterMs = undefined }
     void live.done.then(result => {
       record.settled = true
       record.becameReady(false)
@@ -805,7 +813,7 @@ class Handle implements LiveHandle {
       const runtime = this.runtime.get(probe.probe)
       if (!runtime) continue
       runtime.opened = { state: probe.state, reason: probe.reason, note: probe.note, minIntervalMs: probe.minIntervalMs, maxIntervalMs: probe.maxIntervalMs }
-      runtime.effectiveIntervalMs = probe.intervalMs
+      this.retime(record, probe.probe, runtime, probe.intervalMs)
       runtime.since = now
       const series = this.service.catalog.probes[probe.probe]?.series?.length ?? 0
       if (series > 0 && !this.rings.has(probe.probe)) { this.rings.set(probe.probe, new MetricRing(2, series)); rings = true }
@@ -830,6 +838,7 @@ class Handle implements LiveHandle {
       if (!sample.resorted) {
         runtime.lastSampleAt = tick.sampledAt
         runtime.since = now
+        runtime.lateAfterMs = undefined
         runtime.costMs = sample.costMs
         runtime.effectiveIntervalMs = sample.effectiveIntervalMs
         runtime.error = undefined
@@ -854,6 +863,7 @@ class Handle implements LiveHandle {
           ...entry.diff ? { diff: entry.diff } : {}, ...entry.tracked ? { tracked: { ...entry.tracked, ...keys ? { keys } : {} } } : {}, ...entry.departed ? { departed: entry.departed } : {}
         })
       }
+      if (!sample.resorted) this.probeArgsSampled.set(sample.probe, this.argsAckSeq)
       if (sample.tables?.length || sample.append?.length) {
         const applied = sample.resorted && this.argsInFlightSeq > 0 ? this.argsInFlightSeq : this.argsAckSeq
         if (applied > (this.probeArgsApplied.get(sample.probe) ?? 0)) this.probeArgsApplied.set(sample.probe, applied)
@@ -1073,7 +1083,7 @@ class Handle implements LiveHandle {
     this.status = this.runningStatus(record)
     if (before === 'paused' && this.status !== 'paused') {
       const now = this.service.now()
-      for (const runtime of this.runtime.values()) runtime.since = now
+      for (const runtime of this.runtime.values()) { runtime.since = now; runtime.lateAfterMs = undefined }
     }
   }
 
@@ -1197,11 +1207,22 @@ class Handle implements LiveHandle {
     })
   }
 
+  /** A probe's new interval says when its next sample is late, never that the last one was: a shorter one counts from now,
+   *  and one chosen while the probe is paused waits for the probe to run. */
+  private retime(record: StreamRecord, probe: LiveProbeId, runtime: ProbeRuntime, intervalMs: number): void {
+    const before = runtime.effectiveIntervalMs
+    runtime.effectiveIntervalMs = intervalMs
+    if (before === undefined || before === intervalMs) return
+    const lateAfter = runtime.lateAfterMs ?? 2 * before
+    if (record.sent.paused || record.sent.probes.get(probe)?.paused) runtime.lateAfterMs = lateAfter
+    else runtime.lateAfterMs = intervalMs < before && runtime.since !== undefined ? Math.min(lateAfter, this.service.now() - runtime.since + 2 * intervalMs) : undefined
+  }
+
   /** The backend took an update (or no longer needs the refused one): the view shows what it wants again. */
   private accepted(record: StreamRecord, result?: LiveUpdateResult): void {
     for (const probe of result?.probes ?? []) {
       const runtime = this.runtime.get(probe.probe)
-      if (runtime) runtime.effectiveIntervalMs = probe.effectiveIntervalMs
+      if (runtime) this.retime(record, probe.probe, runtime, probe.effectiveIntervalMs)
     }
     record.refused = undefined
     this.retries = 0
@@ -1264,7 +1285,7 @@ class Handle implements LiveHandle {
     if (!interval && !discrete) return
     if (unpaused) {
       const runtime = this.runtime.get(probe)
-      if (runtime && runtime.since !== undefined) runtime.since = this.service.now()
+      if (runtime && runtime.since !== undefined) { runtime.since = this.service.now(); runtime.lateAfterMs = undefined }
     }
     this.armStale()
     // Reflect the updated probe state immediately in snapshots so discrete controls (interval pickers, sort headers, rank chips, view tiles) do not lag behind clicks.
@@ -1356,6 +1377,7 @@ class Handle implements LiveHandle {
   argsState(probe: LiveProbeId): { readonly seq: number; readonly appliedSeq: number } {
     return { seq: this.argsSeq, appliedSeq: this.probeArgsApplied.get(probe) ?? 0 }
   }
+  sampledSeq(probe: LiveProbeId): number { return this.probeArgsSampled.get(probe) ?? 0 }
 
   onTick(listener: (tick: AppliedTick) => void): Disposable {
     this.tickListeners.add(listener)
@@ -1431,7 +1453,7 @@ class Handle implements LiveHandle {
   private staleAt(probe: LiveProbeId, runtime: ProbeRuntime, shown: Wanted): number | undefined {
     const want = shown.probes.get(probe)
     if (runtime.since === undefined || !want || want.paused || runtime.opened?.state === 'unavailable') return undefined
-    return runtime.since + 2 * (runtime.effectiveIntervalMs ?? want.intervalMs)
+    return runtime.since + (runtime.lateAfterMs ?? 2 * (runtime.effectiveIntervalMs ?? want.intervalMs))
   }
 
   private build(): LiveSnapshot {
@@ -1450,7 +1472,7 @@ class Handle implements LiveHandle {
               : runtime.opened?.state === 'limited' ? 'limited' : 'fresh'
       probes[probe] = {
         state, intervalMs: settings.intervalMs, effectiveIntervalMs: runtime.effectiveIntervalMs ?? want.intervalMs,
-        ...runtime.lastSampleAt !== undefined ? { lastSampleAt: runtime.lastSampleAt } : {}, ...runtime.costMs !== undefined ? { costMs: runtime.costMs } : {},
+        ...runtime.lastSampleAt !== undefined ? { lastSampleAt: runtime.lastSampleAt } : {}, ...runtime.lateAfterMs !== undefined ? { lateAfterMs: runtime.lateAfterMs } : {}, ...runtime.costMs !== undefined ? { costMs: runtime.costMs } : {},
         ...runtime.error ? { error: runtime.error } : {}, ...runtime.opened?.reason ? { reason: runtime.opened.reason } : {}, ...runtime.opened?.note ? { note: runtime.opened.note } : {}
       }
     }

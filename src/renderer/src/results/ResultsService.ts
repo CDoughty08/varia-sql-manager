@@ -340,6 +340,8 @@ export interface TabResults {
   readonly focused?: EntryKey
   /** A run drawn bare (Peek's rows): the grid alone, and no Pivot, Compare or close. */
   readonly bare?: true
+  /** The rows are BigQuery's Preview Rows, which stops at its own count (`bigQueryPreviewRows`). */
+  readonly preview?: true
   readonly planSets: readonly ResultSetEntry[]
   readonly messages: readonly MessageEntry[]; readonly messagesTruncated: boolean; readonly rowsRead: number
   /** How many of `messages`, first, are Varia's own notices (a new session) rather than SQL Server's. */
@@ -499,6 +501,7 @@ interface Run {
   readonly tabId: string
   readonly queryId: string
   readonly bare: boolean
+  readonly preview: boolean
   /** Each entry's slot, by entry key. */
   readonly slots: Map<EntryKey, SlotRecord>
   /** The groups whose Pivot last had the focus, by ordinal; the others' Table is selected. */
@@ -878,7 +881,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (multi) viewState.focused = summaryEntryKey
     this.views.set(tabId, viewState)
     const run: Run = {
-      tabId, bare: o.bare === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
+      tabId, bare: o.bare === true, preview: o.preview === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
       queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
       completedBatches: 0, totalBatches: 0, view: multi || heldViews && shown?.view === 'results' ? 'results' : 'messages', manualView: false, ...heldViews ? { heldViews } : {}, ...heldRun ? { heldRun } : {}, strip: this.stripChoices.get(tabId) === true, stripManual: false,
       settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, ...o.parseOnly ? { parseOnly: true as const } : {}, notes: [], loads: new Map(),
@@ -3969,7 +3972,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       run.log = { notices, messages, notes, entries: [...notices, ...messages, ...notes] }
     const validFocused = focused === summaryEntryKey ? hasMultiSummary(run) : focused !== undefined && run.entries.has(focused)
     return {
-      ...this.shapeOf(run), ...validFocused ? { focused } : {}, ...run.bare ? { bare: true as const } : {},
+      ...this.shapeOf(run), ...validFocused ? { focused } : {}, ...run.bare ? { bare: true as const } : {}, ...run.preview ? { preview: true as const } : {},
       queryId: run.queryId, startedAt: run.startedAt, status: run.status, sets: run.sets, planSets: run.planSets,
       messages: notes.length || notices.length ? run.log!.entries : messages, notices: run.notices.length,
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,

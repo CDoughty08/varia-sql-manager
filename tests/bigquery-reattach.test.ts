@@ -168,9 +168,11 @@ describe('BigQuery job references', () => {
     const run = f.queries.execute(f.tab.id)
     await settle()
     f.job({ jobId: 'job_1', state: 'running' })
+    expect(f.queries.runsJob(f.tab.id)).toBe(true)
     pending.resolve({ ok: true, value: output() })
     await run
     expect(f.queries.getSnapshot()[f.tab.id].jobs).toBeUndefined()
+    expect(f.queries.runsJob(f.tab.id)).toBe(false)
     await expect(f.queries.holdsJob(f.tab.id)).resolves.toBe(false)
   })
   it('keeps a job left running as detached, and lets go of it once the backend sees it end', async () => {

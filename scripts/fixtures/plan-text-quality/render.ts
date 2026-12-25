@@ -7,7 +7,7 @@ const statements = [{ id: 'statement', text: '', type: 'SELECT', estimatedCost: 
   warnings: [], properties: [], estimatedRows: 120, actualRows: 123, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: 1
 }] }]
 const layout = layoutPlans(statements)
-const colors = { background: '#181818', card: '#242424', text: '#e6e6e6', muted: '#a8a8a8', border: '#606060', accent: '#7aa2ff', warning: '#ffcc00' }
+const colors = { background: '#181818', card: '#242424', text: '#e6e6e6', muted: '#a8a8a8', border: '#606060', accent: '#7aa2ff', warning: '#ffcc00', overview: '#6e6e6e' }
 const failures: string[] = []
 const samples: { mode: string; canvas: PlanCanvas }[] = []
 

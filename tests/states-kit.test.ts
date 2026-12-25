@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { explorerFault } from '../src/renderer/src/explorer/ExplorerErrorBoundary'
 import { Chip, ChipGroup, ChipTag } from '../src/renderer/src/kit/Chip'
 import EmptyState from '../src/renderer/src/kit/EmptyState'
-import { copyStatus, copyText, errorDetailsText, formatAge, formatClock, formatInterval, liveIcon, liveLabel, maxErrorDetails, staleLabel, updatedLabel, type LiveStatus } from '../src/renderer/src/kit/format'
+import { copyStatus, copyText, errorDetailsText, formatAge, formatClock, formatDateClock, formatInterval, liveIcon, liveLabel, maxErrorDetails, staleLabel, updatedLabel, type LiveStatus } from '../src/renderer/src/kit/format'
 import InlineError from '../src/renderer/src/kit/InlineError'
 import { LivePill, StaleBadge } from '../src/renderer/src/kit/LivePill'
 import Skeleton, { maxSkeletonRows } from '../src/renderer/src/kit/Skeleton'
@@ -33,6 +33,7 @@ describe('states kit words', () => {
       .toEqual(['just now', 'just now', '1 s ago', '12 s ago', '59 s ago', '1 min ago', '59 min ago', '1 h ago', '47 h ago', '2 d ago', 'just now'])
     expect(formatClock(at(22, 44, 3))).toBe('22:44:03')
     expect(formatClock(new Date(2026, 0, 2, 7, 5, 9))).toBe('07:05:09')
+    expect([formatDateClock(new Date(2026, 0, 2, 19, 5, 9).getTime()), formatDateClock(Number.NaN)]).toEqual(['2026-01-02 19:05:09', 'time unavailable'])
   })
   it('labels a live view by what it is doing', () => {
     expect(liveLabel({ state: 'live', intervalMs: 2000 })).toBe('Live · every 2 s')
@@ -267,7 +268,7 @@ describe('states kit styles and colors', () => {
     }
     expect(computed([...onChip, ':focus-visible'], true).get('outline-color')).toBe('HighlightText')
     // The live dot opts out too, and its pulse ring is the theme's green, so the dot holds still.
-    expect(valueOf('.live-dot, .skeleton-row::before', 'forced-color-adjust', forced)).toBe('none')
+    expect(valueOf('.live-dot, .skeleton-row::before, .inspector-kpi-wait::before', 'forced-color-adjust', forced)).toBe('none')
     expect(rules.find(rule => rule.at[0] === '@keyframes varia-pulse')?.declarations.some(({ value }) => value.includes('var(--varia-'))).toBe(true)
     expect(valueOf('.live-pill[data-state="live"] .live-dot', 'animation', forced)).toBe('none')
   })

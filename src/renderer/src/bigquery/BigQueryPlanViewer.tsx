@@ -7,7 +7,7 @@ import {
   type BigQueryJobPlan, type BigQueryPlanStage, type BigQueryTimelineSample
 } from '../../../shared/bigquery/plan'
 import type { VariaApi } from '../../../shared/contracts'
-import { chartCategorical } from '../../../shared/theme/charts'
+import { cssVariable } from '../../../shared/theme/registry'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
@@ -44,11 +44,15 @@ export interface BigQueryPlanViewerProps {
 const fallbackColors: BigQueryPlanCanvasColors = bigQueryPlanCanvasColors(resolveBuiltin('dark').colors)
 const fallbackPalette = resolveBuiltin('dark').colors
 
-const timelineSeries: readonly ChartSeries[] = [
-  { index: 0, label: 'Active units', color: chartCategorical[0], style: 'area' },
-  { index: 1, label: 'Pending units', color: chartCategorical[2], style: 'line' },
-  { index: 2, label: 'Completed units', color: chartCategorical[1], style: 'line' }
+// Pending and completed units take the two series colors the phases above the chart leave free (theme/charts.ts).
+const [activeColor, pendingColor, completedColor] = ['charts.blue', 'charts.yellow', 'charts.gray'] as const
+export const timelineSeries: readonly ChartSeries[] = [
+  { index: 0, label: 'Active units', color: activeColor, style: 'area' },
+  { index: 1, label: 'Pending units', color: pendingColor, style: 'line' },
+  { index: 2, label: 'Completed units', color: completedColor, style: 'line' }
 ]
+/** The line a statistic names: the header is the chart's key while the chart shows. */
+const LineKey = ({ index }: { readonly index: number }) => <i className="bq-timeline-key" style={{ background: `var(${cssVariable(timelineSeries[index].color)})` }} aria-hidden="true" />
 
 /** Docked ChartView Slot Timeline rendering BigQuery's timeline[] samples over elapsed time. */
 function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readonly BigQueryTimelineSample[]; readonly totalSlotMs?: number }) {
@@ -128,9 +132,9 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
         <strong>Slot Timeline</strong>
       </button>
       <div className="bq-plan-timeline-stats">
-        <span>Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
-        <span>Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
-        <span>Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
+        <span>{!collapsed && <LineKey index={0} />}Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
+        <span>{!collapsed && <LineKey index={1} />}Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
+        <span>{!collapsed && <LineKey index={2} />}Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
         <span>Slot time: <strong>{formatSlotTime(totalSlotMs ?? built.maxSlotMs)}</strong></span>
         <span>Last sample: <strong>{formatPlanMs(built.lastSampleMs)}</strong></span>
       </div>

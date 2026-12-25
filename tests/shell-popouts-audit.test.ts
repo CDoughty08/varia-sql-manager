@@ -208,7 +208,7 @@ describe('H21: popout ResizeObserver and ownerDocument fixes', () => {
 
   it('SessionDetails checks ownerDocument.activeElement/body when refocusing after lock load in a popout', () => {
     const fx = workbenchFixture()
-    const workbench = { ...fx, activity: { closeDetails: vi.fn(), refreshDetails: vi.fn(), loadLocks: vi.fn(), openJob: vi.fn() } } as unknown as Workbench
+    const workbench = { ...fx, activity: { closeDetails: vi.fn(), refreshDetails: vi.fn(), loadLocks: vi.fn(), openJob: vi.fn(), offlineReason: () => undefined } } as unknown as Workbench
     const { childDoc } = makeFakeChildWindow()
     const baseDetails: DetailsPanel = {
       session: { sessionId: 55, loginTime: '2026-01-01T00:00:00Z', login: 'sa' },
@@ -489,7 +489,7 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     expect(initialSlot.contains(fakeMonacoHost)).toBe(true)
     expect(view.host.querySelector('[data-cross-dialect="sqlserver"] > .cross-engine-editor-host')?.contains(initialSlot)).toBe(true)
 
-    // Trigger a read-only violation in Split mode after clean mount -> guard strip must precede the editor slot in DOM order.
+    // Trigger a read-only violation in Split mode after clean mount -> guard strip follows the editor slot in DOM order.
     const primaryModel = fx.documents.getModel(tab.id)! as unknown as { edit(text: string): void }
     act(() => {
       primaryModel.edit('DROP TABLE x')
@@ -497,7 +497,7 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     })
     const splitGuard = view.host.querySelector<HTMLElement>('[data-cross-dialect="sqlserver"] .cross-engine-guard-strip')
     expect(splitGuard).not.toBeNull()
-    expect(Boolean(splitGuard!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(splitGuard!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_PRECEDING)).toBe(true)
 
     // Switch Split -> File cleanly: slot node never recreates or drops its Monaco child.
     act(() => {
@@ -509,7 +509,7 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     expect(initialSlot.contains(fakeMonacoHost)).toBe(true)
     expect(view.host.querySelector('.cross-engine-file-wrap > .cross-engine-editor-host')?.contains(initialSlot)).toBe(true)
 
-    // Trigger a read-only violation in File mode -> guard strip precedes the editor slot in DOM order.
+    // Trigger a read-only violation in File mode -> guard strip follows the editor slot in DOM order.
     const fileModel = fx.documents.getModel(tab.id)! as unknown as { edit(text: string): void }
     act(() => {
       fileModel.edit('-- #Dialect="sqlserver"\nDROP TABLE x\n-- #Dialect="bigquery"\nSELECT 1')
@@ -517,16 +517,16 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     })
     const fileGuard = view.host.querySelector<HTMLElement>('.cross-engine-file-wrap .cross-engine-guard-strip')
     expect(fileGuard).not.toBeNull()
-    expect(Boolean(fileGuard!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(fileGuard!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_PRECEDING)).toBe(true)
 
-    // Trigger a -- #Dialect parse error in File mode -> warning strip precedes the editor slot in DOM order.
+    // Trigger a -- #Dialect parse error in File mode -> warning strip follows the editor slot in DOM order.
     act(() => {
       fileModel.edit('-- #Dialect="sqlserver"\nSELECT 1\n-- #Dialect="sqlserver"\nSELECT 2')
       vi.advanceTimersByTime(200)
     })
     const fileWarning = view.host.querySelector<HTMLElement>('.cross-engine-file-wrap .cross-engine-info-strip.is-warning')
     expect(fileWarning).not.toBeNull()
-    expect(Boolean(fileWarning!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(fileWarning!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_PRECEDING)).toBe(true)
   })
 
   it('M23: SQL Agent CSS rules use defined theme tokens in both Dark and Light themes', () => {

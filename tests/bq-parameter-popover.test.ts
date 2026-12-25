@@ -210,12 +210,46 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     })
     await act(async () => { params.requestOpen('tab-arr') })
     expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
-    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Confirm empty array for @ids"]')
+    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Empty array for @ids"]')
     expect(confirmBtn).not.toBeNull()
     await act(async () => { confirmBtn!.click() })
     const built = params.buildForSql('tab-arr', 'SELECT @ids')
     expect(built.ok).toBe(true)
     if (built.ok) expect(built.parameters).toEqual([{ name: 'ids', type: 'STRING', isArray: true, arrayValues: [] }])
+    // It stays, pressed, under the pointer and focus, and takes the choice back.
+    expect([confirmBtn!.isConnected, confirmBtn!.textContent, confirmBtn!.getAttribute('aria-pressed')]).toEqual([true, 'Empty array', 'true'])
+    await act(async () => { confirmBtn!.click() })
+    expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
+    params.dispose()
+  })
+
+  it('shows parameters without a value as unset until one stops a run, and only that one as an error', async () => {
+    const sql = 'SELECT @region, @day', { params, root: r } = mountPopover(sql, 'tab-refused')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-refused' })
+      }))
+      params.requestOpen('tab-refused')
+    })
+    const chip = document.querySelector<HTMLButtonElement>('.bigquery-params-chip')!
+    const look = () => [chip.getAttribute('aria-label'), chip.dataset.tone, document.querySelectorAll('.bigquery-params-row[data-unset]').length, [...document.querySelectorAll('.bigquery-params-row-error')].map(row => row.textContent)]
+    const icons = chip.querySelectorAll('.codicon, svg').length
+    expect(look()).toEqual(['Parameters (2) (2 unset)', 'info', 2, []])
+    const refused = params.buildForSql('tab-refused', sql)
+    if (refused.ok) throw new Error('A parameter without a value was sent')
+    await act(async () => { params.requestOpen('tab-refused', refused.parameterKey, refused.error) })
+    expect(look()).toEqual(['Parameters (2) (1 issue)', 'error', 2, ['Parameter @region has no value']])
+    // The chip keeps its width: its icon changes rather than one being added.
+    expect(chip.querySelectorAll('.codicon, svg').length).toBe(icons)
+    const empty = document.querySelector<HTMLButtonElement>('button[aria-label="Empty string for @region"]')!
+    expect([empty.textContent, empty.getAttribute('aria-pressed')]).toEqual(['Empty string', 'false'])
+    await act(async () => { empty.click() })
+    expect([empty.isConnected, empty.getAttribute('aria-pressed')]).toEqual([true, 'true'])
+    expect(look()).toEqual(['Parameters (2) (1 unset)', 'info', 1, []])
+    // Taken back, it is unset again, not an error.
+    await act(async () => { empty.click() })
+    expect(look()).toEqual(['Parameters (2) (2 unset)', 'info', 2, []])
     params.dispose()
   })
 
@@ -302,6 +336,28 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     expect(inputB).not.toBeNull()
     expect(document.activeElement).toBe(inputB)
     params.dispose()
+  })
+
+  it('gives the cost hygiene badge, its popover and its icons the tone of the hints, and draws names as code', async () => {
+    const hint = { code: 'select-star-wide' as const, severity: 'hint' as const, message: '`SELECT *` on wide table `ds.t`.', detail: 'Read less.', editorDetail: 'Use Quick Fix to expand.', span: { start: 0, end: 5 }, tableName: 'ds.t' }
+    const scan = { ...hint, code: 'unfiltered-partition' as const, severity: 'info' as const, message: 'No filter on `day`.', editorDetail: undefined }
+    for (const [tone, hints] of [['info', [hint]], ['warning', [hint, scan]]] as const) {
+      const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+      const mounted = createRoot(document.body.appendChild(document.createElement('div')))
+      const workbench = {
+        bigQueryCost: { ...store(new Map()), asksAboveThreshold: () => true, thresholdFor: () => 1 },
+        bigQueryCostHygiene: store(new Map([['tab-tone', { hints, totalHints: hints.length, truncated: false }]])), settings: store({ values: defaultSettings })
+      }
+      await act(async () => { mounted.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(BigQueryCostChip, { tabId: 'tab-tone' }) })) })
+      const trigger = document.querySelector<HTMLButtonElement>('.bigquery-hygiene-trigger')!
+      await act(async () => { trigger.click() })
+      const popover = document.querySelector<HTMLElement>('.bigquery-hygiene-popover')!
+      expect([trigger.dataset.tone, popover.dataset.tone]).toEqual([tone, tone])
+      expect([...popover.querySelectorAll<HTMLElement>('.bigquery-hygiene-item')].map(item => item.dataset.tone)).toEqual(hints.map(item => item === scan ? 'warning' : 'info'))
+      expect([...popover.querySelectorAll('code')].map(code => code.textContent)).toEqual(['SELECT *', 'ds.t', ...hints.length > 1 ? ['day'] : []])
+      expect(popover.textContent).not.toMatch(/`|Quick Fix/)
+      await act(async () => { mounted.unmount() })
+    }
   })
 
   it('renders truncated cost-hygiene notice in BigQueryCostChip popover when totalHints exceeds capped hints', async () => {

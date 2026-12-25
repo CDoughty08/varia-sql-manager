@@ -16,7 +16,9 @@ import CrossEngineEditor, {
   crossEngineGuardOwner,
   evaluateCrossEngineGuard,
   formatGuardSummary,
-  toGuardMarkers
+  layoutKeepingCaret,
+  toGuardMarkers,
+  visibleTargetChips
 } from '../src/renderer/src/CrossEngineEditor'
 import MultiTargetPopover, {
   canonicalDatabaseName,
@@ -471,7 +473,7 @@ describe('CrossEngineEditor surface', () => {
     await act(async () => { fileBtn.click() })
     expect(documents.get(tab.id)?.crossView).toBe('file')
     expect(documents.editorOf(tab.id, 'secondary')).toBeUndefined()
-    expect(host.textContent).toContain('Switch to Split view for per-dialect IntelliSense and syntax checking.')
+    expect(host.textContent).toContain('Split view has per-dialect IntelliSense and syntax checking.')
     const fileGuardStrip = host.querySelector<HTMLElement>('.cross-engine-guard-strip[data-guard-scope="file"]')!
     expect(fileGuardStrip).not.toBeNull()
     expect(fileGuardStrip.textContent).toContain('3 blocked')
@@ -1860,6 +1862,58 @@ describe('Round 3 Editor Surfaces regressions', () => {
     await act(async () => { stackBtn.click() })
     expect(stackBtn.textContent).toBe('Stack vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('keeps a pane\'s targets on one row, folding the ones with no room into a button that names them and opens the picker', async () => {
+    expect([visibleTargetChips([false, false, false], 0), visibleTargetChips([false, false, false], 1200)]).toEqual([3, 3])
+    // A disconnected server's chip needs more room, and one that fits alone needs no room for "+N".
+    expect([visibleTargetChips([false, false, false], 400), visibleTargetChips([true, false, false], 400), visibleTargetChips([false], 212), visibleTargetChips([false], 100)]).toEqual([2, 1, 1, 0])
+    const { connections, documents, mount } = uiFixture(), width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320)
+    const resized = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resized.add(callback) } observe() {} unobserve() {} disconnect() {} })
+    cleanups.push(() => { width.mockRestore(); vi.unstubAllGlobals() })
+    for (const [id, name] of [['sql-1', 'SQL One'], ['sql-2', 'SQL Two'], ['sql-3', 'SQL Three']] as const) addSqlConnection(connections, id, name, { database: 'SalesDB' })
+    const tab = documents.openMultiQuery({
+      mode: 'cross', sql: 'SELECT 1;', bigQuerySql: 'SELECT 1;',
+      targets: ['sql-1', 'sql-2', 'sql-3', 'gone'].map(connectionId => ({ connectionId, provider: 'sqlserver' as const, database: 'SalesDB', enabled: true }))
+    })
+    const asked = vi.fn()
+    const { host } = await mount(createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: createRef<HTMLDivElement>(), onActivate: asked }))
+    const pane = host.querySelector<HTMLElement>('.cross-engine-pane[data-cross-dialect="sqlserver"]')!
+    expect([...pane.querySelectorAll('.cross-engine-chip-name')].map(chip => chip.textContent)).toEqual(['SQL One'])
+    const more = pane.querySelector<HTMLButtonElement>('.cross-engine-more-btn')!
+    expect(more.textContent).toBe('+3')
+    for (const said of ['SQL Two · SalesDB', 'SQL Three · SalesDB', '(disconnected)']) expect([more.getAttribute('aria-label'), more.title].map(text => text!.includes(said))).toEqual([true, true])
+    await act(async () => { more.click() })
+    expect(asked).toHaveBeenCalledTimes(1)
+    // A chip with the focus that folds hands it to the picker beside it.
+    const remove = pane.querySelector<HTMLButtonElement>('button[aria-label="Remove SQL One"]')!
+    await act(async () => { remove.focus() })
+    width.mockReturnValue(110)
+    await act(async () => { resized.forEach(callback => callback()) })
+    expect([remove.isConnected, more.textContent]).toEqual([false, '+4'])
+    expect(document.activeElement).toBe(pane.querySelector('.cross-engine-add-btn:not(.cross-engine-more-btn)'))
+  })
+
+  it('keeps the caret\'s line in view when a strip takes the editor\'s last lines, and scrolls for nothing else', () => {
+    const line = 18
+    const editorAt = (caret: number, room: () => number, scrollWidth = 300) => {
+      let height = 180, top = 0
+      const instance = {
+        getPosition: () => ({ lineNumber: caret, column: 1 }), getScrolledVisiblePosition: () => ({ top: (caret - 1) * line - top, left: 0, height: line }),
+        getLayoutInfo: () => ({ height, contentWidth: 300, horizontalScrollbarHeight: 12 }), getScrollWidth: () => scrollWidth, getScrollTop: () => top, setScrollTop: vi.fn((next: number) => { top = next }), layout: () => { height = room() }
+      }
+      layoutKeepingCaret(instance as never)
+      return { top, scrolls: instance.setScrollTop.mock.calls.length }
+    }
+    // Ten lines fit. A 54 px strip leaves seven: the last line's caret is brought just above it.
+    expect(editorAt(10, () => 126)).toEqual({ top: 54, scrolls: 1 })
+    expect(editorAt(3, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    // Over a horizontal scrollbar, where there is one.
+    expect(editorAt(9, () => 126, 900)).toEqual({ top: 48, scrolls: 1 })
+    // Scrolled out of view before the strip came, or the strip going away.
+    expect(editorAt(12, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    expect(editorAt(10, () => 234)).toEqual({ top: 0, scrolls: 0 })
   })
 
   it('Finding 6: moves focus to next/previous chip remove button or add button after removing a chip', async () => {

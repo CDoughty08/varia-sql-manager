@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { computed } from './fixtures/css-cascade'
 
 const read = (...parts: string[]) => readFileSync(join(...parts), 'utf8')
 
@@ -17,6 +18,28 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const appSrc = read('src', 'renderer', 'src', 'App.tsx')
     const between = sliceBetween(appSrc, '<AppTitleBar', '<div className="workspace-stack">', 'App.tsx')
     expect(between).not.toMatch(/<BackendBanner|<ThemeNotice|<GlobalErrorBanners|className="[^"]*global-error|role="alert"|role="status"/)
+  })
+
+  it('mounts what a Cross-Engine editor says while typing under its editors, never above them', () => {
+    const editor = read('src', 'renderer', 'src', 'CrossEngineEditor.tsx')
+    const body = editor.slice(editor.indexOf('<div ref={barRef} className="cross-engine-bar"'))
+    const at = (text: string) => { const index = body.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index }
+    expect(at("{renderGuardStrip('sqlserver'")).toBeGreaterThan(at('<div ref={primaryHostRef}'))
+    expect(at("{renderGuardStrip('bigquery'")).toBeGreaterThan(at('ref={secondarySlotRef}'))
+    for (const strip of ["{renderGuardStrip('file'", '{guard.parseError &&', '{switchError &&']) expect(at(strip)).toBeGreaterThan(at('<div ref={fileHostRef}'))
+  })
+
+  it("mounts no question, notice or failure in flow above Job History's grid", () => {
+    const src = read('src', 'renderer', 'src', 'bigquery', 'JobHistory.tsx')
+    expect(src).not.toMatch(/className="[^"]*ssis-(?:confirm|notice)|state\.notice/)
+    expect(src).toMatch(/<StateChipPopover open anchor=\{anchor\}/)
+    const page = sliceBetween(src, '<div className="agent-jobs bq-jobs"', '<div className="bq-jobs-body">', 'JobHistory.tsx')
+    expect(page).not.toMatch(/InlineError|role="alert"|role="status"/)
+    // The status line keeps its height with nothing to say yet, and one line whatever it says.
+    expect(sliceBetween(src, 'function StatusLine(', '\n}\n', 'JobHistory.tsx')).not.toContain('return null')
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/^\.bq-jobs-status \{[^}]*\bmin-height: var\(--varia-line-sm\);/m)
+    expect(css).toMatch(/^\.bq-jobs-status > p \{[^}]*\bwhite-space: nowrap;/m)
   })
 
   it('leaves an object dialog that waits for its server in front: it hears of a failed Reconnect and keeps the focus, under the dialogs Reconnect opens', () => {
@@ -146,6 +169,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // It fits a narrow query without a scrollbar, and the query's popovers outside it are set aside, not drawn over it.
     expect(css).toMatch(/^\.document-prompt-layer \{[^}]*\bgrid-template-columns: minmax\(0, 1fr\);/m)
     expect(css).toMatch(/^\[data-prompt-aside\] \{[^}]*\bvisibility: hidden !important;/m)
+    // Run Mode is taller than a small query: its body scrolls, never its buttons out of view.
+    expect(css).toMatch(/^\.document-prompt-layer:has\(> \.multi-execute-dialog\) \{ grid-template-rows: minmax\(min\(100%, 280px\), 1fr\); \}/m)
+    expect(css).toMatch(/^\.document-prompt-layer > \.connection-modal\.multi-execute-dialog \{[^}]*\bmax-height: 100%;/m)
     // In a narrow query its footer wraps, Cost settings… on a line of its own rather than clipped to nothing.
     expect(dialog).toContain('<DialogFooter wrap={inline}')
     expect(css).toMatch(/^\.document-prompt-layer \.dialog-footer > \.sub-dialog-status \{[^}]*\bflex: 1 0 auto;/m)
@@ -343,5 +369,96 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const controls = sliceBetween(runHistorySrc, 'className="ssis-history-compare-controls"', '</div>}', 'RunHistory.tsx')
     expect(controls).not.toMatch(/compareSelection\.length\s*===\s*2\s*&&/)
     expect(controls).not.toMatch(/compareSelection\.length\s*>\s*0\s*&&/)
+  })
+
+  it('mounts nothing above the Activity Monitor tiles or a pane\'s grid for a failed sample or an answer, and lays Details over the page', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    const monitor = read('src', 'renderer', 'src', 'activity', 'ActivityMonitor.tsx')
+    const body = sliceBetween(monitor, 'className="activity-body"', '<Tiles', 'ActivityMonitor.tsx')
+    expect(body.match(/<[A-Z]\w*/g) ?? []).toEqual(['<Banner'])
+    expect(monitor).not.toMatch(/case 'failing'/)
+    const pane = read('src', 'renderer', 'src', 'activity', 'panes', 'PaneState.tsx')
+    expect(pane).toContain('{problem && !hasRows && <InlineError')
+    for (const name of ['ProcessesPane', 'RecentQueriesPane', 'ResourcePanes', 'SessionTablePanes', 'TempDbMemoryPane']) {
+      const source = read('src', 'renderer', 'src', 'activity', 'panes', `${name}.tsx`)
+      expect(source.match(/<PaneStatus /g)?.length, name).toBe(source.match(/<PaneState /g)?.length)
+    }
+    // The Stale chip replaces the age in a slot as tall as it, which in a narrow document is a line of its own.
+    expect(css).toMatch(/^\.activity-state \{[^}]*\bmin-height: 20px;/m)
+    expect(css).toMatch(/@container \(max-width: 640px\) \{ \.activity-state \{ flex: 1 0 100%; \} \}/)
+    // A narrow pane's pinned buttons are icons that keep their names, so the choices beside them keep the row.
+    expect(css).toMatch(/^\.scroll-strip\.activity-pane-strip \{ container: activity-tools \/ inline-size; \}/m)
+    expect(css).toMatch(/@container activity-tools \(max-width: 560px\) \{\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) > span:last-child \{[^}]*clip-path: inset\(50%\);/)
+    // Beside the filter box they are icons sooner: side by side in a 1920 px window the view chips need the room.
+    expect(css).toMatch(/@container activity-tools \(max-width: 1120px\) \{\s*\.scroll-strip-end > \.activity-filter-box ~ \.activity-tool:not\(\.icon-only\) \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-filter-box ~ \.activity-tool:not\(\.icon-only\) > span:last-child \{[^}]*clip-path: inset\(50%\);/)
+    // Narrower still the filter box is an icon that opens over the choices: its margin takes back all but the icon's width.
+    const narrowest = css.match(/@container activity-tools \(max-width: 420px\) \{\n([\s\S]*?)\n\}/)?.[1]
+    expect(narrowest).toMatch(/> \.activity-filter-box \{[^}]*width: var\(--filter-box-open\);[^}]*margin-left: calc\(var\(--varia-control\) - var\(--filter-box-open\)\);/)
+    expect(narrowest).toMatch(/> \.activity-filter-box:not\(:focus-within\) \{[^}]*width: var\(--varia-control\); margin-left: 0;/)
+    // Its text is hidden there, so the icon is lit while it holds a filter, in high contrast too.
+    const lit = '\\.scroll-strip-end > \\.activity-filter-box:not\\(:focus-within\\):has\\(> input:not\\(:placeholder-shown\\)\\) \\{'
+    expect(narrowest).toMatch(new RegExp(`${lit} background: var\\(--varia-chip-activeBackground\\); color: var\\(--varia-chip-activeForeground\\);`))
+    expect(css).toMatch(new RegExp(`@media \\(forced-colors: active\\) \\{(?:(?!\\n\\})[\\s\\S])*@container activity-tools \\(max-width: 420px\\) \\{ ${lit} forced-color-adjust: none; background: Highlight; color: HighlightText;`))
+    // The lines of a row of tiles are the grid's, so a longer caption or a missing figure moves no value out of line.
+    expect(css).toMatch(/^\.activity-tile, \.activity-tile > \.tile \{[^}]*grid-row: span 4;[^}]*grid-template-rows: subgrid;/m)
+    // The threshold icon indents one line of the caption, not all of them, so a crossing seldom makes the row of tiles taller.
+    expect(css).toMatch(/^\.activity-tile \.tile-caption > \[data-icon\] \{ position: absolute;/m)
+    expect(css).toMatch(/^\.activity-tile \.tile-caption > \[data-icon\] \+ \.tile-caption-text \{ text-indent: /m)
+    // A chart's button is as wide as its longer name, so pressing it moves nothing beside it; an ordinary disconnect is not an error.
+    expect(css).toMatch(/^\.live-chart-toggle\[data-label\]::after \{ content: attr\(data-label\) \/ ''; display: block; height: 0; overflow: hidden; visibility: hidden; \}/m)
+    expect(css).toMatch(/^\.inline-error\[data-state\] > \.codicon \{ color: var\(--varia-descriptionForeground\); \}/m)
+    const details = css.match(/^\.activity-details \{([^}]*)\}/m)?.[1]
+    expect(details).toMatch(/\bposition: absolute;/)
+    expect(details).toMatch(/\bmax-width: 100%;/)
+    expect(css).toMatch(/^\.activity-layout \{ position: relative; \}/m)
+    // The panes' own layers (a note over a grid) are stacked in the page's content, never against Details.
+    expect(css).toMatch(/^\.activity-layout > \.document-content \{[^}]*\bisolation: isolate;/m)
+    // In a short document the charts shrink to their floor before the panes give up any room.
+    expect(css).toMatch(/^\.activity-charts \{[^}]*\bflex: 0 1000 auto;/m)
+    // Before it becomes an icon the filter box is smaller, so a choice beside it stays readable.
+    expect(css).toMatch(/@container activity-tools \(max-width: 480px\) \{ \.scroll-strip-end > \.activity-filter-box \{ width: 110px; min-width: 110px; \} \}/)
+    // The Stale chip is a button, and button:hover:not(:disabled) outranks a lone state rule: it would turn gray under the pointer.
+    for (const states of [[], ['[aria-expanded="true"]'], [':hover', ':not(:disabled)'], ['[aria-expanded="true"]', ':hover', ':not(:disabled)']]) {
+      const chip = computed(['button', '.state-chip-trigger', '.stale-badge', '[data-stale]', ...states])
+      expect([chip.get('background-color'), chip.get('color')], states.join('')).toEqual(['var(--varia-live-staleBackground)', 'var(--varia-live-staleForeground)'])
+    }
+    // The sampling cost keeps its width from the dash to its first figure, so the header's controls stay put.
+    expect(css).toMatch(/^\.activity-cost-value \{ min-width: 7ch; \}/m)
+    // A chart's table has the legend's line too, and in its title row the sample count gives way before the title.
+    expect(css).toMatch(/^\.live-chart\[data-table\] > :is\(\.live-chart-canvas, \.live-chart-legend\) \{ display: none; \}/m)
+    expect(css).toMatch(/^\.activity-chart-title \{ flex: 0 1 auto;/m)
+    expect(css).toMatch(/^\.activity-chart-caption \{ flex: 1 1 0; min-width: 0;/m)
+  })
+
+  it('keeps the Query Store list and chart as tall as their dividers say, so the Script drawer takes room only from the plan', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = (selector: string) => css.match(new RegExp(`^\\${selector} \\{([^}]*)\\}`, 'm'))?.[1]
+    expect(rule('.qs-ranked-pane')).toMatch(/\bflex: none;/)
+    expect(rule('.qs-chart-section')).toMatch(/\bflex: none;/)
+    expect(rule('.qs-plan-viewer-wrap')).toMatch(/\bflex: 1 0 240px;/)
+    // The plan before the selected one lies over it, dimmed, or its empty viewer would show until it is drawn.
+    expect(rule('.qs-plan-stage')).toMatch(/\bposition: relative;/)
+    expect(rule('.qs-plan-layer')).toMatch(/\bposition: absolute; inset: 0;.*\bbackground: var\(--varia-editor-background\);/)
+    expect(css).toMatch(/^\.qs-plan-layer\[data-previous\] \{ z-index: 1; \}/m)
+    expect(css).toMatch(/^\.qs-plan-layer\[data-previous\] > \.plan-viewer \{ opacity: \.5;/m)
+    // The timeline and the actions wait the same way, dimming only when the answer takes long enough to see.
+    expect(css).toMatch(/^\.qs-chart-panel\[data-previous\], \.qs-plan-bar-left\[data-previous\], [^{]*\.qs-btn:disabled[^{]* \{ opacity: \.5; transition: opacity var\(--varia-motion-base\) var\(--varia-motion-delay\); \}/m)
+    // Its scroll bar's track is always there: nothing changes width as the page starts to scroll, and the sections' lines end at a line.
+    expect(rule('.qs-split')).toMatch(/\boverflow: hidden scroll;/)
+    expect(css).toMatch(/\.qs-split::-webkit-scrollbar-track \{ border-inline-start: 1px solid var\(--varia-panel-border\); \}/)
+  })
+
+  it('shows Query Store\'s pressed Script button as chosen, also under the pointer', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).toMatch(/^\.qs-btn\[aria-pressed="true"\], \.qs-btn\[aria-pressed="true"\]:hover:not\(:disabled\) \{ background: var\(--varia-list-activeSelectionBackground\); color: var\(--varia-list-activeSelectionForeground\);/m)
+  })
+
+  it('writes every time in Activity Monitor, plans and Query Store with the shared 24-hour clock', () => {
+    const files = ['activity', 'live', 'plans', 'query-store'].flatMap(folder => readdirSync(join('src', 'renderer', 'src', folder), { recursive: true, encoding: 'utf8' }).filter(name => /\.tsx?$/.test(name)).map(name => join(folder, name)))
+    expect(files.length).toBeGreaterThan(40)
+    // The system's own format is 12-hour on many computers. Numbers may use toLocaleString; dates may not.
+    const own = /toLocale(?:Time|Date)String|Intl\.DateTimeFormat|(?:new Date\(.*\)|(?:At|[dD]ate|[tT]ime))\.toLocaleString/
+    expect(files.filter(name => own.test(read('src', 'renderer', 'src', name)))).toEqual([])
+    for (const bad of ['new Date(entry.context.startedAt).toLocaleString()', 'new Date(result.readAt).toLocaleTimeString()', 'date.toLocaleString()']) expect(bad).toMatch(own)
   })
 })

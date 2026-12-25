@@ -200,14 +200,11 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
       this.o.documents.activate?.(existingId)
       if (tab !== undefined) {
         const existingAllowsDefinition = !isAnonymousTempTable(existingView.kind, existingView.dataset) && hasDefinitionTab(existingView.kind)
-        const alwaysValid = tab === 'overview'
-          || (tab === 'definition' && existingAllowsDefinition)
-          || (tab === 'preview' && supportsPreviewTab(existingView.kind))
         const nextTab = existingView.value
           ? (tab === 'definition' && !existingAllowsDefinition ? existingView.activeTab : isBigQueryTabAvailable(tab, existingView.kind, existingView.value) ? tab : existingView.activeTab)
           : existingView.loading
             ? ((tab === 'definition' && !existingAllowsDefinition) || (tab === 'preview' && !supportsPreviewTab(existingView.kind)) ? existingView.activeTab : tab)
-            : (alwaysValid ? tab : existingView.activeTab)
+            : (isBigQueryTabAvailable(tab, existingView.kind) && (tab !== 'definition' || existingAllowsDefinition) ? tab : existingView.activeTab)
         this.selectTab(existingId, nextTab)
       }
       this.o.focus?.(existingId)
@@ -431,7 +428,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     this.previewRuns.set(id, run)
     this.set(id, { ...view, preview: { status: 'loading' } })
     try {
-      this.o.results.begin(run.key, run.queryId, undefined, { bare: true })
+      this.o.results.begin(run.key, run.queryId, undefined, { bare: true, preview: true })
     } catch (error) {
       onUnexpectedError(error)
       if (this.previewRuns.get(id) === run) this.previewRuns.delete(id)

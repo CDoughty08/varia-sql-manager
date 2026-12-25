@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   agoText, cancelQuestion, rerunAsks, rerunQuestion, consoleJobLink, customRange, moveCustomRange, jobHistoryStatusParts, jobHistoryRanges, parseStatements, defaultJobHistoryFilters, jobHistoryActionState, jobHistoryActiveFilters, jobHistoryArgs, jobHistoryColumns, jobHistoryLimits,
-  jobHistoryDetailsSchema, qualifiedJobId, type JobHistoryDetails, type JobHistoryRow
+  jobHistoryDetailsSchema, jobTimeText, qualifiedJobId, type JobHistoryDetails, type JobHistoryRow
 } from '../src/shared/bigquery/history'
 import { jobsByProject, jobsUnavailableText } from '../src/shared/bigquery/jobs'
 import { isPerimeterRefusal, isPermissionRefusal, perimeterOpening } from '../src/shared/bigquery/errors'
@@ -11,13 +13,15 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { documentProvider } from '../src/renderer/src/documents'
-import { actionKeys, cancelNotice, jobHistoryPendingMs, jobHistoryText } from '../src/renderer/src/bigquery/JobHistoryService'
+import { Facts } from '../src/renderer/src/bigquery/JobHistory'
+import { actionKeys, cancelNotice, jobHistoryPendingMs, jobHistoryText, noticeKey } from '../src/renderer/src/bigquery/JobHistoryService'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { ConnectionInfo } from '../src/shared/contracts'
 import { descriptor, summaryOf } from './fixtures/results'
+import { fakeDocument, FakeElement } from './fixtures/elements'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -116,6 +120,8 @@ describe('Job History rules', () => {
   })
   it('ask before cancelling, naming the job, its user and its age', () => {
     expect(cancelQuestion(row({ mine: false, user: 'ana@example.com' }), '12 minutes ago')).toBe('Cancel job job_1 started by ana@example.com 12 minutes ago?')
+    expect(cancelQuestion(row(), '7 minutes ago')).toBe('Cancel job job_1, started 7 minutes ago?')
+    expect(cancelQuestion(row())).toBe('Cancel job job_1?')
     expect(cancelQuestion(row({ mine: false }))).toBe('Cancel job job_1 started by another user?')
     expect(cancelQuestion(row({ jobId: 'x'.repeat(50) }))).toBe(`Cancel job ${'x'.repeat(39)}…?`)
     expect([agoText(0, 500), agoText(0, 30_000), agoText(0, 60_000), agoText(0, 720_000), agoText(0, 3_600_000), agoText(0, 3 * 86_400_000)])
@@ -129,7 +135,7 @@ describe('Job History rules', () => {
     expect(rerunQuestion(row({ statement: 'DROP_TABLE' }))).toBe('Re-run job job_1? Its DROP_TABLE may change tables or data again.')
     expect(rerunQuestion(row({ statement: undefined }))).toBe('Re-run job job_1? BigQuery did not say what kind of statement it is.')
     expect(rerunAsks(row({ statement: 'SELECT', mine: false }))).toBe(true)
-    expect(rerunQuestion(row({ statement: 'DELETE' }), '2 hours ago')).toBe('Re-run job job_1 2 hours ago? Its DELETE changes table data again.')
+    expect(rerunQuestion(row({ statement: 'DELETE' }), '2 hours ago')).toBe('Re-run job job_1, started 2 hours ago? Its DELETE changes table data again.')
     expect(rerunQuestion(row({ statement: 'SCRIPT', mine: false, user: 'ana@example.com' }))).toBe('Re-run job job_1 started by ana@example.com? It is a script, which may change table data. It runs as you.')
     const request = { prompt: { kind: 'threshold' as const, bytes: 2 ** 40 }, connection: 'acme', thresholdBytes: 2 ** 30, prices: true }
     expect(costPromptText({ ...request, rerunOf: 'job_1' })).toMatchObject({ title: 'Re-run this job?', sentence: expect.stringMatching(/^Re-running job job_1 will process 1\.00 TiB/) })
@@ -201,6 +207,8 @@ const options = (project = 'varia-alpha') => ({ provider: 'bigquery' as const, p
 
 /** A LiveGrid stand-in whose active row is one job: its cells in the probe's column order. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
+  /** The active row moved to one the grid has not read yet, as right after a press. */
+  unread() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
   /** `others`: further rows by index, which a menu may be opened on while row 0 stays active. */
   select(cells: Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>> | undefined, others: Record<number, Partial<Record<(typeof jobHistoryColumns)[number]['id'], string>>> = {}) {
     if (!cells) { this.publish({ newRows: 0, following: true, lost: false } as unknown as LiveGridSnapshot); return }
@@ -217,8 +225,23 @@ const details = (patch: Partial<JobHistoryDetails['job']> = {}): JobHistoryDetai
   job: { jobId: 'job_1', project: 'varia-alpha', location: 'US', state: 'done', type: 'query', sql: 'SELECT 42', labels: [], varia: false, hidden: false, ...patch }, children: []
 })
 
+it('writes a job\'s times and slot time in the details as the grid writes them', () => {
+  const at = new Date(2026, 11, 3, 0, 2, 4).getTime()
+  expect(jobTimeText(at)).toBe('2026-12-03 00:02:04')
+  const text = renderToStaticMarkup(createElement(Facts, { details: details({ created: at, started: at, ended: at + 60_000, slotMs: 122_000 }), prices: true }))
+  for (const fact of ['<dt>Created</dt><dd>2026-12-03 00:02:04</dd>', '<dt>Ended</dt><dd>2026-12-03 00:03:04</dd>', '<dt>Slot time</dt><dd>2 min 2 s</dd>']) expect(text).toContain(fact)
+})
+
+/** The notifications of the last `history()`, and what one of its documents last said there. */
+let shown: ReturnType<typeof workbenchFixture>['notifications']
+const notice = (id: string) => {
+  const toast = shown.getSnapshot().visible.find(item => item.key === noticeKey(id))
+  return toast && { tone: toast.severity, text: toast.message, ...toast.report?.code ? { code: toast.report.code } : {} }
+}
+
 function history(settings: Record<string, unknown> = {}) {
   const fixture = workbenchFixture({ settings })
+  shown = fixture.notifications
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
   fixture.connections.add(bigQueryInfo('bq1'), options())
@@ -483,7 +506,7 @@ describe('Job History documents', () => {
     await service.openSql(id, true)
     await service.attach(id, 'openResults')
     expect(api.bigQueryJob).toHaveBeenCalledTimes(4)
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
+    expect(notice(id)?.text).toContain('no longer match')
     expect(documents.active?.id).toBe(id)
     expect(execute).not.toHaveBeenCalled()
     expect(restore).not.toHaveBeenCalled()
@@ -491,7 +514,7 @@ describe('Job History documents', () => {
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT' }) })
     expect(await service.openOwnJob(own, () => true)).toBe(true)
     expect(service.get(id)?.details?.value?.job.jobId).toBe(own.jobId)
-    expect(service.get(id)?.notice).toBeUndefined()
+    expect(notice(id)).toBeUndefined()
   })
 
   it('verifies the first job lookup against the executed statement before enabling Re-run', async () => {
@@ -657,11 +680,11 @@ describe('Job History documents', () => {
     }
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: script })
     await service.openSql(id, false)
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
-    service.dismissNotice(id)
+    expect(notice(id)?.text).toContain('no longer match')
+    shown.dismissByKey(noticeKey(id))
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ ...child, jobId: 'sibling' }) })
     await service.attach(id, 'openResults')
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
+    expect(notice(id)?.text).toContain('no longer match')
     expect(restore).not.toHaveBeenCalled()
     expect(documents.active?.id).toBe(id)
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details(child) })
@@ -688,7 +711,7 @@ describe('Job History documents', () => {
     expect(api.bigQueryJob).toHaveBeenLastCalledWith({ connectionId: 'bq1', jobId: 'child', location: own.location })
     answer({ ok: true, value: details({ referenceVerified: true, jobId: 'sibling', parentJobId: script.jobId, statement: 'SELECT' }) })
     await pending
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
+    expect(notice(id)?.text).toContain('no longer match')
     expect(service.get(id)?.selected?.jobId).toBe(script.jobId)
     expect(documents.active?.id).toBe(id)
   })
@@ -767,12 +790,35 @@ describe('Job History documents', () => {
     expect(handle().args.at(-1)).toMatchObject({ scope: 'all' })
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: [{ id: 'held', value: 0 }, { id: 'allUsersDenied', value: 1 }] }] })
     expect(service.get(id)?.filters.scope).toBe('mine')
-    expect(service.get(id)?.notice).toMatchObject({ code: 'PERMISSION_DENIED', text: jobHistoryText.allUsersDenied() })
+    expect(notice(id)).toEqual({ tone: 'info', text: jobHistoryText.allUsersDenied() })
     expect(handle().args.at(-1)).toMatchObject({ scope: 'mine' })
     const sent = handle().args.length
     service.setScope(id, 'all')
     expect(handle().args).toHaveLength(sent)
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.allUsersRefused)
+    expect(notice(id)?.text).toBe(jobHistoryText.allUsersRefused)
+  })
+  it('call an empty list empty only once its own scope, range and filters have been read to the end', () => {
+    const { service, handle } = history()
+    const id = service.open('bq1')
+    const sample = (values: Record<string, number>) => handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: Object.entries({ held: 0, loading: 0, ...values }).map(([key, value]) => ({ id: key, value })) }] })
+    expect(service.complete(id)).toBe(false)
+    sample({ loading: 1, progress: 1 })
+    expect(service.complete(id)).toBe(false)
+    sample({ progress: 100 })
+    expect(service.complete(id)).toBe(true)
+    // The refused listing's own sample says nothing about My jobs, which the document goes back to.
+    service.setScope(id, 'all')
+    expect(service.get(id)?.status).toBeUndefined()
+    sample({ allUsersDenied: 1 })
+    expect(service.get(id)).toMatchObject({ filters: { scope: 'mine' } })
+    expect(service.get(id)?.status).toBeUndefined()
+    expect(service.complete(id)).toBe(false)
+    sample({ held: 71 })
+    expect(service.complete(id)).toBe(true)
+    // A filter keeps the counts on screen but not the claim that nothing matches.
+    service.update(id, filters => ({ ...filters, states: ['failed'] }))
+    expect(service.get(id)?.status).toMatchObject({ held: 71 })
+    expect(service.complete(id)).toBe(false)
   })
   it('keep the status line\'s counts, search the text columns, and leave the Cost column empty with Show cost as Bytes', async () => {
     const { service, handle, settings } = history()
@@ -972,7 +1018,7 @@ describe('Job History documents', () => {
     expect(documents.getModel(documents.active!.id)?.getValue()).toBe('SELECT amount FROM invoices')
     expect(execute).not.toHaveBeenCalled()
     expect(output.get(documents.active!.id)).toMatchObject({ shown: true, view: 'messages' })
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: jobHistoryText.externalDataset('external-prod.finance_archive') })
+    expect(notice(id)).toEqual({ tone: 'info', text: jobHistoryText.externalDataset('external-prod.finance_archive') })
     expect(results.getSnapshot()[documents.active!.id]?.messages.map(message => message.text)).toContain(jobHistoryText.externalDataset('external-prod.finance_archive'))
     // Re-run of another user's job asks first, naming the job and its user; the tab opens and runs only on Re-run.
     documents.activate(id)
@@ -994,19 +1040,19 @@ describe('Job History documents', () => {
     service.answerConfirm(id, true)
     await settled()
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.sqlTruncated)
+    expect(notice(id)?.text).toBe(jobHistoryText.sqlTruncated)
     // VPC Service Controls refusing the read is no refused permission: its text stands, and nothing is remembered.
     documents.activate(id)
     const fenced = `${perimeterOpening}: the organization's service perimeter does not allow it from this network or account.`
     api.bigQueryJob.mockResolvedValue({ ok: false, error: fenced, code: 'PERMISSION_DENIED' })
     await service.openSql(id, false)
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: fenced })
+    expect(notice(id)).toMatchObject({ tone: 'error', text: fenced })
     expect(service.actionState(id, 'openSql').enabled).toBe(true)
     // A refused read of another user's job is remembered: Open SQL is then greyed with the reason.
     documents.activate(id)
     api.bigQueryJob.mockResolvedValue({ ok: false, error: 'Access Denied.', code: 'PERMISSION_DENIED' })
     await service.openSql(id, false)
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: jobHistoryText.getDenied('Access Denied.') })
+    expect(notice(id)).toMatchObject({ tone: 'error', text: jobHistoryText.getDenied('Access Denied.') })
     expect(service.actionState(id, 'openSql')).toEqual({ enabled: false, reason: jobHistoryText.getDenied('Access Denied.') })
   })
   it('keep the details pane answer when an Open SQL starts before it arrives, and the other way round', async () => {
@@ -1055,13 +1101,13 @@ describe('Job History documents', () => {
     service.answerConfirm(id, true)
     await settled()
     expect(api.bigQueryCancelJob).toHaveBeenCalledWith({ connectionId: 'bq1', jobId: 'job_1', location: 'US' })
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: jobHistoryText.cancelSent('job_1') })
+    expect(notice(id)).toEqual({ tone: 'info', text: jobHistoryText.cancelSent('job_1') })
     expect(handle().refreshes).toBe(1)
     api.bigQueryCancelJob.mockResolvedValueOnce({ ok: false, error: 'No.', code: 'PERMISSION_DENIED' })
     await service.requestCancel(id)
     service.answerConfirm(id, true)
     await settled()
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: jobHistoryText.cancelDenied('No.') })
+    expect(notice(id)).toMatchObject({ tone: 'error', text: jobHistoryText.cancelDenied('No.') })
     expect(context.getState().jobHistoryCanCancel).toBe(false)
     expect(service.actionState(id, 'cancel').reason).toBe(jobHistoryText.cancelDenied('No.'))
   })
@@ -1080,7 +1126,7 @@ describe('Job History documents', () => {
     grid.select(cells({ statement: 'MERGE' }))
     await settled()
     await service.openSql(id, true)
-    expect(service.get(id)?.confirm).toMatchObject({ action: 'rerun', question: expect.stringMatching(/^Re-run job job_1 .+ ago\? Its MERGE changes table data again\.$/) })
+    expect(service.get(id)?.confirm).toMatchObject({ action: 'rerun', question: expect.stringMatching(/^Re-run job job_1, started .+ ago\? Its MERGE changes table data again\.$/) })
     expect(execute).toHaveBeenCalledTimes(1)
   })
   it('act on the pressed row when a menu opens on a row other than the active one', async () => {
@@ -1103,10 +1149,72 @@ describe('Job History documents', () => {
     expect(api.bigQueryCancelJob).toHaveBeenCalledWith({ connectionId: 'bq1', jobId: 'job_3', location: 'EU' })
     // An action that does not apply to the pressed job says why, whatever the active row allows.
     await commands.execute('bigquery.openJobResults', argsFor(target), 'menu')
-    expect(service.get(id)?.notice?.text).toBe('Only the job\'s creator can read its result table.')
+    expect(notice(id)?.text).toBe('Only the job\'s creator can read its result table.')
     // The active row's own row is the selected job.
     await commands.execute('bigquery.copyJobId', argsFor({ ...target, row: 0 }), 'menu')
     expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:US.job_1')
+  })
+  it('are offered on a row just made active, before the grid has read it', async () => {
+    const { service, grid, api, commands } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells())
+    grid.unread()
+    const target = service.gridMenuTarget(id, 0)!
+    expect(target).toEqual({ kind: 'jobHistory', tabId: id, row: 0 })
+    expect(argsFor(target).state).toMatchObject({ jobHistoryJobSelected: true, jobHistoryCanOpenResults: true, jobHistoryCanViewPlan: true, jobHistoryCanOpenSql: true })
+    await commands.execute('bigquery.copyJobId', argsFor(target), 'menu')
+    expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:US.job_1')
+    // The keyboard's menu key names no row: it is the active one.
+    grid.unread()
+    expect(service.gridMenuTarget(id)).toEqual(target)
+  })
+  it('are weighed in the open menu once the pressed row is read, and until then say why they do not apply', async () => {
+    const fixture = history(), { service, grid, menus, menuTargets, commands } = fixture
+    const id = service.open('bq1'), openPlan = vi.spyOn(service, 'openPlan')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const jobs = { 1: cells({ job: 'job_c', jobId: 'job_c', state: 'Canceled' }), 2: cells({ job: 'job_l', jobId: 'job_l', type: 'Load', statement: '' }) }
+    grid.select(cells(), jobs)
+    await settled()
+    const enabled = () => menus.controller.view.levels[0].items.flatMap(item => item.kind === 'command' && item.enabled ? [item.id] : [])
+    const doc = fakeDocument(), element = new FakeElement(doc, 'div')
+    menuTargets.register(element.dom, () => service.gridMenuTarget(id, row))
+    let row = 1
+    const press = (next: number) => { row = next; menus.openFromEvent({ target: element.dom, clientX: 1, clientY: 1, preventDefault() {} }) }
+    const plan = 'bigquery.viewJobPlan', rerun = 'bigquery.rerunJob', cancel = 'bigquery.cancelJob', sql = 'bigquery.openJobSql'
+    press(1)
+    expect(enabled()).toEqual(expect.arrayContaining([plan, rerun, cancel, sql]))
+    const opened = menus.controller.view.levels[0].id
+    await settled()
+    expect(menus.controller.view.levels[0].id).toBe(opened)
+    expect(enabled()).toEqual(expect.arrayContaining([rerun, sql]))
+    for (const command of [plan, cancel, 'bigquery.openJobResults', 'bigquery.reattachJob']) expect(enabled()).not.toContain(command)
+    press(2)
+    expect(enabled()).toContain(plan)
+    await settled()
+    for (const command of [plan, rerun, sql, cancel]) expect(enabled()).not.toContain(command)
+    // Chosen before the read, as a native menu's item always may be: the job's own reason, as information.
+    for (const [next, command, reason] of [[1, plan, 'Only completed query jobs have an execution plan.'], [2, rerun, 'Only a query job has SQL.']] as const) {
+      press(next)
+      const items = menus.controller.view.levels[0].items
+      menus.controller.click(0, items.findIndex(item => item.kind === 'command' && item.id === command))
+      await vi.waitFor(() => expect(notice(id)).toEqual({ tone: 'info', text: reason }))
+      expect(commands.getSnapshot().error).toBe('')
+    }
+    expect(openPlan).toHaveBeenCalledTimes(1)
+  })
+  it('are offered on the pressed row while the selected job is read, whichever of the two reads lands first', async () => {
+    const { service, grid, commands } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells({ type: 'Load', statement: '' }))
+    expect(service.get(id)?.selected?.pending).toBe(true)
+    const target = service.gridMenuTarget(id, 0)!
+    expect(target).toEqual({ kind: 'jobHistory', tabId: id, row: 0 })
+    await settled()
+    expect(commands.isEnabled('bigquery.viewJobPlan')).toBe(false)
+    await commands.execute('bigquery.viewJobPlan', argsFor(target), 'menu')
+    expect(notice(id)).toEqual({ tone: 'info', text: 'Only a query job has an execution plan.' })
   })
   it('act on the job the menu was opened on when a refresh moves the rows meanwhile', async () => {
     const { service, grid, api, commands } = history()
@@ -1125,7 +1233,35 @@ describe('Job History documents', () => {
     api.writeClipboardText.mockClear()
     await commands.execute('bigquery.copyJobId', argsFor({ ...target, row: 7 }), 'menu')
     expect(api.writeClipboardText).not.toHaveBeenCalled()
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.rowUnread)
+    expect(notice(id)?.text).toBe(jobHistoryText.rowUnread)
+  })
+  it('act on the job now in the row when its menu is opened again just after a refresh moved the rows', async () => {
+    const { service, grid, api, commands } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    // The active row, whose job is still being read, and a row other than the active one.
+    for (const row of [0, 3]) {
+      grid.select(cells({ job: 'job_a', jobId: 'job_a' }), { 3: cells({ job: 'job_a3', jobId: 'job_a3' }) })
+      service.gridMenuTarget(id, row)
+      await settled()
+      grid.select(cells({ job: 'job_b', jobId: 'job_b' }), { 3: cells({ job: 'job_b3', jobId: 'job_b3' }) })
+      const target = service.gridMenuTarget(id, row)!
+      expect(target.row).toBe(row)
+      await settled()
+      await commands.execute('bigquery.copyJobId', argsFor(target), 'menu')
+      expect(api.writeClipboardText).toHaveBeenLastCalledWith(`varia-alpha:US.job_b${row || ''}`)
+    }
+  })
+  it('read a row once however often its menu asks for its target while it opens', async () => {
+    const { service, grid } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells(), { 3: cells({ job: 'job_3', jobId: 'job_3' }) })
+    await settled()
+    const read = vi.spyOn(grid.getSnapshot().table!.handle, 'getWindow')
+    service.gridMenuTarget(id, 3)
+    service.gridMenuTarget(id, 3)
+    expect(read).toHaveBeenCalledTimes(1)
   })
   it('copy the qualified job id and the console link as text', async () => {
     const { service, grid, api } = history()
@@ -1137,7 +1273,7 @@ describe('Job History documents', () => {
     expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:EU.job_1')
     await service.copy(id, 'link')
     expect(api.writeClipboardText).toHaveBeenLastCalledWith(consoleJobLink('varia-alpha', 'job_1', 'EU'))
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.copied('the console link'))
+    expect(notice(id)?.text).toBe(jobHistoryText.copied('the console link'))
   })
   it('keep filters changed while the connection is lost for the next subscription, and give the document no dataset', () => {
     const { service, handle, connections, documents } = history()
@@ -1291,7 +1427,7 @@ describe('Job History documents', () => {
     grid.select(cells({ state: 'Running', jobId: 'job_running', job: 'job_running' }))
     await settled()
     await service.openPlan(id)
-    expect(service.get(id)?.notice?.text).toContain('Wait')
+    expect(notice(id)?.text).toContain('Wait')
 
     grid.select(cells({ state: 'Done', jobId: 'job_done_plan', job: 'job_done_plan', location: 'EU', mine: '0' }))
     await settled()

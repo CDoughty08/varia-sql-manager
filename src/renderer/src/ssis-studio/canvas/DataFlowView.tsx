@@ -204,6 +204,7 @@ export default function DataFlowView({
   onSidecarLayoutUpdated,
   heatMapMetrics: heatMapMetricsProp,
   portabilityTiers: portabilityTiersProp,
+  runActive = false,
   focusComponentId,
   focusComponentSeq,
   focusOpenEditor = false,
@@ -747,6 +748,11 @@ export default function DataFlowView({
       // M-04: Do not arm pendingZoomToFitRef on empty Data Flow tasks so the first dropped component doesn't hijack camera.
       pendingInitCameraRef.current = null
       pendingZoomToFitRef.current = false
+      // Nor may it take over the view of the task shown before it.
+      const reset: CanvasCamera = { x: 0, y: 0, scale: 1 }
+      cameraRef.current = reset
+      notifyCameraListeners()
+      engineRef.current?.setCamera(reset, false)
     }
     setRevisionTick(t => t + 1)
     syncDirtyRegistrations()
@@ -2634,7 +2640,7 @@ export default function DataFlowView({
         selectedConstraints: new Set(),
         renamingNodeId: cur.renamingCompId,
         fitTopInset: CANVAS_TOP_INSET,
-        minimapSize: () => measureCanvasOverlays(element).minimap,
+        overlays: () => measureCanvasOverlays(element),
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -2690,6 +2696,9 @@ export default function DataFlowView({
     // Mount once for the lifetime of DataFlowView (re-created only on manual Retry or platform change)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTasks, retryCount, platform])
+
+  // Before the browser lays out the output that a starting run opens over the canvas.
+  useLayoutEffect(() => { engineRef.current?.setRunActive(runActive) }, [runActive, engineReadyTick])
 
   useEffect(() => {
     const eng = engineRef.current

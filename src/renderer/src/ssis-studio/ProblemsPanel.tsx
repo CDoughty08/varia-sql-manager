@@ -9,8 +9,12 @@ import type {
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
+import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import BarChoice from './BarChoice'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -109,26 +113,36 @@ export default function ProblemsPanel({
     })
   }, [combined, severityFilter, sourceFilter, search])
 
+  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} (${count})`, widest: `${name} (999)` })
+  const severities = [
+    counted('all', 'All', counts.total),
+    counted('error', 'Errors', counts.errors),
+    counted('warning', 'Warnings', counts.warnings),
+    counted('info', 'Info', counts.infos)
+  ]
+  const sources = [
+    { value: 'all', label: 'All Sources' },
+    counted('linter', 'Linter', linterDiagnostics.length),
+    counted('validate', 'Validate', validationDiagnostics.length)
+  ]
+  const chooseSeverity = (next: string) => setSeverityFilter(next as ProblemSeverityFilter)
+  const chooseSource = (next: string) => setSourceFilter(next as ProblemSourceFilter)
+
   return <div className="ssis-problems-panel" role="region" aria-label={`Problems for ${packageName}`}>
-    <div className="ssis-problems-toolbar">
-      <Segmented id={`${filterId}-severity`} label="Problem severity" scroll value={severityFilter} onChange={next => setSeverityFilter(next as ProblemSeverityFilter)} segments={[
-        { value: 'all', label: `All (${counts.total})` },
-        { value: 'error', label: `Errors (${counts.errors})` },
-        { value: 'warning', label: `Warnings (${counts.warnings})` },
-        { value: 'info', label: `Info (${counts.infos})` }
-      ]} />
+    <div className="ssis-problems-toolbar" role="toolbar" aria-label="Problems controls">
+      <BarChoice label="Problem severity" value={severityFilter} options={severities} onChange={chooseSeverity}>
+        <Segmented id={`${filterId}-severity`} label="Problem severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
+      </BarChoice>
 
-      <span className="ssis-bar-sep" aria-hidden="true" />
+      <span {...overflowLabel(1)} className="ssis-bar-sep" aria-hidden="true" />
 
-      <Segmented id={`${filterId}-source`} label="Problem source" scroll value={sourceFilter} onChange={next => setSourceFilter(next as ProblemSourceFilter)} segments={[
-        { value: 'all', label: 'All Sources' },
-        { value: 'linter', label: `Linter (${linterDiagnostics.length})` },
-        { value: 'validate', label: `Validate (${validationDiagnostics.length})` }
-      ]} />
+      <BarChoice label="Problem source" value={sourceFilter} options={sources} onChange={chooseSource}>
+        <Segmented id={`${filterId}-source`} label="Problem source" value={sourceFilter} onChange={chooseSource} segments={sources} />
+      </BarChoice>
 
       <div className="ssis-bar-spacer" />
 
-      {configLoaded && <span className="ssis-pill neutral ssis-problem-config-pill" title="Custom .varia/linter.json rules active">
+      {configLoaded && <span {...overflowFigure} className="ssis-pill neutral ssis-problem-config-pill" title="Custom .varia/linter.json rules active">
         linter.json
       </span>}
 
@@ -136,6 +150,7 @@ export default function ProblemsPanel({
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button ssis-run-btn"
         data-control-variant="secondary"
         disabled={linting}
@@ -148,6 +163,7 @@ export default function ProblemsPanel({
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button ssis-run-btn"
         data-control-variant="secondary"
         disabled={validating || !!validateDisabledReason}
@@ -155,11 +171,12 @@ export default function ProblemsPanel({
         onClick={onValidatePackage}
       >
         <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-        <span>{validating ? 'Validating…' : 'Validate'}</span>
+        <ReservedLabel text={validating ? 'Validating…' : 'Validate'} options={['Validating…', 'Validate']} />
       </button>
 
       {(validationDiagnostics.length > 0 || !!validationSummary) && onClearValidation && <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button"
         title="Clear live validation results"
         aria-label="Clear live validation results"
@@ -167,6 +184,7 @@ export default function ProblemsPanel({
       >
         <Icon name="clear-all" />
       </button>}
+      <ToolbarOverflow />
     </div>
 
     {(lintError || validationSummary || truncated || (validationStale && (validationDiagnostics.length > 0 || !!validationSummary))) && <div className="ssis-problems-banners">
@@ -192,13 +210,11 @@ export default function ProblemsPanel({
     </div>}
 
     <div className="ssis-problems-list" role="list" aria-label="Package diagnostics">
-      {filtered.length === 0 ? <div className="ssis-exec-output-empty">
-        {linting
-          ? 'Running offline SSIS Best-Practices Linter…'
-          : combined.length === 0
-            ? 'No problems detected by the offline Best-Practices Linter. Click Validate Package to run live SSIS COM validation on demand.'
-            : 'No problems match the active severity, source, or text filter.'}
-      </div> : filtered.map((diag, idx) => {
+      {filtered.length === 0 ? linting
+        ? <EmptyState icon="loading" title="Checking the package…" />
+        : combined.length === 0
+          ? <EmptyState icon="pass" title="No problems found" detail="The offline checks found nothing. Validate also checks the package with the SSIS runtime." />
+          : <EmptyState icon="filter" title="No matching problems" detail="No problem matches the severity, source and text filters." /> : filtered.map((diag, idx) => {
         const jumpable = !!(diag.nodeId || diag.refId || diag.parentTaskId || diag.surface === 'connections')
         const targetLabel = diag.objectName || diag.subComponent || diag.surface || packageName
         const rowKey = `${diag.source}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`

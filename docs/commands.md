@@ -212,7 +212,7 @@ keys it uses are listed below.
 
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
-| Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
+| Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`), F5 (`activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`), F5 (`activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`), F5 (`activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
 | Execute Current Statement | `query.executeStatementAtCaret` | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | ⇧⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected \|\| backendReady)` | Query › Execute Current Statement; Editor context menu › Execute Current Statement |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
 | Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
@@ -1407,7 +1407,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Cop**y** Column Name | `output.copyColumnName` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare` |
+| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_select` | Select **A**ll | `output.selectAll` | Always |
 | `2_sort` | S**o**rt Ascending | `output.sortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Sort **D**escending | `output.sortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
@@ -1416,8 +1416,8 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | Filt**e**r › | Submenu: Query Output context menu › Filter | `outputView == 'grid' \|\| outputLiveFilterable` |
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Com**p**are Results… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pin as **B**aseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Com**p**are Results… | `output.compare` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `2_sort` | Pin as **B**aseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_sort` | Pivot › | Submenu: Query Output context menu › Pivot | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
@@ -1427,9 +1427,9 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
+| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
-| `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
+| `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare && !outputGridHeader` |
 
 #### Query Output context menu › Copy Special
 
@@ -1490,7 +1490,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| `1_pivot` | **P**ivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
+| `1_pivot` | **P**ivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `1_pivot` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 
 #### Query Output context menu › Columns
@@ -1508,11 +1508,11 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| `1_text` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_text` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `2_show` | **C**ell Preview Panel | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
+| `1_text` | Show Spaces and Ta**b**s | `output.showSpaces` | `(outputView == 'grid' \|\| outputView == 'live') && !outputGridHeader` |
+| `1_text` | Show All **W**hite Space | `output.showAllWhitespace` | `(outputView == 'grid' \|\| outputView == 'live') && !outputGridHeader` |
+| `2_show` | **C**ell Preview Panel | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_show` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
-| `2_show` | Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
+| `2_show` | Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 
 #### Panel tab context menu (`dockTab.context`)
 
@@ -1869,7 +1869,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (260)
+## Context keys (261)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2133,6 +2133,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputToolsBigQuery` | boolean | target | The results toolbar's menu is for a query that can return BigQuery results: a BigQuery query, one that also runs on a BigQuery connection, or one whose selected result is windowed in BigQuery. |
+| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, and the commands for the whole result that More results tools also has. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |
 | `comparisonExactText` | boolean | state | That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle). |
 | `comparisonOneRow` | boolean | state | That comparison shows one row per entry (its Layout is One row). |

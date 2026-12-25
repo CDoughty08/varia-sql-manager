@@ -95,6 +95,19 @@ describe('StateChipPopover', () => {
     expect(trigger.classList.contains('state-chip-trigger')).toBe(false)
   })
 
+  it('belongs to the output its chip or control is in, and to none elsewhere', () => {
+    const popover = (label: string) => document.querySelector(`[aria-label="${label}"]`)!
+    const props = { open: true, onOpenChange: vi.fn(), tone: 'info', dismissOnOutsideClick: false } as const
+    const { host } = mountIn(document, createElement('div', null,
+      createElement('section', { 'data-output-owner': 't1' },
+        createElement(StateChipPopover, { ...props, triggerContent: 'chip', popoverAriaLabel: 'of a chip', children: 'text' }),
+        createElement('button', { id: 'verb' })),
+      createElement(StateChipPopover, { ...props, anchor: () => document.getElementById('verb'), popoverAriaLabel: 'of a control', children: 'text' }),
+      createElement(StateChipPopover, { ...props, triggerContent: 'chip', popoverAriaLabel: 'elsewhere', children: 'text' })))
+    expect(host.contains(popover('of a chip'))).toBe(false)
+    expect(['of a chip', 'of a control', 'elsewhere'].map(label => popover(label).getAttribute('data-output-owner'))).toEqual(['t1', 't1', null])
+  })
+
   it('closes a transient popover when another workspace covers its trigger, and keeps a pinned one', async () => {
     const layer = document.body.appendChild(document.createElement('div'))
     layer.className = 'workspace-layer'
@@ -182,6 +195,28 @@ describe('StateChipPopover', () => {
       }
       expect(tab(shiftKey)).toEqual([true, 'Filters'])
       expect(open).toBe(false)
+    }
+  })
+
+  it('leaves Tab to the browser in a date field, which has parts of its own, and closes once it moves past either end', () => {
+    let open = true
+    mountIn(document, createElement(function Harness() {
+      const [shown, setShown] = useState(false)
+      open = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'info', autoFocusPopover: true, tabCloses: true, triggerContent: 'Range',
+        children: ['from', 'to'].map(id => createElement('input', { key: id, id, type: 'datetime-local' })) })
+    }))
+    const trigger = document.querySelector<HTMLButtonElement>('.state-chip-trigger')!
+    for (const [id, shiftKey, edge] of [['from', true, 0], ['to', false, -1]] as const) {
+      act(() => trigger.click())
+      expect(document.activeElement!.id).toBe('from')
+      document.getElementById(id)!.focus()
+      expect([tab(shiftKey)[0], open]).toEqual([false, true])
+      // What the browser focuses next, once it has left the field's last part.
+      const edges = [...document.querySelectorAll<HTMLElement>('.state-chip-popover > [data-popover-edge]')], popover = document.querySelector('.state-chip-popover')!
+      expect([edges.length, edges[0] === popover.firstElementChild, edges[1] === popover.lastElementChild]).toEqual([2, true, true])
+      act(() => edges.at(edge)!.focus())
+      expect([open, document.activeElement]).toEqual([false, trigger])
     }
   })
 

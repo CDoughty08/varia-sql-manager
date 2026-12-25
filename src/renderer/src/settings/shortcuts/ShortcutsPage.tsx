@@ -246,7 +246,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       : <>
         <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={showMouse}
           selected={current ? selectionOf(current) : undefined}
-          onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => editCurrent(resetRow(draft, binding))}
+          onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => editCurrent(resetRow(draft, binding, platform))}
           builtIn={filtering ? undefined : { open: builtInOpen, onToggle: () => setBuiltInOpen(!builtInOpen) }}
           byPlatform={platformRows}
           empty={<><div>{recording && record.length ? 'No shortcut uses those keys.' : 'No shortcuts match.'}</div><button type="button" className="shortcuts-link" onClick={clearFilters}>Clear filters</button></>} />

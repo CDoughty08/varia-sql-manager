@@ -769,7 +769,10 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
 
       // Change Category opens its form where Object Explorer's does: the Job Activity Monitor of the jobs' server.
       const openForm = vi.spyOn(jobActivity, 'openForm').mockResolvedValue(undefined)
+      const focus = vi.spyOn(documents, 'focusActive')
       await commands.execute('agent.changeJobCategory', args, 'menu')
+      expect(focus).toHaveBeenCalled()
+      focus.mockRestore()
       expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'test' })
       expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly.jobId }), expect.objectContaining({ id: backup.jobId })])
       // A monitor that cannot open the form now says why, as nothing else would.

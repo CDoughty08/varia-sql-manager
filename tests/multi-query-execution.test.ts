@@ -509,7 +509,8 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     expect(promptReq.tabId).toBe(doc.id)
     expect(promptReq.projects.map(p => p.connectionId)).toEqual([b1.id, b2.id])
     expect(promptReq.totalBytes).toBe(19 * GiB)
-    expect(promptReq.totalProjectCount).toBe(4)
+    // The total is the whole run's, which the flagged projects are only part of.
+    expect(promptReq.run).toEqual({ projects: 4, estimated: 4, bytes: 70 * GiB })
     expect(promptReq.projects[1]!.ownThreshold).toBe(true)
     expect(h.dontAskCalls).toEqual([b1.id, b2.id])
 

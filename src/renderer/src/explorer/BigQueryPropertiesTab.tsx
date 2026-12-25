@@ -33,10 +33,10 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import { settingsDocumentOptions } from '../services/documents'
 import {
-  allStructPaths, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis, bigQueryLifecycleFacts,
+  allStructPaths, awaitedBigQueryKpis, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis, bigQueryLifecycleFacts,
   bigQueryOverviewFacts, bigQueryStorageFacts, bigQueryVitalsStorageFacts, countSchemaStats, flatColumnsToLocalTable,
-  flattenSchemaRows, formatBigQuerySubtitle, hasColumnsTab, hasDefinitionTab, hasParametersTab, hasStorageOrLayout,
-  routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, supportsPreviewTab,
+  flattenSchemaRows, formatBigQuerySubtitle, hasColumnsTab, hasDefinitionTab, hasParametersTab, isBigQueryTabAvailable,
+  routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, storageLeads, supportsPreviewTab,
   type BigQueryPropertiesTabId
 } from './bigquery-properties-format'
 import { bigQueryPreviewReadFailure, type BigQueryPropertiesView } from './BigQueryPropertiesService'
@@ -182,13 +182,15 @@ export interface BigQueryInspectorController {
   readonly onFollow?: (target: ObjectRef, label: string) => void
 }
 
+/** A tab whose properties have not arrived, or could not be read. */
+function AwaitedPane({ view }: { readonly view: BigQueryPropertiesView }) {
+  return view.loading ? <Skeleton rows={6} label="Loading BigQuery properties" /> : <p className="bq-props-muted">Properties could not be loaded for this object.</p>
+}
+
 function OverviewPane({ view, onFollow }: { readonly view: BigQueryPropertiesView; readonly onFollow?: (target: ObjectRef, label: string) => void }) {
   const idBase = useId()
   const { value } = view
-  if (!value) {
-    if (view.loading) return <Skeleton rows={6} label="Loading BigQuery properties" />
-    return <p className="bq-props-muted">Properties could not be loaded for this object.</p>
-  }
+  if (!value) return <AwaitedPane view={view} />
   const hasStructured = value.fullName !== undefined || value.location !== undefined || value.createdUtc !== undefined
     || value.modifiedUtc !== undefined || value.storage !== undefined || value.layout !== undefined || value.schema !== undefined
     || value.labels !== undefined || value.definition !== undefined || value.description !== undefined
@@ -504,7 +506,7 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
   return <>
     <div className="bq-props-fill-toolbar">
       <span className="bq-props-toolbar-title">Preview Rows</span>
-      <StatusPill tone="success" size="small" icon={null} label="Free · tabledata.list (0 B billed)" />
+      <StatusPill tone="success" size="small" icon={null} label="Free preview (0 B billed)" />
       <span className="bq-props-toolbar-spacer" />
       <button type="button" className="bq-props-tool-btn" disabled={!live || preview?.status === 'loading'}
         onClick={() => controller.reloadPreview()}>
@@ -515,7 +517,7 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
 
     {!preview || preview.status === 'loading'
       ? <div className="bq-props-center" role="status">
-        <p className="bq-props-loading-row"><Icon name="loading" spin /><span>Reading preview rows via tabledata.list…</span></p>
+        <p className="bq-props-loading-row"><Icon name="loading" spin /><span>Reading preview rows…</span></p>
         {preview?.status === 'loading' && <button type="button" className="bq-props-tool-btn outline" onClick={() => controller.cancelPreview()}>Cancel</button>}
       </div>
       : preview.status === 'error'
@@ -652,7 +654,7 @@ export function BigQueryInspectorBody({
     run: () => controller.refresh()
   }] : undefined
 
-  const kpis = surface === 'full' ? bigQueryKpis(value) : []
+  const kpis = surface !== 'full' ? [] : value || !view.loading ? bigQueryKpis(value) : awaitedBigQueryKpis(view.kind)
   const schemaStats = countSchemaStats(value?.schema)
   const columnCount = value?.schema?.length ? schemaStats.topLevel : value?.columns?.length
   const paramCount = value?.routine?.arguments?.length
@@ -660,6 +662,7 @@ export function BigQueryInspectorBody({
   const gridPreset: LocalGridPreset = surface === 'full' ? 'page' : 'card'
   const objectKey = `${view.connectionId}:${view.kind}:${view.project}:${view.dataset}:${view.name}`
 
+  const storage: InspectorTab[] = isBigQueryTabAvailable('storage', view.kind, value) ? [{ id: 'storage', title: 'Storage & Layout', layout: 'flow', content: value ? <StoragePane key={objectKey} value={value} /> : <AwaitedPane view={view} /> }] : []
   const tabs: InspectorTab[] = [
     { id: 'overview', title: 'Overview', layout: 'flow', content: <OverviewPane key={objectKey} view={view} onFollow={live ? controller.onFollow : undefined} /> },
     ...!anonymousTemp && hasDefinitionTab(view.kind) ? [{
@@ -668,15 +671,17 @@ export function BigQueryInspectorBody({
       layout: 'fill' as const,
       content: <DefinitionPane key={objectKey} controller={controller} connection={connection} live={live} inEditorPane={surface === 'full'} beforeOpenQuery={beforeScript} />
     }] : [],
-    ...value && hasStorageOrLayout(value) ? [{ id: 'storage', title: 'Storage & Layout', layout: 'flow' as const, content: <StoragePane key={objectKey} value={value} /> }] : [],
-    ...value && hasColumnsTab(value) ? [{
+    ...storageLeads(view.kind) ? storage : [],
+    ...isBigQueryTabAvailable('columns', view.kind, value) ? [{
       id: 'columns',
       title: 'Columns',
-      layout: 'fill' as const,
+      layout: value ? 'fill' as const : 'flow' as const,
+      countRoom: true,
       count: columnCount,
       countLabel: columnCount !== undefined ? `${formatCount(columnCount)} ${plural(columnCount, 'column')}` : undefined,
-      content: <ColumnsPane key={objectKey} view={view} value={value} preset={gridPreset} />
+      content: value ? <ColumnsPane key={objectKey} view={view} value={value} preset={gridPreset} /> : <AwaitedPane view={view} />
     }] : [],
+    ...storageLeads(view.kind) ? [] : storage,
     ...value && hasParametersTab(value) ? [{
       id: 'parameters',
       title: 'Parameters',
@@ -685,6 +690,8 @@ export function BigQueryInspectorBody({
       countLabel: paramCount !== undefined ? `${formatCount(paramCount)} ${plural(paramCount, 'parameter')}` : undefined,
       content: <ParametersPane key={objectKey} view={view} value={value} preset={gridPreset} />
     }] : [],
+    ...supportsPreviewTab(view.kind) ? [{ id: 'preview', title: 'Preview Rows', layout: 'fill' as const, content: <PreviewPane key={objectKey} controller={controller} live={live} /> }] : [],
+    // Last: whether an object has any is known only once it is read, and nothing after it can move.
     ...value && labelCount > 0 ? [{
       id: 'labels',
       title: 'Labels',
@@ -692,8 +699,7 @@ export function BigQueryInspectorBody({
       count: labelCount,
       countLabel: `${formatCount(labelCount)} ${plural(labelCount, 'label')}`,
       content: <LabelsPane key={objectKey} labels={value.labels!} />
-    }] : [],
-    ...supportsPreviewTab(view.kind) ? [{ id: 'preview', title: 'Preview Rows', layout: 'fill' as const, content: <PreviewPane key={objectKey} controller={controller} live={live} /> }] : []
+    }] : []
   ]
 
   const hasVitals = !!value && (
@@ -742,7 +748,8 @@ export function BigQueryInspectorBody({
 
 /**
  * BigQuery's Properties tab: unified `ObjectInspectorFrame` (`surface="full"`) presenting structured free metadata
- * across canonical tabs (Overview, Definition, Storage & Layout, Columns, Parameters, Labels, Preview Rows),
+ * across canonical tabs (Overview, Definition, Storage & Layout, Columns, Parameters, Preview Rows, Labels; Storage & Layout after Columns on views
+ * and external tables),
  * Hero KPIs, and a collapsible/resizable Vitals rail. Zero billed SQL runs automatically.
  */
 export default function BigQueryPropertiesTab({ documentId }: { readonly documentId: string }) {

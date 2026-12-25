@@ -2587,16 +2587,17 @@ behaviour.
   NaN missing): `liveData.historyMinutes` at the probe's interval, at most 7,200 samples, fitted to 4 MiB a view and 32 MiB in
   all. Renderer memory only, so it survives a backend restart.
 - **Charts.** `ChartView` (`live/ChartView.ts`, imperative like `GridView`) draws one probe's ring on a canvas; `LiveChart`
-  (`live/LiveChart.tsx`) adds the legend and "View as table". It draws at most once an animation frame, only when something
+  (`live/LiveChart.tsx`) adds the legend and "View as table" (`ChartTableToggle`, which a card may put in its title row). It draws at most once an animation frame, only when something
   it shows changed and the canvas is on screen and the page visible; each series is reduced to min and max per device pixel
   column (stacked bands to each column's mean), so a draw is O(samples in window); a gap flag or a missing value breaks a
   line, and a series index the ring lacks reads as no value. Colours come only from the theme's `charts.*` keys and the surface the chart sits on (`chartSurfaces`; forced colours: `CanvasText`,
   `Canvas`, `GrayText`); at most 12 series (`chartLimits.series`). The canvas is `role="img"` with a name updated at most
   every 5 s, keyboard crosshair keys and a polite status region; text is Text nodes, never markup. Times read "now" only
-  while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval. `scaledRing(ring,
-  factor)` shows a series in another unit.
+  while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval (`lateAfterMs` when set). `scaledRing(ring,
+  factor)` shows a series in another unit. A value axis shows its top, middle and bottom exactly, in the top's unit (`axisLabels`),
+  and `scaleCeiling` picks a top whose half is a short number too.
 - **State.** Status `connecting`, `live`, `paused` (`hidden` or `user`), `dormant`, `lost`, `ended`; probe state `fresh`,
-  `stale` (nothing for twice the effective interval; the one timer a view keeps), `failing`, `limited`, `unavailable`,
+  `stale` (nothing for twice the effective interval, a shorter one counting from when it was chosen, `lateAfterMs`; the one timer a view keeps), `failing`, `limited`, `unavailable`,
   `paused`. `liveIndicator`, `pillStatus` and `freshness` (`live/status.ts`) derive the pill and badge text;
   `live.peek(source)` reads open views without subscribing.
 - **Tables.** `handle.table(probe, index)` is the latest result as a `ResultHandle` with revision, diff and departed rows, or
@@ -3177,7 +3178,7 @@ and reports that block skipped.
 | `ssisHost.metadata.refresh` | 60 s | yes | Workspace-Trust-gated (`trusted: true`) in-memory `Application.LoadFromXml` + `ReinitializeMetaData` via runtime reflection (≤ 2 MiB inline base64 or committed `StageStore` snapshot; zero plaintext temp files; fails closed on `UserKey` or locked password-encrypted packages) |
 | `ssisHost.exec.run` | none (`0`) | yes (`sensitiveEvents: true`) | Workspace-Trust-gated (`trusted: true`) in-memory local package/container/subset execution (`Application.LoadFromXml` / `Project.OpenProject(MemoryStream)`, zero plaintext temp files, dynamically emitted `IDTSEvents` proxy, bounded event/row-count batcher carrying coalesce-safe `startedAtMs`/`endedAtMs` on terminal `NodeStatusItem`s, bounded completed `spans` (`<= 2,000`, `spansTruncated`, `totalSpanCount`) and per-node `nodeStats` (`minStartMs`, `maxEndMs`, `totalDurationMs`, `executionCount`, `rowsProcessed`, `rowsPerSec`) returned in `BuildOutcome`, optional `pauseAtStart` PID gate, optional `dataViewers` in-memory XML/`.ispac` tap splicing emitting `<= 192 KiB` `sensitive: true` `execution.viewerBatch` chunks zeroed on both sides via `ProtocolHost.SendEvent` and `SsisHostConnection.sensitiveEventIds`) |
 | `ssisHost.exec.resume` | 10 s | no | Releases an active `pauseAtStart` gate inside `Varia.SsisHost` for `runId` |
-| `ssisHost.exec.stop` | 10 s | no | Cancels an active or paused local SSIS execution for `runId` (triggers `OnQueryCancel` and unblocks pause/viewer backpressure gates in `< 100 ms`) |
+| `ssisHost.exec.stop` | 10 s | no | Cancels an active or paused local SSIS execution for `runId` (triggers `OnQueryCancel` and unblocks pause/viewer backpressure gates in `< 100 ms`). The run then answers `ssisHost.exec.run` with its status and final totals. Main sends CANCEL for the run only when that answer takes over a second or the host does not know the run |
 | `ssisHost.exec.viewerControl` | 10 s | no | Controls an attached live Data Viewer session (`pause`, `resume`, `stepBuffer`, `detach`) for `(runId, viewerId)` with deadlock-proof `WaitHandle.WaitAny` backpressure. Renderer ↔ Main Data Viewer channels: `varia:ssis-studio-viewer-control`, `varia:ssis-studio-viewer-scrub`, and dedicated `varia:ssis-studio-viewer-export` (`src/shared/results/text-writer.ts`, up to 512 cols / 50k rows / CSV, TSV, JSON + transposed) |
 | `ssisHost.exec.validate` | 60 s | yes | Explicit on-demand Workspace-Trust-gated (`trusted: true`) in-memory `Executable.Validate(Connections, Variables, IDTSEvents, IDTSLogging)` without executing tasks; supports `kind: 'package' | 'project'` (`Project.OpenProject(MemoryStream, AccessMode.Read)` / `TryLoadFromXml`), fails closed on DPAPI UserKey (`1`/`4`) on both standalone `.dtsx` and `.ispac` `@Project.manifest`/target `.dtsx`, and captures up to 2,000 diagnostics into a non-droppable `ValidationEventsCollector` |
 | `ssisHost.extensions.list` | 30 s | no | Dynamically discovers installed 3rd-party / Feature Pack / extended SSIS Control Flow tasks (`TaskInfos`), Data Flow components (`PipelineComponentInfos`), and Connection Managers (`ConnectionInfos`) via runtime `ManagedDTS` reflection (capped at 500 per category; never leaks filesystem paths) |

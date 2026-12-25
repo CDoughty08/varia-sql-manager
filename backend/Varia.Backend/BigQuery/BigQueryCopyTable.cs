@@ -309,7 +309,7 @@ internal sealed partial class BigQueryService
                 || rawMsg.Contains("Already Exists", StringComparison.OrdinalIgnoreCase))
             {
                 return new RequestException("SQL_ERROR",
-                    $"Destination table {dest.Project}.{dest.Dataset}.{dest.Table} already exists. Choose Append rows or Overwrite table (WRITE_TRUNCATE).");
+                    $"Destination table {dest.Project}.{dest.Dataset}.{dest.Table} already exists. Choose Append rows to table or Overwrite table.");
             }
             if (string.Equals(reason, "notFound", StringComparison.OrdinalIgnoreCase))
             {

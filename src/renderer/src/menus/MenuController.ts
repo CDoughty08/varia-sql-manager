@@ -102,6 +102,13 @@ export class MenuController extends SnapshotStore<MenuView> {
     this.resting = options.keyboard ? {} : undefined
   }
 
+  /** Shows the open context menu's items (`id`, its level's) as they stand now, in place: which are enabled may change, never which there are. */
+  refreshContext(id: string, items: readonly ResolvedMenuItem[]): void {
+    const { levels, source } = this.view, [first] = levels
+    if (source !== 'context' || first?.id !== id || items.length !== first.items.length || items.some((item, index) => item.key !== first.items[index].key)) return
+    this.update([{ ...first, items }, ...levels.slice(1)])
+  }
+
   private visibleMenubarIds(): readonly MenubarId[] {
     const ids = this.options.menubarIds?.()
     return ids && ids.length ? ids : menubarIds

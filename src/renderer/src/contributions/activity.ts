@@ -43,6 +43,8 @@ export function activityContribution({ commands, activity, documents, connection
   }
   const monitorOf = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return activity.get(id) ? id : undefined }
   const on = (action: (id: string) => void) => ({ when: (args?: CommandArgs) => !!monitorOf(args), run: (args?: CommandArgs) => { const id = monitorOf(args); if (id) action(id) } })
+  /** A monitor that samples: the verbs on its sampling mean nothing once it has stopped. */
+  const sampling = (args?: CommandArgs): string | undefined => { const id = monitorOf(args); return id && !activity.stoppedReason(id) ? id : undefined }
   const sessionRows = (args?: CommandArgs): LiveRowActions | undefined => {
     const menu = outputOf(args)
     if (menu || args?.target) return menu?.live?.rows?.kind === 'session' ? menu.live.rows : undefined
@@ -51,7 +53,11 @@ export function activityContribution({ commands, activity, documents, connection
     const id = monitorOf(args)
     return id ? activity.activeSessionRows(id) : undefined
   }
-  const rowAction = (action: LiveRowAction) => ({ when: (args?: CommandArgs) => !!sessionRows(args)?.can(action), run: (args?: CommandArgs) => sessionRows(args)?.run(action) })
+  const rowAction = (action: LiveRowAction) => ({
+    when: (args?: CommandArgs) => !!sessionRows(args)?.can(action), run: (args?: CommandArgs) => sessionRows(args)?.run(action),
+    // A stopped monitor has no session to select, as the catalogue's hint would have it.
+    unavailable: (args?: CommandArgs) => { const id = monitorOf(args); return id ? activity.stoppedReason(id) : undefined }
+  })
   const root = (id: string) => typeof document === 'undefined' ? undefined : document.querySelector(`[data-activity-monitor="${CSS.escape(id)}"]`) ?? undefined
   const registrations = [
     commands.register('activity.open', {
@@ -65,8 +71,8 @@ export function activityContribution({ commands, activity, documents, connection
         quickInput.show({ ariaLabel: 'Activity Monitor', placeholder: 'Select a server to monitor', noun: 'servers', items: serverItems(choices), onDidAccept: item => open(item.id) })
       }
     }),
-    commands.register('activity.togglePause', on(id => activity.togglePause(id))),
-    commands.register('activity.refresh', { when: args => { const id = monitorOf(args); return !!id && !activity.get(id)?.paused }, run: args => { const id = monitorOf(args); if (id) activity.refresh(id) } }),
+    commands.register('activity.togglePause', { when: args => !!sampling(args), run: args => { const id = sampling(args); if (id) activity.togglePause(id) } }),
+    commands.register('activity.refresh', { when: args => { const id = sampling(args); return !!id && !activity.get(id)?.paused }, run: args => { const id = monitorOf(args); if (id) activity.refresh(id) } }),
     commands.register('activity.setInterval', on(id => {
       const current = activity.get(id)?.intervalSeconds
       quickInput.show({

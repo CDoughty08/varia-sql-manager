@@ -247,6 +247,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
 
     let currentWorkspaces: readonly SsisWorkspaceSnapshot[] = [solA, solB]
     let currentActiveId: string | null = 'sln-a'
+    let executions: Record<string, { status: string; events?: readonly string[] }> = {}
     const listeners = new Set<() => void>()
     const closedListeners = new Set<(ev: SsisSolutionClosedEvent) => void>()
     const setActiveSolution = vi.fn((id: string) => { currentActiveId = id })
@@ -256,7 +257,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
         workspace: currentWorkspaces.find(w => w.solutionId === currentActiveId) ?? currentWorkspaces[0]!,
         workspaces: currentWorkspaces,
         activeSolutionId: currentActiveId,
-        dirtyDocuments: []
+        dirtyDocuments: [],
+        executionsByPackage: executions
       }),
       subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
       onSolutionClosed: (cb: (ev: SsisSolutionClosedEvent) => void) => { closedListeners.add(cb); return { dispose: () => { closedListeners.delete(cb) } } },
@@ -304,6 +306,19 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     expect(notified).toHaveBeenCalledTimes(1)
     expect(adapter.get(docB.id)?.accentColor).toBe('#10b981')
     expect(adapter.get(docB.id)?.subtitle).toBe('Staging QA · StagingETL')
+
+    // A run marks its own tab while it starts, runs or is paused; its log events do not redraw the tabs.
+    const run = (status: string, events: readonly string[] = []) => { executions = { 'pkg-b': { status, events } }; for (const cb of listeners) cb() }
+    const busy = () => adapter.store.getSnapshot().documents.map(item => !!item.busy && item.id)
+    notified.mockClear()
+    run('starting')
+    expect(busy().filter(Boolean)).toEqual([docB.id])
+    run('running', ['one']); run('running', ['one', 'two']); run('paused')
+    expect(busy().filter(Boolean)).toEqual([docB.id])
+    expect(notified).toHaveBeenCalledTimes(1)
+    run('succeeded')
+    expect(busy().filter(Boolean)).toEqual([])
+    expect(notified).toHaveBeenCalledTimes(2)
 
     // Closing Solution A closes ONLY Solution A's tabs; Solution B's tabs stay open!
     currentWorkspaces = [currentWorkspaces[1]!]
@@ -367,7 +382,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
         workspace: currentWorkspaces[0]!,
         workspaces: currentWorkspaces,
         activeSolutionId: currentWorkspaces[0]!.solutionId ?? null,
-        dirtyDocuments: []
+        dirtyDocuments: [],
+        executionsByPackage: {}
       }),
       subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
       onSolutionClosed: (cb: (ev: SsisSolutionClosedEvent) => void) => { closedListeners.add(cb); return { dispose: () => { closedListeners.delete(cb) } } },

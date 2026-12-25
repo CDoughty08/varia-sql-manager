@@ -245,7 +245,7 @@ const ssisColors: SsisCanvasColors = {
   success: '#34c77b', error: '#f05a5a', warning: '#e6a23c', blue: '#4da3ff', purple: '#a78bfa', teal: '#2dd4bf'
 }
 
-const planColors = { background: '#111', card: '#222', text: '#eee', muted: '#888', border: '#333', accent: '#68f', warning: '#fa0' }
+const planColors = { background: '#111', card: '#222', text: '#eee', muted: '#888', border: '#333', accent: '#68f', warning: '#fa0', overview: '#666' }
 const flowColors = { ...planColors, selection: '#334', success: '#2c6', error: '#e55', dots: '#444' }
 
 function sizedRoot(width = 800, height = 500, parent: HTMLElement = document.body): HTMLDivElement {

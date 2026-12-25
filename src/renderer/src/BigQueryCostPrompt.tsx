@@ -261,7 +261,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, 
       manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
       onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
       status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
-      <div id={describedBy} ref={bodyRef}>
+      <div id={describedBy} ref={bodyRef} className="bigquery-cost-copy">
         <p className="bigquery-cost-sentence">{text.sentence}</p>
         <p className="field-note">{text.note}</p>
       </div>
@@ -274,7 +274,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, 
     manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
     onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
     status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
-    <div id={describedBy} ref={bodyRef}>
+    <div id={describedBy} ref={bodyRef} className="bigquery-cost-copy">
       <p className="bigquery-cost-sentence">{text.sentence}</p>
       <ul className="bigquery-cost-project-list" aria-label="BigQuery project cost breakdown">
         {text.rows.map(row => <li key={row.connectionId} className="bigquery-cost-project-row">

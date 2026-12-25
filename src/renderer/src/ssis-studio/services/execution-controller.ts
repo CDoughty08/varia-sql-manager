@@ -1,4 +1,5 @@
 import {
+  dataViewerIsLive,
   ssisDataViewerLimits,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerControlInput,
@@ -28,7 +29,7 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { LongRunService } from '../../services/long-runs'
 import type { SsisExecutionEventReducer } from './execution-reducer'
-import { unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
+import { isExecutionActive, unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
 
 export interface ExecutionScopeFilter {
@@ -123,7 +124,7 @@ export class SsisExecutionController {
     const targetPackages = this.resolveTargetPackages(scope)
     return Object.entries(snap.executionsByPackage).filter(([pkgId, exec]) => (
       (!targetPackages || targetPackages.has(pkgId))
-      && (exec.status === 'running' || exec.status === 'paused' || exec.status === 'starting')
+      && isExecutionActive(exec)
     ))
   }
 
@@ -290,7 +291,7 @@ export class SsisExecutionController {
     const pkgViewers = snap.liveViewersByPackage[packageId]
     if (!pkgViewers) return
     for (const viewer of Object.values(pkgViewers)) {
-      if (viewer.runId && viewer.state !== 'detached' && viewer.state !== 'completed') {
+      if (viewer.runId && dataViewerIsLive(viewer.state)) {
         void this.controlDataViewer({ runId: viewer.runId, viewerId: viewer.viewerId, action: 'detach' }).catch(() => {})
       }
     }
@@ -341,7 +342,7 @@ export class SsisExecutionController {
     this.host.patch({
       executionsByPackage: {
         ...this.host.getSnapshot().executionsByPackage,
-        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0 }
+        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, trimmedCount: 0 }
       }
     })
   }

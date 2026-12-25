@@ -93,7 +93,7 @@ import { PeekService } from '../explorer/PeekService'
 import { PeekTabService } from '../explorer/PeekTabService'
 import { BigQueryPropertiesService } from '../explorer/BigQueryPropertiesService'
 import { ObjectDiffService } from '../diff/ObjectDiffService'
-import { JobDiffService } from '../agent/JobDiffService'
+import { focusJobDiff, JobDiffService } from '../agent/JobDiffService'
 import { InspectorService } from '../services/inspector'
 import { inspectorContribution } from '../contributions/inspector'
 import type { ThemeService } from '../services/theme'
@@ -166,24 +166,25 @@ import { SsisPlacesService } from '../ssis/SsisPlacesService'
 import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
-import { JobActivityService } from '../agent/JobActivityService'
+import { focusJobActivity, JobActivityService } from '../agent/JobActivityService'
 import { SsisCandidateService } from '../agent/SsisCandidateService'
 import { LaunchCapacity } from '../services/launch-capacity'
-import { AgentRunService } from '../agent/AgentRunService'
-import { FleetJobActivityService } from '../agent/FleetJobActivityService'
+import { AgentRunService, focusAgentRun } from '../agent/AgentRunService'
+import { FleetJobActivityService, focusFleetJobs } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
-import { LogViewerService } from '../agent/LogViewerService'
+import { focusLogViewer, LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { createAgentJobStarts, followMergedTargets, type AgentJobStarts } from '../agent/AgentJobStarts'
 import { focusJobDocument, JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
+import { focusAgentObject, type AgentObjectKind } from '../agent/AgentObjectDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec, type AlertDocumentService, type OperatorDocumentService, type OperatorsDocumentService } from '../agent/AlertOperatorDocumentService'
 import { agentContribution } from '../contributions/agent'
 import { AgentOverviewService, focusAgentOverview } from '../agent/AgentOverviewService'
 import { createAgentOverviewFixes } from '../agent/agent-overview-fixes'
 import { agentObjectsContribution } from '../contributions/agent-objects'
-import { SchedulesService } from '../agent/SchedulesService'
+import { focusSchedules, SchedulesService } from '../agent/SchedulesService'
 import { ProxyDocumentService } from '../agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
@@ -847,7 +848,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisLongRuns = ssisStudio.useLongRuns(longRuns)
   const disconnectPrompts = new DisconnectPromptService()
   const disconnectCoordinator = createDisconnectCoordinator({
-    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts,
+    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts, closeRunningJob: () => settings.get('queryExecution.bigQuery.closeRunningJob'),
     detached: (targetId, handle) => targets.detached(targetId, handle),
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
@@ -949,7 +950,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       if (kind === 'error') commands.reportError(message)
       else if (kind === 'warning') commands.reportWarning(message)
       else notifications.notify({ severity: 'info', message })
-    }
+    },
+    toast: toast => { notifications.notify(toast) }
   })
   const ssisPlaces = new SsisPlacesService({ api })
   const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
@@ -1020,26 +1022,18 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
     focus: (id, part) => focusLater(() => { focusJobDocument(id, part) })
   })
-  // The alert and operator documents and the grid (AG-7): the first field of a new one, otherwise the section list.
-  const agentObjectFocus = (attribute: string) => (id: string) => focusLater(() => {
-    const root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
-    ;(root?.querySelector<HTMLElement>('[data-agent-object-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
-  })
-  const alertDocuments = new AlertOperatorDocumentService(alertSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('data-agent-alert') })
-  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('data-agent-operator') })
-  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('data-agent-operators') })
+  // The alert, operator, proxy and Credential documents and the operators grid: the first field of a new one, the grid's cell, otherwise the section list.
+  const agentObjectFocus = (kind: AgentObjectKind) => (id: string) => focusLater(() => { focusAgentObject(kind, id) })
+  const alertDocuments = new AlertOperatorDocumentService(alertSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('alert') })
+  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('operator') })
+  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('operators') })
   // The Schedules document (AG-6c): Manage Schedules, and New › Schedule… with a new schedule in its editor.
   const schedules = new SchedulesService({
     api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) },
-    focus: (id, target) => focusLater(() => findInWindows(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus())
+    focus: (id, target) => focusLater(() => { focusSchedules(id, target) })
   })
-  // The proxy and Credential documents (AG-8b): New's name field, else the first section's item in the list.
-  const focusAgentObject = (attribute: string, field: string) => (id: string) => focusLater(() => {
-    const root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
-    ;(root?.querySelector<HTMLElement>(`[${field}]:not(:disabled)`) ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
-  })
-  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: focusAgentObject('data-agent-proxy', 'data-agent-proxy-focus') })
-  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: focusAgentObject('data-credential', 'data-credential-focus') })
+  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('proxy') })
+  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('credential') })
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
@@ -1050,7 +1044,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
-    focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => { focusJobActivity(id) }),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const ssisCandidates = new SsisCandidateService({
@@ -1060,19 +1054,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const agentRuns = new AgentRunService({
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
-    focus: id => focusLater(() => findInWindows(`[data-agent-run="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => { focusAgentRun(id) }),
     notify: toast => { notifications.notify(toast) },
     viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
     starts,
-    focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    focus: id => focusLater(() => { focusFleetJobs(id) })
   })
-  const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
+  const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, documents, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
     api, documents, panes, groups: editorGroups, live, connections, notices: notifications, targetIdOf,
-    focus: id => focusLater(() => findInWindows(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => { focusLogViewer(id) }),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
     recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
     // A SQL Server Recycle renames every SQL Server error log: Management › SQL Server Logs reloads if listed.
@@ -1178,10 +1172,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel)
       }
     },
-    focus: id => focusLater(() => {
-      const root = findInWindows(`[data-agent-job-diff="${CSS.escape(id)}"]`)
-      root?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
-    })
+    focus: id => focusLater(() => { focusJobDiff(id) })
   })
   const peekTabs = new PeekTabService({
     peek, documents, connections, targetIdOf, tableProperties, bigQueryProperties,
@@ -1341,7 +1332,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const followCategories = followJobCategories(explorer, connections, jobCategories)
   const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
-    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
+    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
   const statementPreview = new StatementPreviewService({
     platform,
@@ -1815,7 +1806,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
-    jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
+    jobCategoryContribution({ commands, documents, explorer, jobActivity, quickInput, categories: jobCategories }),
     followCategories,
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),

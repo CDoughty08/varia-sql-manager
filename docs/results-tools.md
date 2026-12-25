@@ -17,8 +17,9 @@ After upgrading, the workbench removes the old output panels from SQL layouts. I
 open **Details** to check affected layouts and **Results guide** for the new controls. To put output on a
 second monitor, move the query there.
 
-- **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F6** moves focus between
-  that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
+- **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F5** runs the query again while the focus is anywhere in its output, such as after a click on its text or a blank part.
+  An F5 shortcut of your own goes first there. **Options › Environment › Shortcuts** lists this one with the scope **Query Output**; removing it keeps F5 in the editor.
+  **F6** moves focus between that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
   An ordinary run opens output when it starts. If you hide output during the run, it opens again on completion
   without changing your active tab or window.
 - **Output hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in
@@ -53,7 +54,9 @@ where a `SELECT *` stood stops naming for the rest of the batch.
 
 Right-click a header or cell, or press Shift+F10 in the grid. The grid menu and **More results tools** keep the
 query and result you chose when you opened the menu. If you rerun the query or replace the result, reopen the menu
-on the new result. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
+on the new result. A header's menu is shorter than a cell's: it leaves out **Preview Cell**, and **Compare Results…**, **Pin as
+Baseline…**, **Pivot Results…**, the **View** switches other than **Column Profile**, **Export All Results to Excel…** and
+**Close Results**, which **More results tools** also has. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
 to column commands in Tools > Options > Environment > Shortcuts.
 
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { commandIds } from '../src/shared/commands/catalog'
 import { defaultRules, resolveKeybinding, type Platform } from '../src/shared/commands/keybindings'
@@ -10,8 +10,12 @@ import { lessonCommand, lessonShortcut, settingValueLabel } from '../src/shared/
 import { defaultSettings, settingKeys } from '../src/shared/settings/catalog'
 import { defaultTierBDisplayName } from '../src/shared/ssis-studio/scripts'
 import { HelpService } from '../src/renderer/src/help/HelpService'
+import GuidePage from '../src/renderer/src/help/GuidePage'
+import Variants from '../src/renderer/src/help/Variants'
+import { activityPanes, paneSpecs } from '../src/shared/activity/catalog'
+import ActivityMonitorGuide from '../src/renderer/src/help/guides/activity-monitor'
 import HelpDocument, { guideLoaders } from '../src/renderer/src/help/HelpDocument'
-import { GuideAction } from '../src/renderer/src/help/References'
+import { CommandRef, GestureRef, GuideAction, SettingRef } from '../src/renderer/src/help/References'
 import { BigQueryResultsSample, MultiServerSample, SsisStudioWorkflowSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome, ssisStudioSampleSummary } from '../src/renderer/src/help/Samples'
 import {
   SsisAnalyzeTrioVisual,
@@ -263,7 +267,10 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(cpExecHtml).toContain('dts-facade/')
 
       const runHtml = render(enabled, createElement(SsisRunAndGanttVisual))
-      expect(runHtml).toContain('Pause at Start')
+      // As the app shows it: one Paused chip, and red only for what failed, which this run did not.
+      expect(runHtml).toContain('Paused</span>')
+      expect(runHtml).not.toContain('PID')
+      expect(runHtml).not.toContain('is-critical')
       expect(runHtml).toContain('Live Data Viewer')
       expect(runHtml).toContain('+42% vs avg')
 
@@ -298,7 +305,8 @@ describe('contextual references', () => {
   it.each<Platform>(['win32', 'linux', 'darwin'])('uses effective rules in lesson focus on %s', platform => {
     const rules = defaultRules(platform)
     expect(lessonShortcut('query.execute', 'queryEditor', platform, rules)).toBe('F5')
-    expect(lessonShortcut('query.execute', 'resultsGrid', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('query.execute', 'resultsGrid', platform, rules)).toBe('F5')
+    expect(lessonShortcut('query.executeStatementAtCaret', 'resultsGrid', platform, rules)).toBeUndefined()
     expect(lessonShortcut('output.copy', 'resultsGrid', platform, rules)).toBe(platform === 'darwin' ? '⌘C' : 'Ctrl+C')
     expect(lessonShortcut('output.goToResult1', 'resultsGrid', platform, rules)).toBe(platform === 'darwin' ? '⌘1' : 'Ctrl+1')
     expect(lessonShortcut('output.goToLastResult', 'resultsGrid', platform, rules)).toBe(platform === 'darwin' ? '⌘9' : 'Ctrl+9')
@@ -366,7 +374,49 @@ describe('contextual references', () => {
   })
 })
 
+describe('references in guide text', () => {
+  it('keep a sentence whole: a setting and a gesture are links, and a command without a key says nothing about keys', () => {
+    const fixture = { ...workbenchFixture(), platform: 'win32' as const }
+    try {
+      const render = (child: ReactElement) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: child }))
+      const inline = render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders' }))
+      expect(inline).toMatch(/<button type="button" class="link-button" title="Open Options › [^"]+">Include column headers when copying the results: Off<\/button><\/span>$/)
+      expect(inline).not.toContain('Open this Options page')
+      // A setting on a line of its own has room for the page's path and a button.
+      expect(render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders', ownLine: true }))).toContain('aria-label="Open this Options page for Include column headers when copying the results"')
+      expect(render(createElement(GestureRef, { id: 'grid.addToSelection' }))).toMatch(/<button type="button" class="link-button"[^>]*>[^<]+<\/button> <span>[^<]+<\/span><\/span>$/)
+      const text = (html: string) => html.replace(/<[^>]+>/g, '')
+      expect(text(render(createElement(CommandRef, { id: 'file.new', context: 'workbench' })))).toMatch(/ › New Query .+ \(.+\)$/)
+      expect(lessonShortcut('deadlocks.recent', 'workbench', fixture.platform, fixture.keybindings.getRules())).toBeUndefined()
+      expect(text(render(createElement(CommandRef, { id: 'deadlocks.recent', context: 'workbench' })))).toBe('View › View Recent Deadlocks…')
+    } finally { fixture.dispose() }
+  })
+})
+
+describe('sample variants', () => {
+  it('shows the chosen variant first and holds the others\' room without exposing them', () => {
+    const render = (shown: number, inline?: boolean) => renderToStaticMarkup(createElement(Variants<string>, { of: ['Pause', 'Resume'], shown, inline, children: label => label }))
+    expect(render(0)).toBe('<div class="help-variants"><div>Pause</div><div aria-hidden="true">Resume</div></div>')
+    expect(render(1, true)).toBe('<span class="help-variants"><span>Resume</span><span aria-hidden="true">Pause</span></span>')
+  })
+})
+
 describe('read-only guide document', () => {
+  it('keeps only the title above the text, and starts the text with the summary', () => {
+    const fixture = workbenchFixture()
+    try {
+      fixture.help.open('connect')
+      const documentId = fixture.help.getSnapshot().documentId!, { summary, sections } = guideMetadata('connect')
+      const render = (child: ReactElement) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: child }))
+      // The guide's module has not loaded here, so this is the pinned frame alone.
+      expect(render(createElement(HelpDocument, { documentId }))).not.toContain(summary)
+      const page = render(createElement(GuidePage<'connect'>, { id: 'connect', documentId, content: Object.fromEntries(sections.map(section => [section.id, section.id])) as never }))
+      const column = page.indexOf('document-sections'), lead = page.indexOf(summary)
+      expect(column).toBeGreaterThan(-1)
+      expect(lead).toBeGreaterThan(column)
+      expect(page.indexOf('help-prose')).toBeGreaterThan(lead)
+    } finally { fixture.dispose() }
+  })
   it('keeps guides available while the backend starts and follows real command availability for actions', async () => {
     const fixture = workbenchFixture()
     try {
@@ -420,6 +470,9 @@ describe('read-only guide document', () => {
       expect(fixture.help.getSnapshot().route).toEqual({ kind: 'guide', id: 'results' })
       await fixture.commands.execute('preferences.options', { settingsPage: 'queryResults.sqlServer.grid' }, 'toolbar')
       expect(fixture.settings.dialog.getSnapshot()).toMatchObject({ open: true, page: 'queryResults.sqlServer.grid' })
+      const page = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(ActivityMonitorGuide, { documentId: fixture.help.getSnapshot().documentId! }) })).replaceAll('&amp;', '&')
+      for (const pane of activityPanes) expect(page()).toContain(paneSpecs[pane].title)
+      expect(page()).not.toContain('Processes')
       fixture.help.open('../private-server')
       const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(HelpDocument, { documentId: fixture.help.getSnapshot().documentId! }) }))
       expect(html).toContain('This guide is not available')

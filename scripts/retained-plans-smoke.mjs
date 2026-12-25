@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, estimateChip, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page, queryName
@@ -249,6 +249,7 @@ try {
     expect(await snapshots().inputValue()).not.toBe(removed)
     // Mode and returned session identity are retained with a session-aware estimate after history removal.
     await query()
+    await estimateChip(page).click()
     await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
     await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
     await showHistory(); await snapshots().selectOption({ index: 0 })

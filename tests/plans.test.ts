@@ -31,6 +31,8 @@ describe('execution plans', () => {
     expect(result.statements.map(entry => entry.nodes[0].id)).toEqual(['first:root', 'last:root'])
     expect(result.statements[1].nodes[1].parentId).toBe('last:root')
     expect(result.notices[0]).toContain('broken: Truncated plan.')
+    expect(result.incomplete).toBe(true)
+    expect((await loadPlanSources([sources[0]], async () => ({ ok: true, value: document }), new AbortController().signal)).incomplete).toBe(false)
   })
   it('stops loading after cancellation and reports a single invalid source without a misleading graph', async () => {
     const controller = new AbortController()
@@ -49,6 +51,8 @@ describe('execution plans', () => {
     expect(result.statements).toHaveLength(maxQueryPlanDocuments)
     expect(result.statements.at(-1)).toMatchObject({ id: 'plan-63:s', sourceKey: 'plan-63' })
     expect(result.notices[0]).toContain('Choose an XML source to open any retained plan.')
+    // Every document drawn is fine, but some are missing.
+    expect(result.incomplete).toBe(true)
   })
   it('allows large plans to save and recover while retaining ordinary SQL document limits', () => {
     const content = 'x'.repeat(5_000_001)

@@ -114,6 +114,8 @@ internal sealed class DataViewerSession : IDisposable
     public const int MaxColumns = 512;
     public const int MaxCellChars = 4_000;
     public const int MaxBatchWireBytes = 192 * 1024;
+    /// <summary>Rows in one batch event. Main rejects a larger one (<c>ssisDataViewerLimits.maxBatchRows</c>).</summary>
+    public const int MaxBatchRows = 4_096;
     public const int MaxViewersPerRun = 16;
     public const int MaxBlobPreviewBytes = 32;
     private const int EnvelopeHeadroomBytes = 512;
@@ -130,6 +132,8 @@ internal sealed class DataViewerSession : IDisposable
     private bool paused;
     private int stepPending;
     private bool detached;
+    /// <summary>The user detached the viewer, or its path ended: nothing is left to say when the run ends.</summary>
+    private bool settled;
     private bool disposed;
     private bool pausedAnnounced;
     private int iterationIndex;
@@ -230,6 +234,7 @@ internal sealed class DataViewerSession : IDisposable
 
                 case "detach":
                     detached = true;
+                    settled = true;
                     paused = false;
                     stepPending = 0;
                     detachEvent.Set();
@@ -253,6 +258,10 @@ internal sealed class DataViewerSession : IDisposable
     public void OnPreExecute(IReadOnlyList<DataViewerColumnMeta> resolvedColumns, int optimizedOutColumns, bool colsTruncated = false)
     {
         var iter = Interlocked.Increment(ref iterationIndex);
+        lock (stateGate)
+        {
+            if (!detached) settled = false;
+        }
         Volatile.Write(ref optimizedOutCount, Math.Max(0, optimizedOutColumns));
         Volatile.Write(ref columnsTruncated, colsTruncated);
 
@@ -457,7 +466,8 @@ internal sealed class DataViewerSession : IDisposable
                 continue;
             }
 
-            if (currentBatch.Count > 0 && currentBatchEstimatedBytes + rowUtf8Bytes > maxBatchWireBytes)
+            if (currentBatch.Count >= MaxBatchRows
+                || (currentBatch.Count > 0 && currentBatchEstimatedBytes + rowUtf8Bytes > maxBatchWireBytes))
             {
                 EmitBatchChunk(currentBatch, iter, bufIdx, endOfRowset: false);
                 currentBatch = new List<List<object?>>();
@@ -494,8 +504,25 @@ internal sealed class DataViewerSession : IDisposable
 
     public void OnPostExecute()
     {
-        if (IsDetached) return;
+        lock (stateGate)
+        {
+            if (detached || disposed) return;
+            settled = true;
+        }
         EmitStatus("completed");
+    }
+
+    /// <summary>
+    /// Sends the final row counts of a viewer whose path a failure or Stop cut short, once nothing counts rows any more.
+    /// </summary>
+    public void ReportRelease()
+    {
+        lock (stateGate)
+        {
+            if (settled || Volatile.Read(ref iterationIndex) == 0) return;
+            settled = true;
+        }
+        EmitStatus("released");
     }
 
     public static string FormatBinarySummary(byte[]? bytes, long? totalByteLength = null)
@@ -804,6 +831,19 @@ internal static class DataViewerSessionRegistry
         if (list is null) return;
         foreach (var session in list)
             session.Dispose();
+    }
+
+    /// <summary>Has each viewer that a failure or Stop cut short send its final row counts. Call it once the package has ended.</summary>
+    public static void ReportReleases(string runId)
+    {
+        List<DataViewerSession>? list;
+        lock (RunGate)
+        {
+            ViewersByRun.TryGetValue(runId, out list);
+        }
+        if (list is null) return;
+        foreach (var session in list)
+            session.ReportRelease();
     }
 
     /// <summary>Unregisters and disposes wait handles for all viewers of a run after ExecuteInMemory finishes.</summary>

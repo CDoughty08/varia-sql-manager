@@ -20,7 +20,7 @@ describe('shared control styles', () => {
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
     expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
     // Prose for reading is a step larger than the controls.
-    expect(value('.help-home, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
+    expect(value('.help-home, .help-intro, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
     // Activity Monitor's filter keeps its width, whatever the text size.
     expect(['flex', 'min-width', 'max-width'].map(property => value('.activity-filter-box', property))).toEqual(['1 1 160px', '160px', '320px'])
     expect(value('button, input, select, textarea', 'font')).toBe('inherit')
@@ -60,6 +60,10 @@ describe('shared control styles', () => {
     })
     expect(mac.map(([part]) => part)).toEqual(['.title-bar-caption', '[data-fold="1"]', '[data-fold="2"]', '.workspace-switch-name > .tab-label'])
     for (const [index, need] of [483, 459, 394, 338].entries()) expect(mac[index]![1], mac[index]![0]).toBeGreaterThanOrEqual(need)
+    // The marks of the workspaces' tabs, which say that something runs, stay in the narrowest bar.
+    const hidden = rules.filter(({ selector, at, declarations }) => /workspace-switch|title-bar-left/.test(selector) && at.some(rule => rule.startsWith('@container title-bar')) && declarations.some(({ property, value }) => property === 'display' && value === 'none')).map(({ selector }) => selector).join('\n')
+    expect(hidden).toContain('.workspace-switch-count')
+    expect(hidden).not.toMatch(/data-icon|\.icon|\.codicon|status-dot/)
     // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
     const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
     expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
@@ -100,6 +104,43 @@ describe('shared control styles', () => {
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
+  })
+  it('writes the plan lists of Plan History and a comparison like the buttons beside them, clear of their labels', () => {
+    const inFile = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    for (const [row, size] of [['.retained-plan-controls', '.retained-plan-controls'], ['.comparison-controls', '.plan-comparison']]) {
+      expect(inFile(size, 'font-size'), row).toBe('var(--varia-size-xs)')
+      for (const part of ['select', 'button']) expect(inFile(`${row} ${part}`, 'font-size'), `${row} ${part}`).toBe('inherit')
+      expect(inFile(`${row} label`, 'font-size'), row).toBeUndefined()
+      expect(inFile(`${row} label`, 'gap'), row).toBe('var(--varia-space-2)')
+    }
+    // The shared field is as tall as a button, and its ring stays inside it.
+    for (const file of ['RetainedPlans', 'PlanComparison']) for (const [tag] of readFileSync(`src/renderer/src/plans/${file}.tsx`, 'utf8').matchAll(/<select\b[^>]*/g)) expect(tag, file).toContain('className="ui-field"')
+    // The state of a running query and the counts keep the row's gap, so a chip joining the end of the toolbar moves neither.
+    expect(inFile('.plan-tools-fact', 'margin-left')).toBeUndefined()
+    expect(inFile('.plan-tools-count', 'justify-content')).toBeUndefined()
+  })
+  it('keeps the plan toolbar one bar high, with its controls in place while a plan loads', () => {
+    // Both rules are for the same element, so the later one wins.
+    const heights = base.filter(rule => ['.scroll-strip', '.plan-tools', '.deadlock-toolbar'].includes(rule.selector) && rule.declarations.some(item => item.property === 'height')).map(rule => rule.selector)
+    expect(heights).toEqual(['.scroll-strip', '.plan-tools', '.deadlock-toolbar'])
+    // The lists have one width whatever they hold, the counts take none, and scroll arrows come after the controls.
+    expect(value('.plan-tools select', 'width')).toMatch(/^\d+px$/)
+    expect(value('.plan-tools select', 'min-width')).toBeUndefined()
+    expect(value('.plan-tools-count', 'width')).toBe('0')
+    // In a narrow toolbar the chips keep their icon and number, without the words. A notice that something is missing keeps its word, to differ from the missing index chip.
+    const narrow = rules.filter(rule => rule.at.join() === '@container plan-tools (max-width: 819px)' && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
+    expect(narrow.flatMap(rule => selectorAlternatives(rule.selector))).toEqual(['.plan-missing-index-word', '.plan-filter-pill-word', '.plan-tools .notices-chip:not([data-tone="warning"]) .notices-chip-word'])
+    expect(readFileSync('src/renderer/src/plans/PlanViewer.tsx', 'utf8')).toMatch(/<ScrollStrip className="plan-tools"[^>]* arrows="after"/)
+    // An operator's second line starts under its name, past the icon.
+    expect(value('.plan-operator-item small', 'padding-left')).toBe('calc(var(--varia-glyph-md) + var(--varia-space-1))')
+  })
+  it('draws no ring around a whole query output, which takes the focus when it is clicked', () => {
+    expect(value('.output-panel', 'outline')).toBe('none')
+  })
+  it('leaves the minimap visible under the pointer', () => {
+    const own = base.find(rule => rule.selector.startsWith('.plan-minimap-control:hover'))!
+    expect(own.declarations).toContainEqual(expect.objectContaining({ property: 'background', value: 'transparent' }))
+    expect(compare(specificity(own.selector), specificity('button:hover:not(:disabled)'))).toBeGreaterThan(0)
   })
   it('shows what the person stopped in the warning color, and information in the color of information', () => {
     for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
@@ -283,7 +324,7 @@ describe('shared control styles', () => {
     const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
     expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
     expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.agent-step-edit', '.property-value',
-      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.qh-item-select', '.agent-job-history-canvas'])
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.agent-job-history-canvas'])
     // An offset on the control itself would move the ring without naming it.
     const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
     expect(unnamed.map(({ selector }) => selector).filter(selector => !selector.endsWith('[data-menu-target]'))).toEqual([])
@@ -292,6 +333,47 @@ describe('shared control styles', () => {
     expect(thin.map(({ selector }) => selector)).toEqual([])
     // The breadcrumb cuts long names off, but not the ring outside its links.
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
+  })
+
+  it('draws a Query History entry\'s ring once, around its whole card', () => {
+    expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
+    const card = '.qh-item:has(> .qh-item-select:focus-visible)'
+    expect([value(card, 'outline'), value(card, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+    // In a contrast theme the ring has the text's color, which a page can have too: the card's fill shows on both sides of it.
+    const contrast = allRules.filter(({ at, selector }) => at.some(rule => rule.includes('forced-colors: active')) && selector === '.qh-item.is-selected:has(> .qh-item-select:focus-visible)').flatMap(({ declarations }) => declarations)
+    expect(contrast.map(({ property, value }) => [property, value])).toEqual([['outline-color', 'HighlightText'], ['outline-offset', '-4px']])
+  })
+
+  it('spaces a guide\'s button from the text below it, and draws Read guide as a link', () => {
+    expect(value('.help-prose > .document-verb', 'margin-bottom')).toBe('var(--varia-space-3)')
+    expect(value('.help-card-open', 'color')).toBe(value('.link-button', 'color'))
+  })
+
+  it('keeps every variant of a guide\'s sample in one place, unseen but measured', () => {
+    expect(value('.help-variants > *', 'grid-area')).toBe('1 / 1')
+    expect(value('.help-variants > [aria-hidden="true"]', 'visibility')).toBe('hidden')
+    // A shorter pill in the room of the longest still ends at the card's edge.
+    expect(value('.help-ssis-card-head > .help-variants', 'justify-items')).toBe('end')
+    // So does whatever follows a title or a row's label, beside it or on a line below, in every row that wraps.
+    const wrapping = base.filter(({ selector, declarations }) => selector.startsWith('.help-') && ['flex-wrap: wrap', 'justify-content: space-between'].every(wanted => declarations.some(({ property, value }) => `${property}: ${value}` === wanted)))
+    expect(wrapping.length).toBeGreaterThan(5)
+    const atEdge = base.find(({ selector }) => /^:is\(\.help-ssis-.*\) > :not\(:first-child\)$/.test(selector))!
+    expect(atEdge.declarations).toEqual([{ property: 'margin-inline-start', value: 'auto' }])
+    expect(/^:is\((.*?)\)/.exec(atEdge.selector)![1].split(', ').sort()).toEqual(wrapping.map(({ selector }) => selector).sort())
+    expect(value('.help-ssis-card-head > .help-ssis-legend', 'justify-content')).toBe('flex-end')
+    // In a step, which stacks its parts, a pill is as wide as its text.
+    expect(value('.help-ssis-step-box > .help-ssis-pill', 'align-self')).toBe('flex-start')
+    expect(value('.help-ssis-branch > .help-ssis-pill', 'align-self')).toBe('center')
+  })
+
+  it('gives the guides\' home page the header of the guides it opens', () => {
+    expect(value('[data-help-document] .document-title', 'font-size')).toBe('var(--varia-size-xl)')
+    expect(value('[data-help-document] .document-header', 'min-height')).toBe('calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2))')
+    // One row in a narrow tab too, where other documents put their buttons on a line below the title.
+    expect(value('[data-help-document] .document-header, [data-help-document] .document-heading', 'flex-wrap')).toBe('nowrap')
+    expect(value('[data-help-document] .document-actions', 'flex')).toBe('none')
+    const narrow = allRules.filter(({ at, selector }) => at.some(rule => rule.includes('max-width: 500px')) && selector === '[data-help-document] .document-title, .help-intro h2').flatMap(({ declarations }) => declarations)
+    expect(narrow.find(({ property }) => property === 'font-size')?.value).toBe('var(--varia-size-lg)')
   })
 
   it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {
@@ -567,6 +649,14 @@ describe('forced colors', () => {
     expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])
     // A disabled one of the buttons that stay in the tab order is gray, as the system's.
     expect(having('.qh-options-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
+    // The theme fades it at rest and under the pointer; both keep the full strength of that gray here.
+    const estimate = '.estimated-plan-popover-actions > .ui-button[aria-disabled="true"]'
+    for (const selector of [estimate, `${estimate}:hover`]) {
+      const own = forced.filter(rule => selectorAlternatives(rule.selector).includes(selector)).flatMap(({ declarations }) => declarations)
+      expect(own, selector).toEqual(expect.arrayContaining([{ property: 'color', value: 'GrayText' }, { property: 'opacity', value: '1' }]))
+    }
+    // Nor does its label take the hover color in the themes.
+    expect(value(`${estimate}, ${estimate}:hover`, 'color')).toBe('var(--varia-button-secondaryForeground)')
   })
 
   it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {
@@ -590,7 +680,7 @@ describe('forced colors', () => {
   })
 
   it('keeps the keys and swatches that carry a color, and tells run outcomes apart by the pattern the chart draws', () => {
-    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
+    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend', '.bq-timeline-key'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
     // Wherever a connection's color shows, not in the query bar alone.
     expect(forced.some(({ selector, declarations }) => selectorParts(selector).includes('.connection-swatch') && declarations.some(({ property }) => property === 'forced-color-adjust'))).toBe(true)
     const outcomes = Object.keys(outcomePattern).map(outcome => JSON.stringify(forced.find(({ selector }) => selector.startsWith(':is(.agent-job-history-legend') && selector.includes(`"${outcome}"`))?.declarations.filter(({ property }) => property !== 'box-shadow')))
@@ -611,10 +701,14 @@ describe('forced colors', () => {
   it('keeps the bars and color dots inside a selected row, in colors that show on its fill', () => {
     const cleared = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'background-color' && value === 'transparent !important'))
     expect(cleared).toHaveLength(1)
-    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.ssis-sol-color-dot', '.agent-step-track > i']))
+    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.live-dot', '.ssis-corner-count', '.ssis-sol-color-dot', '.agent-step-track > i']))
     const marks = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.map(({ value }) => value)
     expect(marks('.agent-job-history-legend, .agent-step-track')).toEqual(['CanvasText', 'Canvas'])
     expect(marks('.agent-job-history-steps tr[aria-selected="true"] .agent-step-track')).toEqual(['HighlightText', 'Highlight'])
+    // Over the icon of a chosen button: the dot of a live run, and the disc that parts a dot or a count from the icon.
+    const inside = (mark: string) => forced.find(({ selector }) => selector.includes('.ssis-dock-tab.is-active') && selector.includes('.ssis-run-btn.is-pressed') && selector.endsWith(` ${mark}`))?.declarations.map(({ value }) => value)
+    expect(inside('.live-dot')).toEqual(['HighlightText'])
+    expect(inside('.ssis-corner-count')).toEqual(['Highlight', '0 0 0 1px Highlight'])
   })
 
   it('never takes the ring of a button that keeps its own colors from the theme', () => {
@@ -653,5 +747,41 @@ describe('forced colors', () => {
     expect([...new Set(Object.values(colors))].sort()).toEqual(['rgb(1, 1, 1)', 'rgb(2, 2, 2)', 'rgb(3, 3, 3)', 'rgb(4, 4, 4)'])
     for (const [text, fill] of [[colors.text, colors.card], [colors.victimFg, colors.victimBg], [colors.victimPillFg, colors.victimPillBg], [colors.ownerBadgeFg, colors.ownerBadgeBg], [colors.waiterBadgeFg, colors.waiterBadgeBg]]) expect(text).not.toBe(fill)
     expect(colors.accent).not.toBe(colors.border)
+    // The survivor's badge has the fill of its card, so only its outline shows it.
+    expect(colors.survivorBorder).not.toBe(colors.survivorBg)
+  })
+
+  it('draws a refused value in the error color under its field, a warning in its own, and Peek\'s notes at the size of the facts', () => {
+    expect(value('.field-note[data-tone="error"]', 'color')).toBe('var(--varia-errorForeground)')
+    expect(value('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
+    expect([value('.peek-note', 'font-size'), value('.peek-note', 'line-height')]).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
+    // The job's SQL is as tall as its text there, not as the pane, so one line needs no scrollbar.
+    const definition = base.findIndex(rule => rule.selector === '.peek-definition'), sql = base.findIndex(rule => rule.selector === '.bq-jobs-sql')
+    expect([value('.bq-jobs-sql', 'min-height'), definition >= 0 && sql > definition]).toEqual(['0', true])
+  })
+
+  it('draws the File view\'s Switch to Split view as a bordered button, high contrast included', () => {
+    expect([value('.cross-engine-switch-btn', 'border-color'), value('.cross-engine-switch-btn', 'height')]).toEqual(['currentColor', value('.cross-engine-guard-next, .cross-engine-guard-open', 'height')])
+    expect(having('.cross-engine-switch-btn', 'border-color', 'CanvasText')).toBe(true)
+  })
+
+  it('keeps the day\'s BigQuery total on one line, and the cost hygiene badge, its icons and its popover in one tone', () => {
+    expect([value('.bigquery-spend-total', 'flex'), value('.bigquery-spend-total', 'white-space')]).toEqual(['none', 'nowrap'])
+    expect(value('.bigquery-hygiene-trigger[data-tone="warning"] > .bigquery-hygiene-badge', 'border-color')).toBe(value('.state-chip-popover[data-tone="warning"]', 'border-color'))
+    expect(value('.bigquery-hygiene-item[data-tone="warning"] .bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsWarningIcon-foreground)')
+    expect(value('.bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsInfoIcon-foreground)')
+  })
+
+  it('spaces the cost prompt\'s blocks, and draws a grid\'s plain strip as a description', () => {
+    expect([value('.bigquery-cost-copy', 'display'), value('.bigquery-cost-copy', 'flex-direction'), value('.bigquery-cost-copy', 'gap')]).toEqual(['flex', 'column', 'var(--varia-space-2)'])
+    // The rule above holds the prompt's text only while the prompt draws it in that box.
+    expect(readFileSync('src/renderer/src/BigQueryCostPrompt.tsx', 'utf8')).toContain('className="bigquery-cost-copy"')
+    expect([value('.rg-strip.plain', 'color'), value('.rg-strip', 'color')]).toEqual(['var(--varia-descriptionForeground)', 'var(--varia-resultsGrid-truncationForeground)'])
+  })
+
+  it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
+    expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
+    // The widths CrossEngineEditor counts with.
+    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['104px', '184px'])
   })
 })

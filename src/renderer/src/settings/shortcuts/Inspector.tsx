@@ -8,7 +8,7 @@ import Icon from '../../Icon'
 import type { IconId } from '../../../../shared/icons'
 import CaptureField, { KeyCaps, type CaptureSource } from './CaptureField'
 import ConflictSheet, { captureFieldId } from './ConflictSheet'
-import { assignShortcut, removeRule, resetCommand, restoreRule, ruleScope, scopeTitle, verdictFor, type CommandRow } from './shortcut-draft'
+import { assignShortcut, bindingName, removeRule, resetCommand, restoreRule, ruleScopeTitle, verdictFor, type CommandRow } from './shortcut-draft'
 
 type MessageKind = ShortcutVerdict['verdict'] | 'info' | 'pending'
 const messageIcons: Readonly<Record<MessageKind, IconId>> = { ok: 'pass', warning: 'warning', shadow: 'layers', conflict: 'warning', refused: 'error', info: 'info', pending: 'info' }
@@ -55,7 +55,7 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
   const used = verdict ? [...verdict.conflicts, ...verdict.shadows.map(shadow => shadow.rule)] : []
   const describedBy = 'shortcuts-capture-hint'
   const hint = `Tab leaves the box; every other key is recorded, Escape and Enter included. ${platform === 'darwin' ? '⌘K' : 'Ctrl+K'} starts a two-part shortcut.`
-  const usedNames = used.map(rule => `${commandDescriptor(rule.command).title} (${scopeTitle(ruleScope(rule))})`).join(', ')
+  const usedNames = used.map(rule => `${commandDescriptor(rule.command).title} (${ruleScopeTitle(rule)})`).join(', ')
   return <section className="shortcuts-inspector" aria-label={`Shortcuts for ${row.title}`}>
     <div className="shortcuts-inspector-head"><strong>{row.title}</strong><span className="shortcuts-muted">{row.id}</span></div>
     <div className="shortcuts-inspector-columns">
@@ -66,8 +66,8 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
             <KeyCaps label={binding.label} source={binding.source} />
             <span className="shortcuts-muted">{binding.scopeTitle}{binding.source === 'removed' ? ' · removed' : binding.source === 'user' ? ' · yours' : ''}</span>
             {row.lock ? <span className="shortcuts-lock" title={row.lock.reason}><Icon name="lock" /></span>
-              : binding.source === 'removed' ? <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Restore ${binding.label.text}`} onClick={() => onChange(restoreRule(draft, binding.rule, platform))}>Restore</button>
-                : <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Remove ${binding.label.text}`} onClick={event => remove(event.currentTarget, index)}>Remove</button>}
+              : binding.source === 'removed' ? <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Restore ${bindingName(row, binding)}`} onClick={() => onChange(restoreRule(draft, binding.rule, platform))}>Restore</button>
+                : <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Remove ${bindingName(row, binding)}`} onClick={event => remove(event.currentTarget, index)}>Remove</button>}
           </li>) : <li className="shortcuts-muted">No shortcuts</li>}
         </ul>
         <div><button type="button" className="ui-button" data-control-variant="secondary" disabled={!row.changed} onClick={() => { scopeList.current?.focus(); onChange(resetCommand(draft, row.id, platform)) }}><Icon name="discard" />Reset command</button></div>

@@ -9,7 +9,7 @@ import { windows } from '../../core/windows'
 import { focusNowhere, isElement, returnFocusTo } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { closesDialogWindow } from '../../popouts/DialogWindow'
-import { ruleScope, scopeTitle } from './shortcut-draft'
+import { ruleScopeTitle } from './shortcut-draft'
 
 /** The id of the "Press shortcut keys" box, which Enter on a table row focuses. */
 export const captureFieldId = 'shortcuts-capture'
@@ -79,7 +79,7 @@ interface Props {
  * wins, or to cancel. There is no "keep both": effective rules never overlap.
  */
 export default function ConflictSheet({ label, commandTitle: title, scope, verdict, onReassign, onNarrower, onCancel }: Props) {
-  const others = [...new Set(verdict.conflicts.map(rule => `${commandDescriptor(rule.command).title} (${scopeTitle(ruleScope(rule))})`))]
+  const others = [...new Set(verdict.conflicts.map(rule => `${commandDescriptor(rule.command).title} (${ruleScopeTitle(rule)})`))]
   const narrower = verdict.narrowerScopes[0]
   return <Sheet title={`${label.text} is already used`} onCancel={onCancel} fallback={captureFieldId}>
     <p>{others.join(', ')} {others.length > 1 ? 'use' : 'uses'} <KeyCaps label={label} /> where {title} would ({shortcutScope(scope).title}). In a scope a key does one thing.</p>

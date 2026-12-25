@@ -226,7 +226,9 @@ describe('result diffs', () => {
     // No other cell or row rule paints a background image, or the shorthand that would clear the layers.
     const painting = screen.filter(rule => /\.rg-(c|row)\b/.test(rule.selector) && rule.declarations.some(item => item.property === 'background' || item.property === 'background-image'))
     expect(painting.map(rule => rule.selector).sort()).toEqual(['.rg-c.is-trunc::after', '.rg-c:is(.is-sel, .is-hit), .rg-row.hl .rg-c', '.rg-row.odd:where(:not(.hl, .tone-added, .tone-removed))',
-      '.rg-row.tone-error', '.rg-row.tone-muted', '.rg-row.tone-running', '.rg-row.tone-warning'].sort())
+      '.rg-row.tone-error', '.rg-row.tone-muted', '.rg-row.tone-running', '.rg-row.tone-warning', '.rg-waiting .rg-c.is-load:not(.is-err)::before'].sort())
+    // A placeholder bar draws the same layers over its own colour, as the ellipsis does.
+    expect(value('.rg-waiting .rg-c.is-load:not(.is-err)::before', 'background-image')).toBe(value('.rg-c.is-trunc::after', 'background-image'))
     // A changed half's row is not coloured: only its changed cells are.
     expect(screen.filter(rule => /\.rg-row\.tone-changed(Old|New)$/.test(rule.selector))).toEqual([])
     // The row header keeps its kind bar when selected: a shadow, which the selection's fill does not replace.

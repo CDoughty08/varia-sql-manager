@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fitToolbar, overflowMenuItem } from '../src/renderer/src/ssis-studio/ToolbarOverflow'
+import { fitToolbar, overflowFigure, overflowMenuItem } from '../src/renderer/src/ssis-studio/ToolbarOverflow'
 
 /** A toolbar `width` wide (its data-width) whose children are each `itemWidth` wide unless styled narrower; a folded child takes no width. */
 function toolbar(width: number, html: string, itemWidth = 100): HTMLElement {
@@ -78,6 +78,99 @@ describe('SSIS toolbar overflow', () => {
     }
   })
 
+  it('takes a text that is cut to less than a word away once every button is folded', () => {
+    const bar = toolbar(150, '<span data-overflow-text>Total</span><span data-overflow-text>Rows</span><button data-overflow-item>A</button>')
+    const texts = [...bar.querySelectorAll<HTMLElement>('[data-overflow-text]')]
+    // Whole while a button is shown, then the second one gives way.
+    const room = (index: number) => bar.querySelector('button')!.hasAttribute('data-overflowed') && index === 1 ? 20 : 100
+    texts.forEach((text, index) => { Object.defineProperty(text, 'clientWidth', { get: () => room(index) }); Object.defineProperty(text, 'scrollWidth', { get: () => 100 }) })
+    fitToolbar(bar)
+    expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
+    // A narrow button has room where the text was.
+    bar.dataset.width = '180'
+    bar.querySelector<HTMLElement>('button')!.style.width = '40px'
+    texts[1]!.style.width = '60px'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
+  })
+
+  it('shows a figure whole or not at all, the last one going first', () => {
+    const bar = toolbar(300, ['Total: 22ms', 'Critical Path: 22ms (96%)', 'Peak Parallelism: 2x'].map(text => `<span>${text}</span>`).join(''))
+    const figures = [...bar.querySelectorAll<HTMLElement>('span')]
+    for (const figure of figures) for (const [name, value] of Object.entries(overflowFigure)) figure.setAttribute(name, value)
+    // Every figure that goes gives its room to the ones left, which share it.
+    let room = 330
+    const shown = () => figures.filter(figure => !figure.hasAttribute('data-overflowed'))
+    for (const figure of figures) Object.defineProperties(figure, { clientWidth: { get: () => Math.min(120, Math.floor(room / shown().length)) }, scrollWidth: { get: () => 120 } })
+    fitToolbar(bar)
+    expect(shown().map(figure => figure.textContent)).toEqual(['Total: 22ms', 'Critical Path: 22ms (96%)'])
+    room = 200
+    fitToolbar(bar)
+    expect(shown().map(figure => figure.textContent)).toEqual(['Total: 22ms'])
+    room = 360
+    fitToolbar(bar)
+    expect(shown()).toHaveLength(3)
+  })
+
+  it('takes labels away a step at a time before it folds a button', () => {
+    const bar = toolbar(500, '<b data-overflow-label="2">Stop</b><button data-overflow-item>A</button><b data-overflow-label="1">Output</b><b data-overflow-label="1">Problems</b><button data-overflow-item>B</button>')
+    const gone = () => [...bar.querySelectorAll('[data-overflowed]')].map(item => item.textContent)
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual([])
+    bar.dataset.width = '480'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual(['Output', 'Problems'])
+    bar.dataset.width = '200'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual(['Stop', 'Output', 'Problems'])
+    bar.dataset.width = '150'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['B'])
+    bar.dataset.width = '500'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual([])
+  })
+
+  it('takes the last labels only once every button is folded, which gives the buttons their place back', () => {
+    const bar = toolbar(400, '<b data-overflow-label="last">Succeeded</b><i data-overflow-text="whole" style="width: 60px">95ms</i><button data-overflow-item>A</button><button data-overflow-item>B</button>')
+    const label = bar.querySelector('b')!, time = bar.querySelector('i')!
+    // The style sheet lets the time shrink only while every button is folded.
+    let room = 60
+    Object.defineProperties(time, { clientWidth: { get: () => label.hasAttribute('data-overflowed') || bar.querySelector('button:not([data-overflowed])') ? 60 : room }, scrollWidth: { get: () => 60 } })
+    const gone = () => [...bar.querySelectorAll('[data-overflowed]')].map(item => item.textContent)
+    const at = (width: number) => { bar.dataset.width = String(width); fitToolbar(bar); return gone() }
+    expect(at(360)).toEqual([])
+    expect(at(300)).toEqual(['B'])
+    expect(at(195)).toEqual(['A', 'B'])
+    // Nothing is left to fold.
+    expect(at(180)).toEqual(['Succeeded', 'A', 'B'])
+    // Without a wide label there is room for a button again.
+    label.style.width = '180px'
+    expect(at(200)).toEqual(['Succeeded', 'B'])
+    // The time would be cut, though the bar itself has room.
+    room = 50
+    label.style.width = '100px'
+    expect(at(195)).toEqual(['Succeeded', 'B'])
+  })
+
+  it('turns a row of choices into its list once every button is folded, which gives the buttons their place back', () => {
+    const bar = toolbar(600, '<span data-overflow-choice style="width: 340px"><button aria-selected="true">All</button></span><select></select><button data-overflow-item>Copy</button><button data-overflow-item>Clear</button>')
+    const choice = bar.querySelector('[data-overflow-choice]')!, list = bar.querySelector('select')!
+    // The style sheet shows the list exactly where the row is gone.
+    Object.defineProperty(list, 'style', { get: () => choice.hasAttribute('data-overflowed') ? {} : { display: 'none' } })
+    expect(fitToolbar(bar)).toEqual([])
+    bar.dataset.width = '400'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['Copy', 'Clear'])
+    expect(choice.hasAttribute('data-overflowed')).toBe(false)
+    bar.dataset.width = '350'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(choice.hasAttribute('data-overflowed')).toBe(true)
+    bar.dataset.width = '240'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['Clear'])
+    bar.dataset.width = '600'
+    fitToolbar(bar)
+    expect(choice.hasAttribute('data-overflowed')).toBe(false)
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])
@@ -115,7 +208,7 @@ describe('SSIS toolbar overflow menu', () => {
     Object.defineProperty(proto, 'scrollWidth', { configurable: true, get(this: HTMLElement) {
       if (!isBar(this)) return 0
       const small = (child: HTMLElement) => child.matches('.ssis-toolbar-overflow > *')
-      const shown = [...this.querySelectorAll<HTMLElement>(':scope > button, :scope > label, .ssis-toolbar-overflow > *')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
+      const shown = [...this.querySelectorAll<HTMLElement>(':scope > button, :scope > label, :scope > [data-overflow-choice], .ssis-toolbar-overflow > *')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
       return Math.max(barWidth, shown.reduce((sum, child) => sum + (small(child) ? 30 : 100), 0))
     } })
   })
@@ -183,6 +276,22 @@ describe('SSIS toolbar overflow menu', () => {
     await unmount()
   })
 
+  // The Timeline's tooltips change ten times a second during a run, and each fit measures the whole toolbar.
+  it('does not fit again for a tooltip, unless it is one its menu shows', async () => {
+    const { createElement } = await import('react')
+    const { act, host, more, unmount } = await mount(() => [createElement('span', { key: 's', title: 'Total: 1s' }, '1s'),
+      createElement('button', { key: 'a', type: 'button', 'data-overflow-item': '', title: 'Old' }, 'A')])
+    const fits = vi.spyOn(host.querySelector('[role="toolbar"]')!, 'querySelectorAll')
+    await act(async () => { host.querySelector('span')!.title = 'Total: 2s' })
+    expect(fits).not.toHaveBeenCalled()
+    await act(async () => { host.querySelector<HTMLElement>('[data-overflow-item]')!.title = 'New' })
+    expect(fits).toHaveBeenCalled()
+    fits.mockRestore()
+    await act(async () => { more().click() })
+    expect(document.querySelector<HTMLElement>('[role="menuitem"]')!.title).toBe('New')
+    await unmount()
+  })
+
   it('lists the actions that are only in the menu after the folded ones', async () => {
     const { act, createElement } = await import('react')
     const { createRoot } = await import('react-dom/client')
@@ -233,6 +342,22 @@ describe('SSIS toolbar overflow menu', () => {
     await unmount()
   })
 
+  it('moves focus from the chosen tab to the list that stands in for the row, and back', async () => {
+    const { createElement } = await import('react')
+    const { default: BarChoice } = await import('../src/renderer/src/ssis-studio/BarChoice')
+    barWidth = 400
+    const { act, host, unmount } = await mount(() => createElement(BarChoice, { label: 'Output event filters', value: 'errors', options: [{ value: 'all', label: 'All' }, { value: 'errors', label: 'Errors' }], onChange: () => {} } as never,
+      createElement('button', { type: 'button', role: 'tab', 'aria-selected': false }, 'All'), createElement('button', { type: 'button', role: 'tab', 'aria-selected': true }, 'Errors')))
+    const tab = host.querySelector<HTMLButtonElement>('[aria-selected="true"]')!, list = host.querySelector('select')!
+    const resize = (width: number) => act(async () => { barWidth = width; host.querySelector('button')!.className = `w${width}` })
+    tab.focus()
+    await resize(150)
+    expect(document.activeElement).toBe(list)
+    await resize(400)
+    expect(document.activeElement).toBe(tab)
+    await unmount()
+  })
+
   // A refit that folds a different set closes the open menu; focus was inside it, outside the slot, and fell to the page.
   it('keeps keyboard focus on More actions when a refit closes the open menu', async () => {
     const { createElement } = await import('react')
@@ -243,7 +368,7 @@ describe('SSIS toolbar overflow menu', () => {
     await act(async () => { more().click() })
     expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
     barWidth = 240
-    await act(async () => { host.querySelector('button')!.title = 'wider' })
+    await act(async () => { host.querySelector('button')!.className = 'wider' })
     expect(document.querySelector('[role="menu"]')).toBeNull()
     expect(document.activeElement).toBe(more())
     await unmount()

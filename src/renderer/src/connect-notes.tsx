@@ -12,11 +12,13 @@ export function NoteSpace({ notes, children }: { readonly notes: readonly RoomFo
   })}{children}</div>
 }
 
-/** What loading a list (databases, projects, datasets) says: how it went, or why it failed. */
-export interface LoadNote { readonly text: string; readonly failed?: boolean }
+/** What loading a list (databases, projects, datasets) says: how it went, or why it failed. `invalid` says instead that what is typed
+ *  cannot be used. */
+export interface LoadNote { readonly text: string; readonly failed?: boolean; readonly invalid?: boolean }
 export const noLoadNote: LoadNote = { text: '' }
 /** Always there, empty too, so what it comes to say is read out, except by a `quiet` copy of a line that is read out already.
  *  A failure is a warning: the name can still be typed. */
 export function LoadStatus({ note, id, quiet }: { readonly note: LoadNote; readonly id?: string; readonly quiet?: boolean }) {
-  return <p className="field-note" id={id} role={quiet ? undefined : 'status'} {...note.failed ? { 'data-tone': 'warning' } : {}}>{note.failed && <Icon name="warning" />}{note.text}</p>
+  const tone = note.invalid ? 'error' : note.failed ? 'warning' : undefined
+  return <p className="field-note" id={id} role={quiet ? undefined : 'status'} data-tone={tone}>{tone && <Icon name={tone} />}{note.text}</p>
 }

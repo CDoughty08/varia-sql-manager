@@ -78,6 +78,14 @@ describe('the query status bar', () => {
     // Its time and row settings are the classic bar's; the segment ignores them.
     expect(segment({ settings: { ...settings, 'textEditor.statusBar.executionTime': 'end', 'textEditor.statusBar.showRowCount': true }, run: run('completed') })).toEqual(['ready', 'plug', 'Connected.', ...facts])
   })
+  it('calls the servers of a running query Running, never Ready, and leaves the other states alone', () => {
+    const target = { provider: 'sqlserver' as const, connected: true, enabled: true }
+    const servers = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ multiMode: 'same', multiTargets: [target, { ...target, environment: 'Production' }], variant: 'segment', ...patch }))
+    expect(servers({ running: true, run: run('running') }).text).toBe('2 SQL Servers (1 PROD) · Running')
+    expect(servers({ running: true, run: run('running') }).segments[0].text).toBe('2 SQL Servers (1 PROD) · Running')
+    expect([servers({}).text, servers({ run: run('completed') }).text]).toEqual(Array(2).fill('2 SQL Servers (1 PROD) · Ready'))
+    expect(multiTargetSummaryText('same', [target, { ...target, connected: false }], true).label).toBe('2 SQL Servers · 1 of 2 connected')
+  })
   it('names the prompt a run waits at in place of running, on one server or many', () => {
     const waiting = 'Waiting for safety confirmation'
     const bar = queryStatusModel(input({ waiting, run: run('completed') }))

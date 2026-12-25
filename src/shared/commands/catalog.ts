@@ -3,6 +3,7 @@ import type { MenuId } from './menus'
 import type { SettingKey } from '../settings/catalog'
 import { actionCommandEntries, newDatabaseCommandEntries, propertiesCommandEntries, restoreCommandEntries, serverActionCommandEntries, tablePropertiesCommandEntries } from '../actions/catalog.ts'
 import { designerCommandEntries } from '../designer/catalog.ts'
+import { queryOutputWhen } from './scopes.ts'
 import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalog.ts'
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
@@ -245,7 +246,7 @@ export const commandCatalog = {
   },
   // Electron's roles: Chromium edits text fields and the editor's EditContext itself, so these keys are only labels here.
   'edit.cut': {
-    title: 'Cut', category: 'Edit', palette: false, allowInModal: true, role: 'cut', providers: both, workspaces: bothWorkspaces,
+    title: 'Cut', category: 'Edit', icon: 'cut', palette: false, allowInModal: true, role: 'cut', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+x', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 1, mnemonic: 't' }, { menu: 'editor.context', group: '3_clipboard', order: 1, mnemonic: 't' }, { menu: 'input.context', group: '2_clipboard', order: 1, mnemonic: 't' }]
   },
@@ -328,7 +329,9 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected || backendReady)',
     unavailableHint: 'Open a query, wait for its running query to finish, and reconnect a lost connection.',
     // The query's bar shows F5 on Execute, so its keys work there too, as in SSMS's SQL Editor toolbar.
-    keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' }],
+    // F5 also runs the query from its output, as in SSMS's results pane.
+    keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' },
+      { key: 'f5', when: queryOutputWhen }],
     menus: [{ menu: 'query', group: '1_execute', order: 1, mnemonic: 'x' }, { menu: 'editor.context', group: '2_execute', order: 1, mnemonic: 'x' }]
   },
   'query.executeStatementAtCaret': {
@@ -345,7 +348,7 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'n' }]
   },
   'query.parse': {
-    title: 'Parse', category: 'Query', icon: 'check', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
+    title: 'Parse', category: 'Query', icon: 'parse', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle SQL Server query to parse its T-SQL syntax.',
     keybindings: [{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }],
@@ -407,7 +410,7 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '1_execute', order: 10, mnemonic: 'r' }]
   },
   'query.commitTransaction': {
-    title: 'Commit Open Transaction', category: 'Query', icon: 'check', keywords: ['transaction', 'commit', 'trancount'],
+    title: 'Commit Open Transaction', category: 'Query', icon: 'git-commit', keywords: ['transaction', 'commit', 'trancount'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction && !activeTabReadOnlyLocked',
     providers: both, methods: ['query.transactionAction'],
     unavailableHint: 'Connect an idle, unlocked query tab with an open transaction to commit it.'
@@ -1408,11 +1411,11 @@ export const commandCatalog = {
   // The monitor's header verbs and keys act on the active monitor. Pause stops collecting (no SQL), as SSMS's does.
   'activity.togglePause': {
     title: 'Pause', category: 'Activity Monitor', icon: 'debug-pause', keywords: ['resume', 'stop', 'live'], toggled: 'activityPaused',
-    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Open the Activity Monitor first (Tools: Activity Monitor), and reconnect it if it has stopped.'
   },
   'activity.refresh': {
     title: 'Refresh Now', category: 'Activity Monitor', icon: 'refresh', keywords: ['sample', 'update'], precondition: 'activeDocumentIsActivityMonitor && !activityPaused',
-    unavailableHint: 'Open the Activity Monitor and resume it first.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
+    unavailableHint: 'Open the Activity Monitor first, and resume or reconnect it if it is paused or stopped.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
   },
   'activity.setInterval': {
     title: 'Set Refresh Interval…', category: 'Activity Monitor', icon: 'watch', keywords: ['interval', 'seconds', 'sample'], precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
@@ -1465,7 +1468,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '0_session', order: 5, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   'activity.viewCachedPlan': {
-    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'file-code', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 6, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
@@ -1658,7 +1661,7 @@ export const commandCatalog = {
   'output.closeResults': {
     title: 'Close Results', category: 'Query', icon: 'clear-all', keywords: ['free', 'memory', 'release', 'clear'], precondition: '!documentBusy', providers: both, methods: ['results.close'],
     unavailableHint: 'There are no results to close, or the query is still running (for BigQuery, until its job has started).',
-    menus: [{ menu: 'output.context', group: 'z_close', order: 2, mnemonic: 'l', when: "outputView != 'live' && !outputGridBare" }, { menu: 'output.tools', group: 'z_close', order: 1, mnemonic: 'l' }]
+    menus: [{ menu: 'output.context', group: 'z_close', order: 2, mnemonic: 'l', when: "outputView != 'live' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: 'z_close', order: 1, mnemonic: 'l' }]
   },
   // Closes the view the grid shows (ResultsService.removeEntry): a Table closes its group, its Pivot with it; a Pivot or a
   // comparison closes alone.
@@ -1670,11 +1673,11 @@ export const commandCatalog = {
   // The results toolbar's White space choices; each turns the grid's marks off when it is already on (queryResults.grid.whitespace).
   'output.showSpaces': {
     title: 'Show Spaces and Tabs in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'spaces', 'tabs', 'grid'], toggled: 'resultsWhitespaceSpaces', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.viewMenu', group: '1_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
+    menus: [{ menu: 'output.viewMenu', group: '1_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
   },
   'output.showAllWhitespace': {
     title: 'Show All White Space in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'crlf', 'nbsp', 'invisible', 'grid'], providers: both, workspaces: bothWorkspaces,
-    toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.viewMenu', group: '1_text', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
+    toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.viewMenu', group: '1_text', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
   },
   // Sorting a grid (results.view): the menu's column, else the active cell's. Sort replaces the grid's sort; Then Sort adds
   // the column as a further key. A header's sort button does the same with a click, and Shift+click (grid.addSortKey).
@@ -1850,19 +1853,19 @@ export const commandCatalog = {
   // grid menu is p, so Copy Column Name takes y and Transpose n.
   'output.compare': {
     title: 'Compare Results…', category: 'Query', icon: 'git-compare', keywords: ['diff', 'compare', 'difference', 'changes', 'grid', 'result', 'table', 'pick', 'swap', 'baseline', 'crosstab'], providers: both, methods: ['results.diff'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 9, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 2, mnemonic: 'c' }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 9, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 2, mnemonic: 'c' }]
   },
   // Pins a complete in-memory result Table as an immutable baseline under the backend's bounded BaselineBudget (max 8, 25% of result memory)
   // so it survives tab re-execution and can be compared from any query tab. Disabled on windowed BigQuery results (REMOTE_RESULT).
   'output.pinBaseline': {
     title: 'Pin as Baseline…', category: 'Query', icon: 'pin', keywords: ['pin', 'baseline', 'snapshot', 'compare', 'diff', 'crosstab', 'grid', 'result', 'table'], providers: both, methods: ['results.pinBaseline'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 10, when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 3 }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 10, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 3 }]
   },
   // Opens the pivot builder on the grid's group (PivotService); Build Pivot there shows the pivot (results.pivot) under
   // the group's Table, in place of the Pivot it had. Offered for a Table or its Pivot, never for a Peek grid.
   'output.pivot': {
     title: 'Pivot Results…', category: 'Query', icon: 'pivot', keywords: ['pivot', 'group', 'aggregate', 'summarize', 'crosstab', 'count', 'sum', 'average', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 1, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 1, mnemonic: 'p' }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 1, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 1, mnemonic: 'p' }]
   },
   // A group's Pivot is out of date once its Table's filters differ from those its last build read; Update builds it again
   // from its own recipe over the Table as filtered now, replacing it atomically (the old one stays until the new one is
@@ -1961,12 +1964,12 @@ export const commandCatalog = {
   // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
   'output.previewCell': {
     title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
-    menus: [{ menu: 'output.context', group: '1_preview', order: 1, when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.context', group: '1_preview', order: 1, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
   },
   'output.toggleCellPreview': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Cell Preview Panel', category: 'Query', icon: 'eye', keywords: ['show', 'preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
-    toggled: 'resultsCellPreview', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 1, mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 1 }]
+    toggled: 'resultsCellPreview', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 1, mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 1 }]
   },
   'output.closeCellPreview': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
@@ -2093,12 +2096,12 @@ export const commandCatalog = {
   'output.toggleRowSize': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Row Size', category: 'Query', icon: 'list-flat', keywords: ['show', 'results', 'row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
-    toggled: 'resultsRowSize', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 3, mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 6, mnemonic: 'z' }]
+    toggled: 'resultsRowSize', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 3, mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 6, mnemonic: 'z' }]
   },
   // Exports every in-memory result set of the query run as worksheets in a single native Excel (.xlsx) workbook.
   'output.exportAllExcel': {
     title: 'Export All Results to Excel…', category: 'Query', icon: 'export', keywords: ['export', 'excel', 'xlsx', 'workbook', 'sheets', 'save', 'all', 'results', 'spreadsheet'], providers: both, methods: ['results.export'],
-    menus: [{ menu: 'output.context', group: '3_save', order: 2, when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '6_export', order: 1 }]
+    menus: [{ menu: 'output.context', group: '3_save', order: 2, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '6_export', order: 1 }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },

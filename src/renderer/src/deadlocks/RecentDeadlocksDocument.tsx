@@ -5,6 +5,7 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -38,6 +39,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   }, [files])
 
   const entries = state?.listResult?.entries ?? []
+  useFocusWhenRead(documents, documentId, !!state?.listResult)
   const handleListKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!state || !entries.length) return
     const index = entries.findIndex(e => e.id === state.selectedId)
@@ -208,7 +210,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
               </div>
               <div className="deadlock-recent-summary" title={entry.summary}>{entry.summary}</div>
               <div className="deadlock-recent-meta">
-                {entry.victimSpid !== undefined && <span className="deadlock-victim-tag">Victim SPID {entry.victimSpid}</span>}
+                {entry.victimSpid !== undefined && <StatusPill tone="critical" size="small" icon="error" label={`Victim SPID ${entry.victimSpid}`} />}
                 {entry.database && <span title={entry.database}>{entry.database}</span>}
                 {entry.victimLogin && <span title={entry.victimLogin}>{entry.victimLogin}</span>}
               </div>

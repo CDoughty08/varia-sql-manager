@@ -43,6 +43,17 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
+const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore']
+/** A monitoring page's tab name as its page and what the page is on ("Query Store", " - AppData · server"); undefined for any other name. */
+export function tabNameParts(tab: Pick<QueryTab, 'kind' | 'name'>): readonly [page: string, on: string] | undefined {
+  const at = pageFirstKinds.includes(tab.kind) ? tab.name.indexOf(' - ') : -1
+  return at > 0 ? [tab.name.slice(0, at), tab.name.slice(at)] : undefined
+}
+function TabName({ tab }: { readonly tab: QueryTab }) {
+  const parts = tabNameParts(tab)
+  return parts ? <span className="tab-name" data-page-first=""><span>{parts[0]}</span><span>{parts[1]}</span></span> : <span className="tab-name">{tab.name}</span>
+}
+
 /** The connection a tab shows: its own server's, or its enabled targets' when it runs on several. */
 function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
   const isMulti = !!tab?.multiMode
@@ -216,7 +227,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
       <div className="tab-content">
         <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
-          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{runState && asking ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={runState} /> : runState && <Icon name="loading" spin className="tab-running" label={runState} />}
+          <TabName tab={tab} />{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{runState && asking ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={runState} /> : runState && <Icon name="loading" spin className="tab-running" label={runState} />}
         </>}</div>
         {metadata && <div className="tab-metadata">
           {isMulti && multiSummary ? <>

@@ -14,7 +14,6 @@ import {
   formatPerfDuration,
   formatRowsPerSec,
   type SsisNodeHeatMetric,
-  type SsisPerfHeatTier
 } from '../../../../shared/ssis-studio/perf'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
@@ -31,8 +30,12 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { computeFitCamera, computeResetCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
+import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { canvasStatusLabels } from '../run-status-labels'
 import {
+  CARD_BADGE_HEIGHT,
+  CARD_FIRST_BADGE_MIDDLE,
+  CARD_SECOND_BADGE_MIDDLE,
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_ICON_LEFT,
   CONTAINER_TITLE_LEFT,
@@ -41,6 +44,7 @@ import {
   hitTestScene,
   nodesInMarquee,
   resolveDropTargetContainer,
+  secondBadgeFits,
   type CanvasHitTarget,
   type ControlFlowScene,
   type DragReparentTarget,
@@ -56,6 +60,9 @@ import {
   lineageDims,
   componentsInMarquee,
   hitTestDataFlowScene,
+  pathPillRoom,
+  PATH_PILL_HEIGHT,
+  placePathPill,
   type DataFlowHitTarget,
   type DataFlowScene,
   type PlacedDataFlowComponent,
@@ -85,6 +92,12 @@ export interface SsisCanvasColors {
   readonly blue: string
   readonly purple: string
   readonly teal: string
+}
+
+/** Red stays for what failed: the slowest item of a run that succeeded is amber, told from the next ones by its fuller meter and tint. */
+export function heatColor({ heatTier, status }: Pick<SsisNodeHeatMetric, 'heatTier' | 'status'>, colors: SsisCanvasColors): string {
+  if (status === 'failed') return colors.error
+  return heatTier === 'critical' || heatTier === 'hot' ? colors.warning : heatTier === 'warm' ? colors.blue : colors.teal
 }
 
 export interface SsisDataFlowEngineOptions {
@@ -120,8 +133,8 @@ export interface SsisCanvasOptions {
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   renamingNodeId?: string | null
   fitTopInset?: number
-  /** What the minimap takes of the bottom-right corner now (nothing while hidden), so zoom-to-fit keeps clear of it. */
-  minimapSize?(): { readonly width: number; readonly height: number } | undefined
+  /** What floats over the canvas now, so zoom-to-fit and kept-in-view items stay clear of it. */
+  overlays?(): CanvasOverlays
   camera?: CanvasCamera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
@@ -188,6 +201,8 @@ export class SsisCanvasEngine {
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
   private readonly measured = new Map<string, number>()
+  /** Where the drawn paths' pills are, in world coordinates. */
+  private readonly pathPills = new Map<string, Rect>()
   private readonly ascents = new Map<string, number>()
   private pool?: LabelPool<Text>
   private readonly iconTextures = new ComponentIconTextureCache({
@@ -243,9 +258,18 @@ export class SsisCanvasEngine {
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
   private connectDrag?: { readonly id: number; readonly fromNodeId: string; readonly isErrorOutput?: boolean; x: number; y: number; overNodeId: string | null }
 
+  private lastSize?: { readonly width: number; readonly height: number }
+  private runRevealPending = false
+  private runActive = false
+  /** The user's own view, or the fitted one, and the canvas size it was for, while the camera differs only to show what they follow. `run`: a package ran since. */
+  private roomier?: { readonly camera: CanvasCamera; readonly width: number; readonly height: number; readonly run?: boolean }
+  /** The canvas a restored `roomier` was left in, until its diagram is loaded and the camera adjusted to the canvas as it is now. */
+  private restoredFrom?: { readonly width: number; readonly height: number }
+
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
+    this.takeRoomier(this.camera)
 
     options.root.addEventListener('wheel', this.onWheel, { passive: false })
     options.root.addEventListener('pointerdown', this.onPointerDown)
@@ -315,15 +339,19 @@ export class SsisCanvasEngine {
         this.overlayLayer = undefined
       },
       onResize: (width, height) => {
+        const before = this.lastSize
+        this.lastSize = { width, height }
         if (!this.placed && width > 1 && height > 1) {
           this.placed = true
           if (this.cameraRequested) this.moveCamera(this.camera, true, false)
           else this.zoomToFit(false)
           this.refit()
+          this.adjustRestored()
           return false
         }
         if (this.refit()) return false
-        this.options.onCameraChanged({ ...this.camera }, width, height, false)
+        if (before && !this.restoredFrom && (before.width !== width || before.height !== height) && (this.roomier ? this.keepRoomier(this.roomier, before) : this.keepInView(before))) return false
+        this.options.onCameraChanged(this.getCamera(), width, height, false)
       },
       onInitialized: () => {
         this.options.onInitialized?.()
@@ -419,6 +447,23 @@ export class SsisCanvasEngine {
     this.syncLiveTelemetry()
     this.invalidate()
     this.refit()
+    this.adjustRestored()
+    this.applyRunReveal()
+  }
+
+  /** Brings the first task a starting run reaches into view, once, unless the user pans or zooms first. */
+  revealNextRunningTask(): void {
+    this.runRevealPending = true
+  }
+
+  cancelRunReveal(): void {
+    this.runRevealPending = false
+  }
+
+  /** Says whether the package runs. To be set before a pane the run opens takes room from the canvas. */
+  setRunActive(active: boolean): void {
+    this.runActive = active
+    if (active && this.roomier) this.roomier = { ...this.roomier, run: true }
   }
 
   updateDataFlow(
@@ -455,6 +500,7 @@ export class SsisCanvasEngine {
     this.syncLiveTelemetry()
     this.invalidate()
     this.refit()
+    this.adjustRestored()
   }
 
   colors(colors: SsisCanvasColors): void {
@@ -464,8 +510,10 @@ export class SsisCanvasEngine {
     this.invalidate()
   }
 
+  /** The camera with all it takes to come back to it later, also in a canvas of another size. */
   getCamera(): CanvasCamera {
-    return { ...this.camera }
+    const { width, height, roomier } = this
+    return { ...this.camera, ...(roomier ? { roomier: { ...roomier, now: { ...this.restoredFrom ?? { width, height }, bounds: { ...this.contentBounds() } } } } : {}) }
   }
 
   getViewportSize(): { readonly width: number; readonly height: number } {
@@ -476,6 +524,8 @@ export class SsisCanvasEngine {
     this.cameraRequested = true
     this.moveCamera(camera, notify, true)
     this.refit()
+    // The diagram the camera belongs to may be loaded only after this.
+    if (camera.roomier && isSameRect(camera.roomier.now.bounds, this.contentBounds())) this.adjustRestored()
     this.host.requestRehydrate()
   }
 
@@ -486,7 +536,7 @@ export class SsisCanvasEngine {
 
   resetZoom(): void {
     const nodes = this.options.dataFlow ? this.options.dataFlow.scene.components : this.options.scene.nodes
-    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.options.fitTopInset ?? 0, this.options.minimapSize?.()), true, true)
+    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.fitOverlays(), this.tightBounds()), true, true)
     this.host.requestRehydrate()
   }
 
@@ -511,10 +561,27 @@ export class SsisCanvasEngine {
   }
 
   zoomToFit(userInitiated = true): void {
+    // The new fit replaces the earlier view, which may even be of the diagram shown before.
+    this.roomier = undefined
+    this.restoredFrom = undefined
     const bounds = this.contentBounds(), width = this.width, height = this.height
     if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
-    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.minimapSize?.()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
+    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.fitOverlays(), this.tightBounds()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
+  }
+
+  private fitOverlays(): CanvasOverlays {
+    return this.options.overlays?.() ?? { top: this.options.fitTopInset ?? 0 }
+  }
+
+  /** The content without most of the margin of the scene's bounds, which would cost a low canvas much of its size. */
+  private tightBounds(): Rect {
+    const { dataFlow, scene } = this.options
+    const items = dataFlow
+      ? [...dataFlow.scene.components, ...dataFlow.scene.paths.map(path => path.bounds), ...pathPillRoom(dataFlow.scene), ...(dataFlow.scene.annotations ?? [])]
+      : [...scene.nodes, ...scene.constraints.map(constraint => constraint.bounds), ...(scene.annotations ?? [])]
+    const tight = unionRect(items)
+    return tight ? { x: tight.x - 8, y: tight.y - 8, width: tight.width + 16, height: tight.height + 16 } : this.contentBounds()
   }
 
   private contentBounds(): Rect {
@@ -530,10 +597,134 @@ export class SsisCanvasEngine {
 
   /** Keeps a fitted diagram fitted when its canvas changes size (a split, a pane, another window). */
   private refit(): boolean {
-    if (!this.placed || this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag) return false
-    if (!needsRefit(this.camera.fit, this.contentBounds(), this.width, this.height)) return false
-    this.zoomToFit(false)
+    if (!this.placed || this.dragging()) return false
+    const { fit } = this.camera
+    if (!fit || !needsRefit(fit, this.contentBounds(), this.width, this.height)) return false
+    this.fitAgain(fit)
     return true
+  }
+
+  /** Fits the diagram, which stays large enough to read. What the user follows and saw in the canvas `before` stays in view where that cuts it off. */
+  private fitAgain(before: { readonly width: number; readonly height: number }): void {
+    const seen = this.followedItems().filter(item => isOnCanvas(item, this.camera, before))
+    this.zoomToFit(false)
+    this.reveal(seen)
+  }
+
+  private dragging(): boolean {
+    return !!(this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag)
+  }
+
+  /** The tasks running now without the containers around them, or the containers while none of their tasks has started. */
+  private runningTasks(): readonly PlacedControlFlowNode[] {
+    if (!this.options.nodeExecutionStatuses) return []
+    const running = this.options.scene.nodes.filter(node => this.resolveNodeExecStatus(node) === 'running')
+    const tasks = running.filter(node => !node.isContainer || node.collapsed)
+    return tasks.length > 0 ? tasks : running
+  }
+
+  /** What the user is following: what runs, else the selection, else the paths with a Data Viewer: both ends and the row count. */
+  private followedItems(): readonly Rect[] {
+    const { dataFlow, scene, selectedNodes } = this.options
+    if (!dataFlow) {
+      const running = this.runningTasks()
+      return running.length > 0 ? running : scene.nodes.filter(node => selectedNodes.has(node.id))
+    }
+    const { components, componentById, paths } = dataFlow.scene
+    const selected = components.filter(component => dataFlow.selectedComponents.has(component.id))
+    if (selected.length > 0) return selected
+    const pills = pathPillRoom(dataFlow.scene)
+    return paths.flatMap((edge, index) => this.hasViewer(edge) ? [...[edge.path.sourceComponentId, edge.path.targetComponentId].flatMap(id => componentById.get(id) ?? []), pills[index]!] : [])
+  }
+
+  /**
+   * What to keep in view from a canvas that had this camera and size: what the user follows and, while the package runs and
+   * after that until the view it took is given back, what the run is about. The same goes for a view whose reason is gone, such as
+   * a cleared selection. In a Control Flow that is each task and container
+   * that was in view, as any of them may run next. In a Data Flow with nothing followed it is all components and row counts.
+   */
+  private keptItems(camera: CanvasCamera, size: { readonly width: number; readonly height: number }): readonly Rect[] {
+    const followed = this.followedItems(), { dataFlow, scene } = this.options
+    if (dataFlow) return followed.length === 0 && (this.runActive || this.roomier) ? [...dataFlow.scene.components, ...pathPillRoom(dataFlow.scene)] : followed
+    if (!this.runActive && !(this.roomier && (this.roomier.run || followed.length === 0))) return followed
+    // A container only when all of it was: a larger one never fits, and would keep its tasks from being shown.
+    return [...followed, ...scene.nodes.filter(node => !followed.includes(node) && cutShare(node, camera, size) <= (node.isContainer && !node.collapsed ? 0.01 : 0.5))]
+  }
+
+  /** The camera for the canvas as it is now that keeps in view what `camera` showed of the kept items, or null when it still does. */
+  private keptCamera(camera: CanvasCamera, before: { readonly width: number; readonly height: number }): CanvasCamera | null {
+    const now = { width: this.width, height: this.height }, overlays = this.overlays(), next = computeKeepInViewCamera(this.keptItems(camera, before), camera, before, now, overlays)
+    // Where the canvas cannot hold everything, what the user follows goes before the rest.
+    const followed = this.followedItems().filter(item => isOnCanvas(item, camera, before))
+    return areClear(followed, next ?? camera, now, overlays) ? next : computeKeepInViewCamera(followed, camera, before, now, overlays)
+  }
+
+  private hasViewer(edge: PlacedDataFlowPath): boolean {
+    const attached = this.options.dataFlow?.attachedViewerPathIds
+    return !!attached && (attached.has(edge.id) || (!!edge.path.refId && attached.has(edge.path.refId)))
+  }
+
+  /** Pans, or zooms out where that is not enough, so that a pane opening over part of the canvas does not cover what the user is following. */
+  private keepInView(before: { readonly width: number; readonly height: number }): boolean {
+    if (this.dragging() || (this.width >= before.width && this.height >= before.height)) return false
+    const next = this.keptCamera(this.camera, before)
+    if (!next) return false
+    this.roomier ??= { camera: this.camera, ...before, run: this.runActive }
+    this.moveCamera(next, true, false)
+    return true
+  }
+
+  /**
+   * Gives the view from before back where the canvas has room for it. In a canvas still smaller, the camera is worked out
+   * from that view again, not from the current one, so a size it passes through on the way leaves it no smaller.
+   */
+  private keepRoomier(roomier: NonNullable<SsisCanvasEngine['roomier']>, before: { readonly width: number; readonly height: number }): boolean {
+    if (this.dragging()) return false
+    const now = { width: this.width, height: this.height }
+    if (needsRefit(roomier.camera.fit, this.contentBounds(), now.width, now.height)) {
+      this.fitAgain(before)
+      return true
+    }
+    // What came into view only since then is to stay there.
+    const added = unionRect(this.followedItems().filter(item => isOnCanvas(item, this.camera, before) && !isOnCanvas(item, roomier.camera, roomier)))
+    const camera = (added && computeRevealCamera(added, roomier.camera, roomier, this.overlays())) ?? roomier.camera
+    if (now.width >= roomier.width && now.height >= roomier.height) {
+      this.roomier = undefined
+      this.moveCamera(camera, true, false)
+      return true
+    }
+    if (!this.keptItems(camera, roomier).some(item => isOnCanvas(item, camera, roomier))) return false
+    this.roomier = { ...roomier, camera }
+    this.moveCamera(this.keptCamera(camera, roomier) ?? camera, true, false)
+    return true
+  }
+
+  /** Treats the time a restored camera was away as one resize, once its diagram is there. */
+  private adjustRestored(): void {
+    const before = this.restoredFrom
+    if (!before || !this.placed || this.isEmpty() || this.dragging()) return
+    this.restoredFrom = undefined
+    if (this.roomier && (before.width !== this.width || before.height !== this.height)) this.keepRoomier(this.roomier, before)
+  }
+
+  private applyRunReveal(): void {
+    if (!this.runRevealPending || !this.placed || this.dragging()) return
+    const running = this.runningTasks()
+    if (running.length === 0) return
+    if (running.some(node => !node.isContainer || node.collapsed)) this.runRevealPending = false
+    // One that can be seen stays where it is, for the sake of the others in view.
+    if (!areClear(running, this.camera, { width: this.width, height: this.height }, this.overlays())) this.reveal(running)
+  }
+
+  private reveal(items: readonly Rect[]): void {
+    const size = { width: this.width, height: this.height }, next = computeRevealItemsCamera(items, this.camera, size, this.overlays())
+    if (!next) return
+    if (this.camera.fit) this.roomier = { camera: this.camera, ...size, run: this.runActive }
+    this.moveCamera(next, true, false)
+  }
+
+  private overlays(): CanvasOverlays {
+    return this.options.overlays?.() ?? { top: this.options.fitTopInset ?? CANVAS_TOP_INSET }
   }
 
   clientToWorld(clientX: number, clientY: number): Point {
@@ -552,7 +743,7 @@ export class SsisCanvasEngine {
   hitTestDataFlowClient(clientX: number, clientY: number): DataFlowHitTarget {
     if (!this.options.dataFlow) return { kind: 'canvas' }
     const world = this.clientToWorld(clientX, clientY)
-    return hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+    return hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
   }
 
   private zoomAbout(screenX: number, screenY: number, factor: number): void {
@@ -560,16 +751,25 @@ export class SsisCanvasEngine {
     this.moveCamera(zoomAt(this.camera, screenX, screenY, nextScale / this.camera.scale), true, true)
   }
 
+  private takeRoomier({ roomier }: CanvasCamera): void {
+    this.roomier = roomier && { camera: roomier.camera, width: roomier.width, height: roomier.height, run: roomier.run }
+    this.restoredFrom = roomier && { width: roomier.now.width, height: roomier.now.height }
+  }
+
   /** Moves the camera; one without `fit` is a pan or a zoom, which ends refitting. */
   private moveCamera(camera: CanvasCamera, notify: boolean, userInitiated = true): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
+    if (userInitiated) {
+      this.runRevealPending = false
+      this.takeRoomier(camera)
+    }
     this.camera = {
       x: camera.x,
       y: camera.y,
       scale: Math.max(0.15, Math.min(2.5, camera.scale)),
       ...(camera.fit ? { fit: camera.fit } : {})
     }
-    if (notify) this.options.onCameraChanged({ ...this.camera }, this.width, this.height, userInitiated)
+    if (notify) this.options.onCameraChanged(this.getCamera(), this.width, this.height, userInitiated)
     this.invalidate()
   }
 
@@ -698,7 +898,7 @@ export class SsisCanvasEngine {
 
   private onDataFlowPointerDown(event: PointerEvent, world: Point, press: ReturnType<typeof pressButton>): void {
     const df = this.options.dataFlow!
-    const hit = hitTestDataFlowScene(df.scene, world.x, world.y)
+    const hit = hitTestDataFlowScene(df.scene, world.x, world.y, this.pathPills)
 
     if (press === 'secondary') {
       if (hit.kind === 'component' || hit.kind === 'columnPill' || hit.kind === 'port') {
@@ -801,7 +1001,7 @@ export class SsisCanvasEngine {
       const world = this.clientToWorld(event.clientX, event.clientY)
       let over: string | null = null
       if (this.options.dataFlow) {
-        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
         if ((hit.kind === 'component' || hit.kind === 'port' || hit.kind === 'columnPill') && hit.componentId !== this.connectDrag.fromNodeId) {
           const targetComp = this.options.dataFlow.scene.componentById.get(hit.componentId)
           if (targetComp && targetComp.inputPort) over = targetComp.id
@@ -860,7 +1060,7 @@ export class SsisCanvasEngine {
     if (!event.buttons && event.pointerType !== 'touch') {
       const world = this.clientToWorld(event.clientX, event.clientY)
       if (this.options.dataFlow) {
-        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
         const nextNode = hit.kind === 'component' ? hit.componentId : (hit.kind === 'columnPill' ? hit.componentId : null)
         const nextConstraint = hit.kind === 'path' ? hit.pathId : null
         const nextPort = hit.kind === 'port' ? { nodeId: hit.componentId, port: hit.port } : null
@@ -1035,7 +1235,7 @@ export class SsisCanvasEngine {
   private onDoubleClick = (event: MouseEvent) => {
     const world = this.clientToWorld(event.clientX, event.clientY)
     if (this.options.dataFlow) {
-      const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+      const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
       if (hit.kind === 'component') this.options.dataFlow.onDoubleClickComponent(hit.componentId)
       return
     }
@@ -1612,6 +1812,7 @@ export class SsisCanvasEngine {
   ): void {
     const df = this.options.dataFlow!
     const lineageSets = buildLineageHighlightSets(df.activeLineage)
+    this.pathPills.clear()
 
     // 0. Read-only SSDT <AnnotationLayout> notes (behind paths & component cards, L-01)
     if (df.scene.annotations && df.scene.annotations.length > 0) {
@@ -1693,30 +1894,32 @@ export class SsisCanvasEngine {
 
     // Midpoint path pill (attached Data Viewer badge, live row count during/after local run, or Error output name / column count)
     const liveRowCount = this.resolvePathRowCount(edge)
-    const hasViewer = !!(
-      this.options.dataFlow?.attachedViewerPathIds?.has(edge.id)
-      || (edge.path.refId && this.options.dataFlow?.attachedViewerPathIds?.has(edge.path.refId))
-    )
+    const hasViewer = this.hasViewer(edge)
     const pillText = hasViewer
-      ? (liveRowCount ? `Data Viewer · ${liveRowCount.rows.toLocaleString()} rows` : 'Data Viewer')
+      ? (liveRowCount ? `${liveRowCount.rows.toLocaleString()} rows` : 'Data Viewer')
       : liveRowCount
         ? `${liveRowCount.rows.toLocaleString()} rows`
         : edge.badgeText
-    if (pillText && this.camera.scale >= 0.35) {
+    if (pillText && this.camera.scale >= MIN_READABLE_SCALE) {
       const liveColor = hasViewer
         ? c.accent
         : liveRowCount ? (liveRowCount.active ? c.accent : c.success) : undefined
       const style = this.styled(this.styles.badge, liveColor ?? (lit || selected ? c.textAccent : (isErr ? c.error : c.muted)))
       const bw = Math.ceil(this.measure(pillText, style)) + (hasViewer ? 26 : 14)
-      const bh = 18
-      const bx = edge.mid.x - bw / 2
-      const by = edge.mid.y - bh / 2
+      const bh = PATH_PILL_HEIGHT
+      const pill = placePathPill(this.options.dataFlow!.scene.components, edge.mid, bw, bh, this.pathPills.values())
+      this.pathPills.set(edge.id, pill)
+      const { x: bx, y: by } = pill, middle = by + bh / 2
+      if (middle !== edge.mid.y) {
+        // A stem from the path, so a pill beside other paths still says which one it is about.
+        g.moveTo(edge.mid.x, edge.mid.y).lineTo(edge.mid.x, middle < edge.mid.y ? by + bh : by).stroke({ color: liveColor ?? color, width: 1, alpha: dimmed ? 0.16 : 0.6 })
+      }
       g.roundRect(bx, by, bw, bh, 9)
         .fill({ color: hasViewer ? c.accentSurface : liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: dimmed ? 0.24 : 0.96 })
         .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: hasViewer || liveRowCount || lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.95 })
       if (hasViewer) {
-        // Crisp 6px indicator dot for attached Data Viewer badge
-        g.circle(bx + 10, edge.mid.y, 3).fill({ color: c.accent, alpha: dimmed ? 0.24 : 1 })
+        // The dot says that the path has a Data Viewer once the pill shows its rows.
+        g.circle(bx + 10, middle, 3).fill({ color: c.accent, alpha: dimmed ? 0.24 : 1 })
         putLabel(`dfb:${edge.id}`, pillText, edge.mid.x + 5, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
       } else {
         putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
@@ -1786,28 +1989,18 @@ export class SsisCanvasEngine {
         : status === 'failed'
           ? c.error
           : c.muted
-    const label = status === 'running'
-      ? 'Running'
-      : status === 'succeeded'
-        ? 'OK'
-        : status === 'failed'
-          ? 'Failed'
-          : status === 'skipped'
-            ? 'Skipped'
-            : status === 'cancelled'
-              ? 'Stopped'
-              : ''
+    const label = canvasStatusLabels[status]
     if (!label) return rightX
 
     const style = this.styled(this.styles.badge, tone)
     const iconSpace = status === 'succeeded' || status === 'failed' || status === 'running' ? 14 : 0
     const bw = Math.ceil(this.measure(label, style)) + 12 + iconSpace
     if (rightX - bw < minLeftX) return rightX
-    const bh = 18
+    const bh = CARD_BADGE_HEIGHT
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
 
-    g.roundRect(bx, by, bw, bh, 9)
+    g.roundRect(bx, by, bw, bh, bh / 2)
       .fill({ color: status === 'running' ? c.accentSurface : c.overlay, alpha: Math.min(1, alpha + 0.15) })
       .stroke({ color: tone, width: 1.25, alpha: 0.9 })
 
@@ -1941,16 +2134,6 @@ export class SsisCanvasEngine {
     return undefined
   }
 
-  private heatTierColor(tier: SsisPerfHeatTier): string {
-    const c = this.options.colors
-    switch (tier) {
-      case 'critical': return c.error
-      case 'hot': return c.warning
-      case 'warm': return c.blue
-      default: return c.teal
-    }
-  }
-
   private formatHeatPillText(metric: SsisNodeHeatMetric, preferThroughput: boolean): string {
     const rps = formatRowsPerSec(metric.rowsPerSec)
     if (preferThroughput && rps) {
@@ -1975,17 +2158,17 @@ export class SsisCanvasEngine {
     preferThroughput: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
   ): number {
-    const tone = this.heatTierColor(metric.heatTier)
+    const tone = heatColor(metric, this.options.colors)
     const label = this.formatHeatPillText(metric, preferThroughput)
     const style = this.styled(this.styles.badge, tone)
     const critDotSpace = metric.isCriticalPath ? 10 : 0
     const bw = Math.ceil(this.measure(label, style)) + 10 + critDotSpace
     if (rightX - bw < minLeftX) return rightX
-    const bh = 16
+    const bh = CARD_BADGE_HEIGHT
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
 
-    g.roundRect(bx, by, bw, bh, 8)
+    g.roundRect(bx, by, bw, bh, bh / 2)
       .fill({ color: tone, alpha: (this.options.colors.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
       .stroke({ color: tone, width: metric.isCriticalPath ? 1.4 : 1.1, alpha: 0.92 })
 
@@ -2015,7 +2198,7 @@ export class SsisCanvasEngine {
     const diffOverlay = this.resolveDiffOverlay(node.id, comp.refId, comp.name)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, comp.refId, comp.name)
-    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
+    const heatTone = heatMetric ? heatColor(heatMetric, c) : undefined
     const accent = diffTone ?? heatTone ?? (comp.role === 'Source'
       ? c.blue
       : comp.role === 'Destination'
@@ -2110,7 +2293,7 @@ export class SsisCanvasEngine {
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, comp.id, comp.refId, comp.name)
     if (diffOverlay) {
-      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (node.errorCount > 0) {
       const errText = `! ${node.errorCount}`
@@ -2126,7 +2309,7 @@ export class SsisCanvasEngine {
       }
     }
     if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35) {
-      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (node.errorCount === 0 && (comp.kind === 'DerivedColumn' || comp.kind === 'ConditionalSplit')) {
       const fxW = 22
@@ -2150,7 +2333,7 @@ export class SsisCanvasEngine {
       }
       let subRight = node.x + node.width - 10
       if (heatMetric && !dimmed && this.camera.scale >= 0.35) {
-        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, true, putLabel)
+        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + CARD_SECOND_BADGE_MIDDLE, alpha, true, putLabel)
       }
       const subText = comp.displayLabel + (comp.columns.length > 0 ? ` · ${comp.columns.length} cols` : '')
       putLabel(`dfs:${node.id}`, this.fitText(subText, Math.max(36, subRight - textX), subStyle), textX, node.y + 31, subStyle, 0, alpha)
@@ -2238,9 +2421,9 @@ export class SsisCanvasEngine {
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
-    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
+    const heatTone = heatMetric ? execStatus === 'failed' ? c.error : heatColor(heatMetric, c) : undefined
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
@@ -2414,9 +2597,9 @@ export class SsisCanvasEngine {
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
-    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
+    const heatTone = heatMetric ? execStatus === 'failed' ? c.error : heatColor(heatMetric, c) : undefined
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
@@ -2508,13 +2691,17 @@ export class SsisCanvasEngine {
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
-      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (execStatus) {
-      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
-      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
+    }
+    const heatBelow = secondBadgeFits(node.height)
+    if (heatMetric && !heatBelow && this.camera.scale >= 0.35) {
+      rightLimit = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, false, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0 && rightLimit - 24 >= minRightLimit) {
       const fxW = 24
@@ -2544,8 +2731,8 @@ export class SsisCanvasEngine {
       }
 
       let subRight = node.x + node.width - 10
-      if (heatMetric && this.camera.scale >= 0.35) {
-        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, false, putLabel)
+      if (heatMetric && heatBelow && this.camera.scale >= 0.35) {
+        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + CARD_SECOND_BADGE_MIDDLE, alpha, false, putLabel)
       }
       const subText = node.executable.disabled
         ? `${spec.label} · Disabled`

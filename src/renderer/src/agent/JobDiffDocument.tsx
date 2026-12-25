@@ -16,6 +16,7 @@ import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import { DocumentHeader, type HeaderVerb } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -329,8 +330,9 @@ function StepsDiffView({ documentId, view, onSelectStep, onSideBySide }: {
 }
 
 export default function JobDiffDocument({ documentId }: { readonly documentId: string }) {
-  const { jobDiff } = useWorkbench()
+  const { jobDiff, documents } = useWorkbench()
   const view = useServiceSelector(jobDiff, snapshot => snapshot.views[documentId])
+  useFocusWhenRead(documents, documentId, !!view && view.status !== 'loading')
 
   if (!view) {
     return <div className="object-diff-document agent-job-diff-document" data-agent-job-diff={documentId}>

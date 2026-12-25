@@ -6,29 +6,36 @@ import { type PlanNode, type PlanStatement } from '../../../shared/plans'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
-import type { CanvasColors, HoveredOperator, PlanCanvas } from './PlanCanvas'
-import type { Camera, PlanLayout } from './geometry'
-import type { PlanSource, SourceStatement } from './sources'
+import type { CanvasColors, HoveredOperator, MinimapState, PlanCanvas } from './PlanCanvas'
+import type { PlanCamera, PlanLayout } from './geometry'
+import type { PlanSource, PreparedPlans, SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
-import { revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
+import { outlineObjectName, revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
 import { PlanPaneSizer } from './PlanPaneSizer'
 import Icon from '../Icon'
+import type { IconId } from '../../../shared/icons'
 import type { PlanXmlTarget } from './navigation'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { PlanOutlineTarget } from '../menus/targets'
 import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
+import NoticesChip from '../kit/NoticesChip'
 import StateChipPopover from '../kit/StateChipPopover'
+import ReservedLabel from '../kit/ReservedLabel'
+import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
-export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; restoreCamera(camera: Camera): void; getSelectedOperator(): string
+export interface PlanViewerHandle { getCamera(): PlanCamera | undefined
+  /** Whether a graph is there to fit: none is while Statement SQL shows, or without a GPU. */
+  drawsGraph(): boolean
+  setCamera(camera: PlanCamera): void; restoreCamera(camera: PlanCamera): void; getSelectedOperator(): string
   /** Selects a known operator, or clears the selection when given ''. Unknown non-empty ids are ignored. `onSelectionChanged` fires only when the selection changes, so linked viewers can echo it. */
   selectOperator(id: string): void }
 export interface PlanViewerProps {
@@ -37,21 +44,31 @@ export interface PlanViewerProps {
   openQueryTab?(sql: string, target: PlanMissingIndexTarget): void
   openDocument?(sourceKey: string, target?: PlanXmlTarget): void
   navigateXml?(target: PlanXmlTarget): void; xmlNavigation?: PlanXmlTarget
-  controllerRef?: Ref<PlanViewerHandle>; onSelectionChanged?(id: string): void; onCameraChanged?(camera: Camera): void
+  controllerRef?: Ref<PlanViewerHandle>; onSelectionChanged?(id: string): void; onCameraChanged?(camera: PlanCamera): void
   /** Compare reserves both graphs together before it starts matching. */
   pairedView?: MutableRefObject<SavedPlanView | undefined>
   onPause?(): () => void
-  prepared?: Pick<Content, 'statements' | 'notices'>; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
+  /** The plan shows, or what stands in for a graph that cannot be drawn does: a host may then drop what it kept in its place. */
+  onReady?(): void
+  prepared?: PreparedPlans; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
 }
 
-interface Content { statements: SourceStatement[]; notices: string[]; layout?: PlanLayout; error?: string; empty?: boolean }
+interface Content extends PreparedPlans { layout?: PlanLayout; error?: string; empty?: boolean }
 /** Optional host control for paired views. Remote updates do not emit selection/camera events. */
 export interface PlanNavigation {
-  selected?: string; statement?: string; camera?: Camera
-  select?(id: string): void; selectStatement?(id: string): void; cameraChanged?(camera: Camera): void
+  selected?: string; statement?: string; camera?: PlanCamera
+  select?(id: string): void; selectStatement?(id: string): void; cameraChanged?(camera: PlanCamera, resized?: true): void
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
 const outlineRowHeight = 32
+const counted = (count: number, one: string, many = one + 's') => `${count} ${count === 1 ? one : many}`
+
+function PlanTool({ icon, label, note, description, pressed, disabled, buttonRef, run }: {
+  readonly icon: IconId; readonly label: string; readonly note?: string; readonly description?: string; readonly pressed?: boolean; readonly disabled?: boolean
+  readonly buttonRef?: Ref<HTMLButtonElement>; readonly run: () => void
+}) {
+  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={description ?? note} title={note ? `${label}: ${note}` : label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
+}
 const filterDebounceMs = 120
 
 interface OutlineRowItem { readonly node: PlanNode; readonly statement: number }
@@ -154,7 +171,7 @@ const PlanOperatorTree = memo(function PlanOperatorTree({
       return <div key={node.id} id={labelId + node.id} ref={rowMenu} data-operator={node.id}
         role="treeitem" aria-selected={selected === node.id} aria-expanded={branches.has(node.id) ? !collapsed.has(node.id) : undefined} aria-level={1} aria-setsize={shown.length} aria-posinset={first + offset + 1}
         className="plan-operator-item" data-comparison-change={marks?.has(node.id) && marks.get(node.id) !== 'Paired' || undefined} style={{ top: (first + offset) * outlineRowHeight, height: outlineRowHeight }} onClick={() => { onChoose(node.id); treeRef.current?.focus() }} title={[node.physicalOp, node.object, ...costPct !== undefined ? [`Est. cost: ${formatCostPercent(costPct, true)} (optimizer)`] : [], ...node.warnings].filter(Boolean).join(' · ')}>
-        <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{node.warnings.length ? 'Warning · ' : ''}{node.object || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, statements[allNodes.get(node.id)!.statement].partial).label}</small>
+        <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{node.warnings.length > 0 && <><span className="visually-hidden"> · Warning</span><Icon name="warning" className="plan-operator-warning" /></>}{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{outlineObjectName(node.object) || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, statements[allNodes.get(node.id)!.statement].partial).label}</small>
       </div>
     })}</div>
   </div>
@@ -182,7 +199,7 @@ export default function PlanViewer(props: PlanViewerProps) {
 }
 
 function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = identity, visible = true, connectionId, database, openQueryTab, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
-  prepared, navigation, marks, compact = false, transient = false }: PlanViewerProps & {
+  prepared, navigation, marks, compact = false, transient = false, onReady }: PlanViewerProps & {
     seat: PlanReservation
     recovery: MutableRefObject<SavedPlanView | undefined>
   }) {
@@ -233,14 +250,18 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
   const exactLayout = sameLayoutContext && layoutState.topology === topology
   const activeLayout = exactLayout ? layoutState : graphActive && sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
+  const empty = !statements.length && parsed.empty && (sources.length > 0 || !!prepared)
+  // Before a live plan has an operator to draw, its note is what fills the graph's place, unless a captured plan's own message does.
+  const waiting = live && !released && !statements.length && !parsed.error && !empty ? live.note : ''
   const content: Content = {
     ...parsed,
     ...activeLayout?.layout ? { layout: activeLayout.layout } : {},
     ...exactLayout && layoutState.error ? { error: layoutState.error } : {},
-    empty: !statements.length && parsed.empty && (sources.length > 0 || !!prepared),
+    empty,
     statements: statements as SourceStatement[],
-    notices: [...parsed.notices, ...parsed.error && statements.length ? [parsed.error] : [],
-      ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note ? [live.note] : []]
+    incomplete: parsed.incomplete || !!parsed.error || display.omitted > 0 || !!live?.issue && !released,
+    notices: [...parsed.error && statements.length ? [parsed.error] : [], ...parsed.notices,
+      ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note && !waiting ? [live.note] : []]
   }
   const hasLayout = !!content.layout
   // Keep just the latest statements for the graph actually on screen. The layout state must not
@@ -286,6 +307,11 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   useEffect(() => setOutlineWidth(preferences['queryResults.plan.outlineWidth']), [preferences['queryResults.plan.outlineWidth']])
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
   const [gpuFailed, setGpuFailed] = useState(false)
+  const gpuFailedRef = useRef(gpuFailed)
+  gpuFailedRef.current = gpuFailed
+  const [minimapState, setMinimapState] = useState<MinimapState>()
+  const minimapControl = useRef<HTMLButtonElement>(null)
+  const [drawn, setDrawn] = useState(false)
   const [retry, setRetry] = useState(0)
   const [zoomStore] = useState(() => new ZoomStore(saved?.camera?.scale))
   const zoomPlan = useCallback((factor: number) => canvas.current?.zoom(factor), [])
@@ -298,8 +324,21 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const viewer = useRef<HTMLElement>(null)
   const root = useRef<HTMLDivElement>(null), canvas = useRef<PlanCanvas | undefined>(undefined), tree = useRef<HTMLDivElement>(null)
   const outlineButton = useRef<HTMLButtonElement>(null), filterInput = useRef<HTMLInputElement>(null)
+  /** Statement SQL replaces the graph, and high contrast hides it for the outline, which may be closed. */
+  const focusGraph = () => {
+    for (const element of [showSql ? null : root.current, outline ? tree.current : null, outlineButton.current]) {
+      element?.focus({ preventScroll: true })
+      if (element && element.ownerDocument.activeElement === element) return
+    }
+  }
+  // A control that turns itself off (Expand all), or is turned off while it has the focus (Minimap in a shrinking pane), would
+  // leave the focus on the page, where F5 and the plan's keys reach nothing. Read before the browser takes the focus away.
   useLayoutEffect(() => {
-    if (!showSql && returnToGraph.current) { returnToGraph.current = false; (root.current?.getClientRects().length ? root.current : tree.current)?.focus() }
+    const active = viewer.current?.ownerDocument.activeElement
+    if (active?.matches(':disabled') && viewer.current!.contains(active)) focusGraph()
+  })
+  useLayoutEffect(() => {
+    if (!showSql && returnToGraph.current) { returnToGraph.current = false; focusGraph() }
   }, [showSql])
   useEffect(() => {
     const element = viewer.current, surface = root.current
@@ -335,7 +374,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const outlineScroll = useRef(0)
   const restoreOutline = useRef(saved?.scroll || undefined)
   const outlineScrollApi = useRef<OutlineScrollApi | undefined>(undefined)
-  const camera = useRef<Camera | undefined>(saved?.camera)
+  const camera = useRef<PlanCamera | undefined>(saved?.camera)
   const navigationRef = useRef(navigation)
   navigationRef.current = navigation
   const selection = useRef<(id: string) => void>(() => {})
@@ -356,6 +395,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const events = useRef({ onCameraChanged, onSelectionChanged })
   events.current = { onCameraChanged, onSelectionChanged }
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
+    drawsGraph: () => !!canvas.current && !gpuFailedRef.current,
     getSelectedOperator: () => latest.current.selected,
     setCamera: value => { if (canvas.current) canvas.current.setCamera(value); else if ([value.x, value.y, value.scale].every(Number.isFinite) && value.scale > 0) camera.current = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) } },
     restoreCamera: value => {
@@ -434,6 +474,11 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       } else setLayoutState({ scope, identity, topology, error: reply.error })
     })
   }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner, seat])
+  // With its operators read, a viewer whose graph is not in view (SQL shown, scrolled away) has nothing more to draw.
+  const ready = drawn || gpuFailed || !!content.error || !!content.empty || statements.length > 0 && (showSql || active && !canvasOnScreen)
+  const readyRef = useRef(onReady)
+  readyRef.current = onReady
+  useEffect(() => { if (ready) readyRef.current?.() }, [ready])
   const matches = useMemo(() => findOperators(content.statements, appliedQuery, warningsOnly), [content.statements, appliedQuery, warningsOnly])
   const filterActive = Boolean(appliedQuery.trim() || warningsOnly)
   useLayoutEffect(() => {
@@ -447,8 +492,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     }
     if (target === 'graph' && !filterActive) {
       pendingPillFocus.current = undefined
-      if (!showSql && root.current) root.current.focus({ preventScroll: true })
-      if (!root.current || showSql || root.current.ownerDocument.activeElement !== root.current) outlineButton.current?.focus({ preventScroll: true })
+      focusGraph()
     }
   }, [outline, filterActive, showSql])
   const matchedIds = useMemo(() => filterActive ? new Set(matches.map(match => match.node.id)) : undefined, [filterActive, matches])
@@ -463,6 +507,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   canvasPreferences.current = { minimap, flow, collapsed, matchedIds }
   useEffect(() => {
     setGpuFailed(false)
+    setMinimapState(undefined)
     const element = root.current
     if (!graphActive || !element || !hasLayout) return
     let disposed = false
@@ -470,8 +515,20 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       if (disposed || !layoutRef.current.layout) return
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
         select: id => selection.current(id), hover: setHovered,
+        minimapInUse: () => !!minimapControl.current && minimapControl.current.ownerDocument.activeElement === minimapControl.current,
+        minimapChanged: state => {
+          // The control goes when the canvas gets too small for it; its keys work on the graph, so the focus goes there.
+          if (state !== 'shown' && minimapControl.current && minimapControl.current.ownerDocument.activeElement === minimapControl.current) element.focus({ preventScroll: true })
+          setMinimapState(state)
+        },
         minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed, matchedIds: canvasPreferences.current.matchedIds,
-        cameraChanged: value => { camera.current = value; zoomStore.set(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
+        cameraChanged: (value, resized) => {
+          camera.current = value
+          zoomStore.set(value.scale)
+          if (resized) { navigationRef.current?.cameraChanged?.(value, resized); return }
+          events.current.onCameraChanged?.(value)
+          navigationRef.current?.cameraChanged?.(value)
+        }, failed: () => setGpuFailed(true), drawn: () => setDrawn(true) })
       canvas.current.setLiveTelemetry?.(liveRunningRef.current)
       canvas.current.select(latest.current.selected, revealPending.current)
       revealPending.current = false
@@ -479,6 +536,13 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     return () => { disposed = true; canvas.current?.dispose(); canvas.current = undefined }
   }, [identity, scope, graphActive, retry, hasLayout, released])
   useEffect(() => { canvas.current?.setLiveTelemetry?.(liveRunning) }, [liveRunning])
+  // Before the layout, and only when the host names another camera: a new layout fits a fitted plan again, and the camera of the
+  // host's last render is the one before that.
+  useEffect(() => {
+    const value = navigation?.camera
+    if (!value) return
+    camera.current = value; zoomStore.set(value.scale); canvas.current?.restoreCamera(value)
+  }, [navigation?.camera])
   useEffect(() => {
     if (!content.layout || !canvas.current) return
     canvas.current.setLayout(content.layout, layoutRef.current.statements)
@@ -506,11 +570,6 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     const entry = statements.find(entry => entry.id === navigation.statement)
     if (entry) setStatement({ id: entry.id, sourceKey: entry.sourceKey })
   }, [navigation?.statement, statements])
-  useEffect(() => {
-    const value = navigation?.camera
-    if (!value) return
-    camera.current = value; zoomStore.set(value.scale); canvas.current?.restoreCamera(value)
-  }, [navigation?.camera, content.layout])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])
@@ -719,117 +778,135 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     })
   }, [notifications])
   const noCapture = released && !sources.length
-  const placeholder = noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
+  const noGraph = !content.layout || showSql || gpuFailed
+  const placeholder = waiting ? waiting : noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
     : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.'
+  // Always in view, however narrow the toolbar. The notices, which can come while a query runs, are first and so move none of the others.
+  const chips = (content.notices.length > 0 || !outline && filterActive || missingIndexes.length > 0) && <>
+    {content.notices.length > 0 && <NoticesChip notices={content.notices} about="Plan" warning={content.incomplete} />}
+    {!outline && filterActive && <span className="plan-filter-pill" role="status">
+      <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter"
+        aria-label={`Filter: ${counted(matches.length, 'match', 'matches')}`}>
+        Filter: {matches.length}<span className="plan-filter-pill-word"> {matches.length === 1 ? 'match' : 'matches'}</span>
+      </button>
+      <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
+        <Icon name="close" />
+      </button>
+    </span>}
+    {missingIndexes.length > 0 && <StateChipPopover
+      open={missingIndexOpen}
+      onOpenChange={setMissingIndexOpen}
+      tone="warning"
+      placement="below"
+      align="start"
+      autoFocusPopover
+      triggerClassName="plan-missing-index-chip"
+      triggerTitle="View and script missing index suggestions"
+      triggerAriaLabel={`Missing Index (${missingIndexes.length})`}
+      triggerContent={<><Icon name="warning" /><span><span className="plan-missing-index-word">Missing Index </span>({missingIndexes.length})</span></>}
+      popoverClassName="plan-missing-index-popover"
+      popoverAriaLabel="Missing index suggestions"
+    >
+      <div className="plan-missing-index-popover-head">
+        <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
+        <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => {
+          setMissingIndexOpen(false)
+          viewer.current?.querySelector<HTMLButtonElement>('.plan-missing-index-chip')?.focus({ preventScroll: true })
+        }}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
+      {missingIndexes.length > 1 && <div className="plan-missing-index-batch">
+        <button type="button" onClick={() => handleCopyMissingIndex(missingIndexBatchSql, missingIndexes.length)}>Copy All</button>
+        <button type="button" onClick={() => {
+          setMissingIndexOpen(false)
+          handleOpenQueryTab(missingIndexBatchSql, { database: resolveMissingIndexBatchDatabase(missingIndexes, database), title: 'Missing Indexes.sql' })
+        }}>Open All in Query</button>
+      </div>}
+      <div className="plan-missing-index-list">
+        {missingIndexes.map((entry, idx) => <div key={`${entry.statementId}:${entry.indexPosition}:${idx}`} className="plan-missing-index-card">
+          <div className="plan-missing-index-card-head">
+            <strong>{entry.displayTarget || entry.table}</strong>
+            <span className="plan-missing-index-impact">{formatMissingIndexImpact(entry.missingIndex.impact)} impact</span>
+          </div>
+          <div className="plan-missing-index-cols">
+            {content.statements.length > 1 && <span>Statement {entry.statementIndex + 1}</span>}
+            {entry.equalityColumns.length === 0 && entry.inequalityColumns.length === 0 && <span>No key columns specified</span>}
+            {entry.equalityColumns.length > 0 && <span>Equality: {entry.equalityColumns.join(', ')}</span>}
+            {entry.inequalityColumns.length > 0 && <span>Inequality: {entry.inequalityColumns.join(', ')}</span>}
+            {entry.includeColumns.length > 0 && <span>Include: {entry.includeColumns.join(', ')}</span>}
+          </div>
+          <div className="plan-missing-index-actions">
+            <button type="button" onClick={() => {
+              setMissingIndexOpen(false)
+              handleOpenQueryTab(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })
+            }}>Script Missing Index…</button>
+            <button type="button" onClick={() => handleCopyMissingIndex(entry.sql, 1)}>Copy Script</button>
+          </div>
+        </div>)}
+      </div>
+    </StateChipPopover>}
+  </>
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
     event.preventDefault()
     event.stopPropagation()
   }}>
-    <div className="plan-tools" role="toolbar" aria-label="Plan navigation">
+    <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after" end={chips}>
       {live && <>
         <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
           { value: 'live', label: 'Live', disabled: released },
           { value: 'actual', label: 'Actual', disabled: noCapture || live.running && !sources.length }
         ]} />
-        <span className="plan-tools-fact">{live.running ? 'Query running' : 'Query ended'}</span>
+        <span className="plan-tools-fact"><ReservedLabel text={live.running ? 'Query running' : 'Query ended'} options={['Query running', 'Query ended']} /></span>
+        <span className="toolbar-divider" aria-hidden="true" />
       </>}
-      <button ref={outlineButton} type="button" aria-pressed={outline} onClick={() => void settings.toggle('queryResults.plan.outline')}>Outline</button>
-      <button type="button" aria-pressed={inspector} onClick={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }}>Properties</button>
-      <button type="button" aria-pressed={minimap} onClick={() => void settings.toggle('queryResults.plan.minimap')}>Minimap</button>
-      <button type="button" aria-pressed={flow} aria-description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." onClick={() => void settings.toggle('queryResults.plan.rowFlow')}>Row flow</button>
-      <button type="button" disabled={!selectedNode || !branches.has(selected)} onClick={() => toggleBranch(selected)}>{collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'}</button>
-      <button type="button" disabled={!collapsed.size} onClick={() => setCollapsed(new Set())}>Expand all</button>
-      {openDocument && (sources.length > 1 || !selectedSource && sources.length > 0) && <label>XML source <select aria-label="Plan XML source" value={selectedSource?.key ?? ''} onChange={event => setXmlSource(event.target.value)}>
-        {!selectedSource && <option value="" disabled>Selected plan is unavailable</option>}
-        {sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
-      </select></label>}
-      {openDocument && <button type="button" onClick={() => { if (selectedSource) openDocument(selectedSource.key) }} disabled={!selectedSource}>Open plan document</button>}
-      {(navigateXml || openDocument) && <button type="button" disabled={!xmlTarget} onClick={() => { if (xmlTarget) { if (navigateXml) navigateXml(xmlTarget); else openDocument?.(current.sourceKey, xmlTarget) } }}>Go to XML</button>}
-      <button type="button" disabled={!current?.text.trim()} aria-pressed={showSql} onClick={() => setShowSql(value => !value)}>Statement SQL</button>
-      <label>Statement <select aria-label="Plan statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>
+      <div className="plan-tools-group">
+        <PlanTool buttonRef={outlineButton} icon="list-tree" label="Outline" pressed={outline} run={() => void settings.toggle('queryResults.plan.outline')} />
+        <PlanTool icon="list-flat" label="Properties" pressed={inspector} run={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }} />
+        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || minimapState === 'small'}
+          note={showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined} run={() => void settings.toggle('queryResults.plan.minimap')} />
+        <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
+      </div>
+      <span className="toolbar-divider" aria-hidden="true" />
+      <div className="plan-tools-group">
+        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'} disabled={showSql || !selectedNode || !branches.has(selected)} run={() => toggleBranch(selected)} />
+        <PlanTool icon="expand-all" label="Expand all" disabled={showSql || !collapsed.size} run={() => setCollapsed(new Set())} />
+      </div>
+      <span className="toolbar-divider" aria-hidden="true" />
+      <select className="ui-field" aria-label="Plan statement" title="Statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>
         {content.statements.map((entry, index) => {
           const share = statementShares.get(entry.id)
           const shareLabel = share !== undefined ? `Est. ${formatCostPercent(share, true)} of batch · ` : ''
           return <option key={entry.id} value={entry.id}>{index + 1}. {shareLabel}{entry.text.trim().slice(0, 72) || [entry.type || 'Statement', entry.batchLabel].filter(Boolean).join(' · ')}</option>
         })}
-      </select></label>
-      <ZoomControls store={zoomStore} disabled={!content.layout} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
-      <button type="button" onClick={() => canvas.current?.fit(activeStatement)} disabled={!content.layout}>Fit statement</button>
-      {!outline && filterActive && <span className="plan-filter-pill" role="status">
-        <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter">
-          {`Filter: ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}
-        </button>
-        <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
-          <Icon name="close" />
-        </button>
-      </span>}
-      {missingIndexes.length > 0 && <StateChipPopover
-        open={missingIndexOpen}
-        onOpenChange={setMissingIndexOpen}
-        tone="warning"
-        placement="below"
-        align="start"
-        autoFocusPopover
-        triggerClassName="plan-missing-index-chip"
-        triggerTitle="View and script missing index suggestions"
-        triggerAriaLabel={`Missing Index (${missingIndexes.length})`}
-        triggerContent={<><Icon name="warning" /><span>Missing Index ({missingIndexes.length})</span></>}
-        popoverClassName="plan-missing-index-popover"
-        popoverAriaLabel="Missing index suggestions"
-      >
-        <div className="plan-missing-index-popover-head">
-          <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
-          <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => {
-            setMissingIndexOpen(false)
-            viewer.current?.querySelector<HTMLButtonElement>('.plan-missing-index-chip')?.focus({ preventScroll: true })
-          }}>
-            <Icon name="close" />
-          </button>
-        </div>
-        <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
-        {missingIndexes.length > 1 && <div className="plan-missing-index-batch">
-          <button type="button" onClick={() => handleCopyMissingIndex(missingIndexBatchSql, missingIndexes.length)}>Copy All</button>
-          <button type="button" onClick={() => {
-            setMissingIndexOpen(false)
-            handleOpenQueryTab(missingIndexBatchSql, { database: resolveMissingIndexBatchDatabase(missingIndexes, database), title: 'Missing Indexes.sql' })
-          }}>Open All in Query</button>
-        </div>}
-        <div className="plan-missing-index-list">
-          {missingIndexes.map((entry, idx) => <div key={`${entry.statementId}:${entry.indexPosition}:${idx}`} className="plan-missing-index-card">
-            <div className="plan-missing-index-card-head">
-              <strong>{entry.displayTarget || entry.table}</strong>
-              <span className="plan-missing-index-impact">{formatMissingIndexImpact(entry.missingIndex.impact)} impact</span>
-            </div>
-            <div className="plan-missing-index-cols">
-              {content.statements.length > 1 && <span>Statement {entry.statementIndex + 1}</span>}
-              {entry.equalityColumns.length === 0 && entry.inequalityColumns.length === 0 && <span>No key columns specified</span>}
-              {entry.equalityColumns.length > 0 && <span>Equality: {entry.equalityColumns.join(', ')}</span>}
-              {entry.inequalityColumns.length > 0 && <span>Inequality: {entry.inequalityColumns.join(', ')}</span>}
-              {entry.includeColumns.length > 0 && <span>Include: {entry.includeColumns.join(', ')}</span>}
-            </div>
-            <div className="plan-missing-index-actions">
-              <button type="button" onClick={() => {
-                setMissingIndexOpen(false)
-                handleOpenQueryTab(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })
-              }}>Script Missing Index…</button>
-              <button type="button" onClick={() => handleCopyMissingIndex(entry.sql, 1)}>Copy Script</button>
-            </div>
-          </div>)}
-        </div>
-      </StateChipPopover>}
-      <span className="plan-tools-fact">{content.statements.length} statements · {allNodes.size} operators</span>
-    </div>
-    {content.notices.length > 0 && <div className="plan-notices">
-      {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
-    </div>}
+      </select>
+      <div className="plan-tools-group">
+        <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} run={() => canvas.current?.fit(activeStatement)} />
+        <ZoomControls store={zoomStore} disabled={noGraph} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
+      </div>
+      <span className="toolbar-divider" aria-hidden="true" />
+      <div className="plan-tools-group">
+        {openDocument && <PlanTool icon="go-to-file" label="Open plan document" disabled={!selectedSource} run={() => { if (selectedSource) openDocument(selectedSource.key) }} />}
+        {(navigateXml || openDocument) && <PlanTool icon="code" label="Go to XML" disabled={!xmlTarget} run={() => { if (xmlTarget) { if (navigateXml) navigateXml(xmlTarget); else openDocument?.(current.sourceKey, xmlTarget) } }} />}
+        <PlanTool icon="file-code" label="Statement SQL" pressed={showSql} disabled={!current?.text.trim()} run={() => setShowSql(value => !value)} />
+      </div>
+      {/* Comes with a second plan, so it follows the buttons that are always there. */}
+      {openDocument && (sources.length > 1 || !selectedSource && sources.length > 0) && <select className="ui-field" aria-label="Plan XML source" title="XML source" value={selectedSource?.key ?? ''} onChange={event => setXmlSource(event.target.value)}>
+        {!selectedSource && <option value="" disabled>Selected plan is unavailable</option>}
+        {sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
+      </select>}
+      {content.statements.length > 0 && <span className="plan-tools-count"><span className="plan-tools-fact">{counted(content.statements.length, 'statement')} · {counted(allNodes.size, 'operator')}</span></span>}
+    </ScrollStrip>
+    <span className="visually-hidden" role="status">{[...waiting ? [waiting] : [], ...content.notices].join(' ')}</span>
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
         <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
-          <span className="plan-outline-summary" role="status">{shown.length} {appliedQuery.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>
+          <span className="plan-outline-summary" role="status">{counted(shown.length, appliedQuery.trim() || warningsOnly ? 'matching operator' : 'operator')}{ranking !== 'plan' ? ' available' : ''}</span>
         </div>
         <div className="plan-outline-actions">
           <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
@@ -844,7 +921,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       <div className="plan-canvas-shell">
         <div className="plan-canvas" ref={root} hidden={showSql} tabIndex={0} role="region" aria-label="Query plan canvas" aria-description="Drag or scroll to pan. Pinch or Control-scroll to zoom. Hover over an operator for statistics, or use the outline or arrow keys to select it." aria-describedby={hoveredNode ? labelId + 'stats' : undefined} onKeyDown={navigate} />
         {showSql && <section ref={sqlView} className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
-        {!showSql && minimap && content.layout && !gpuFailed && <button type="button" className="plan-minimap-control" aria-label="Plan minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
+        {!showSql && minimap && minimapState === 'shown' && content.layout && !gpuFailed && <button ref={minimapControl} type="button" className="plan-minimap-control" aria-label="Plan minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
+          onBlur={() => canvas.current?.preferences(minimap, flow, collapsed)}
           onKeyDown={event => {
             if (event.key === 'Home') canvas.current?.fit()
             else if (event.key.startsWith('Arrow')) canvas.current?.pan(event.key === 'ArrowLeft' ? 80 : event.key === 'ArrowRight' ? -80 : 0, event.key === 'ArrowUp' ? 80 : event.key === 'ArrowDown' ? -80 : 0)
@@ -855,7 +933,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
           onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} />}
         {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} cost={operatorCosts.get(hoveredNode.id)} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
           hold={() => canvas.current?.holdHover()} leave={() => canvas.current?.leaveHover()} />}
-        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties or open the XML source if available.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
+        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state" data-no-operators={!content.statements.length || undefined}><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties or open the XML source if available.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}

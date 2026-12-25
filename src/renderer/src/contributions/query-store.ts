@@ -32,10 +32,9 @@ export function queryStoreContribution({
   explorer,
   documents,
   connections,
-  notifications,
   quickInput,
   databaseList
-}: Pick<Workbench, 'commands' | 'queryStore' | 'explorer' | 'documents' | 'connections' | 'notifications' | 'quickInput' | 'databaseList'>): Disposable {
+}: Pick<Workbench, 'commands' | 'queryStore' | 'explorer' | 'documents' | 'connections' | 'quickInput' | 'databaseList'>): Disposable {
   const resolveTarget = (args?: CommandArgs): { readonly connectionId: string; readonly database: string; readonly view: QueryStoreView } | undefined => {
     const node = explorerNodeOf(args) ?? explorer.menuNode(explorer.getSnapshot().selected)
     if (node && node.connectionId && connections.isLiveSqlServer(node.connectionId)) {
@@ -74,6 +73,11 @@ export function queryStoreContribution({
     return connections.getSnapshot().find(c => connections.isLiveSqlServer(c.id))?.id
   }
 
+  const open = (connectionId: string, database: string, view: QueryStoreView): void => {
+    queryStore.open(connectionId, database, view)
+    documents.focusActive()
+  }
+
   const pickDatabase = (connectionId: string): void => {
     const cached = connections.isLive(connectionId) ? databaseList.getSnapshot().get(connectionId) : undefined
     const loadDatabases = async (signal: AbortSignal): Promise<QuickPickItem[]> => {
@@ -88,24 +92,21 @@ export function queryStoreContribution({
       items: cached ? queryStoreDatabaseItems(cached) : loadDatabases,
       onDidAccept: item => {
         if (!connections.isLiveSqlServer(connectionId)) return
-        queryStore.open(connectionId, item.id, 'regressed')
+        open(connectionId, item.id, 'regressed')
       }
     })
   }
 
   return commands.register('queryStore.open', {
+    when: () => connections.liveSqlServer().length > 0,
     run: args => {
       const target = resolveTarget(args)
       if (target) {
-        queryStore.open(target.connectionId, target.database, target.view)
+        open(target.connectionId, target.database, target.view)
         return
       }
       const connectionId = resolveConnectionId(args)
-      if (!connectionId) {
-        notifications.notify({ severity: 'info', key: 'queryStore.open.noTarget', message: 'Connect to a SQL Server database to open Query Store.' })
-        return
-      }
-      pickDatabase(connectionId)
+      if (connectionId) pickDatabase(connectionId)
     }
   })
 }

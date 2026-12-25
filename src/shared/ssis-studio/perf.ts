@@ -2,7 +2,7 @@
 // (Execution Performance Heat Map & Parallel Container Gantt Timeline — Local + SSISDB).
 // Erasable TypeScript so Node type stripping can import it directly in tests.
 import { z } from 'zod'
-import type { SsisExecutionSpan, SsisNodePerfStat, SsisPathRowCountUpdate } from './execution.ts'
+import { ssisRunStatusLabels, type SsisExecutionSpan, type SsisNodePerfStat, type SsisPathRowCountUpdate } from './execution.ts'
 
 export const ssisPerfLimits = {
   maxSpans: 2_000,
@@ -218,13 +218,19 @@ export const ssisPerfLoadRunSchema = z.object({
 export function formatPerfDuration(ms: number): string {
   const safe = Math.max(0, Math.round(ms))
   if (safe < 1000) return `${safe}ms`
-  if (safe < 60_000) return `${(safe / 1000).toFixed(safe >= 10_000 ? 1 : 2)}s`
-  const totalSec = Math.floor(safe / 1000)
+  // Each unit begins where the one before would round up to it: 9,996 ms is 10.0s, and 59,960 ms is 1m 0s.
+  if (safe < 59_950) return `${(safe / 1000).toFixed(safe >= 9_995 ? 1 : 2)}s`
+  const totalSec = Math.max(60, Math.floor(safe / 1000))
   const mins = Math.floor(totalSec / 60)
   const secs = totalSec % 60
   if (mins < 60) return `${mins}m ${secs}s`
   const hrs = Math.floor(mins / 60)
   return `${hrs}h ${mins % 60}m`
+}
+
+/** A label of a time axis `axisMs` long: a very short one has fractions of a millisecond, so no two labels are the same. */
+export function formatPerfTick(ms: number, axisMs: number): string {
+  return axisMs <= 10 ? `${Number(ms.toFixed(2))}ms` : formatPerfDuration(ms)
 }
 
 export function formatRowsPerSec(rps: number | null | undefined): string {
@@ -627,6 +633,8 @@ export function buildLocalPerfSnapshot(input: {
   readonly spansTruncated: boolean
   readonly totalSpanCount: number
   readonly pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
+  /** The run ended without its host's totals, so `nodeStats` adds up only the spans seen live. */
+  readonly partialTotals?: boolean
 }): SsisPerfSnapshot {
   const isContainerKind = (kind: string) =>
     kind === 'Package' || kind === 'Sequence' || kind === 'ForLoop' || kind === 'ForEachLoop'
@@ -672,8 +680,23 @@ export function buildLocalPerfSnapshot(input: {
     isPackageRoot: s.kind === 'Package'
   }))
 
-  const critical = computeCriticalPath(rawIntervals)
-  const peakParallelism = computePeakParallelism(rawIntervals)
+  // The spans kept of a long run are the first that ended, so its containers, which end last, are not among them. Each node
+  // without a span stands in with its exact start and end, or the path would be the longest chain of the first few tasks.
+  const keptNodes = new Set(rawIntervals.map(s => s.nodeId.toLowerCase()))
+  const unkept = input.spansTruncated ? input.nodeStats.filter(n => !keptNodes.has(n.nodeId.toLowerCase())) : []
+  const standIns = (nodes: readonly SsisNodePerfStat[]): RawPerfInterval[] => nodes.map(n => ({
+    spanId: `${n.nodeId}#all`,
+    nodeId: n.nodeId,
+    parentNodeId: resolveParentId(n.parentNodeId, n.nodeId),
+    startedAtMs: n.minStartMs,
+    endedAtMs: n.maxEndMs,
+    durationMs: n.maxEndMs - n.minStartMs,
+    isContainer: isContainerKind(n.kind),
+    isPackageRoot: n.kind === 'Package'
+  }))
+  const critical = computeCriticalPath([...rawIntervals, ...standIns(unkept)])
+  // Between the first start and the last end of a node that ran many times it did not run all along.
+  const peakParallelism = computePeakParallelism([...rawIntervals, ...standIns(unkept.filter(n => n.executionCount === 1))])
 
   const maxSpanEnd = rawIntervals.reduce((acc, s) => Math.max(acc, s.endedAtMs), 0)
   const totalDurationMs = Math.max(input.elapsedMs, maxSpanEnd)
@@ -849,11 +872,14 @@ export function buildLocalPerfSnapshot(input: {
   }
 
   const warnings: string[] = []
-  if (input.spansTruncated) {
-    warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown while per-node aggregates remain exact.`)
+  if (input.partialTotals) {
+    if (input.spansTruncated || input.nodeStats.some(n => n.executionCount > 1)) {
+      warnings.push(`This run ended before its totals arrived. Counts and durations are partial, for the first ${input.spans.length.toLocaleString()} task runs only.`)
+    }
+  } else if (input.spansTruncated) {
+    warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${input.totalSpanCount.toLocaleString()} spans shown. Counts and durations are exact; Peak Parallelism covers only the spans shown.`)
   }
 
-  const statusLabel = input.status === 'succeeded' ? 'Succeeded' : input.status === 'cancelled' ? 'Canceled' : 'Failed'
   return {
     source: 'local',
     isLive: false,
@@ -861,7 +887,7 @@ export function buildLocalPerfSnapshot(input: {
     runId: input.runId,
     packageName: input.packageName,
     status: input.status,
-    statusLabel,
+    statusLabel: ssisRunStatusLabels[input.status],
     capturedAt: new Date().toISOString(),
     totalDurationMs,
     criticalPathMs: critical.criticalPathMs,
@@ -1380,10 +1406,9 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
 
   const warnings: string[] = []
   if (spansTruncated) {
-    warnings.push(`Live execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown until completion.`)
+    warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${totalSpanCount.toLocaleString()} spans shown. Counts and durations cover only those until the run ends.`)
   }
 
-  const statusLabel = input.status === 'paused' ? 'Paused' : input.status === 'starting' ? 'Starting' : 'Running'
   return {
     source: 'local',
     isLive: true,
@@ -1391,7 +1416,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     runId: input.runId,
     packageName: input.packageName,
     status: input.status,
-    statusLabel,
+    statusLabel: ssisRunStatusLabels[input.status],
     capturedAt: new Date(nowMs).toISOString(),
     totalDurationMs,
     criticalPathMs: critical.criticalPathMs,

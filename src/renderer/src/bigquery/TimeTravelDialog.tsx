@@ -33,7 +33,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   const documents = workbench?.documents
   const connections = workbench?.connections
 
-  const modeId = useId(), modeLabelId = useId(), customTsId = useId(), destProjId = useId(), destDsId = useId(), destTblId = useId()
+  const modeId = useId(), modeLabelId = useId(), customTsId = useId(), destProjId = useId(), destDsId = useId(), destTblId = useId(), tsErrorId = useId()
   const readNow = () => nowMs ?? Date.now()
   const [mode, setMode] = useState<TimeTravelMode>(request.initialMode)
   const [preset, setPreset] = useState<TimeTravelPresetId>('1h')
@@ -165,13 +165,12 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
           <label htmlFor={customTsId}>UTC timestamp</label>
           <input id={customTsId} className="ui-field" type="text" spellCheck={false} maxLength={64}
             placeholder="YYYY-MM-DD HH:MM:SS" value={customUtc} onChange={e => { setCustomUtc(e.target.value); setSubmitError(undefined) }}
-            aria-invalid={!!tsError || undefined} />
+            aria-invalid={!!tsError || undefined} aria-describedby={tsErrorId} />
         </div>
       )}
 
-      {tsError && (
-        <p className="field-note bq-dialog-error" data-tone="error" role="alert">{tsError}</p>
-      )}
+      {/* Always there, empty while the time is fine, so an error moves nothing. */}
+      <p className="field-note bq-tt-error" id={tsErrorId} data-tone="error" role="alert">{tsError}</p>
 
       {mode === 'clone' && <>
         <div className="property-row">
@@ -189,12 +188,12 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
           <input id={destTblId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
             value={destTable} onChange={e => setDestTable(e.target.value)} />
         </div>
-        {destError && <p className="field-note bq-dialog-error" data-tone="error" role="alert">{destError}</p>}
+        <p className="field-note bq-tt-error" data-tone="error" role="alert">{destError}</p>
       </>}
 
       <div className="bq-tt-preview-wrap">
         <span className="load-sample-label">Generated GoogleSQL</span>
-        <pre className="bq-tt-preview" aria-label="Generated Time Travel SQL">{sql || '-- Fix the highlighted fields to preview SQL.'}</pre>
+        <pre className="bq-tt-preview" tabIndex={0} aria-label="Generated Time Travel SQL">{sql || '-- Fix the highlighted fields to preview SQL.'}</pre>
       </div>
     </div>
   </SubDialog>

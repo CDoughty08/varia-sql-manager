@@ -551,10 +551,8 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     const activeRun = this.activeRuns.get(params.runId)
     const remoteStops: Promise<unknown>[] = []
     if (activeRun) {
+      // No CANCEL for the local run here: it answers exec.stop with its totals, and the client cancels one that does not.
       activeRun.stopping = true
-      if (activeRun.localGeneration !== undefined && activeRun.localRequestId !== undefined) {
-        this.localProvider.cancel?.(activeRun.localGeneration, activeRun.localRequestId, cancelReasons.user)
-      }
       for (const leaf of activeRun.activeRemoteLeaves.values()) {
         leaf.cancelled = true
         if (leaf.generation !== undefined && leaf.requestId !== undefined) {

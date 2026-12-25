@@ -825,9 +825,12 @@ try {
   await expect.poll(() => activeDocumentName(page)).not.toBe(secondTab)
   const thirdTab = await activeDocumentName(page)
   await pinDocumentButton(page, firstTab).click()
+  // A pinned tab takes the focus once it is drawn, which would end the split's key chord half way.
+  await expect(documentTab(page, firstTab)).toBeFocused()
   // The buttons are beside the pinned row, the blank end of the strip beside the other.
   await besidePinned(thirdTab, group => middleOf(newQueryInGroupButton(group)), secondTab, [firstTab, secondTab, thirdTab])
   await pinDocumentButton(page, thirdTab).click()
+  await expect(documentTab(page, thirdTab)).toBeFocused()
   await besidePinned(thirdTab, async group => { const row = await documentTab(group, secondTab).boundingBox(); return { x: row.x + row.width + 40, y: row.y + row.height / 2 } }, firstTab, [firstTab, thirdTab, secondTab])
   await closeDocumentButton(page, thirdTab).click()
   await pinDocumentButton(page, firstTab, true).click()
@@ -1091,7 +1094,7 @@ try {
   await page.keyboard.press('Control+O')
   await expect.poll(() => activeDocumentName(page)).toBe(outlineName)
   const outlineTree = () => planViewer(page).getByRole('tree', { name: 'Plan operators', exact: true })
-  await expect(planViewer(page).getByRole('status')).toHaveText('101 operators')
+  await expect(planViewer(page).getByRole('complementary', { name: 'Plan outline', exact: true }).getByRole('status')).toHaveText('101 operators')
   await outlineTree().evaluate(element => { element.scrollTop = element.scrollHeight / 2 })
   const outlineScroll = await outlineTree().evaluate(element => element.scrollTop)
   expect(outlineScroll).toBeGreaterThan(0)

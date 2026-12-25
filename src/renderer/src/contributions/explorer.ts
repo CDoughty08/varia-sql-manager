@@ -392,7 +392,7 @@ export function explorerContribution({ commands, documents, connections, explore
         if (!node || !connection || node.ref.type !== 'object') return
         const { project, dataset, name } = node.ref.object
         if (project === undefined || dataset === undefined || name === undefined) return
-        const sql = `-- Preview Rows read the first ${bigQueryPreviewRows.toLocaleString('en-US')} rows with tabledata.list, which is free and runs no job.\n`
+        const sql = `-- Preview Rows read the first ${bigQueryPreviewRows.toLocaleString('en-US')} rows, which is free and runs no job.\n`
           + `-- Execute runs this query instead, which BigQuery bills.\nSELECT *\nFROM ${bigQueryPath(project, dataset, name)}\nLIMIT ${bigQueryPreviewRows};\n`
         const document = documents.newQuery(sql, undefined, connection.id, project === connection.server ? dataset : connection.database)
         frame(() => documents.boundEditor?.focus())

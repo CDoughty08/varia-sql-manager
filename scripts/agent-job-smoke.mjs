@@ -360,8 +360,9 @@ try {
   await expect(quickInputRows(page)).toHaveCount(3)
   await quickInputRows(page).filter({ hasText: 'Rebuild indexes' }).click()
   await expect.poll(async () => (await calls('actions.execute')).filter(call => call.action === 'startJob').at(-1)).toMatchObject({ target: { name: 'Nightly' }, stepName: 'Rebuild indexes' })
-  await expect(documentState(job('Nightly'))).toContainText('Running', { timeout: 30000 })
-  await expect(documentState(job('Nightly'))).toContainText('Idle · Last run succeeded', { timeout: 45000 })
+  // Until the start is answered, its progress pill stands beside the state's.
+  await expect(documentState(job('Nightly')).filter({ hasText: 'Running' })).toBeVisible({ timeout: 30000 })
+  await expect(documentState(job('Nightly')).filter({ hasText: 'Idle · Last run succeeded' })).toBeVisible({ timeout: 45000 })
   console.log('Start at step passed: the step menu sends the chosen step and the header follows the run.')
 
   step = 'steps'
@@ -606,6 +607,7 @@ try {
   for (const [item, title] of [['Alert…', 'New Alert'], ['Operator…', 'New Operator']]) {
     await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], ['New', item])
     await expect(documentTab(page, title)).toHaveAttribute('aria-selected', 'true')
+    await expect(documentFrame(page, title).getByLabel('Name', { exact: true })).toBeFocused()
     await closeDocumentButton(page, title).click()
     await expect(documentTab(page, title)).toHaveCount(0)
   }

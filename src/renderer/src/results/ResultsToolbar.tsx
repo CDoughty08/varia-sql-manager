@@ -839,7 +839,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">
       {(canSaveBqTable || tab?.status === 'running' && couldSaveBqTable.current) && <button type="button" className="results-icon-toggle results-export" aria-label="Save Results to BigQuery Table" tabIndex={-1} disabled={!canSaveBqTable}
-        title="Save Results to BigQuery Table… (zero-requery free copy job)" onClick={() => void commands.execute('bigquery.saveResultsToTable', toolArgs, 'toolbar')}><Icon name="save-as" /></button>}
+        title="Save Results to BigQuery Table… (free, no query runs)" onClick={() => void commands.execute('bigquery.saveResultsToTable', toolArgs, 'toolbar')}><Icon name="save-as" /></button>}
       <button type="button" className="results-icon-toggle results-export" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
       <button type="button" className="results-icon-toggle results-layout" aria-label={names.tabs} aria-pressed={tabs} tabIndex={-1}

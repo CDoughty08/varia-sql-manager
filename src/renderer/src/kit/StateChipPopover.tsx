@@ -64,7 +64,9 @@ export interface StateChipPopoverProps {
 
 const VIEWPORT_MARGIN = 8
 const TRIGGER_GAP = 6
-const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"]):not([data-popover-edge])'
+/** Tab walks through the parts of these (day, year, hour) before it leaves them. */
+const partedInput = 'input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"])'
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -107,10 +109,13 @@ export default function StateChipPopover({
   const triggerRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
+  const [outputOwner, setOutputOwner] = useState<string>()
   const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
     // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
     setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
+    // Drawn outside its trigger's output, it still belongs to that query: F5 in it runs the query, whose prompt sets it aside.
+    setOutputOwner(node?.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
@@ -332,7 +337,8 @@ export default function StateChipPopover({
     // It is last in the document, so Tab past its ends would go to the title bar or the status bar.
     if (event.key === 'Tab' && (anchored || tabCloses) && !event.ctrlKey && !event.altKey && !event.metaKey) {
       const popover = event.currentTarget, stops = [...popover.querySelectorAll<HTMLElement>(focusableIn)]
-      const at = stops.indexOf(popover.ownerDocument.activeElement as HTMLElement)
+      const active = popover.ownerDocument.activeElement as HTMLElement, at = stops.indexOf(active)
+      if (tabCloses && active?.matches(partedInput)) return
       if (event.shiftKey ? at > 0 : at < stops.length - 1) return
       event.preventDefault()
       if (anchored) stops.at(event.shiftKey ? -1 : 0)?.focus({ preventScroll: true })
@@ -345,6 +351,8 @@ export default function StateChipPopover({
     close(true)
   }
 
+  // Takes the focus the browser moves past either end, which only it knows for a field with parts of its own.
+  const edge = tabCloses && !anchored && <span className="visually-hidden" tabIndex={0} aria-hidden="true" data-popover-edge="" onFocus={() => close(true)} />
   const popoverNode = canRenderPopover ? <div
     ref={popoverRef}
     id={popoverId}
@@ -356,10 +364,13 @@ export default function StateChipPopover({
     aria-describedby={popoverAriaDescribedBy}
     aria-live={popoverAriaLive}
     tabIndex={-1}
+    data-output-owner={outputOwner}
     onKeyDown={handlePopoverKeyDown}
     {...popoverDataAttributes}
   >
+    {edge}
     {typeof children === 'function' ? children(() => close(true)) : children}
+    {edge}
   </div> : null
 
   return <>

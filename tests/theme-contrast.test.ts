@@ -32,6 +32,19 @@ describe('built-in theme contrast', () => {
     expect(hoverPairs.length).toBeGreaterThan(4)
     expect(failures, failures.join('\n')).toEqual([])
   })
+  it('keeps a placeholder bar noticeable in a selected, matched, highlighted or compared cell, whose layers it takes too', () => {
+    const stacks = [[], ['resultsGrid.diffAddedBackground'], ['resultsGrid.diffRemovedBackground']].flatMap(tint =>
+      ['', 'Yellow', 'Green', 'Blue', 'Purple', 'Red'].flatMap(color => [[], ['resultsGrid.hitOverlay']].flatMap(hit =>
+        [[], ['resultsGrid.selectionOverlay'], ['resultsGrid.inactiveSelectionOverlay']].map(selection => [...tint, ...color ? [`resultsGrid.highlight${color}Background`] : [], ...hit, ...selection] as ColorKey[]))))
+    const failures = types.flatMap(type => {
+      const theme = resolveBuiltin(type)
+      return stacks.flatMap(layers => ([['resultsGrid.background'], ['panel.background', 'resultsGrid.alternateRowBackground']] as ColorKey[][]).flatMap(base => {
+        const value = contrast(backgroundOf(theme, ['skeleton.background', ...layers]), backgroundOf(theme, [...base, ...layers]))
+        return value < 1.2 ? [`${type}: ${[...base, ...layers].join(' > ')} is ${value.toFixed(2)}`] : []
+      }))
+    })
+    expect(failures, failures.join('\n')).toEqual([])
+  })
   it('holds chart series to 3:1 and chart text to 4.5:1 on every surface a chart sits on', () => {
     // Series are the chart's data (WCAG 1.4.11); grid lines are decorative and exempt. A tile's sparkline sits on the tile.
     expect(chartSurfaces).toContain('tile.background')

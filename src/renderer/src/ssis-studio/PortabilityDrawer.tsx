@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   SSIS_TARGET_LOCAL_WINDOWS_ID,
+  portabilityForTarget,
   portabilityTierLabel,
   portabilityTierShortLabel,
+  type SsisEffectivePortabilityFinding,
   type SsisExecutionTargetsSnapshot,
   type SsisPortabilityFinding,
   type SsisPortabilityRemediation,
@@ -44,10 +46,7 @@ export interface PortabilityDrawerProps {
 
 type TierFilter = 'all' | SsisPortabilityTier
 
-interface EffectivePortabilityFinding {
-  readonly finding: SsisPortabilityFinding
-  readonly effectiveTier: SsisPortabilityTier
-}
+const noFindings: readonly SsisEffectivePortabilityFinding[] = []
 
 function tierToneClass(tier: SsisPortabilityTier): string {
   switch (tier) {
@@ -177,47 +176,8 @@ export default function PortabilityDrawer({
     return undefined
   }, [modalOpen])
 
-  const effectiveFindings = useMemo<readonly EffectivePortabilityFinding[]>(() => {
-    if (!report) return []
-    const blockerIds = new Set<string>(report.targetVerdict?.blockers.map(b => b.id) ?? [])
-    const byId = new Map<string, EffectivePortabilityFinding>()
-    if (report.targetVerdict) {
-      for (const f of report.targetVerdict.blockers) {
-        byId.set(f.id, { finding: f, effectiveTier: 'missingDependency' })
-      }
-      for (const f of report.targetVerdict.warnings) {
-        if (!byId.has(f.id)) byId.set(f.id, { finding: f, effectiveTier: f.tier })
-      }
-      for (const f of report.targetVerdict.infoNotes) {
-        if (!byId.has(f.id)) byId.set(f.id, { finding: f, effectiveTier: f.tier })
-      }
-    }
-    for (const f of report.findings) {
-      if (!byId.has(f.id)) {
-        byId.set(f.id, {
-          finding: f,
-          effectiveTier: blockerIds.has(f.id) ? 'missingDependency' : f.tier
-        })
-      }
-    }
-    return [...byId.values()]
-  }, [report])
-
-  const findingTierCounts = useMemo(() => {
-    let blockers = 0
-    let windows = 0
-    let translated = 0
-    let native = 0
-    for (const item of effectiveFindings) {
-      switch (item.effectiveTier) {
-        case 'missingDependency': blockers++; break
-        case 'windowsRequired': windows++; break
-        case 'translatedCrossPlatform': translated++; break
-        case 'nativeCrossPlatform': native++; break
-      }
-    }
-    return { all: effectiveFindings.length, blockers, windows, translated, native }
-  }, [effectiveFindings])
+  const targetPortability = useMemo(() => report ? portabilityForTarget(report) : null, [report])
+  const effectiveFindings = targetPortability?.findings ?? noFindings
 
   const categories = useMemo(() => {
     const set = new Set<string>()
@@ -431,12 +391,12 @@ export default function PortabilityDrawer({
         <span>Analyzing tasks, connections, expressions, and script binaries…</span>
       </div>}
 
-      {report && summary && <>
+      {report && summary && targetPortability && <>
         <div className="ssis-port-summary-strip">
           <div className="ssis-port-overall-row">
-            <span className={`ssis-port-tier-pill ${tierToneClass(report.overallTier)}`}>
-              <Icon name={tierIcon(report.overallTier)} />
-              <span>{portabilityTierLabel(report.overallTier)}</span>
+            <span className={`ssis-port-tier-pill ${tierToneClass(targetPortability.tier)}`}>
+              <Icon name={tierIcon(targetPortability.tier)} />
+              <span>{portabilityTierLabel(targetPortability.tier)}</span>
             </span>
             <span
               className={`ssis-port-hybrid-pill ${summary.hybridEligible ? 'is-eligible' : 'is-blocked'}`}
@@ -464,7 +424,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('all')}
             >
               <span>All</span>
-              <strong>{findingTierCounts.all}</strong>
+              <strong>{effectiveFindings.length}</strong>
             </button>
             <button
               type="button"
@@ -474,7 +434,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('missingDependency')}
             >
               <span>Blockers</span>
-              <strong>{findingTierCounts.blockers}</strong>
+              <strong>{targetPortability.counts.missingDependency}</strong>
             </button>
             <button
               type="button"
@@ -484,7 +444,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('windowsRequired')}
             >
               <span>Windows</span>
-              <strong>{findingTierCounts.windows}</strong>
+              <strong>{targetPortability.counts.windowsRequired}</strong>
             </button>
             <button
               type="button"
@@ -494,7 +454,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('translatedCrossPlatform')}
             >
               <span>Translated</span>
-              <strong>{findingTierCounts.translated}</strong>
+              <strong>{targetPortability.counts.translatedCrossPlatform}</strong>
             </button>
             <button
               type="button"
@@ -504,7 +464,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('nativeCrossPlatform')}
             >
               <span>Native</span>
-              <strong>{findingTierCounts.native}</strong>
+              <strong>{targetPortability.counts.nativeCrossPlatform}</strong>
             </button>
           </div>
         </div>

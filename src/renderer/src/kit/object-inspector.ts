@@ -82,7 +82,7 @@ export function stripClipState(metrics: StripMetrics, rowWidth = 0): StripClipSt
 }
 
 /**
- * Instant scrollLeft offset that reveals a tab completely inside the strip, clear of the edge fade.
+ * Instant scrollLeft offset that reveals a tab completely inside the strip, clear of the edge fade as far as the strip has room for both.
  * When the tab is already completely visible, returns `metrics.scrollLeft` unchanged (no spurious scrolling).
  */
 export function revealSelectedTabOffset(metrics: StripMetrics, tab: Pick<TabBox, 'left' | 'width'>, fade: number = inspectorStripFade): number {
@@ -93,10 +93,12 @@ export function revealSelectedTabOffset(metrics: StripMetrics, tab: Pick<TabBox,
   const tabLeft = tab.left
   const tabRight = tabLeft + tab.width
   if (tabLeft >= viewLeft && tabRight <= viewRight) return viewLeft
-  if (tab.width >= metrics.clientWidth || tabLeft < viewLeft) {
-    return Math.max(0, Math.min(maxScroll, tabLeft - fade))
+  // In a strip little wider than the tab the whole fade on one side would push the other side out.
+  const spare = metrics.clientWidth - tab.width, clear = spare > 0 ? Math.min(fade, spare / 2) : fade
+  if (spare <= 0 || tabLeft < viewLeft) {
+    return Math.max(0, Math.min(maxScroll, tabLeft - clear))
   }
-  return Math.max(0, Math.min(maxScroll, tabRight + fade - metrics.clientWidth))
+  return Math.max(0, Math.min(maxScroll, tabRight + clear - metrics.clientWidth))
 }
 
 /** Whether the strip shows as much of a tab as it can: all of it, or a strip's width of one wider than the strip. */

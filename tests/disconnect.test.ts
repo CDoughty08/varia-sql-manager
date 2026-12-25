@@ -52,6 +52,14 @@ describe('server disconnect coordinator', () => {
       { id: 'query-1', name: 'dirty.sql', dirty: true, running: false, unsent: true }, { id: 'query-2', name: 'results.sql', dirty: false, running: true }
     ])
   })
+  it('marks a query that runs a BigQuery job, which can be left running', async () => {
+    const f = fixture()
+    f.state.docs = f.state.docs.map(doc => doc.id === 'query-1' ? { ...doc, running: true, job: true } : doc.id === 'query-2' ? { ...doc, running: true, unsent: true, job: false } : doc)
+    await f.coordinator.disconnect(id(1))
+    expect(f.host.confirm.mock.calls[0]![0].servers[0]!.tabs).toEqual([
+      { id: 'query-1', name: 'dirty.sql', dirty: true, running: true, job: true }, { id: 'query-2', name: 'results.sql', dirty: false, running: false, unsent: true }
+    ])
+  })
   it('shows each BigQuery close note after the disconnect, naming its query, even once the tabs closed', async () => {
     const f = fixture(), sessionNote = vi.fn<NonNullable<DisconnectHost['sessionNote']>>()
     Object.assign(f.host, { sessionNote })
