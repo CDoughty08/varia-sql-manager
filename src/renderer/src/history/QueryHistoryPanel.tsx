@@ -219,7 +219,6 @@ interface HistoryRowProps {
   readonly onDelete: (entryId: string) => void
 }
 
-
 const HistoryRow = memo(function HistoryRow({
   entry,
   selected,

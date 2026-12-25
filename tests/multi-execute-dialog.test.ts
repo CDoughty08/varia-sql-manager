@@ -833,6 +833,8 @@ describe('MultiExecuteDialog', () => {
     version++
     await act(async () => { themeListeners.forEach(fn => fn()) })
     expect(dot().style.backgroundColor).toBe('rgb(180, 40, 50)')
+    // A server without a color has a neutral mark, not none.
+    expect([...document.body.querySelectorAll<HTMLElement>('.multi-exec-target-dot')].map(mark => mark.style.backgroundColor)).toEqual(['rgb(180, 40, 50)', 'var(--varia-connection-default)'])
   })
 
   it('R7 #2: MultiExecuteDialog defers mounting and focus capture while BigQueryCostPrompt has a pending single or multi prompt', async () => {

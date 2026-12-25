@@ -67,7 +67,12 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
       })
     }
     const showing = () => panes.planOnScreen(tab.id, 'estimate', 'request')
+    // Plan History is in the drawn plan's toolbar, and under the message of one that is not drawn.
+    const history = () => [...host.querySelectorAll('button')].filter(button => (button.getAttribute('aria-label') ?? button.textContent) === 'Plan history (0)').map(button => !!button.closest('.empty-state'))
+    await draw({ requestId: 'drawn', result: { plans: [{ xml: '<ShowPlanXML/>', batchNumber: 1, iteration: 1 }], database: 'master' } })
+    expect([!!host.querySelector('[data-plan-stub]'), history()]).toEqual([true, [false]])
     await draw(state)
+    expect(history()).toEqual([true])
     expect(host.textContent).toContain('returned no estimated plan')
     expect(showing()).toBe(true)
     expect(panes.planOnScreen(tab.id, 'live', 'request')).toBe(false)
@@ -82,16 +87,18 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await draw({ requestId: 'request', released: true })
     expect(showing()).toBe(false)
     expect(host.querySelector('[role="alert"]')).toBeNull()
-    expect(host.textContent).toContain('released this estimate')
-    expect(host.textContent).toMatch(/Display Estimated Execution Plan to compile the current SQL again\.$/)
+    expect(history()).toEqual([true])
+    const detail = () => host.querySelector('.empty-state-detail')?.textContent
+    expect(detail()).toContain('released this estimate')
+    expect(detail()).toMatch(/Display Estimated Execution Plan to compile the current SQL again\.$/)
     await draw({ requestId: 'session', mode: 'session', released: true })
-    expect(host.textContent).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
+    expect(detail()).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
     await act(async () => fixture.documents.update(tab.id, { connectionId: undefined }))
     expect(host.textContent).toContain('connected SQL Server query outside Multi-Server mode')
     expect(host.textContent).not.toContain('Display Estimated Execution Plan')
     expect(estimate).not.toHaveBeenCalled()
     await draw({ requestId: 'other', error: 'Compilation failed.' })
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Compilation failed.')
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Estimated plan unavailable. Compilation failed.')
   })
 
   it('opens Plan History independently of a still-selected execution, and stops sampling for a replacement run', async () => {

@@ -106,7 +106,8 @@ function fixture(columns = 40, shown: string | null = 'e1', name?: string, deriv
   const setSnapshot = (next: typeof snapshot) => act(() => { snapshot = next; for (const listener of listeners) listener() })
   const card = (name: string) => container.querySelector(`section[aria-label="${name}"]`)
   const nulls = (name: string) => [...card(name)?.querySelectorAll('dl > div') ?? []].find(item => item.querySelector('dt')?.textContent === 'NULLs')?.querySelector('dd')?.textContent
-  const facts = () => container.querySelector('.profile-facts')?.textContent
+  // The line is cut in a narrow panel, so its tooltip always has the whole of it.
+  const facts = () => { const line = container.querySelector<HTMLElement>('.profile-facts'); expect(line?.title).toBe(line?.textContent); return line?.textContent }
   const subject = () => container.querySelector('.profile-subject')?.textContent
   const cards = () => [...container.querySelectorAll<HTMLElement>('.profile-cards > section')]
   const strip = () => container.querySelector('.profile-strip')?.textContent

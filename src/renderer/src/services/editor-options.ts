@@ -109,7 +109,7 @@ export interface MonacoEditorOptions {
   readonly emptySelectionClipboard: boolean
   readonly acceptSuggestionOnEnter: 'off' | 'smart' | 'on'
   readonly wordBasedSuggestions: 'off' | 'currentDocument' | 'matchingDocuments'
-  readonly find: { readonly autoFindInSelection: 'never' | 'multiline' | 'always'; readonly seedSearchStringFromSelection: 'selection'; readonly loop: boolean; readonly addExtraSpaceOnTop: boolean }
+  readonly find: { readonly autoFindInSelection: 'never' | 'multiline' | 'always'; readonly seedSearchStringFromSelection: 'selection'; readonly loop: boolean; readonly addExtraSpaceOnTop: false }
 }
 interface OptionsTarget { updateOptions(options: MonacoEditorOptions): void }
 

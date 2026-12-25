@@ -237,6 +237,8 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
       act(() => { button('Word Wrap').click() })
       act(() => { button('Show White Space').click() })
     },
+    unread: (index: number) => act(async () => { asked[index].resolve({ text: '', formatted: false, isNull: false, truncated: false, error: true }) }),
+    choose: (value: string) => act(() => { language().value = value; language().dispatchEvent(new Event('change', { bubbles: true })) }),
     answer: (index: number, text: string, truncated = false) => act(async () => {
       asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated, error: false })
     }),
@@ -297,6 +299,25 @@ describe('CellPreviewPanel remounts', () => {
     expect(unformattedReason({ text: 'plain', truncated: false }, 'plaintext', undefined)).toBe('Only JSON and XML values can be formatted')
     expect(unformattedReason({ text: '{"a":', truncated: true }, 'json', undefined)).toBe('A truncated value cannot be formatted')
     expect(unformattedReason({ text: ' '.repeat(grid.formattedChars + 1), truncated: false }, 'xml', undefined)).toBe('Too large to format')
+  })
+
+  it('calls a value invalid only when formatting it as the chosen language refused it', async () => {
+    const large = JSON.stringify({ value: 'x'.repeat(previewWorkerThreshold) })
+    const pinned = previewFixture()
+    pinned.render(true)
+    await pinned.answer(0, large)
+    pinned.choose('xml')
+    await pinned.refuse(pinned.asked.length - 1, large)
+    expect(pinned.prettyTitle()).toBe('Not valid XML, so it cannot be formatted')
+    pinned.pin()
+    pinned.choose('auto')
+    expect(pinned.prettyTitle()).toBe('Unpin the value to format it')
+    pinned.unmount()
+    const unread = previewFixture()
+    unread.render(true)
+    await unread.answer(0, large)
+    await unread.unread(1)
+    expect(unread.prettyTitle()).toBe('The value could not be read for formatting')
   })
 
   it('restores the frozen value and options across a sort, then unpins to the latest selection', async () => {

@@ -62,13 +62,12 @@ describe('folded Results panels', () => {
     expect(document.activeElement).toBe(sibling)
   })
 
-  it('keeps its own menu target mounted until the menu returns focus', () => {
+  it.each(['menu-layer', 'quick-input', 'title-bar-menus'])('stays mounted while the focus is in %s, whose commands act on the panel as it was', surface => {
     render()
     act(() => host.querySelector('button')!.click())
     const target = host.querySelector('aside')!
-    target.dataset.menuTarget = ''
     const menu = document.createElement('div')
-    menu.className = 'menu-layer'
+    menu.className = surface
     const item = document.createElement('button')
     menu.append(item)
     document.body.append(menu)
@@ -76,7 +75,7 @@ describe('folded Results panels', () => {
       act(() => item.focus())
       act(() => { item.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true })) })
       expect(target.isConnected).toBe(true)
-      delete target.dataset.menuTarget
+      menu.className = ''
       act(() => { item.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true })) })
       expect(target.isConnected).toBe(false)
     } finally {

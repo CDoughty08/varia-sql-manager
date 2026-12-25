@@ -736,6 +736,29 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(f.output.get(tab.id).grid?.columnProfile).toBe(false)
   })
 
+  it.each([['More results tools', 'menu-layer'], ['the palette', 'quick-input']])('turns an open folded panel off from %s, which shows it checked', async (route, surface) => {
+    const { host, command, f, tab } = outputFixture(400)
+    await command('output.toggleCellPreview')
+    await command('output.toggleColumnProfile')
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    const more = host.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const layer = document.body.appendChild(document.createElement('div')), item = layer.appendChild(document.createElement('button'))
+    layer.className = surface
+    cleanups.push(() => layer.remove())
+    const rail = { 'Column Profile': 'output.toggleColumnProfile', 'Cell Preview': 'output.toggleCellPreview' } as const
+    for (const [name, id] of Object.entries(rail)) {
+      if (dialog() !== name) await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Show ${name}"]`)?.click() })
+      if (route === 'More results tools') await act(async () => { more.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); more.focus() })
+      await act(async () => { item.focus() })
+      expect([name, f.commands.isToggled(id, { tabId: tab.id })]).toEqual([name, true])
+      await command(id)
+      expect([name, f.commands.isToggled(id, { tabId: tab.id })]).toEqual([name, false])
+      // With one panel off, the other fits beside this grid.
+      if (name === 'Column Profile') await command(id)
+    }
+    expect(f.output.get(tab.id).grid).toMatchObject({ cellPreview: false })
+  })
+
   it('gives the grid the focus when the side panel that has it closes, and leaves a focus chosen since', async () => {
     const { host, command, f, tab } = outputFixture(1600)
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)

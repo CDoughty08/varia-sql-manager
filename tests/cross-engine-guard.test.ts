@@ -1227,6 +1227,8 @@ describe('Round 1 Editor Surfaces regressions', () => {
     })
     const primarySlot = createRef<HTMLDivElement>()
     const crossView = await mount(createElement(CrossEngineEditor, { tabId: crossTab.id, visible: true, primarySlotRef: primarySlot }))
+    // Servers without a color have a neutral mark, not none.
+    expect([...crossView.host.querySelectorAll<HTMLElement>('.cross-engine-chip-dot')].map(mark => mark.style.background)).toEqual(Array(2).fill('var(--varia-connection-default)'))
     await act(async () => { crossView.host.querySelector<HTMLButtonElement>('button[aria-label="Remove Server 1"]')!.click() })
     expect(documents.get(crossTab.id)!.multiTargets!.map(t => t.connectionId)).toEqual(['sql-2'])
   })

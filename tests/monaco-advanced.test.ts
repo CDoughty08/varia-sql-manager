@@ -225,6 +225,8 @@ describe('Monaco Advanced editor options', () => {
     const host = document.createElement('div')
     document.body.append(host)
     cleanups.push(() => host.remove())
+    let revealed: (event: { isRevealed: boolean }) => void = () => {}
+    const find = { isRevealed: false, onFindReplaceStateChange: (listener: typeof revealed) => { revealed = listener; return { dispose() {} } } }
     const fakeMonaco = {
       editor: {
         create: (_el: HTMLElement, opts: Record<string, unknown>) => {
@@ -235,7 +237,7 @@ describe('Monaco Advanced editor options', () => {
             getContainerDomNode: () => host,
             updateOptions: (next: Record<string, unknown>) => { seen.push(next) },
             onDidChangeModel: () => ({ dispose() {} }),
-            getContribution: () => undefined,
+            getContribution: (id: string) => id === 'editor.contrib.findController' ? { getState: () => find } : undefined,
             dispose: () => {}
           }
         }
@@ -254,8 +256,6 @@ describe('Monaco Advanced editor options', () => {
       expect((opts.stickyScroll as { enabled: boolean }).enabled).toBe(false)
       expect(opts.scrollBeyondLastLine).toBe(false)
       expect(opts.rulers).toEqual([])
-      // Find makes room for its box over the text of a small viewer.
-      expect(opts.find).toMatchObject({ addExtraSpaceOnTop: true, loop: true })
     }
     patch({ 'textEditor.monaco.rulerColumn': 120, 'textEditor.monaco.minimapSide': 'left' })
     const updated = seen.at(-1)!
@@ -263,7 +263,16 @@ describe('Monaco Advanced editor options', () => {
     expect((updated.stickyScroll as { enabled: boolean }).enabled).toBe(false)
     expect(updated.scrollBeyondLastLine).toBe(false)
     expect(updated.rulers).toEqual([])
-    expect(updated.find).toMatchObject({ addExtraSpaceOnTop: true })
+    // Each time Find opens, the text of a small viewer moves down by its box, and back when it closes.
+    expect(seen[0]!.padding).toEqual({ top: 4 })
+    for (const [isRevealed, top] of [[true, 37], [false, 4], [true, 37]] as const) {
+      find.isRevealed = isRevealed
+      revealed({ isRevealed: true })
+      expect(seen.at(-1)).toEqual({ padding: { top } })
+    }
+    const count = seen.length
+    revealed({ isRevealed: false })
+    expect(seen).toHaveLength(count)
   })
 
   it('toggles real Monaco model bracketPairColorizationOptions while keeping plain large-value models uncolored', async () => {

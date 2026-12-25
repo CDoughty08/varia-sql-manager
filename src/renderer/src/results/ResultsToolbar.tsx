@@ -644,7 +644,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
-  return <button type="button" ref={ref} className="results-icon-toggle results-more" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
+  return <button type="button" ref={ref} className="results-icon-toggle results-more" data-panel-tools="" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
     tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away"
     // Enter and Space click with no detail: the menu then opens as the keyboard opens menus, its first item active.
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>

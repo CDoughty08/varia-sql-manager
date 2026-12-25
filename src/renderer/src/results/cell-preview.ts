@@ -111,13 +111,17 @@ export function formatPreviewContent(text: string, language: ResolvedPreviewLang
   return { text, formatted: false }
 }
 
-/** Why the shown value has no Pretty view, for the button that is off. */
-export function unformattedReason(raw: { readonly text: string; readonly truncated: boolean }, language: ResolvedPreviewLanguage, refused: FormatRefusal | undefined): string {
+/** Why the shown value has no Pretty view, for the button that is off. `tried` is what formatting it gave; a long pinned
+ *  value is not formatted again, so it has none in a language chosen since. */
+export function unformattedReason(raw: { readonly text: string; readonly truncated: boolean }, language: ResolvedPreviewLanguage, tried: { readonly lang: 'json' | 'xml'; readonly refused?: FormatRefusal; readonly failed?: boolean } | undefined): string {
   if (language !== 'json' && language !== 'xml') return 'Only JSON and XML values can be formatted'
   if (raw.truncated) return 'A truncated value cannot be formatted'
-  if (refused === 'size' || raw.text.length > g.formattedChars) return 'Too large to format'
-  if (refused === 'depth') return 'Nested too deeply to format'
-  return raw.text.length === 0 ? 'Nothing to format' : `Not valid ${language === 'json' ? 'JSON' : 'XML'}, so it cannot be formatted`
+  if (raw.text.length === 0) return 'Nothing to format'
+  if (raw.text.length > g.formattedChars) return 'Too large to format'
+  if (tried?.lang !== language) return 'Unpin the value to format it'
+  if (tried.failed) return 'The value could not be read for formatting'
+  if (tried.refused) return tried.refused === 'size' ? 'Too large to format' : 'Nested too deeply to format'
+  return `Not valid ${language === 'json' ? 'JSON' : 'XML'}, so it cannot be formatted`
 }
 
 /** Sanitizes NUL bytes for clipboard writes (Windows CF_UNICODETEXT truncates at the first NUL), leaving every line break and tab verbatim. */

@@ -684,6 +684,15 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(resetBtn.disabled).toBe(true)
     expect(engine.value).toBe('')
 
+    // These lists cut a long name too, so the chosen one is in the tooltip.
+    for (const [label, chosen] of [['Filter by server', 'PROD-SQL-01'], ['Filter by environment', 'Production']]) {
+      const list = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
+      await act(async () => { list.value = chosen; list.dispatchEvent(new Event('change', { bubbles: true })); await Promise.resolve() })
+      expect(list.title, label).toBe(chosen)
+    }
+    await act(async () => { resetBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(3))
+
     const pinnedBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'Pinned')!
     await act(async () => { pinnedBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))

@@ -2379,6 +2379,11 @@ try {
   await expect(cellPreviewFindCount(page)).toHaveText('1 of 1')
   await expect.poll(() => cellPreviewFindClear(page)).toBe(true)
   await page.keyboard.press('Escape')
+  // Also when it opens again.
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await expect(cellPreviewFindCount(page)).toBeVisible()
+  await expect.poll(() => cellPreviewFindClear(page)).toBe(true)
+  await page.keyboard.press('Escape')
   // Both on right: grid < column profile < cell preview.
   await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()

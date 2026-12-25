@@ -139,7 +139,7 @@ export class PreviewSlot {
         if (abort.signal.aborted) return
         if (!format) this.accept({ raw: result, error })
         else if (this.value && this.value !== 'paused') this.accept({ ...this.value,
-          pretty: { lang: format, text: result.formatted ? result.text : '', formatted: result.formatted, refused: result.refused } })
+          pretty: { lang: format, text: result.formatted ? result.text : '', formatted: result.formatted, refused: result.refused, ...result.error ? { failed: true } : {} } })
       }
     })
     const cancel = () => {

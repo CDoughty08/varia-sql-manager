@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { transientSurfaces } from '../core/modal'
 import { windows } from '../core/windows'
 import Icon from '../Icon'
 import type { PanelRequest } from './ResultsService'
@@ -59,14 +60,17 @@ export default function FoldedPanels({ tabId, request, onFold, ...content }: { t
       const owner = rail.current
       if (!owner || event.composedPath().includes(owner)) return
       // The toolbar's own button for this panel closes it with its click: closed at the press, the click would open it again.
-      const toggle = (event.target as Element | null)?.closest?.('[data-panel-toggle]')
+      const at = event.target as Element | null
+      const toggle = at?.closest?.('[data-panel-toggle]')
       if (toggle && host?.contains(toggle) && toggle.getAttribute('data-panel-toggle') === current.id) return
+      // So does its item in a menu or the palette, which has to find the panel as it was. It also stays for the panel's own
+      // menu, whose target must outlive it, and for the toolbar's menu button, which gets the focus back.
+      const tools = at?.closest?.('[data-panel-tools]')
+      if (at?.closest?.(transientSurfaces) || tools && host?.contains(tools)) return
       // Grid interaction chooses the column being profiled. Keep the dialog up for both pointer and focus.
-      if (current.id === 'profile' && host?.contains((event.target as Element | null)?.closest?.('[data-result-grid]') ?? null)) return
-      // Our context menu is portaled to the document. Keep its target mounted for Escape.
-      if (owner.querySelector('[data-menu-target]') && (event.target as Element | null)?.closest?.('.menu-layer')) return
-      // So is the popover of a chip in the panel.
-      const popover = (event.target as Element | null)?.closest?.('.state-chip-popover')
+      if (current.id === 'profile' && host?.contains(at?.closest?.('[data-result-grid]') ?? null)) return
+      // The popover of a chip in the panel is portaled to the document.
+      const popover = at?.closest?.('.state-chip-popover')
       if (popover?.id && [...owner.querySelectorAll('[aria-controls]')].some(control => control.getAttribute('aria-controls') === popover.id)) return
       close()
     }

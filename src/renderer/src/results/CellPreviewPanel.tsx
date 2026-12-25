@@ -705,7 +705,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       </div>
       <div className="cell-preview-actions">
         <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
-          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty?.lang === resolvedLang ? pretty.refused : undefined) : undefined },
+          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty) : undefined },
           { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
         ]} />
         <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>

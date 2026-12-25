@@ -9,7 +9,8 @@ import type { EntryKey } from './ResultsService'
 import type { CellCapLimits } from './status'
 
 export interface TargetCell { readonly entry: EntryKey; readonly row: number; readonly column: number }
-export interface PrettyCache { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean; readonly refused?: FormatRefusal }
+/** What formatting a value as `lang` gave: its text, or why there is none (`failed`: the value could not be read for it). */
+export interface PrettyCache { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean; readonly refused?: FormatRefusal; readonly failed?: boolean }
 export interface PinnedSnapshot {
   readonly base: ResultHandle
   readonly revision: number

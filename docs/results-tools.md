@@ -176,7 +176,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
   widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
   toolbar, menu or command palette to open a panel over that query’s grid. The toolbar's button is pressed, and the menu's
-  item checked, only while that panel is open there: choosing it again turns the panel off. Use the buttons to switch panels.
+  item checked, only while that panel is open there: choosing it again turns the panel off. A click on the grid closes
+  Cell Preview, so the grid's own menu opens it again. Use the buttons to switch panels.
   Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
   return to its button. Closing a panel that has the focus gives the focus to the grid, or to the next panel's button while
   others stay folded. Widening the group brings the panels back beside the grid at their previous widths.

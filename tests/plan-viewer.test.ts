@@ -822,7 +822,7 @@ it('keeps a comparison\'s new fit when its inputs collapse, and follows the came
 
 it('uses a single Load action for live plus actual and restores a finished query’s explicit Live choice', async () => {
   const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
-  const localRoot = createRoot(localHost), wb = { ...workbench, documents: { get: () => true }, planPreparation: preparation } as unknown as Workbench
+  const localRoot = createRoot(localHost), wb = { ...workbench, documents: { get: () => true }, retainedPlans: { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} }, planPreparation: preparation } as unknown as Workbench
   const replace = new PlanReservation(preparation.mounted)
   const original = model.statements[0], node = original.nodes[0]
   const left = [{ ...original, nodes: Array(10_000).fill(node) }]
@@ -834,7 +834,7 @@ it('uses a single Load action for live plus actual and restores a finished query
   const button = (text: string) => Array.from(localHost.querySelectorAll('button')).find(b => (b.getAttribute('aria-label') ?? b.textContent) === text)!
   try {
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
-      children: createElement(PlanViewer, { identity: 'q', sources: [input], live, onPause: paused }) })))
+      children: createElement(PlanViewer, { identity: 'q', sources: [input], live, history: true, onPause: paused }) })))
     await act(async () => mocks.observe?.(true, false))
     await act(async () => button('Live').click())
     expect(preparation.mounted.stats.nodes).toBe(2)
@@ -843,6 +843,8 @@ it('uses a single Load action for live plus actual and restores a finished query
     await act(async () => { replace.load(); expect(replace.reserve([left], [right])).toBe(true) })
     expect(paused).toHaveBeenCalledOnce()
     expect(localHost.querySelector('[role="status"]')?.textContent).toContain('Plan paused to free memory. Choose Load plan')
+    // Its toolbar is away, so Plan History is beside Load plan.
+    expect(button('Plan history (0)').previousElementSibling).toBe(button('Load plan'))
     await act(async () => { button('Load plan').focus(); button('Load plan').click() })
     await act(async () => mocks.observe?.(true, false))
     expect(resumed).toHaveBeenCalledOnce()

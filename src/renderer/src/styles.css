@@ -2039,11 +2039,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-toolbar:has(> .results-toolbar) > .output-views > [aria-selected="true"] { flex-shrink: 0; }
   .output-toolbar > .output-tools { grid-area: 1 / 3; }
   /* The status goes between the views and the output's buttons while the results tools have the second row; in the other
-     views it has that row, beside Plan history, and so room for every fact. */
+     views it has that row, and so room for every fact. */
   .output-panel > .output-toolbar > .output-status { min-width: 0; grid-area: 2 / 1 / auto / -1; }
   .output-panel > .output-toolbar:has(> .results-toolbar) > .output-status { grid-area: 1 / 2; }
   .output-toolbar > .output-spacer { display: none; }
-  /* Plan history, the one button of the Execution plan view: its column is as wide as it, under the views. */
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
 }
 /* Operations over whole results (OperationStrip, ResultOperations): the toolbar's strip with its meter and Cancel, the

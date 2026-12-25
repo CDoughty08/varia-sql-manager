@@ -23,7 +23,19 @@ describe('shared control styles', () => {
     expect([value('.profile-line', 'height'), value('.profile-line', 'flex-shrink'), value('.profile-line', 'white-space')]).toEqual(['24px', '0', 'nowrap'])
     expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
     expect(value('.results-panel-overlay .profile-head > .profile-title', 'margin-right')).toBe('6px')
+    // Below these widths the title goes, so the facts beside it have the room.
+    expect(rules.filter(({ at }) => at.some(rule => rule.startsWith('@container profile-head'))).map(({ at, selector, declarations }) => [at.join(), selector, ...declarations.map(item => `${item.property}: ${item.value}`)])).toEqual([
+      ['@container profile-head (max-width: 230px)', '.column-profile .profile-title', 'display: none'],
+      ['@container profile-head (max-width: 300px)', '.cell-preview-panel .profile-title', 'display: none']
+    ])
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
+  })
+  it('shows Find\'s match count at Cell Preview\'s default width, by the class names Monaco has', () => {
+    expect(value('.cell-preview-editor .monaco-editor .find-widget.reduced-find-widget:not(.narrow-find-widget) .matchesCount', 'display')).toBe('flex')
+    const widget = readFileSync('node_modules/monaco-editor/esm/vs/editor/contrib/find/browser/findWidget.js', 'utf8')
+    for (const name of ['reduced-find-widget', 'narrow-find-widget', 'matchesCount']) expect(widget, name).toContain(`'${name}'`)
+    // The room create-editor.ts makes for the box.
+    expect(widget).toContain('const FIND_INPUT_AREA_HEIGHT = 33;')
   })
   it('swaps Build Pivot and Cancel without a fade, colors only the strip\'s error count, and keeps monospace to the job\'s ID', () => {
     // One element turns from one into the other under the pointer, so the shared hover fade would carry the first one's fill.

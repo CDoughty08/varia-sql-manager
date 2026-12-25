@@ -65,10 +65,8 @@ const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions
  */
 export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'editorSelections' | 'statementPreview' | 'queryHints' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
-  const compact = (options: MonacoEditorOptions) => use.compact ? compactEditorOptions(options) : options
-  const transform = use.findAboveText ? (options: MonacoEditorOptions) => { const next = compact(options); return { ...next, find: { ...next.find, addExtraSpaceOnTop: true } } }
-    : use.compact ? compactEditorOptions : undefined
-  const initialOptions = workbench.editorOptions.monacoOptions()
+  const transform = use.compact ? compactEditorOptions : undefined
+  const initialOptions = workbench.editorOptions.monacoOptions(), top = use.compact ? 4 : 16
   // Dockview clips panel contents and creates stacking contexts. Keep Monaco's widgets in the document that
   // owns this editor, outside those ancestors; fixed positioning lets Monaco constrain them to the window's edges.
   const overflow = container.ownerDocument.createElement('div')
@@ -85,7 +83,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
     ...(transform ? transform(initialOptions) : initialOptions),
     fontFamily: editorFontFamily,
     automaticLayout: true,
-    padding: { top: use.compact ? 4 : 16 },
+    padding: { top },
     // SSMS's indicator margin: bookmarks show there.
     glyphMargin: !use.compact,
     // SSMS's Comment Selection writes --SELECT, with no space, and leaves empty lines alone.
@@ -102,6 +100,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   })
   overflow.setAttribute('data-query-editor-id', instance.getId())
   const functionHelp = readOnly ? undefined : placeFunctionHelp(instance, overflow)
+  const findRoom = use.findAboveText ? makeFindRoom(instance, top) : undefined
   if (use.widgetHostAttribute) overflow.setAttribute(use.widgetHostAttribute, '')
   const options = workbench.editorOptions.bindEditor(instance, transform)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
@@ -150,7 +149,23 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
       ))
     : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility(); hints?.setVisible(value) },
-    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); findRoom?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+}
+
+/** The height of Monaco's Find box without Replace. */
+const findBoxHeight = 33
+
+/**
+ * Keeps the text clear of Find's box while it is open. Monaco's own addExtraSpaceOnTop scrolls past the room it makes, so
+ * the box would still cover the first lines of any value longer than the viewer.
+ */
+function makeFindRoom(instance: editor.IStandaloneCodeEditor, top: number): Disposable | undefined {
+  const state = instance.getContribution<Disposable & {
+    getState(): { readonly isRevealed: boolean; onFindReplaceStateChange(listener: (event: { readonly isRevealed: boolean }) => void): Disposable }
+  }>('editor.contrib.findController')?.getState()
+  return state?.onFindReplaceStateChange(event => {
+    if (event.isRevealed) instance.updateOptions({ padding: { top: state.isRevealed ? top + findBoxHeight : top } })
+  })
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */

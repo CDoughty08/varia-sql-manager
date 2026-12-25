@@ -30,7 +30,7 @@ import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
-import PlanHistoryButton from './PlanHistoryButton'
+import PlanHistoryButton, { PlanHistoryEmptyState } from './PlanHistoryButton'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
 export interface PlanViewerHandle { getCamera(): PlanCamera | undefined
@@ -193,8 +193,9 @@ export default function PlanViewer(props: PlanViewerProps) {
   const { seat, paused } = usePlanReservation(props.identity)
   const recovery = useMemo(() => ({ current: undefined } as MutableRefObject<SavedPlanView | undefined>), [seat])
   useLayoutEffect(() => paused ? props.onPause?.() : undefined, [paused, props.onPause])
+  const Paused = props.history ? PlanHistoryEmptyState : EmptyState
   if (paused) return <section className="plan-viewer plan-paused" aria-label="Execution plan viewer">
-    <EmptyState icon="execution-plan" title="Plan paused to free memory"
+    <Paused icon="execution-plan" title="Plan paused to free memory"
       detail={<span role="status"><span className="visually-hidden">Plan paused to free memory. Choose Load plan to resume. </span>Loading this plan may pause another view.</span>}
       actions={[{ label: 'Load plan', primary: true, run: seat.load }]} />
   </section>

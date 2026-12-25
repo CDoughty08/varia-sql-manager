@@ -6,6 +6,7 @@ import { documentProvider } from '../documents'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
+import { PlanHistoryEmptyState } from './PlanHistoryButton'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
@@ -80,9 +81,9 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
   })) ?? [], [state.result, state.requestId])
   return <div className="estimated-plans" data-estimated-plan="">
     {state.loading ? <EmptyState icon="loading" detail="Compiling estimated execution plans…" />
-      : state.released ? <EmptyState icon="execution-plan" title="Estimated plan released" detail={`Varia released this estimate to free memory. In a connected SQL Server query outside Multi-Server mode, choose Query › ${commandDescriptor(state.mode === 'session' ? 'query.estimateSessionPlan' : 'query.estimatePlan').title} to compile the current SQL again.`} />
-      : state.error ? <div role="alert"><EmptyState icon="error" title="Estimated plan unavailable" detail={state.error} /></div>
-      : !sources.length ? <EmptyState icon="execution-plan" detail="SQL Server returned no estimated plan for this selection. Some statements do not produce a plan; temporary objects created by the selection are not created during estimation." />
+      : state.released ? <PlanHistoryEmptyState icon="execution-plan" title="Estimated plan released" detail={`Varia released this estimate to free memory. In a connected SQL Server query outside Multi-Server mode, choose Query › ${commandDescriptor(state.mode === 'session' ? 'query.estimateSessionPlan' : 'query.estimatePlan').title} to compile the current SQL again.`} />
+      : state.error ? <PlanHistoryEmptyState icon="error" title="Estimated plan unavailable" detail={<span role="alert"><span className="visually-hidden">Estimated plan unavailable. </span>{state.error}</span>} />
+      : !sources.length ? <PlanHistoryEmptyState icon="execution-plan" detail="SQL Server returned no estimated plan for this selection. Some statements do not produce a plan; temporary objects created by the selection are not created during estimation." />
       : <PlanViewer key={state.requestId} history sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible} onPause={estimate ? pause : undefined}
         connectionId={state.connectionId} database={state.result?.database}
         openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
