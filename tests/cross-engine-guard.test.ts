@@ -1897,11 +1897,11 @@ describe('Round 3 Editor Surfaces regressions', () => {
 
   it('keeps the caret\'s line in view when a strip takes the editor\'s last lines, and scrolls for nothing else', () => {
     const line = 18
-    const editorAt = (caret: number, room: () => number) => {
+    const editorAt = (caret: number, room: () => number, scrollWidth = 300) => {
       let height = 180, top = 0
       const instance = {
         getPosition: () => ({ lineNumber: caret, column: 1 }), getScrolledVisiblePosition: () => ({ top: (caret - 1) * line - top, left: 0, height: line }),
-        getLayoutInfo: () => ({ height, horizontalScrollbarHeight: 0 }), getScrollTop: () => top, setScrollTop: vi.fn((next: number) => { top = next }), layout: () => { height = room() }
+        getLayoutInfo: () => ({ height, contentWidth: 300, horizontalScrollbarHeight: 12 }), getScrollWidth: () => scrollWidth, getScrollTop: () => top, setScrollTop: vi.fn((next: number) => { top = next }), layout: () => { height = room() }
       }
       layoutKeepingCaret(instance as never)
       return { top, scrolls: instance.setScrollTop.mock.calls.length }
@@ -1909,6 +1909,8 @@ describe('Round 3 Editor Surfaces regressions', () => {
     // Ten lines fit. A 54 px strip leaves seven: the last line's caret is brought just above it.
     expect(editorAt(10, () => 126)).toEqual({ top: 54, scrolls: 1 })
     expect(editorAt(3, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    // Over a horizontal scrollbar, where there is one.
+    expect(editorAt(9, () => 126, 900)).toEqual({ top: 48, scrolls: 1 })
     // Scrolled out of view before the strip came, or the strip going away.
     expect(editorAt(12, () => 126)).toEqual({ top: 0, scrolls: 0 })
     expect(editorAt(10, () => 234)).toEqual({ top: 0, scrolls: 0 })

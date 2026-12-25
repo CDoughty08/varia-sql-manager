@@ -118,8 +118,9 @@ export function layoutKeepingCaret(instance: editor.IStandaloneCodeEditor | unde
   const past = () => {
     const position = instance.getPosition?.(), place = position && instance.getScrolledVisiblePosition?.(position)
     if (!place || place.top < 0) return undefined
-    const { height, horizontalScrollbarHeight } = instance.getLayoutInfo()
-    return place.top + place.height - (height - horizontalScrollbarHeight)
+    // The scrollbar's height is what one would take: only lines too long for the pane bring it.
+    const { height, contentWidth, horizontalScrollbarHeight } = instance.getLayoutInfo()
+    return place.top + place.height - (height - (instance.getScrollWidth() > contentWidth ? horizontalScrollbarHeight : 0))
   }
   const before = past()
   instance.layout()
