@@ -12,7 +12,7 @@ import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
-  resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
+  resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'grouped-results-profile-'))
@@ -623,7 +623,7 @@ try {
   await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
   // With the tools on their own row, how the run ended stays in the first, between the views and the output's buttons.
   await expect.poll(async () => (await runSummaryShown(popout)).join(' ')).toMatch(/^Completed/)
-  const [statusBox, viewBox, toolsBox] = await Promise.all([outputStatus(popout), outputView(popout, 'Messages'), outputPosition(popout)].map(part => part.boundingBox()))
+  const [statusBox, viewBox, toolsBox] = await Promise.all([outputStatus(popout), outputView(popout, 'Messages'), outputPosition(popout)].map(element => element.boundingBox()))
   expect(statusBox.x).toBeGreaterThanOrEqual(viewBox.x + viewBox.width)
   expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(toolsBox.x)
   expect(statusBox.y).toBeLessThan(viewBox.y + viewBox.height)
