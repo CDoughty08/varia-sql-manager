@@ -119,7 +119,7 @@ describe('ObjectDialogService', () => {
     expect(dialogs.current).toMatchObject({ phase: 'failed', error: { code: 'DEPENDENTS' } })
   })
   it('stops a running action through cancelObjectActions and reports Stopped', async () => {
-    const { dialogs, api, settle, execute } = setup()
+    const { dialogs, connections, api, settle, execute } = setup()
     dialogs.open('deleteObject', node(ordersRef))
     await settle()
     const ok = dialogs.ok()
@@ -128,6 +128,9 @@ describe('ObjectDialogService', () => {
     execute.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await ok
     expect(dialogs.current).toMatchObject({ phase: 'stopped', error: { message: dialogMessages.stopped } })
+    // Its server going then is said beside the unknown outcome, with what to do.
+    connections.remove('server-a')
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', unknownOutcome: { code: 'CANCELLED', message: dialogMessages.stopped }, error: { message: dialogMessages.disconnected } })
     expect(dialogs.close()).toBe(true)
   })
   it('reports a Stop SQL Server confirmed with the steps that completed, and reloads the listing they changed', async () => {
@@ -152,12 +155,12 @@ describe('ObjectDialogService', () => {
     execute.resolve({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
     await ok
     expect(dialogs.current).toMatchObject({ phase: 'failed', error: { message: unknownOutcomeMessage } })
-    // Disconnecting while it runs: the request is cancelled, its outcome is unknown, and only Close is left.
+    // Disconnecting while it runs: the request is cancelled, its outcome is unknown, and only Close is left, which it says.
     const running = deferred<ApiResult<ActionExecuteResult>>()
     api.executeObjectAction.mockReturnValueOnce(running.promise)
     const again = dialogs.ok()
     connections.remove('server-a')
-    expect(dialogs.current).toMatchObject({ phase: 'disconnected', error: { message: unknownOutcomeMessage } })
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', unknownOutcome: { message: unknownOutcomeMessage }, error: { message: dialogMessages.disconnected } })
     expect(api.cancelObjectActions).toHaveBeenCalledWith(['id-3'])
     running.resolve(done)
     await again

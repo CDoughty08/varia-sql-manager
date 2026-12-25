@@ -254,14 +254,27 @@ describe('ObjectDialog problems and lost servers', () => {
     expect(document.activeElement?.textContent).toBe('Close')
   })
   it('shows that a cut-short run may have completed beside a newer message, and once when that is the message', async () => {
+    const unknown = { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } as const
     const { host, dialogs } = await mountDialog()
     const alerts = () => [...host.querySelectorAll('.object-dialog-message')].map(message => message.textContent)
-    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: unknownOutcomeMessage, error: { code: 'SQL_ERROR', message: 'The lists could not be read.', retryable: false } }) })
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: unknown, error: { code: 'SQL_ERROR', message: 'The lists could not be read.', retryable: false } }) })
     expect(alerts()).toEqual([unknownOutcomeMessage, 'The lists could not be read.'])
-    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, unknownOutcome: unknownOutcomeMessage }) })
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, unknownOutcome: unknown }) })
     expect(alerts()).toEqual([unknownOutcomeMessage])
-    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: unknownOutcomeMessage, error: { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } }) })
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: unknown, error: unknown }) })
     expect(alerts()).toEqual([unknownOutcomeMessage])
+  })
+  it('shows a Stop as stopped and a problem as an error, whichever the dialog said last', async () => {
+    const { host, dialogs } = await mountDialog()
+    const looks = () => [...host.querySelectorAll('.object-dialog-message')].map(message => [message.textContent, message.classList.contains('stopped'), message.getAttribute('role'), message.querySelector('.codicon')?.className.match(/codicon-[a-z-]+/)?.[0]])
+    const stop = { code: 'CANCELLED', message: dialogMessages.stopped, retryable: true } as const
+    const stopped = [dialogMessages.stopped, true, 'status', 'codicon-stop-circle']
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 31, phase: 'stopped', unknownOutcome: stop, error: stop }) })
+    expect(looks()).toEqual([stopped])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 31, phase: 'stopped', unknownOutcome: stop, error: { code: 'NOT_SUPPORTED', message: 'Password and confirm password do not match.', retryable: true } }) })
+    expect(looks()).toEqual([stopped, ['Password and confirm password do not match.', false, 'alert', 'codicon-error']])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 31, phase: 'stopped', unknownOutcome: stop }) })
+    expect(looks()).toEqual([stopped])
   })
   it('puts focus back once reconnected: on the password it asks for again, else on the field the user was in, else on the first', async () => {
     const { host, dialogs } = await mountDialog()

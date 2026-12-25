@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type Ref } from 'react'
 import { dialogSpecs, scriptActionTitles, type DialogPageSpec, type ModalDialogId, type PageId } from '../../../shared/actions/catalog.ts'
-import type { ActionStep, ActionStepStatus } from '../../../shared/actions/schema.ts'
+import type { ActionError, ActionStep, ActionStepStatus } from '../../../shared/actions/schema.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { scriptDestinations, type ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import type { CommandArgs } from '../core/types'
@@ -175,6 +175,11 @@ export function pageForKey(pages: readonly DialogPageSpec[], current: PageId, ke
 export const pageTabId = (page: PageId) => `object-dialog-tab-${page}`
 /** The message under the page, which an invalid field names as its error. */
 export const dialogMessageId = 'object-dialog-message'
+/** What went wrong, or the user's own Stop, which is no failure. What it says decides, not the phase: after a Stop, OK or Script may find a problem. */
+function ErrorMessage({ id, error }: { readonly id?: string; readonly error: ActionError }) {
+  const stopped = error.code === 'CANCELLED'
+  return <div id={id} className={'object-dialog-message' + (stopped ? ' stopped' : '')} role={stopped ? 'status' : 'alert'}><Icon name={stopped ? stepIcons.cancelled : 'error'} /><span>{error.message}</span></div>
+}
 export const pagePanelId = (page: PageId) => `object-dialog-panel-${page}`
 
 /**
@@ -372,9 +377,8 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
         {/* Under the page: a message that comes or goes leaves every field where it was. */}
         {spec.steps && <StepsPanel steps={steps} />}
         {/* Something newer to say (the lists could not be read, a password is missing) joins what the lost run left open, never replaces it. */}
-        {open.unknownOutcome && open.error?.message !== open.unknownOutcome && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.unknownOutcome}</span></div>}
-        {open.error && <div id={dialogMessageId} className={'object-dialog-message' + (open.phase === 'stopped' ? ' stopped' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>
-          <Icon name={open.phase === 'stopped' ? stepIcons.cancelled : 'error'} /><span>{open.error.message}</span></div>}
+        {open.unknownOutcome && open.error?.message !== open.unknownOutcome.message && <ErrorMessage error={open.unknownOutcome} />}
+        {open.error && <ErrorMessage id={dialogMessageId} error={open.error} />}
         {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
         {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
         {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}
