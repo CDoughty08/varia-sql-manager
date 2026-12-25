@@ -187,12 +187,12 @@ describe('stacked result sets', () => {
     for (let index = 0; index < 1000; index++) mountedRange(layout, index * step, 600)
     expect((cpuNow() - started) / 1000).toBeLessThan(2)
   })
-  it('draw a cell still being read as a bar, held back so a quick read shows none, and a failed one as nothing', () => {
-    const rules = stylesheetRules().filter(rule => /\.is-load/.test(rule.selector)), base = rules.find(rule => rule.selector === '.rg-c.is-load:not(.is-err)::before')!
+  it('draw a cell still being read as a bar while a read is slow, and a failed one as nothing', () => {
+    const rules = stylesheetRules().filter(rule => /\.is-load/.test(rule.selector)), base = rules.find(rule => rule.selector === '.rg-waiting .rg-c.is-load:not(.is-err)::before')!
     const value = (property: string) => base.declarations.find(item => item.property === property)?.value
     expect([value('background-color'), value('position')]).toEqual(['var(--varia-skeleton-background)', 'absolute'])
-    expect(value('animation')).toBe('rg-load var(--varia-motion-fast) var(--varia-motion-delay) backwards')
-    expect(rules.every(rule => rule.selector.includes(':not(.is-err)'))).toBe(true)
+    // Only under the view's class: a box in every cell scrolled past makes wide results' frames slow.
+    expect(rules.every(rule => rule.selector.startsWith('.rg-waiting ') && rule.selector.includes(':not(.is-err)'))).toBe(true)
     expect(rules.some(rule => rule.at.includes('@media (forced-colors: active)') && rule.declarations.some(item => item.property === 'background-color' && item.value === 'CanvasText'))).toBe(true)
   })
   it('size captions, strips and the type gap in styles.css as the layout counts them', () => {

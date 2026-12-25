@@ -9,7 +9,7 @@ import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 // A windowed result's tile whose read failed (here REMOTE_EXPIRED; a stalled tile is marked failed the same way, data.ts
 // stalledText) leaves the grid offering Retry: its cells say they are not loaded rather than loading.
 const column = (name: string) => ({ name, dataType: 'STRING', wire: 'text' as const, nullable: true })
-function mountFailing(code: string, message: string) {
+function mountFailing(code: string, message: string, read: () => Promise<RowWindow> = async () => { await Promise.resolve(); throw new ResultError(code as never, message) }) {
   const rows = 500, columns = 4
   const snapshot = { rowsRead: rows, rowsStored: 0, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false, residence: 'remote' as const, revision: 1 }
   const handle = {
@@ -17,7 +17,7 @@ function mountFailing(code: string, message: string) {
     columns: Array.from({ length: columns }, (_, index) => column('c' + index)),
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
-    getWindow: async () => { await Promise.resolve(); throw new ResultError(code as never, message) },
+    getWindow: read,
     peekWindow: (_first: number, _count: number, _s: WindowShape = {}) => undefined as RowWindow | undefined,
     prefetch: vi.fn(),
     measure: vi.fn(async (_first: number, _count: number, colStart: number, colEnd: number) => ({ rows: 1, widths: Uint16Array.from({ length: colEnd - colStart }, () => 6) })),
@@ -39,6 +39,22 @@ function mountFailing(code: string, message: string) {
   const activeClass = () => { const id = root.getAttribute('aria-activedescendant'); return id ? root.ownerDocument.getElementById(id)?.className : undefined }
   return { view, root, frame, activeLabel, activeClass, status: () => status }
 }
+
+describe('rows still being read', () => {
+  it('get their bars only once a read has been slow, and lose them when it fails', async () => {
+    let fail!: () => void
+    const reading = new Promise<RowWindow>((_, reject) => { fail = () => reject(new ResultError('ROOM_REFUSED' as never, 'no room')) })
+    const grid = mountFailing('', '', () => reading)
+    await grid.frame()
+    expect(grid.root.querySelector('.rg-c.is-load:not(.is-err)')).not.toBeNull()
+    expect(grid.root.classList.contains('rg-waiting')).toBe(false)
+    await vi.waitFor(() => expect(grid.root.classList.contains('rg-waiting')).toBe(true), { timeout: 5000 })
+    fail()
+    await grid.frame()
+    await vi.waitFor(async () => { await grid.frame(); expect(grid.root.classList.contains('rg-waiting')).toBe(false) }, { timeout: 5000 })
+    grid.view.dispose()
+  })
+})
 
 describe('a failed tile under the active cell', () => {
   it('names the active cell not loaded once its tile read failed and the grid offers Retry', async () => {

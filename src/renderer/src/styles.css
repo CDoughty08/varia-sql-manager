@@ -2520,11 +2520,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A live value outgrows its column between one look and the next, so a cut one says so. */
 .rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
 .rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
-/* A row still being read: a bar where its value will be, held back so that a quick read shows none. `visibility` steps rather
-   than fades, or every cell scrolled past would get a layer of its own. A read that failed has the strip instead. */
-.rg-c.is-load:not(.is-err)::before { content: ''; position: absolute; top: calc(50% - 4px); left: 6px; width: min(60%, 160px); height: 8px; border-radius: var(--varia-radius-sm); background-color: var(--varia-skeleton-background); animation: rg-load var(--varia-motion-fast) var(--varia-motion-delay) backwards; }
-.rg-c.is-load.is-num:not(.is-err)::before { left: auto; right: 6px; }
-@keyframes rg-load { from { visibility: hidden; } }
+/* A row still being read: a bar where its value will be, once the read has been slow (GridView's markWaiting). A read that
+   failed has the strip instead. */
+.rg-waiting .rg-c.is-load:not(.is-err)::before { content: ''; position: absolute; top: calc(50% - 4px); left: 6px; width: min(60%, 160px); height: 8px; border-radius: var(--varia-radius-sm); background-color: var(--varia-skeleton-background); }
+.rg-waiting .rg-c.is-load.is-num:not(.is-err)::before { left: auto; right: 6px; }
 .rg-c.is-null { color: var(--varia-resultsGrid-nullForeground); background-color: var(--varia-resultsGrid-nullBackground); font-style: italic; }
 /* The ellipsis hides the text under it, so it is opaque: the grid's colour under the cell's own layers. */
 .rg-c.is-trunc::after { content: '…'; position: absolute; top: 0; right: 0; padding: 0 3px; color: var(--varia-resultsGrid-truncationForeground); background-color: var(--varia-resultsGrid-background);
@@ -4157,7 +4156,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .chip[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .live-dot, .skeleton-row::before { forced-color-adjust: none; background: CanvasText; }
-  .rg-c.is-load:not(.is-err)::before { forced-color-adjust: none; background-color: CanvasText; }
+  .rg-waiting .rg-c.is-load:not(.is-err)::before { forced-color-adjust: none; background-color: CanvasText; }
   .bq-timeline-key { forced-color-adjust: none; }
   /* The pulse ring is the theme colour, so the dot holds still: its word still says it is live. */
   .live-pill[data-state="live"] .live-dot { animation: none; }
