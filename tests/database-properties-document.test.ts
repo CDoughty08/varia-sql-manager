@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { noScriptNotice } from '../src/shared/actions/database'
 import type { ActionDescribeResult, ActionExecuteResult, ActionRequest, ActionScriptResult } from '../src/shared/actions/schema'
@@ -5,14 +7,18 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import type { ApiResult } from '../src/shared/contracts'
 import type { ObjectRef } from '../src/shared/explorer/refs'
 import type { KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { setOption } from '../src/renderer/src/dialogs/database-properties'
 import { selectSection, setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import DatabaseProperties from '../src/renderer/src/properties/DatabaseProperties'
 import { previewDelayMs, propertiesMessages } from '../src/renderer/src/properties/DatabasePropertiesService'
 import { databaseStatusPill, shownModel } from '../src/renderer/src/properties/fields'
 import type { ConnectionService } from '../src/renderer/src/services/connections'
 import { databaseModel } from './fixtures/database-properties'
 import { deferred } from './fixtures/documents'
+import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, connectionOptions, explorerAnswer, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
@@ -184,7 +190,7 @@ describe('Database Properties as a document', () => {
     expect(state().error).toMatchObject({ code: 'NOT_SUPPORTED', message: expect.stringContaining('Owner cannot change in the same Apply') })
   })
   it('Stop cancels the running Apply in SQL Server and says so; a lost server leaves the outcome unknown until a Refresh', async () => {
-    const { properties, id, state, edit, api, connections, commands } = opened()
+    const fixture = opened(), { properties, id, state, edit, api, connections, commands } = fixture
     await settled()
     edit('autoClose', 'true')
     const execute = deferred<ApiResult<ActionExecuteResult>>()
@@ -200,6 +206,7 @@ describe('Database Properties as a document', () => {
     execute.resolve({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Set the options' }], messages: [], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Stopped.', retryable: true } } })
     expect(await applied).toBe(false)
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED' }, stale: false, changed: true })
+    expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(DatabaseProperties, { documentId: id }) })), 'Stopped.')
     // The server goes while the next Apply runs: whether it ran is unknown, so fields lock until the database is read again.
     const second = deferred<ApiResult<ActionExecuteResult>>()
     api.executeObjectAction.mockReturnValueOnce(second.promise)

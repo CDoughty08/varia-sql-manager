@@ -51,7 +51,7 @@ import { useCommandEnabled } from './core/useCommand'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
-import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
+import { busyRequestNotice, nextConnectReconnecting, planConnectFollowUp, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
@@ -544,10 +544,12 @@ export default function App() {
           return
         }
         if (result.status === 'cancelled') return
-        if (result.status === 'failed') { setExplorerError(result.failure.error); return }
+        // An object dialog waiting for this server covers Object Explorer, so it shows the failure itself.
+        if (result.status === 'failed') { if (!workbench.dialogs.reconnectFailed(id, result.failure.error)) setExplorerError(result.failure.error); return }
         if (result.status === 'connected') {
           setExplorerError(result.warning ?? '')
-          if (input === windows.inputRevision) {
+          // An open object dialog goes on where it was, and keeps the focus.
+          if (input === windows.inputRevision && !workbench.dialogs.current) {
             selectConnectionRoot(result.connectionId)
             focusConnected(keepFocus)
           }
@@ -733,23 +735,18 @@ export default function App() {
         opened.association?.complete()
         return true
       }
-      // When connecting from SSIS Studio (e.g. for Deploy / Import / Perf Import), keep focus in SSIS Studio and do not
-      // spawn a hidden SQL query tab or attempt to focus the inert Object Explorer (P2-31).
       const bridgeSql = pendingBridgeSqlRef.current
       pendingBridgeSqlRef.current = undefined
-      if (workbench.workspace.active === 'ssis' && !bridgeSql) {
-        opened.association?.complete()
-        return true
-      }
+      const next = planConnectFollowUp({ workspace: workbench.workspace.active, bridge: !!bridgeSql, reused: !!opened.reused, connection: info, dialog: workbench.dialogs.current })
       // A provisional root can appear while Connect still holds focus. Transfer it only after the picker has unmounted.
-      focusConnected(connectKeepsFocusRef.current)
+      if (next.focusExplorer) focusConnected(connectKeepsFocusRef.current)
       if (bridgeSql) {
         documents.newQuery(bridgeSql.sql, undefined, info.id, bridgeSql.database || info.database)
         opened.association?.complete()
         return true
       }
       // Ordinary reuse only selects the existing root. New Query remains an explicit independent command.
-      if (opened.reused) { opened.association?.complete(); return true }
+      if (!next.document) { opened.association?.complete(); return true }
       const tab = documents.active
       // Connecting a second server must not silently retarget an existing query or hijack a multi-target tab, and a value's document never connects.
       if (tab && !tab.multiMode && !tab.connectionId && !tab.targetId && isQueryDocument(tab) && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, info.id)
@@ -812,13 +809,14 @@ export default function App() {
     </div>
     {/* Neutral until work runs: tinted while the active query executes, or while the backend is down or not responding. */}
     <AppStatusBar activeWorkspace={activeWorkspace} versions={versions} onNoticeFocusLost={focusAfterNotice} />
+    {/* First of the dialogs: the ones it can lead to (Connect after its Reconnect, a file picker) cover it when they draw in this window. */}
+    <ObjectDialog />
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
     {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { pendingBridgeSqlRef.current = undefined; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingExecuteKind(undefined); setPendingMonitor(false) }} />}
     {showConnect === 0 && detailsReview && <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} />}
     <DisconnectDialog service={workbench.disconnectPrompts} />
     <QueryRunReview service={workbench.queryHints.runReview} />
     <AppServiceDialogs />
-    <ObjectDialog />
     <CreateCatalogDialog />
     <SsisStudioLinkDialog />
     <DependenciesDialog />

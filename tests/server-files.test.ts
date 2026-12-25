@@ -7,7 +7,7 @@ import {
 import type { ActionDescribeRequest, ActionDescribeResult } from '../src/shared/actions/schema'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import {
-  formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerStatus, pickerTreeLabel, rootLabel, selectedFolder, ServerFilePickerService, slowListingMs, type PickerRow
+  formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerScrollTop, pickerStatus, pickerTreeLabel, rootLabel, selectedFolder, ServerFilePickerService, slowListingMs, type PickerRow
 } from '../src/renderer/src/server-files/ServerFilePickerService'
 import { serverFilesTestHook } from '../src/renderer/src/server-files/test-hook'
 import { ConnectionService } from '../src/renderer/src/services/connections'
@@ -201,7 +201,7 @@ describe('ServerFilePickerService', () => {
     await service.ok()
     expect(await folder).toBe('D:\\Backups\\Nightly\\')
   })
-  it('says why a folder shows nothing: empty, or SQL Server 2016 listing only for sysadmin', async () => {
+  it('says why a folder shows nothing: none of the type listed, empty, or SQL Server 2016 listing only for sysadmin', async () => {
     const { service, settle } = setup({ legacy: true })
     void service.pick({ connectionId: 'server-a', purpose: 'backup' })
     await settle()
@@ -211,7 +211,63 @@ describe('ServerFilePickerService', () => {
     const plain = setup()
     void plain.service.pick({ connectionId: 'server-a', purpose: 'backup', initialPath: 'D:\\Empty\\' })
     await plain.settle()
+    expect(notes(pickerRows(plain.service.current!))).toEqual(['No *.bak or *.trn files here. Choose All Files to see everything.'])
+    // With every file listed there is nothing left to show, and until that listing arrives the old one keeps its words.
+    plain.service.setAllFiles(true)
+    expect(notes(pickerRows(plain.service.current!))).not.toContain(pickerMessages.empty)
+    await plain.settle()
     expect(notes(pickerRows(plain.service.current!))).toEqual(['This folder is empty, or the server\'s account cannot list it.'])
+    expect([pickerMessages.filtered('database'), pickerMessages.filtered('log')]).toEqual(['No *.mdf files here. Choose All Files to see everything.', 'No *.ldf files here. Choose All Files to see everything.'])
+  })
+  it('counts the folder selected in the footer, also one listed before, a file\'s folder, and one not listed by the folder that shows it', async () => {
+    const { service, api, settle, paths } = setup()
+    void service.pick({ connectionId: 'server-a', purpose: 'backup' })
+    await settle()
+    const count = () => pickerStatus(service.current!).split(' · ')[0]
+    const go = async (path: string) => { service.setFileName(path); void service.ok(); await settle(); return count() }
+    expect(count()).toBe('3 items')
+    expect(await go('D:\\Backups\\Nightly\\')).toBe('1 item')
+    expect(await go('D:\\SQLData\\')).toBe('0 items')
+    const listed = paths().length
+    expect(await go('D:\\Backups\\')).toBe('3 items')
+    expect(paths()).toHaveLength(listed)
+    service.select('D:\\Backups\\Nightly\\Sales.bak')
+    expect(count()).toBe('1 item')
+    service.select('D:\\Backups\\AppData.bak')
+    expect(count()).toBe('3 items')
+    // A drive not opened yet is one of the roots.
+    service.select('C:\\')
+    expect(count()).toBe('3 items')
+    // A folder that cannot be listed has nothing to count.
+    api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The device is not ready.' })
+    service.toggle('C:\\')
+    await settle()
+    expect(count()).toBe('type a path or a UNC name to go there')
+  })
+  it('leads the view with the folder a typed path reached, and says in the footer that it still lists', async () => {
+    vi.useFakeTimers()
+    const { service, settle, hold } = setup()
+    void service.pick({ connectionId: 'server-a', purpose: 'backup' })
+    await settle()
+    const counted = pickerStatus(service.current!)
+    const held = hold('D:\\Backups\\Nightly\\')
+    service.setFileName('D:\\Backups\\Nightly\\')
+    void service.ok()
+    await settle()
+    expect(service.current).toMatchObject({ selected: 'D:\\Backups\\Nightly\\', reveal: { path: 'D:\\Backups\\Nightly\\' } })
+    // A quick listing changes nothing in the footer; a slow one replaces the count of the folder before it.
+    expect(pickerStatus(service.current!)).toBe(counted)
+    vi.advanceTimersByTime(slowListingMs)
+    expect(pickerStatus(service.current!)).toBe('Listing… · type a path or a UNC name to go there')
+    held.release()
+    await settle()
+    expect(pickerStatus(service.current!)).toMatch(/^1 item · listed in /)
+    // A row the user picks scrolls as little as shows it.
+    service.select('D:\\Backups\\')
+    expect(service.current!.reveal).toBeUndefined()
+    const view = { top: 0, height: 220, rowHeight: 22, count: 40 }
+    expect([pickerScrollTop(5, view, false), pickerScrollTop(12, view, false), pickerScrollTop(2, { ...view, top: 100 }, false)]).toEqual([0, 66, 44])
+    expect([pickerScrollTop(12, view, true), pickerScrollTop(0, view, true), pickerScrollTop(39, view, true), pickerScrollTop(3, { ...view, count: 4 }, true)]).toEqual([242, 0, 660, 0])
   })
   it('marks a listing slow after 300 ms, cancels what runs on Cancel, and leaves only Cancel when the server disconnects', async () => {
     vi.useFakeTimers()

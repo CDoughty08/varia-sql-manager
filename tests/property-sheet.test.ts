@@ -4,14 +4,14 @@ import { describe, expect, it } from 'vitest'
 import { databaseOptionDefs, optionDef, scopedConfigurationDefs } from '../src/shared/actions/database'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import { densityUse } from '../src/shared/theme/metrics'
-import { databaseChanged, initialDatabaseDraft, setOption } from '../src/renderer/src/dialogs/database-properties'
+import { databaseChangeCount, databaseChanged, initialDatabaseDraft, setOption } from '../src/renderer/src/dialogs/database-properties'
 import { initialFrameState } from '../src/renderer/src/kit/document-frame'
-import PropertyField, { FactList, FieldHintStrip, fieldAria, nextHints, shownHint } from '../src/renderer/src/kit/PropertyField'
+import PropertyField, { FieldHintStrip, fieldAria, nextHints, shownHint } from '../src/renderer/src/kit/PropertyField'
 import { FilegroupsSection, FilesSection, GeneralSection, OptionField, optionProps, type SectionProps } from '../src/renderer/src/properties/DatabaseProperties'
 import type { DatabasePropertiesService, PropertiesState } from '../src/renderer/src/properties/DatabasePropertiesService'
 import Segmented, { segmentedMaximum, segmentKey } from '../src/renderer/src/kit/Segmented'
 import Switch from '../src/renderer/src/kit/Switch'
-import { databaseMemoryRatio, databaseSpaceRatio, databaseStatusPill, fieldControl, problemSections, switchStates } from '../src/renderer/src/properties/fields'
+import { applyVerb, databaseMemoryRatio, databaseSpaceRatio, databaseStatusPill, fieldControl, problemSections, switchStates } from '../src/renderer/src/properties/fields'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { databaseModel } from './fixtures/database-properties'
@@ -90,7 +90,6 @@ describe('property sheet controls', () => {
     expect(field).toContain('<span class="property-field-changed" id="f-changed" aria-hidden="true">Changed</span>')
     const radios = html(createElement(PropertyField, { id: 'r', label: 'Recovery model', labelFor: false, children: createElement('div') }))
     expect(radios).not.toContain('for="r"')
-    expect(html(createElement(FactList, { facts: [{ label: 'Size', value: '16.00 MB' }, { label: 'Owner', value: '' }] }))).toBe('<dl class="property-facts"><div class="property-fact"><dt>Size</dt><dd>16.00 MB</dd></div><div class="property-fact"><dt>Owner</dt><dd>—</dd></div></dl>')
   })
 })
 
@@ -181,6 +180,11 @@ describe('Database Properties document rules', () => {
     expect(databaseChanged(model, setOption(setOption(draft, 'autoClose', 'true'), 'autoClose', 'false'))).toBe(false)
     expect(databaseChanged(model, setOption(draft, 'maxDop', '4'))).toBe(true)
     expect(databaseChanged(model, { ...draft, owner: 'AppUser' })).toBe(true)
+    // Apply says how many values it would change, options, scoped configurations and the owner alike.
+    const edited = setOption(setOption({ ...draft, owner: 'AppUser' }, 'autoClose', 'true'), 'maxDop', '4')
+    expect([databaseChangeCount(model, draft), databaseChangeCount(model, edited)]).toEqual([0, 3])
+    expect([0, 3].map(count => applyVerb('databaseProperties.apply', {}, count).label)).toEqual(['Apply', 'Apply · 3'])
+    expect(applyVerb('databaseProperties.apply', {}, 0).reserve, 'the first change moves no button beside it').toBe('Apply · 10')
   })
   it('marks Files for the owner and Options for every option', () => {
     expect([...problemSections(new Map([['owner', 'x'], ['autoClose', 'y'], ['maxDop', 'z']]))].sort()).toEqual(['files', 'options'])
@@ -218,6 +222,18 @@ describe('property sheet styles', () => {
   it('stops a field reached from the keyboard clear of the column\'s edges, so the strip never cuts its focus ring', () => {
     expect(valueOf('.document-sections', 'scroll-padding-block')).toBe('var(--varia-space-2)')
   })
+  it('lines a document\'s fields up with the facts above them, in one label style under headings that stand out', () => {
+    const field = ':where(.document-sections) .property-field', label = field + '-label'
+    // The fact grid's columns, with the field's own cap on its width.
+    expect(valueOf(field, 'grid-template-columns')?.split(' minmax(0')[0]).toBe(valueOf('.fact-grid', 'grid-template-columns')?.split(' minmax(0')[0])
+    expect([valueOf(field, 'grid-template-columns'), valueOf(field, 'column-gap')]).toEqual(['minmax(156px, 28%) minmax(0, 360px)', '0'])
+    for (const property of ['color', 'padding-right']) expect(valueOf(label, property), property).toBe(valueOf('.fact-grid-row > dt', property))
+    expect(valueOf(label, 'font-size')).toBe(valueOf('.fact-grid', 'font-size'))
+    expect(declared('.document-sections .properties-group-title', 'color')).toBe('var(--varia-foreground)')
+    // Table Properties' headings are the same.
+    expect(declared('.inspector-pane-flow .table-inspector-heading', 'color')).toBe('var(--varia-foreground)')
+    for (const heading of ['.table-inspector-heading', '.properties-group-title']) expect(declared(heading, 'margin'), heading).toBe('var(--varia-space-3) 0 var(--varia-space-1)')
+  })
   it('sets a plain value in the size of the controls beside it, not the body\'s', () => {
     expect([valueOf('.property-value', 'font-size'), valueOf('.property-value', 'line-height')]).toEqual(['var(--varia-size-md)', 'var(--varia-line-md)'])
     // Among the inputs of Extended properties it has their size.
@@ -251,7 +267,7 @@ describe('property sheet styles', () => {
   })
   it('stacks each label over its control when the sections column is narrow, measured on that column', () => {
     expect(valueOf('.document-sections', 'container')).toBe('document-sections / inline-size')
-    expect(valueOf('.property-field, .property-facts', 'grid-template-columns', ['@container document-sections (max-width: 540px)'])).toBe('minmax(0, 1fr)')
+    expect(valueOf('.property-field', 'grid-template-columns', ['@container document-sections (max-width: 540px)'])).toBe('minmax(0, 1fr)')
     expect(valueOf('.document-sections .fact-grid:not(.compact)', 'grid-template-columns', ['@container document-sections (max-width: 540px)'])).toBe('minmax(0, 1fr)')
     // No property rule follows the frame's width, which counts the section list too.
     expect(rules.filter(rule => rule.at.some(at => /^@container \(/.test(at)) && /\.propert/.test(rule.selector))).toEqual([])

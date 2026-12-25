@@ -8,7 +8,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import TableDesigner from '../src/renderer/src/designer/TableDesigner'
 import { TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
-import { tablePropertySpecs } from '../src/shared/designer/catalog'
+import { designerStrings, tablePropertySpecs } from '../src/shared/designer/catalog'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
@@ -93,6 +93,26 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
       editor2.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     })
     expect(state().rows.map(r => r.name)).toEqual(['Id', 'Title'])
+  })
+
+  it('shows a stopped save as a status with the stop icon, and only a failed one as an error', async () => {
+    const { fixture, id } = await mountDesigner(['Id'])
+    type Reply = Awaited<ReturnType<typeof fixture.api.executeObjectAction>>
+    const answered = (code: 'CANCELLED' | 'SQL_ERROR'): Reply => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code, message: 'No.', retryable: true } } })
+    const save = async (reply: Reply) => {
+      fixture.api.executeObjectAction.mockResolvedValueOnce(reply)
+      await act(async () => { const saving = fixture.designers.save(id); fixture.designers.answerName(id, 'Orders'); await saving })
+    }
+    // Also when the backend could not confirm in time that SQL Server ended it.
+    for (const [reply, message] of [[answered('CANCELLED'), designerStrings.stopped], [{ ok: false, error: 'Canceled.', code: 'CANCELLED' }, designerStrings.stoppedUnknown]] as const) {
+      await save(reply)
+      const bar = host.querySelector('.table-designer-bar.warning')!
+      expect([bar.getAttribute('role'), bar.querySelector('.codicon-stop-circle') !== null, bar.querySelector('span:not(.codicon)')?.textContent]).toEqual(['status', true, message])
+      expect(host.querySelector('.table-designer-bar.error')).toBeNull()
+      await save(answered('SQL_ERROR'))
+      expect(host.querySelector('.table-designer-bar.warning')).toBeNull()
+    }
+    expect(host.querySelector('.table-designer-bar.error')?.getAttribute('role')).toBe('alert')
   })
 
   it('renders .designer-grid-head sticky inside .designer-grid-body so headers align with scrolled rows (M21)', async () => {

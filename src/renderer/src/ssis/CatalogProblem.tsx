@@ -25,6 +25,6 @@ export default function CatalogProblem({ role, onRefresh, ...report }: Props) {
   const spec = report.code ? named[report.code] : undefined
   return <div className="ssis-catalog-problem">
     {spec ? <EmptyState icon={spec.icon} title={spec.title} detail={<span role={role}>{report.message}</span>} actions={actions} />
-      : <InlineError {...report} role={role} actions={actions} />}
+      : <InlineError {...report} role={role} tone={report.code === 'CANCELLED' ? 'warning' : 'error'} actions={actions} />}
   </div>
 }
