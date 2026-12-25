@@ -30,6 +30,7 @@ export const part = {
   // Shell
   titleBar: '.title-bar',
   titleBarContent: '.title-bar-content',
+  titleBarLeft: '.title-bar-left',
   titleBarCaption: '.title-bar-caption',
   titleBarMenus: '.title-bar-menus',
   /** The Varia mark at the title bar's start. */
@@ -55,6 +56,7 @@ export const part = {
   queryStatusText: '.query-status-text',
   /** The login and SPID of the query's session. */
   querySession: '.status-session',
+  notificationCount: '.notification-bell-count',
   querySegment: '.query-status-segment',
   // Document tabs
   tabName: '.tab-name',
@@ -148,7 +150,19 @@ export const part = {
   explorerEnd: '.oe-end',
   /** A row's live status chips (ExplorerStatusService), hidden from screen readers: the row's name says them. */
   explorerChips: '.oe-chips',
+  /** A one-line row with chips, and the room its name leaves the first one's glyph and count, which the row's end lies over when its word does not fit. */
+  explorerChipsRow: '.has-chips',
+  explorerChipsRoom: '.oe-chips-room',
+  /** An object under a server's Pinned folder, and a row whose chips come from its listing (a login's). */
+  explorerPinnedItem: '.oe-pinned-item',
+  explorerStaticChips: '.static-chips',
+  /** The Rename box, with the schema before its input. */
+  explorerRename: '.explorer-rename',
+  /** A name in two parts, of which the first gives way. */
+  middleEllipsis: '.middle-ellipsis',
   explorerCount: '.oe-count',
+  /** The buttons at a row's end (a pinned object's Unpin). */
+  explorerActions: '.oe-actions',
   /** A server's connection dot; data-state says online, error or lost (the row's name and tooltip say it in words). */
   explorerDot: '.oe-dot',
   /** The glyph that marks the active query's server. */
@@ -170,6 +184,8 @@ export const part = {
   explorerFreshness: '.explorer-freshness',
   explorerFreshnessScope: '.explorer-freshness-scope',
   explorerServers: '.explorer-servers',
+  /** The live status notice in the servers' place. */
+  explorerLive: '.explorer-live',
   /** The states kit's "Updated …" or, with data-stale, "Stale since …" (src/renderer/src/kit/LivePill.tsx). */
   staleBadge: '.stale-badge',
   // Menus and the quick input
@@ -194,6 +210,7 @@ export const part = {
   statusPill: '.status-pill',
   /** The states kit's live label (kit/LivePill.tsx): "Live · every 2 s", "Paused", "Stopped · backend unavailable". */
   livePill: '.live-pill',
+  liveDot: '.live-dot',
   statusPillLabel: '.status-pill-label',
   /** A pill's number (StatusPill `value`: a percentage, a count), which never gives way to the label beside it. */
   statusPillValue: '.status-pill-value',
@@ -240,7 +257,7 @@ export const part = {
   optionsDescription: '.options-description',
   optionsForm: '.options-form',
   optionsPage: '.options-page',
-  optionsRow: '.options-row',
+  optionsRow: '.options-form-row',
   recoveryGrid: '.recovery-grid',
   modalBackdrop: '.modal-backdrop',
   // Table designer and the editor
@@ -256,7 +273,7 @@ export const part = {
   documentBanner: '.document-banner',
   // Property sheets in documents (src/renderer/src/kit/PropertyField.tsx & FactGrid.tsx)
   propertyField: '.property-field',
-  propertyFact: '.property-fact, .fact-grid-row',
+  propertyFact: '.fact-grid-row',
   inspectorTabLabel: '.inspector-tab-label',
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */
@@ -472,6 +489,16 @@ export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
 export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
 /** The same chip in a window's status bar. */
 export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Which of the connection's facts and the open transaction's chip a window's status bar has room to show: a name cut short counts, one with no letters left does not. */
+export const statusFactsRead = page => statusBar(page).evaluate((bar, facts) => {
+  const status = bar.querySelector('[role="status"][aria-label="Query status"]'), { left, right } = status.getBoundingClientRect()
+  const read = item => {
+    if (!item?.checkVisibility() || item.hasAttribute('data-squeezed')) return false
+    const box = item.getBoundingClientRect()
+    return box.width > 0 && box.left >= left - 1 && box.right <= right + 1
+  }
+  return { server: read(status.querySelector(facts.server)), database: read(status.querySelector(facts.database)), chip: read(status.querySelector('button[aria-label^="Open transaction"]')) }
+}, queryFacts)
 /** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
 export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
   [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
@@ -596,6 +623,35 @@ export async function expectEditorShown(page, { timeout = 30000 } = {}) {
 }
 /** The header's search box (the command centre). */
 export const searchBox = page => titleBar(page).getByRole('button', { name: 'Search', exact: true })
+/**
+ * The title bar's parts that lie over each other or past its end, now and, with `mac`, in macOS's form of it (the document's
+ * name, no menus) at every width down to `mac`: only a real Mac draws that one, and its folds depend on the width alone.
+ */
+export const titleBarOverlaps = (page, mac) => titleBar(page).evaluate((bar, { part, mac }) => {
+  const content = bar.querySelector(part.titleBarContent), left = bar.querySelector(part.titleBarLeft)
+  const measure = () => {
+    const end = content.getBoundingClientRect()
+    const shown = [...content.querySelectorAll(`${part.titleBarMenus}, ${part.titleBarCaption}, [role="tablist"], button[aria-label="Search"], [role="toolbar"]`)]
+      .filter(item => item.checkVisibility({ visibilityProperty: true })).map(item => ({ name: item.getAttribute('aria-label') ?? 'Caption', box: item.getBoundingClientRect() }))
+    return shown.filter(({ box }, index) => box.right > (shown[index + 1]?.box.left ?? end.right) + 0.5).map(({ name }) => `${name} at ${Math.round(end.width)}`)
+  }
+  if (!mac) return measure()
+  const { platform, overlay } = bar.dataset, menus = bar.querySelector(part.titleBarMenus), own = bar.querySelector(part.titleBarCaption)
+  const caption = own ?? Object.assign(document.createElement('span'), { className: part.titleBarCaption.slice(1), textContent: 'A query with a long name.sql - server - Varia SQL Manager' })
+  try {
+    Object.assign(bar.dataset, { platform: 'darwin', overlay: 'false' })
+    if (menus) menus.style.display = 'none'
+    if (!own) left.querySelector(part.titleBarBrand).after(caption)
+    const found = measure()
+    for (let width = Math.floor(content.getBoundingClientRect().width); width >= mac; width -= 5) { content.style.width = `${width}px`; found.push(...measure()) }
+    return found
+  } finally {
+    content.style.width = ''
+    if (menus) menus.style.display = ''
+    if (!own) caption.remove()
+    Object.assign(bar.dataset, { platform, overlay })
+  }
+}, { part, mac })
 /** The status bar's Object Explorer segment (renames, scripting, notices), a live region. */
 export const statusSegment = page => statusBar(page).locator(part.statusSegment)
 export const editorStatus = page => statusBar(page).locator(part.editorStatus)
@@ -1355,10 +1411,12 @@ export const explorerDropLine = page => explorerTree(page).locator('[role="treei
 /** Offline roots may name a concise recovery reason and their environment after Disconnected. */
 export const lostServerRows = page => serverRows(page).and(explorerTree(page).getByRole('treeitem', { name: /\(Disconnected(?: · [^)\r\n]{1,80})?\)(?:, [^\r\n]{1,256})?$/ }))
 export const explorerLabel = row => row.locator(part.explorerLabel)
+/** A row's whole name, which a server's label may show without its domain. */
+export const explorerName = row => explorerLabel(row).evaluate(label => label.dataset.name ?? label.textContent)
 export const explorerSublabel = row => row.locator(part.explorerSublabel)
 export const itemCount = row => row.locator(part.explorerCount)
 export const connectionDot = row => row.locator(part.explorerDot)
-/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs running"). */
+/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs"). */
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })
@@ -1408,6 +1466,8 @@ export const waitingChips = row => row.locator(`${part.explorerChips}[data-waiti
 export const staleBadge = scope => scope.locator(part.staleBadge)
 /** The inline Rename box (F2) in a row. */
 export const renameBox = page => explorerTree(page).getByRole('textbox', { name: /^Rename / })
+/** Right-clicks the schema before the Rename box's input. */
+export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator(part.explorerRename).getByText(schema, { exact: true }).click({ button: 'right' })
 
 // Dialogs
 
@@ -1440,6 +1500,9 @@ export const objectDialogSessionsToggle = dialog => dialog.getByRole('button', {
 /** An object dialog's page tabs, where the dialog is narrow ("Select a page" is then a tablist), and the page it shows. */
 export const objectDialogTabs = dialog => dialog.getByRole('tablist', { name: 'Select a page', exact: true }).getByRole('tab')
 export const objectDialogPage = dialog => dialog.locator(part.objectDialogPage)
+/** Where a one-page object dialog's parts are, top and height: its page's captions, notes and table cells, then the Connection and Progress line, its texts, and the footer. */
+export const objectDialogPlaces = dialog => dialog.evaluate(form => [form, ...form.querySelectorAll(':is(.object-dialog-page, .object-dialog-side) :is(.object-dialog-caption, .object-dialog-note, th, td, dt, dd), .object-dialog-side, .dialog-footer')]
+  .map(element => { const { top, height } = element.getBoundingClientRect(); return [/^T[DH]$/.test(element.tagName) ? element.tagName : element.className || element.textContent, Math.round(top * 10) / 10, Math.round(height * 10) / 10].join(' ') }))
 /** A masked password input by its label (New Login's Password and Confirm password): password inputs have no textbox role. */
 export const passwordField = (scope, label) => scope.locator('input[type="password"]').and(scope.getByLabel(label, { exact: true }))
 
@@ -1463,8 +1526,8 @@ export async function expectChoiceAlignment(choice) {
   expect(offset, 'control and capital letters share a vertical center').toBeLessThanOrEqual(0.5)
 }
 /**
- * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, above the dialog's page
- * (no modal dialog has steps yet), and returns a function that removes it. Remove it before the dialog renders again.
+ * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, in the dialog's column
+ * as a long run lists them, and returns a function that removes it. Remove it before the dialog renders again.
  */
 export async function addObjectDialogSteps(dialog, count) {
   await dialog.evaluate((form, [steps, selectors]) => {
@@ -1541,6 +1604,10 @@ export const formattingRule = (dialog, name) => dialog.locator(part.formattingRu
 export const formattingInfo = rule => rule.locator(part.formattingInfo)
 export const formattingControls = rule => rule.locator(part.formattingControls)
 export const optionsNotes = dialog => dialog.locator(part.optionsNote)
+/** The scrolling side of Options beside the page tree. */
+export const optionsPage = dialog => dialog.locator(part.optionsPage)
+/** The left edges a page's controls start on: one, unless a control is out of its column. */
+export const optionsControlStarts = dialog => optionsForm(dialog).locator('.options-row-controls > :first-child').evaluateAll(controls => [...new Set(controls.map(control => Math.round(control.getBoundingClientRect().left)))])
 export const optionsForm = dialog => dialog.locator(part.optionsForm)
 export const optionsDescription = dialog => dialog.locator(part.optionsDescription)
 /** Options › Environment › Shortcuts: the table of commands' shortcuts, a command's first row, its inspector, and the page's sheets. */
@@ -1577,6 +1644,11 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 
 /** The toast stack (a region named Notifications) and its toasts, each a group named by its severity. */
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
+/** The status bar's bell, by the name it has while there are notifications, and its count. */
+export const notificationBell = page => statusBar(page).getByRole('button', { name: /^(?:Hide|Show) \d+ notifications?$/ })
+/** The bell, also while there is nothing to show. */
+export const statusBell = page => statusBar(page).getByRole('button', { name: /^(?:(?:Hide|Show) \d+ notifications?|No notifications)$/ })
+export const notificationCount = page => notificationBell(page).locator(part.notificationCount)
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
 /** Waits for the toast saying `text`, then dismisses it, so the same words from the next action are a new toast. */
@@ -1817,7 +1889,7 @@ export const fieldRingAndNote = control => control.evaluate(element => {
 // Editor Tab Emphasis Studio (Options) and SQL editor tab groups.
 export const tabStudio = scope => scope.getByRole('region', { name: 'Editor Tab Emphasis Studio', exact: true })
 export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active tab emphasis style', exact: true }).getByRole('radio')
-export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-tstyle="${styleId}"]`))
+export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-value="${styleId}"]`))
 export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)

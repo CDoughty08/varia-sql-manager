@@ -6,7 +6,7 @@ import { expandExplorerPath, explorerLines, explorerRow, explorerTree, revealExp
 import { explorerStubData, installExplorerStub } from './fixtures/explorer-stub.mjs'
 import {
   anyResultGrid, closeDocumentButton, connectDialogWindow, dialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, explorerEmpty, explorerFault,
-  explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
+  explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerName, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
   dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
 import { runScratchBatch } from './fixtures/live-rows.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -18,7 +18,7 @@ const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TES
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'explorer-profile-'))
-// The backend's test hooks let the stub answer Peek's Top rows with synthetic rows the real results grid reads.
+// The backend's test hooks let the stub answer Peek's Preview Rows with synthetic rows the real results grid reads.
 // Off Windows a headless run has no keyring, so the saved index's key is protected by the reversible test cipher (the live slice
 // below checks what a real build saves); Windows uses DPAPI itself.
 const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_BACKEND_TEST_HOOKS: '1', ...process.platform === 'win32' ? {} : { VARIA_TEST_SAFE_STORAGE: 'test' } }
@@ -150,6 +150,11 @@ const rowsInView = () => page.evaluate(() => {
   const tree = document.querySelector('[data-explorer-tree]'), box = tree.getBoundingClientRect(), style = getComputedStyle(tree)
   return [...tree.querySelectorAll('[role="treeitem"]')].filter(row => { const rect = row.getBoundingClientRect(); return rect.bottom > box.top + parseFloat(style.scrollPaddingTop) && rect.top < box.top + tree.clientHeight - parseFloat(style.scrollPaddingBottom) }).length
 })
+/** Whether the outermost left and right pixels of an element, where its focus outline is, show: nothing of the dock lies over them. */
+const edgesShow = locator => locator.evaluate(element => {
+  const box = element.getBoundingClientRect(), middle = box.top + box.height / 2
+  return [Math.ceil(box.left), Math.floor(box.right) - 1].map(x => element.parentElement.contains(document.elementFromPoint(x, middle)))
+})
 const liveRegion = () => page.locator('[data-explorer-tree] + [role="status"]')
 /** The enabled toolbar buttons' names, in order, and the focused one's. */
 const enabledTools = () => explorerToolbar(page).evaluate(toolbar => [...toolbar.querySelectorAll('button:not(:disabled)')].map(button => button.getAttribute('aria-label')))
@@ -199,12 +204,12 @@ async function reload(...path) {
 try {
   await launch()
   await application.evaluate(installExplorerStub, explorerStubData())
-  await expect(page.getByText('Connect to SQL Server to browse databases and objects.')).toBeVisible()
+  await expect(page.getByText('Connect to SQL Server or BigQuery to browse databases and objects.')).toBeVisible()
   // The empty pane is the states kit's centred empty state, with Connect as its one filled action.
   const emptyExplorer = emptyState(explorerEmpty(page))
   // Varia's own server icon, as on the server nodes.
   await expect(emptyStateIcon(emptyExplorer)).toHaveAttribute('data-icon', 'server')
-  await expect(emptyStateDetail(emptyExplorer)).toHaveText('Connect to SQL Server to browse databases and objects.')
+  await expect(emptyStateDetail(emptyExplorer)).toHaveText('Connect to SQL Server or BigQuery to browse databases and objects.')
   await expect(primaryAction(emptyExplorer)).toHaveText(['Connect to server'])
   await expect(emptyExplorer).toHaveCSS('justify-content', 'center')
   // A toolbar toggle stays visibly selected after hover and focus leave, in both themes and Windows contrast themes.
@@ -583,9 +588,15 @@ try {
   await expect(filterDialog.getByLabel('Name operator', { exact: true })).toHaveValue('contains')
   await filterDialog.getByLabel('Creation Date operator', { exact: true }).selectOption('between')
   await filterDialog.getByLabel('Creation Date', { exact: true }).fill('2026-02-01')
+  const filterBox = await filterDialog.boundingBox()
   await filterDialog.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(filterDialog.getByText('Enter the second date.')).toBeVisible()
+  // Said once, at the missing date alone, which takes the focus; the dialog and its buttons stay where they were.
   await expect(filterDialog.getByLabel('Creation Date, second date', { exact: true })).toHaveAttribute('aria-invalid', 'true')
+  await expect(filterDialog.getByLabel('Creation Date, second date', { exact: true })).toBeFocused()
+  await expect(filterDialog.locator('[aria-invalid="true"]')).toHaveCount(1)
+  await expect(filterDialog.getByRole('alert')).toHaveCount(0)
+  expect(await filterDialog.boundingBox()).toEqual(filterBox)
   await page.screenshot({ path: resolve('artifacts', 'explorer-filter.png') })
   await filterDialog.getByLabel('Creation Date', { exact: true }).fill('')
   await filterDialog.getByLabel('Name value', { exact: true }).fill('Ord')
@@ -602,9 +613,50 @@ try {
   // The filtered first page replaces the old rows, dbo.Orders's included.
   await expect.poll(async () => (await childLabels('server-a', 'Databases', 'AppData', 'Tables')).filter(label => label.startsWith('dbo.'))).toEqual(['dbo.Orders'])
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData', 'Tables', 'dbo.Orders')).toBeVisible()
+  // At every row width and depth, widening never shortens a folder's name or takes back "(filtered)" or the count, each of
+  // which shows whole beside the whole name, or not at all; a filtered folder without the word has its icon's filter badge.
+  const sweepFolder = folderRow => folderRow.evaluate((row, part) => {
+    const problems = [], copy = row.cloneNode(true), query = selector => copy.querySelector(selector)
+    copy.removeAttribute('id')
+    copy.style.right = 'auto'
+    row.parentElement.append(copy)
+    const label = query(part.explorerLabel), count = query(part.explorerCount), word = query(part.explorerFiltered), badge = word?.querySelector(part.explorerBadge)
+    const seen = { word: false, noWord: false, count: false, noCount: false }
+    for (const [level, name, digits] of [[4, 'Tables', '1'], [5, 'Stored Procedures', '1,234'], [6, 'Scalar-valued Functions', '48'], [7, 'Scalar-valued Functions', '312'], [8, 'Scalar-valued Functions', '2']]) {
+      const indent = `${(level - 1) * 16}px`
+      copy.style.setProperty('--oe-indent', indent)
+      copy.firstElementChild.style.width = indent
+      label.textContent = name
+      count.textContent = digits
+      let before = { name: 0, word: false, count: false }
+      for (let width = 190; width <= 460; width++) {
+        copy.style.width = `${width}px`
+        const own = copy.getBoundingClientRect(), icon = query(part.explorerIcon).getBoundingClientRect()
+        const inside = element => { const box = element.getBoundingClientRect(); return box.top >= own.top - 0.5 && box.bottom <= own.bottom + 0.5 && box.right <= own.right + 0.5 }
+        const outside = element => { const box = element.getBoundingClientRect(); return box.top >= own.bottom - 0.5 || box.bottom <= own.top + 0.5 }
+        const now = { name: label.getBoundingClientRect().width, word: !!word && inside(word), count: inside(count) }
+        const whole = label.scrollWidth <= label.clientWidth, report = problem => problems.push(`level ${level}, ${width} px: ${problem}`)
+        if (now.name < before.name - 0.5) report('the name shrank')
+        if (now.name < 20 || !inside(label)) report(`the name has ${now.name} px`)
+        if (before.word && !now.word || before.count && !now.count) report('a part went away again')
+        if ((now.word || now.count) && !whole) report('a part shows beside a cut name')
+        if (!now.count && !outside(count) || word && !now.word && !outside(word)) report('a part is cut')
+        if (word && now.count && !now.word) report('the count shows without (filtered)')
+        if (badge && (now.word ? !outside(badge) : !inside(badge) || Math.abs(badge.getBoundingClientRect().right - icon.right - 3) > 0.5)) report('the filter badge is wrong')
+        if (word) seen[now.word ? 'word' : 'noWord'] = true
+        seen[now.count ? 'count' : 'noCount'] = true
+        before = now
+      }
+    }
+    copy.remove()
+    return { problems, seen }
+  }, part)
+  expect(await sweepFolder(tablesRow)).toEqual({ problems: [], seen: { word: true, noWord: true, count: true, noCount: true } })
   await tablesRow.click({ button: 'right' })
   await menu('Object Explorer').getByRole('menuitem', { name: 'Remove Filter', exact: true }).click()
   await expect(tablesRow).toHaveAttribute('aria-label', 'Tables')
+  await expect(itemCount(tablesRow)).toBeVisible()
+  expect(await sweepFolder(tablesRow)).toEqual({ problems: [], seen: { word: false, noWord: false, count: true, noCount: true } })
   await expect.poll(async () => (await stubCalls()).at(-1)).toMatchObject({ node: { type: 'folder', folder: 'tables' } })
   expect((await stubCalls()).at(-1)).not.toHaveProperty('filter')
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData', 'Tables', 'dbo.table2')).toBeVisible()
@@ -752,8 +804,8 @@ try {
   await expect.poll(clipboard).toMatch(new RegExp(`^Schema\tdbo${eol}Created\t2024-01-02 03:04${eol}`))
   await expect(peekCard).toBeVisible()
   // The tabs: Columns is a grid of the list that came with the facts (no request of its own), each row with its declaration;
-  // Dependencies both ways (a dependency in this database peeks in the same card, and Back returns), and Top rows runs only
-  // once chosen, in the results grid. Arrow keys only move focus: passing Top rows on the way to Dependencies reads nothing.
+  // Dependencies both ways (a dependency in this database peeks in the same card, and Back returns), and Preview Rows runs only
+  // once chosen, in the results grid. Arrow keys only move focus: passing Preview Rows on the way to Dependencies reads nothing.
   const peekTabs = peekCard.getByRole('tablist', { name: 'Object sections', exact: true })
   const childrenCalls = (await stubCalls('explorer.children')).length
   await peekTabs.getByRole('tab', { name: /^Columns\b/ }).click()
@@ -778,7 +830,7 @@ try {
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('ArrowRight')
-  await expect(peekTabs.getByRole('tab', { name: 'Top rows', exact: true })).toBeFocused()
+  await expect(peekTabs.getByRole('tab', { name: 'Preview Rows', exact: true })).toBeFocused()
   await expect(peekTabs.getByRole('tab', { name: /^Columns\b/ })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('ArrowLeft')
   await expect(peekTabs.getByRole('tab', { name: /^Dependencies\b/ })).toBeFocused()
@@ -794,7 +846,7 @@ try {
   await expect(followed.getByRole('tabpanel')).toContainText('CREATE VIEW dbo.vOrders')
   await followed.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(peekTabs.getByRole('tab', { name: /^Dependencies\b/ })).toHaveAttribute('aria-selected', 'true')
-  await peekTabs.getByRole('tab', { name: 'Top rows', exact: true }).click()
+  await peekTabs.getByRole('tab', { name: 'Preview Rows', exact: true }).click()
   // A failed run offers Retry, which keeps focus in the card (on the tab), so Esc still closes it.
   await expect(peekCard.getByRole('alert')).toContainText('Query timeout expired.')
   await peekCard.getByRole('button', { name: 'Retry', exact: true }).click()
@@ -802,7 +854,7 @@ try {
   const cardRows = anyResultGrid(peekCard)
   await expect(gridCell(cardRows, 0, 1)).toHaveText('Customer 0000000000 GmbH')
   await expect(gridCell(cardRows, 9, 0)).toHaveText('9')
-  await expect(peekTabs.getByRole('tab', { name: 'Top rows', exact: true })).toBeFocused()
+  await expect(peekTabs.getByRole('tab', { name: 'Preview Rows', exact: true })).toBeFocused()
   const runs = await topRowRuns()
   expect(runs).toHaveLength(2)
   expect(runs[1]).toMatchObject({ database: 'AppData', maxResultSets: 1, sql: expect.stringMatching(/\nSELECT TOP \(10\) \[Id\][\s\S]*\[CustomerName\][\s\S]*FROM \[AppData\]\.\[dbo\]\.\[Orders\]/) })
@@ -925,7 +977,7 @@ try {
   await expect(tree()).toBeFocused()
   expect((await active())?.label).toBe('dbo.Orders')
   console.log('Object Explorer checks: View Dependencies opens Object Dependencies from the menu, reads a level as a node expands, marks a cycle and another database, switches its choice, and Enter selects the node in Object Explorer.')
-  console.log('Object Explorer checks: Peek opens on dbo.Orders by Space, the menu, Ctrl+hover and Ctrl pressed over a resting pointer (with the peek cursor while Ctrl is held), shows its properties and CREATE script, its Columns, Dependencies (followed and back) and Top rows tabs (Top rows in the results grid, its session closed), opens as a tab by its button, Ctrl+Enter and Ctrl+click (Refresh runs it again, closing releases it), and Esc returns to the tree.')
+  console.log('Object Explorer checks: Peek opens on dbo.Orders by Space, the menu, Ctrl+hover and Ctrl pressed over a resting pointer (with the peek cursor while Ctrl is held), shows its properties and CREATE script, its Columns, Dependencies (followed and back) and Preview Rows tabs (Preview Rows in the results grid, its session closed), opens as a tab by its button, Ctrl+Enter and Ctrl+click (Refresh runs it again, closing releases it), and Esc returns to the tree.')
 
   // 9. An offline database is listed, dimmed, with no chevron.
   await select('server-a', 'Databases', 'AppData')
@@ -1210,6 +1262,7 @@ try {
   await searchBox().focus()
   await page.keyboard.press('ArrowDown')
   await expect(explorerSearchHits(page).first()).toBeFocused()
+  await expect(explorerSearchHits(page).first()).toHaveAttribute('aria-selected', 'true')
   // The band's hits are one tab stop that follows the selection, as the tab's are: End and Page Up walk them, Escape returns
   // to the box, and ↓ comes back to the selected hit.
   const bandStops = () => explorerSearchHits(page).evaluateAll(buttons => buttons.map(button => button.tabIndex))
@@ -1310,9 +1363,12 @@ try {
     await expect(objectSearchServer(page)).toHaveAttribute('aria-expanded', 'false')
     await expect(objectSearchServer(page)).toContainText('server-a')
     await objectSearchBox(page).focus()
+    // The details button is at the row's end before the first answer too.
+    const detailsButton = page.locator(part.objectSearchTab).getByRole('button', { name: 'Details pane', exact: true }), detailsAt = (await detailsButton.boundingBox()).x
     await page.keyboard.type('table')
     const tabHits = objectSearchHits(page)
     await expect(tabHits).toHaveCount(2)
+    expect((await detailsButton.boundingBox()).x).toBe(detailsAt)
     // The index ran short of memory: the tab's index line says how many definitions were left out, a
     // note under it says what to do, and Object Explorer's band (which hides a healthy index's line) shows the line and carries
     // the note in its details. A rebuild that fits takes both away.
@@ -1407,6 +1463,22 @@ try {
     await expect(tabHits.first()).toBeFocused()
     await page.keyboard.press('End')
     await expect(tabHits.nth(1)).toBeFocused()
+    // A focused result's outline, and the tree's, show both sides beside a splitter, whichever side Object Explorer is on.
+    await searchBox().fill('ORD')
+    await expect(explorerSearchHits(page)).toHaveCount(3)
+    const outlines = async () => ({ tab: await edgesShow(tabHits.nth(1).locator('..')), band: await edgesShow(explorerSearchHits(page).first().locator('..')), tree: await edgesShow(tree()) })
+    const whole = { tab: [true, true], band: [true, true], tree: [true, true] }
+    expect(await outlines()).toEqual(whole)
+    const toggleDetailsPane = page.locator(part.objectSearchTab).getByRole('button', { name: 'Details pane', exact: true })
+    await movePane(page, 'explorer', 'right')
+    await toggleDetailsPane.click()
+    await expect.poll(async () => (await tree().boundingBox()).x > (await tabHits.nth(1).boundingBox()).x).toBe(true)
+    expect(await outlines()).toEqual(whole)
+    await toggleDetailsPane.click()
+    await movePane(page, 'explorer', 'left')
+    await expect.poll(async () => (await tree().boundingBox()).x).toBe(0)
+    await searchBox().fill(bandText)
+    await tabHits.nth(1).focus()
     // Page Down goes to the last hit in view first, then a page on; Page Up to the first hit in view. Five hits, three in view.
     await page.keyboard.press('Escape')
     await page.keyboard.press('Control+A')
@@ -1758,6 +1830,8 @@ try {
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
+  // The focused tree's outline is on its last pixels, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
+  expect(await edgesShow(tree())).toEqual([true, true])
   // The default width fits a short server name whole. A long one gives way, and nothing else does. scrollWidth is whole
   // pixels, but a fraction of one is enough to end the age in an ellipsis, so its text is measured.
   const footerFit = name => page.evaluate(({ part, name }) => {
@@ -1769,21 +1843,60 @@ try {
     const range = document.createRange()
     range.selectNodeContents(badge)
     const fit = {
-      servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
+      servers: servers.top >= box.bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
       says: count.querySelector(part.explorerDot).checkVisibility() ? 'dot' : count.innerText,
       clipped: [...clipped(scope) ? ['name'] : [], ...range.getBoundingClientRect().width > badge.getBoundingClientRect().width + 0.01 ? ['age'] : []]
     }
     scope.firstChild.nodeValue = before[0]; text.nodeValue = before[1]
     return fit
   }, { part, name })
+  // A live status notice takes the count's place (the stub has none, so it is drawn with ExplorerPane's markup): whole at
+  // every width, with the listing's age beside it whole or not at all. A wider pane never takes the age away again, and the
+  // name shows only with room for some of it. Only what is past the footer's own edge is hidden: its padding still shows.
+  const liveSweep = (state, words, age, widths) => page.evaluate(({ part, state, words, age, widths }) => {
+    const footer = document.querySelector(part.explorerFooter), pane = footer.parentElement, count = footer.querySelector(part.explorerServers), badge = footer.querySelector(part.staleBadge), scope = footer.querySelector(part.explorerFreshnessScope)
+    const element = (className, ...children) => { const made = document.createElement('span'); made.className = className; made.append(...children); return made }
+    const stale = text => { const made = element(part.staleBadge.slice(1), element('codicon codicon-warning'), element('', text)); made.dataset.stale = ''; return made }
+    const notice = element(`${part.explorerLive.slice(1)} ${part.livePill.slice(1)}`, ...state === 'waiting' ? [stale(words)] : [element(part.liveDot.slice(1)), element('', words)])
+    notice.dataset.state = state
+    const drawn = age.startsWith('Stale') ? stale(age) : element(part.staleBadge.slice(1), age)
+    const before = pane.style.width, range = document.createRange(), found = { faults: [], age: '' }
+    count.replaceWith(notice); badge.replaceWith(drawn)
+    const text = owner => { range.selectNodeContents(owner); return range.getBoundingClientRect().width }
+    const shows = (owner, words = owner) => {
+      const box = footer.getBoundingClientRect(), own = owner.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
+      return own.top >= box.bottom || own.bottom <= box.top ? 'hidden' : own.top >= box.top && own.bottom <= bottom + 0.01 && own.right <= box.right && text(words) <= words.getBoundingClientRect().width + 0.01 ? 'whole' : 'fragment'
+    }
+    for (const width of widths) {
+      pane.style.width = width ? `${width}px` : before
+      const own = shows(drawn, drawn.lastElementChild ?? drawn), name = scope.getBoundingClientRect(), nameShows = scope.checkVisibility() && name.top < drawn.getBoundingClientRect().bottom
+      if (shows(notice) !== 'whole') found.faults.push(`${width}: notice ${shows(notice)}`)
+      if (own === 'fragment' || own === 'hidden' && found.age === 'whole') found.faults.push(`${width}: age ${own}`)
+      if (own === 'whole' && nameShows && name.width < Math.min(text(scope), 40) - 0.01) found.faults.push(`${width}: ${name.width} px of the name`)
+      found.age = own
+    }
+    pane.style.width = before; drawn.replaceWith(badge); notice.replaceWith(count)
+    return found
+  }, { part, state, words, age, widths })
   const pane = explorerFooter(page).locator('..')
-  for (const width of [undefined, 200]) {
+  for (const width of [undefined, 232, 200]) {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
     const says = width ? 'dot' : '2 connected'
     expect(await footerFit('server-a')).toEqual({ servers: 'whole', says, clipped: [] })
     // The narrow pane shows no name at all.
     expect(await footerFit('sql-reporting-production-01.warehouse.example.com')).toEqual({ servers: 'whole', says, clipped: width ? [] : ['name'] })
   }
+  await pane.evaluate(element => { element.style.width = '' })
+  // Every width from the narrowest pane up, then the default one.
+  const widths = Array.from({ length: 221 }, (_, index) => 180 + index)
+  for (const [state, words] of [['waiting', 'Live status waiting'], ['slowed', 'Slowed to 6 s'], ['slowed', 'Slowed to 1 min'], ['slowed', 'Live status slowed to 6 s']]) {
+    for (const age of ['Updated 23 min ago', 'Stale since 15:20:33']) {
+      expect(await liveSweep(state, words, age, widths), `${words}, ${age}`).toEqual({ faults: [], age: 'whole' })
+      // The short notice leaves the default width room for the age in any platform's font; the wider ones may not.
+      if (words.startsWith('Slowed') && age.startsWith('Updated')) expect(await liveSweep(state, words, age, [undefined]), `${words}, ${age} at the default width`).toEqual({ faults: [], age: 'whole' })
+    }
+  }
+  await pane.evaluate(element => { element.style.width = '200px' })
   // What the narrow pane leaves out is in the tooltips.
   await expect(explorerFreshnessScope(page)).toBeHidden()
   await expect(explorerFreshness(page)).toHaveAttribute('title', 'Server Objects')
@@ -1800,10 +1913,12 @@ try {
   // scrollWidth past its clientWidth.
   await expect(statusChips(serverRow)).toHaveCount(0)
   const tagFit = text => serverRow.evaluate((row, { text, part }) => {
+    const preset = text === 'STAGING'
     const make = value => {
       const tag = document.createElement('span'), pill = document.createElement('span'), label = document.createElement('span')
       tag.className = part.environmentTag.slice(1)
       tag.dataset.place = 'explorer'
+      if (!preset) tag.dataset.custom = ''
       pill.className = part.statusPill.slice(1) + ' tag small'
       pill.dataset.tone = 'neutral'
       label.className = part.statusPillLabel.slice(1)
@@ -1869,6 +1984,39 @@ try {
   // 40% rule, is what cuts the label.
   await pane.evaluate(element => { element.style.width = '200px' })
   const narrow = await tagFit('PRODUCTION EU WEST')
+  // A preset's word is never cut, and a database's chip has its whole word there where that fits, or its glyph, or is gone, never a slice.
+  expect(await tagFit('STAGING')).toMatchObject({ whole: true, dotInside: true })
+  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => [['RO', '215px'], ['OFFLINE', '180px'], ['OFFLINE', '90px']].map(([word, width]) => {
+    const end = row.querySelector(part.explorerEnd), chips = document.createElement('span'), pill = document.createElement('span'), glyph = document.createElement('span'), label = document.createElement('span'), space = document.createElement('span')
+    space.className = part.explorerChipsRoom.slice(1)
+    row.classList.add(part.explorerChipsRow.slice(1))
+    // As the row's own chips set them: where its name starts, less its arrow, icon and gaps.
+    row.style.setProperty('--oe-indent', `${row.firstElementChild.getBoundingClientRect().width}px`)
+    row.style.width = width
+    end.before(space)
+    chips.className = part.explorerChips.slice(1)
+    pill.className = part.statusPill.slice(1) + ' small'
+    glyph.className = 'codicon codicon-warning'
+    label.className = part.statusPillLabel.slice(1)
+    label.textContent = word
+    pill.append(glyph, label)
+    chips.append(pill)
+    end.append(chips)
+    const box = row.getBoundingClientRect(), shown = pill.getBoundingClientRect(), mark = glyph.getBoundingClientRect()
+    // The word's box holds the gap before it, which its text is indented by.
+    const range = row.ownerDocument.createRange()
+    range.selectNodeContents(label)
+    const letters = range.getBoundingClientRect(), wordBox = label.getBoundingClientRect(), whole = mark.left >= Math.max(box.left, shown.left) - 0.5 && mark.right <= Math.min(box.right, shown.right) + 0.5
+    const state = shown.top >= box.bottom || shown.bottom <= box.top ? 'gone' : !whole ? 'slice' : wordBox.width <= parseFloat(getComputedStyle(label).textIndent) + 1 ? 'glyph'
+      : letters.right <= Math.min(wordBox.right, box.right) + 0.5 ? 'word' : 'slice'
+    chips.remove()
+    space.remove()
+    row.classList.remove(part.explorerChipsRow.slice(1))
+    row.style.removeProperty('--oe-indent')
+    row.style.width = ''
+    return state
+  }), part)
+  expect(chipFit).toEqual(['word', 'glyph', 'gone'])
   await pane.evaluate(element => { element.style.width = '' })
   expect(narrow).toMatchObject({ whole: false, capped: true, dotInside: true })
   exact(narrow)
@@ -2023,9 +2171,26 @@ try {
     await page.mouse.move(x + delta + Math.sign(delta), y, { steps: 5 })
     await page.mouse.up()
   }
+  // A folder's item count shows whole or not at all, however deep the folder is, and no row makes the tree scroll sideways.
+  // The name is whole, or takes the row to its end.
+  const columnsPath = ['server-b', 'Databases', 'AppData', 'Tables', 'dbo.Orders', 'Columns']
+  const countFit = async digits => (await explorerRow(page, ...columnsPath)).evaluate((row, { part, digits }) => {
+    const count = row.querySelector(part.explorerCount), tree = row.closest(part.explorerTree), listed = count.textContent
+    count.textContent = digits
+    const fits = [...tree.querySelectorAll(part.explorerCount)].map(item => {
+      const box = item.getBoundingClientRect(), own = item.closest('[role="treeitem"]').getBoundingClientRect()
+      return box.top >= own.bottom ? 'hidden' : box.bottom <= own.bottom && box.right <= tree.getBoundingClientRect().left + tree.clientLeft + tree.clientWidth ? 'whole' : 'cut'
+    })
+    const box = count.getBoundingClientRect(), label = row.querySelector(part.explorerLabel)
+    const result = { count: box.top >= row.getBoundingClientRect().bottom ? 'hidden' : 'whole', cut: fits.filter(fit => fit === 'cut').length, name: label.scrollWidth <= label.clientWidth || row.getBoundingClientRect().right - label.getBoundingClientRect().right < 12, sideways: tree.scrollWidth > tree.clientWidth }
+    count.textContent = listed
+    return result
+  }, { part, digits })
+  for (const digits of ['2', '13']) expect(await countFit(digits)).toEqual({ count: 'whole', cut: 0, name: true, sideways: false })
   const originalWidth = await explorerWidth()
   await resizeExplorer(180)
   await expect.poll(explorerWidth).toBe(200)
+  for (const digits of ['2', '13']) expect(await countFit(digits)).toEqual({ count: 'hidden', cut: 0, name: true, sideways: false })
   const paneBox = await explorerPane.boundingBox(), titleBox = await explorerTitle.boundingBox(), moveMenu = await paneMenu.boundingBox()
   const headerHeight = Math.round((await page.locator(part.explorerHeader).boundingBox()).height)
   const toolBoxes = await explorerToolbar(page).getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()))
@@ -2231,6 +2396,9 @@ try {
     await moreAbove.focus()
     await page.keyboard.press('Enter')
     await expect(aboveMenu.getByRole('menuitem', { name: /^Jump to pin-a/ })).toBeFocused()
+    // The list hangs from the row that opened it, over the pinned servers.
+    const [row, list] = [await moreAbove.boundingBox(), await aboveMenu.boundingBox()]
+    expect(Math.abs(list.y - (row.y + row.height))).toBeLessThanOrEqual(1)
   }
   for (const keyboard of [false, true]) {
     await openAbove()
@@ -2649,7 +2817,7 @@ try {
     await connect(process.env.VARIA_TEST_SQL_SERVER)
     const live = serverRows(page).first()
     await expect(live).toBeVisible(wait)
-    const server = await explorerLabel(live).textContent()
+    const server = await explorerName(live)
     // Set before the batch runs, and the database is marked in the batch that creates it: a failure after CREATE still
     // drops it here, or leaves it marked for ScratchDatabase's sweep, which drops only marked online databases.
     let created = false
@@ -2793,7 +2961,7 @@ try {
       await launch()
       await connect(process.env.VARIA_TEST_SQL_SERVER)
       await expect(serverRows(page).first()).toBeVisible(wait)
-      await select(await explorerLabel(serverRows(page).first()).textContent())
+      await select(await explorerName(serverRows(page).first()))
       await palette('Rebuild Search Index')
       await palette('Search Objects…')
       await expect(objectSearchBox(page)).toBeFocused()

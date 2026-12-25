@@ -103,6 +103,11 @@ describe('states kit components', () => {
     expect(markup).toContain('<button type="button">Retry</button><button type="button">Copy details</button><span class="inline-error-status" role="status"></span>')
     // The outer box is not a live region, so the copy outcome is announced once, by its own status.
     expect(markup.startsWith('<div class="inline-error">')).toBe(true)
+    // What the person stopped is no failure: the stop icon in the warning color, never the error's.
+    const stopped = html(createElement(InlineError, { message: 'The action was stopped.', code: 'CANCELLED', role: 'status', tone: 'warning' }))
+    expect(stopped).toContain('data-tone="warning"')
+    expect(stopped).toContain('codicon-stop-circle')
+    expect(stopped).not.toContain('codicon-error')
     const quiet = html(createElement(InlineError, { message: 'Shown again.', role: 'status', copy: false }))
     expect(quiet).toBe('<div class="inline-error"><span class="codicon codicon-error" data-icon="error" aria-hidden="true"></span><div class="inline-error-body"><p class="inline-error-message" role="status">Shown again.</p></div></div>')
     // A note (why nothing here fixes it) is part of the live sentence, so it is read with it and lines up with it.
@@ -209,6 +214,7 @@ describe('states kit styles and colors', () => {
   })
   it('keep an on chip filled under the pointer, as the keyboard leaves it', () => {
     expect(specificity('button:hover:not(:disabled)')).toEqual([0, 2, 1])
+    expect(specificity('.a:has(> .b) > input:where(:not(.c, [d]))')).toEqual([0, 2, 1])
     expect(specificity('.chip[aria-pressed="true"]:hover:not(:disabled)')).toEqual([0, 4, 0])
     const rest = computed(onChip), hovered = computed([...onChip, ':hover'])
     expect(rest.get('background-color')).toBe('var(--varia-chip-activeBackground)')

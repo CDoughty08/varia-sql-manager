@@ -14,7 +14,7 @@ import { focusLost } from './ExplorerErrorBoundary'
 import ExplorerPinnedBand from './ExplorerPinnedBand'
 import ExplorerRow, { PinnedServerRow, recoveryLabel, type RowActions, type RowMouseEvent } from './ExplorerRow'
 import { rowStatus } from './ExplorerStatusService'
-import { childrenShown, connectionFolderEndingAt, lastConnectionFolderRow, lastDescendant, layoutWindow, pinnedServerBands, renderedIndices, revealChildrenScroll, revealPinnedScroll, rowIndex, RowKind, rowLayout, rowOwner, swallowedKey, treeKey, treeKeyOf, TypeAheadBuffer, typeAhead, type TreeAction, type TreeNode, type VisibleRows } from './tree-model'
+import { childrenShown, connectionFolderEndingAt, lastConnectionFolderRow, lastDescendant, layoutWindow, pinnedServerBands, renderedIndices, revealChildrenScroll, revealPinnedScroll, rowIndex, RowKind, rowLayout, rowOwner, serverLines, swallowedKey, treeKey, treeKeyOf, TypeAheadBuffer, typeAhead, type TreeAction, type TreeNode, type VisibleRows } from './tree-model'
 
 const { rowHeight } = explorerLimits
 /** The live region speaks the latest announcement once things settle, as a screen reader cannot keep up with every page. */
@@ -611,7 +611,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     const others = explorer.rootIds.filter(id => id !== from), at = others.indexOf(mark.rowId)
     if (at >= 0) explorer.moveServer(from, at + (mark.edge === 'after' ? 1 : 0))
   }
-  // Rows are menu targets: right-click has selected the row; its menu returns focus to the tree, including from inner actions.
+  // Rows are menu targets: right-click has selected the row, wherever on it; its menu returns focus to the tree, including from inner actions.
   const rowTarget = useMenuTarget<HTMLDivElement>(row => {
     const node = explorer.menuNode(Number(row.getAttribute('data-row-id')))
     if (!node) return null
@@ -692,13 +692,14 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   const pinned = (edge: 'top' | 'bottom') => {
     const { height } = bands[edge]
     if (!height) return null
-    return <ExplorerPinnedBand edge={edge} band={bands[edge]} onWheel={scrollPinnedBand} renderServer={(index, menu, top) => {
+    return <ExplorerPinnedBand edge={edge} band={bands[edge]} onWheel={scrollPinnedBand} renderServer={(index, menu, lines, top) => {
       const node = rows.nodes[index]!
       const provider = explorer.serverProvider(node.id)
       const incompatible = inMultiSelect && !!lockedProvider && !!provider && !node.lost && provider !== lockedProvider
-      return <PinnedServerRow key={node.id} node={node} edge={edge} current={edge === 'top' && bands.current === index} menu={menu} top={top}
+      return <PinnedServerRow key={node.id} node={node} edge={edge} current={edge === 'top' && bands.current === index} menu={menu} lines={lines} top={top}
         active={node.connectionId === activeConnectionId} color={accents.get(node.connectionId)} environment={environments.get(node.connectionId)}
         status={rowStatus(statuses.get(node.connectionId), node, undefined, ssisExplorer)}
+        selected={multiSelected.length > 0 ? !node.lost && multiSelectedSet.has(node.id) : node.id === selected}
         multiSelected={!node.lost && multiSelectedSet.has(node.id)} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider}
         onServerMouseDown={event => handleServerMouseDown(node.id, event, !menu, false)}
         jump={() => {
@@ -740,7 +741,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
             || !!node?.pinnedItem
             || (node?.syntheticKind === 'connectionFolder' && folderCount > 1)
           )
-          return <ExplorerRow key={rowId} rowId={rowId} kind={kind} top={layout.top(index)} level={rows.levels[index]} posinset={rows.posinset[index]} setsize={rows.setsize[index]}
+          return <ExplorerRow key={rowId} rowId={rowId} kind={kind} top={layout.top(index)} level={rows.levels[index]} posinset={rows.posinset[index]} setsize={rows.setsize[index]} lines={node?.kind === 'server' ? serverLines(rows, index) : undefined}
             node={node} rev={node?.rev ?? 0} text={kind === RowKind.Node ? '' : explorer.rowText(rowId)} selected={rowSelected} focused={rowId === selected}
             multiSelected={rowMultiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider}
             draggable={draggable}

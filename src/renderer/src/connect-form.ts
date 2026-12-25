@@ -111,6 +111,24 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
   }
 }
 
+/**
+ * What the workbench does once Connect has connected and nothing else waited for it (Execute, Activity Monitor). SQL handed over by
+ * SSIS Studio always opens. A connection an object dialog waited for lets that dialog go on, so it takes no query and opens none; a
+ * reused one only shows its root. An open object dialog, whichever server it is on, keeps the focus.
+ */
+export function planConnectFollowUp({ workspace, bridge, reused, connection, dialog }: {
+  readonly workspace: 'sql' | 'ssis'
+  readonly bridge: boolean
+  readonly reused: boolean
+  readonly connection: { readonly id: string; readonly targetId?: string }
+  readonly dialog?: { readonly connectionId: string; readonly targetId?: string }
+}): { readonly focusExplorer: boolean; readonly document?: 'bridge' | 'query' } {
+  // Connecting from SSIS Studio (Deploy, Import) keeps the focus there, and neither spawns a hidden query tab nor focuses the inert Object Explorer.
+  if (workspace === 'ssis' && !bridge) return { focusExplorer: false }
+  const resumed = !!dialog && (dialog.connectionId === connection.id || (dialog.targetId !== undefined && dialog.targetId === connection.targetId))
+  return { focusExplorer: !dialog, ...bridge ? { document: 'bridge' } : reused || resumed ? {} : { document: 'query' } }
+}
+
 /** Limits for Connect's resizable saved-connections rail; shared between CSS/layout and tests. */
 export const connectRailLimits = { defaultWidth: 320, minWidth: 220, maxWidth: 480, minFormWidth: 420, stackBelow: 720 } as const
 

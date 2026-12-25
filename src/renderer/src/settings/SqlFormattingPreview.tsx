@@ -35,6 +35,8 @@ export interface PreviewDetectSource {
   readonly dialect: SqlFormatDialect
 }
 
+const ruleLabel = (rule: string) => FORMAT_RULE_UI_BY_KEY[rule as SqlFormatRuleKey]?.label ?? rule
+
 export interface LastRunFormattingReport {
   readonly report: FormatSqlResult['report']
   readonly profileName: string
@@ -588,6 +590,7 @@ export default function SqlFormattingPreview({
     : null
   const lastRunSkippedCount = scopedLastRunReport?.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip').length ?? 0
   const badgeCount = formattingReportBadgeCount(report) + lastRunSkippedCount
+  const reportLabel = badgeCount ? `Report · ${badgeCount} ${badgeCount === 1 ? 'issue' : 'issues'}` : 'Report'
 
   const maxLineWidthMode = resolveDialectValue(options.maxLineWidthMode, effectiveDialect)
   const configuredWidth = resolveDialectValue(options.maxLineWidth, effectiveDialect)
@@ -722,9 +725,7 @@ export default function SqlFormattingPreview({
           </select>
           <Segmented id={viewId} label="Preview view mode" value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
             segments={[{ value: 'formatted', label: 'Formatted' }, { value: 'diff', label: 'Diff' }]} />
-        </div>
-        <div className="sql-fmt-preview-bar-group">
-          <StateChipPopover
+          <span className="sql-fmt-report-slot"><StateChipPopover
             open={reportOpen}
             onOpenChange={setReportOpen}
             autoFocusOnKeyboard
@@ -733,12 +734,12 @@ export default function SqlFormattingPreview({
             align="start"
             dismissOnModal={false}
             triggerClassName="chip sql-fmt-report-chip"
-            triggerAriaLabel={`Formatting Report (${badgeCount} items)`}
+            triggerAriaLabel={`Formatting ${reportLabel}`}
             triggerDataAttributes={{ 'data-sql-fmt-report-trigger': 'true' }}
             triggerContent={
               <>
                 <Icon name={aborted ? 'error' : badgeCount > 0 ? 'warning' : 'verified'} />
-                <span>Report · {badgeCount}</span>
+                <span>{reportLabel}</span>
               </>
             }
             popoverClassName="sql-fmt-report-popover"
@@ -775,7 +776,7 @@ export default function SqlFormattingPreview({
               <div className="sql-fmt-report-section">
                 <span className="sql-fmt-report-label">Conflicts ({report.conflicts.length})</span>
                 <ul className="sql-fmt-report-list">
-                  {report.conflicts.map((item, idx) => <li key={`${item.rule}-${idx}`}><code>{item.rule}</code>: {item.message}</li>)}
+                  {report.conflicts.map((item, idx) => <li key={`${item.rule}-${idx}`}><strong>{ruleLabel(item.rule)}</strong>: {item.message}</li>)}
                 </ul>
               </div>
             )}
@@ -784,7 +785,7 @@ export default function SqlFormattingPreview({
                 <span className="sql-fmt-report-label">Inactive / skipped rules ({report.inactiveRules.length})</span>
                 <ul className="sql-fmt-report-list">
                   {report.inactiveRules.slice(0, 12).map((item, idx) => (
-                    <li key={`${item.rule}-${idx}`}><code>{item.rule}</code> · {item.reason}</li>
+                    <li key={`${item.rule}-${idx}`}><strong>{ruleLabel(item.rule)}</strong> · {item.reason}</li>
                   ))}
                   {report.inactiveRules.length > 12 && <li>+{report.inactiveRules.length - 12} more</li>}
                 </ul>
@@ -830,7 +831,9 @@ export default function SqlFormattingPreview({
               </div>
             )}
             {!report && !scopedLastRunReport && <p className="sql-fmt-report-empty">{isEmptyCurrentEditor ? 'Active editor is empty.' : 'Waiting for formatter preview result…'}</p>}
-          </StateChipPopover>
+          </StateChipPopover></span>
+        </div>
+        <div className="sql-fmt-preview-bar-group">
           <button
             type="button"
             className="ui-button"

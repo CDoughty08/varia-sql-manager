@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { editor } from 'monaco-editor'
-import { afterClose } from '../src/renderer/src/documents'
+import { afterClose, kindInfo } from '../src/renderer/src/documents'
+import { commandCatalog } from '../src/shared/commands/catalog'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { closedQueryLimits } from '../src/renderer/src/services/documents'
 import { documentFixture, deferred, TestEditor, type SaveResponse } from './fixtures/documents'
@@ -731,5 +732,12 @@ describe('cross-window transfer safety (detachDocument)', () => {
     const restoredPrimary = new TestEditor()
     documents.showIn(restoredPrimary.asEditor(), query.id)
     expect(restoredPrimary.viewState).toBe(savedPrimary)
+  })
+})
+
+describe('document kinds', () => {
+  it('open a Properties tab with the icon of the command that opens it, for both engines', () => {
+    expect([kindInfo.tableProperties.icon, kindInfo.bigQueryProperties.icon]).toEqual([commandCatalog['explorer.properties'].icon, commandCatalog['explorer.bigQueryProperties'].icon])
+    expect(kindInfo.bigQueryProperties.icon).toBe(kindInfo.tableProperties.icon)
   })
 })

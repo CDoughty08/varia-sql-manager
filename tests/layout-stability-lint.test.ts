@@ -20,6 +20,22 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(between).not.toMatch(/<BackendBanner|<ThemeNotice|<GlobalErrorBanners|className="[^"]*global-error|role="alert"|role="status"/)
   })
 
+  it('leaves an object dialog that waits for its server in front: it hears of a failed Reconnect and keeps the focus, under the dialogs Reconnect opens', () => {
+    const app = read('src', 'renderer', 'src', 'App.tsx')
+    expect(app).toContain('if (!workbench.dialogs.reconnectFailed(id, result.failure.error)) setExplorerError(result.failure.error)')
+    // Both ways back, from Object Explorer's Reconnect and from the Connect window, leave the focus with it.
+    expect(sliceBetween(app, "if (result.status === 'connected') {", "if (result.status === 'review')", 'App.tsx')).toContain('&& !workbench.dialogs.current) {')
+    const followUp = sliceBetween(app, 'const bridgeSql = pendingBridgeSqlRef.current', 'if (!next.document) {', 'App.tsx')
+    expect(followUp).toContain('dialog: workbench.dialogs.current })')
+    expect(followUp).toContain('if (next.focusExplorer) focusConnected(connectKeepsFocusRef.current)')
+    // Nothing returns before the SQL that SSIS Studio handed over has its query.
+    expect(followUp.slice(0, followUp.indexOf('documents.newQuery(bridgeSql.sql'))).not.toContain('return')
+    // The topmost modal is the last one drawn, and the ones before it are inert.
+    const dialog = app.indexOf('<ObjectDialog />')
+    expect(dialog).toBeGreaterThan(-1)
+    for (const above of ['<ConnectDialog ', '<ConnectionDetailsDialog ', '<DisconnectDialog ', '<ServerFilePicker />']) expect(app.indexOf(above), above).toBeGreaterThan(dialog)
+  })
+
   it('mounts no conditional flow-level banners, errors, or notices above .ssis-designer-body in PackageDesignerTab.tsx', () => {
     const pkgSrc = read('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'PackageDesignerTab.tsx')
     const between = sliceBetween(pkgSrc, '<RunBar', 'className="ssis-designer-body"', 'PackageDesignerTab.tsx')
@@ -37,6 +53,17 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Exclude the explicit user-opened Metadata Refresh form drawer; nothing else above .ssis-df-body may mount alerts/notices.
     const outsideRefreshDrawer = between.replace(/\{refreshOpen && <section className="ssis-df-refresh-drawer"[\s\S]*?<\/section>\}/, '')
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
+  })
+
+  it('mounts nothing between the toolbar and the column grid in TableDesigner.tsx', () => {
+    const designer = read('src', 'renderer', 'src', 'designer', 'TableDesigner.tsx')
+    const between = sliceBetween(designer, '<Toolbar id=', '<div className="table-designer-main">', 'TableDesigner.tsx')
+    expect(between.slice(between.indexOf('/>') + 2).trim()).toBe('')
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/\n\.table-designer-status \{[^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/)
+    // The state's label shrinks rather than running past a narrow group's edge.
+    expect(css).toMatch(/\n\.state-chip-trigger\.table-designer-chip \{ flex: 0 1 auto;/)
+    expect(css).toMatch(/\n\.table-designer-chip > span:last-child \{[^}]*overflow: hidden; text-overflow: ellipsis;/)
   })
 
   it('mounts no flow-level QuerySizeWarning above Monaco in EditorArea.tsx', () => {
@@ -285,7 +312,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toContain('\nlabel.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
     expect(css.match(/[^\n]*\.checkbox-label:has\((?:> )?input:disabled\)[^\n]*/g)).toHaveLength(2)
     // The label of a field that cannot change is greyed with it, under forced colors too.
-    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(input:disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
+    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(:is\\(input, select\\):disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
     expect(css).toMatch(new RegExp(`${label}var\\(--varia-disabledForeground\\); \\}`))
     expect(css).toMatch(new RegExp(`${label}GrayText; \\}`))
   })

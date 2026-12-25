@@ -1,12 +1,12 @@
 // Read-only embedded Calm Pro Monaco Diff Editor for Semantic SSIS Git Diff (PR 7E).
 // Uses `monaco.editor.createDiffEditor` with clean disposal, live theme & editor-options sync,
 // Side-by-Side / Inline toggle, and a 1-click manual language override pill.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { ssisDiffLanguages, type SsisDiffLanguage } from '../../../shared/ssis-studio/diff'
 import { typeScale } from '../../../shared/theme/metrics'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
-import { ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
@@ -29,6 +29,11 @@ function layoutToHost(editor: Monaco.editor.IStandaloneDiffEditor | null, host: 
   if (!editor || !host || !host.clientWidth || !host.clientHeight) return
   editor.layout?.({ width: host.clientWidth, height: host.clientHeight })
 }
+
+/** The least width that starts side by side, Monaco's own limit for it: below it, wrapped columns break words apart. */
+const sideBySideWidth = 900
+/** Undefined while the host is hidden: it has no width then. */
+const hasRoom = (host: HTMLElement) => host.clientWidth ? host.clientWidth >= sideBySideWidth : undefined
 
 export interface MonacoDiffFieldProps {
   readonly original: string
@@ -66,7 +71,10 @@ export default function MonacoDiffField({
   const editorOptionsService = workbench?.editorOptions
 
   const [localOverride, setLocalOverride] = useState<SsisDiffLanguage | undefined>(undefined)
-  const [sideBySide, setSideBySide] = useState(true)
+  // Until the person chooses a layout the room decides, and the switch says which one that is.
+  const [chosen, setChosen] = useState<boolean>()
+  const [roomy, setRoomy] = useState(true)
+  const sideBySide = chosen ?? roomy
 
   const effectiveOverride = onLanguageOverrideChange ? languageOverride : localOverride
   const activeLanguage: SsisDiffLanguage = effectiveOverride ?? detectedLanguage
@@ -109,6 +117,18 @@ export default function MonacoDiffField({
   latestLangRef.current = activeLanguage
   const sideBySideRef = useRef(sideBySide)
   sideBySideRef.current = sideBySide
+  const chosenRef = useRef(chosen)
+  chosenRef.current = chosen
+
+  // Before the first paint, so the switch never names the other layout for a frame.
+  useLayoutEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const measure = () => { setRoomy(before => hasRoom(host) ?? before) }
+    measure()
+    const observer = observeResize(host, measure)
+    return () => observer.dispose()
+  }, [monacoApi])
 
   useEffect(() => {
     const container = hostRef.current
@@ -131,7 +151,9 @@ export default function MonacoDiffField({
       fontFamily: editorFontFamily,
       readOnly: true,
       originalEditable: false,
-      renderSideBySide: sideBySideRef.current,
+      renderSideBySide: chosenRef.current ?? hasRoom(container) ?? sideBySideRef.current,
+      // The switch says which view shows, so Monaco must not go inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
       enableSplitViewResizing: true,
       ignoreTrimWhitespace: false,
       automaticLayout: false,
@@ -148,6 +170,7 @@ export default function MonacoDiffField({
     )
     modelsRef.current = models
     diffEditorRef.current = diffEditor
+    const overview = markWhenItFits(diffEditor, container)
 
     const unsubscribeOptions = editorOptionsService?.subscribe
       ? editorOptionsService.subscribe(() => {
@@ -170,6 +193,7 @@ export default function MonacoDiffField({
     return () => {
       unsubscribeOptions?.()
       resizeObserver.dispose()
+      overview.dispose()
       models.dispose()
       diffEditorRef.current = null
       modelsRef.current = null
@@ -226,7 +250,7 @@ export default function MonacoDiffField({
           className={`ui-button ssis-diff-mode-toggle${sideBySide ? ' is-active' : ''}`}
           data-control-variant="secondary"
           title={sideBySide ? 'Switch to inline diff' : 'Switch to side-by-side diff'}
-          onClick={() => setSideBySide(prev => !prev)}
+          onClick={() => setChosen(!sideBySide)}
         >
           <Icon name="split-horizontal" />
           <span>{sideBySide ? 'Side-by-Side' : 'Inline'}</span>

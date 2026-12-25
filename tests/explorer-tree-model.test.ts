@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { FolderId, NodeKind, NodeSubtype } from '../src/shared/explorer/catalog'
 import type { ExplorerNodeRef } from '../src/shared/explorer/refs'
 import {
-  childrenShown, computeWindow, flatten, lastDescendant, layoutWindow, needsQuery, pinnedServerBands, rowLayout, parentIndex, renderedIndices, revealChildrenScroll, revealPinnedScroll, revealScroll, rowIndex, rowKindOf, RowKind, rowOwner, siblingPlan, swallowedKey, syntheticId, treeKey, treeKeyOf, typeAhead,
+  childrenShown, computeWindow, flatten, lastDescendant, layoutWindow, needsQuery, pinnedServerBands, pinnedServerLines, rowLayout, parentIndex, renderedIndices, revealChildrenScroll, revealPinnedScroll, revealScroll, rowIndex, serverLines, rowKindOf, RowKind, rowOwner, siblingPlan, swallowedKey, syntheticId, treeKey, treeKeyOf, typeAhead,
   TypeAheadBuffer, type TreeNode, type VisibleRows
 } from '../src/renderer/src/explorer/tree-model'
 import { heavyTimeout, meterWork } from './fixtures/work-meter'
@@ -152,6 +152,27 @@ describe('windowing', () => {
     expect(renderedIndices([10, 14], 12)).toEqual([10, 11, 12, 13])
     expect(renderedIndices([10, 14], 500)).toEqual([10, 11, 12, 13, 500])
     expect(renderedIndices([10, 14], -1)).toEqual([10, 11, 12, 13])
+  })
+})
+
+describe('server hairlines', () => {
+  it('are one between two servers and one above every server, whatever the row above is', () => {
+    const t = table()
+    t.add(0, 'collapsed', { kind: 'server', hasChildren: true })
+    t.add(0, 'next', { kind: 'server', hasChildren: true })
+    const open = t.add(0, 'open', { kind: 'server', expanded: true })
+    t.add(open.id, 'Databases', { folder: 'databases' })
+    t.add(0, 'last', { kind: 'server', hasChildren: true })
+    const rows = t.rows()
+    // The first lies under the pane's own line; the last, with nothing after it, closes the list.
+    expect([0, 1, 2, 4].map(index => serverLines(rows, index))).toEqual(['pane', 'above', 'above below', 'above below'])
+  })
+  it('are single in the pinned bands too, beside their overflow row and the footer', () => {
+    const lines = (edge: 'top' | 'bottom', headers: number[], overflow: number[]) => headers.map((_, at) => pinnedServerLines(edge, { headers, overflow }, at))
+    expect(lines('top', [0, 5], [])).toEqual(['pane', 'above below'])
+    expect(lines('top', [5, 9], [0])).toEqual(['above', 'above below'])
+    expect(lines('top', [5], [0])).toEqual(['above below'])
+    expect(lines('bottom', [7, 8, 9], [])).toEqual(['above', 'above', 'above'])
   })
 })
 

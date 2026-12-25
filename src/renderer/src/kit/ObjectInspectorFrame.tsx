@@ -469,7 +469,6 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
           const selected = tab.id === currentId
           const digit = tabShortcutDigit(index, tabs.length)
           const shortcut = digit !== undefined ? tabShortcutLabel(digit, platform) : undefined
-          const isOff = offEdge.has(tab.id)
           return <button key={tab.id} type="button" role="menuitemradio" className="inspector-tab-menu-item"
             aria-checked={selected} disabled={tab.disabled} onClick={() => chooseFromMenu(tab.id)}>
             <span className="inspector-tab-menu-label">{tab.title}</span>
@@ -480,7 +479,6 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
             </span>}
             {tab.modified && <><span className="inspector-tab-dot" aria-hidden="true" /><span className="visually-hidden"> (modified)</span></>}
             {tab.problem && <span className="inspector-tab-menu-problem" data-problem={tab.problem}><Icon name={tab.problem} /><span className="visually-hidden"> ({problemWords[tab.problem].name})</span></span>}
-            {isOff && <span className="inspector-tab-menu-off">off-edge</span>}
             {shortcut && <span className="inspector-tab-menu-key">{shortcut}</span>}
           </button>
         })}
@@ -512,7 +510,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       rail={<>
         <div className="inspector-vitals-head">
           <span className="inspector-vitals-title">{vitalsTitle}</span>
-          {onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
+          {/* Peek's own Close is right above it, and the header's toggle hides the rail there. */}
+          {surface === 'full' && onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
             aria-label={`Hide ${vitalsTitle} panel`} title={`Hide ${vitalsTitle}`}
             onClick={() => onVitalsOpenChange(false)}>
             <Icon name="close" />

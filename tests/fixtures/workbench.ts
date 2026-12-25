@@ -89,7 +89,7 @@ import { themeContribution, type ThemeController } from '../../src/renderer/src/
 import { backendContribution } from '../../src/renderer/src/contributions/backend'
 import { helpContribution } from '../../src/renderer/src/contributions/help'
 import { scriptingContribution } from '../../src/renderer/src/contributions/scripting'
-import { ScriptingService } from '../../src/renderer/src/scripting/ScriptingService'
+import { ScriptingService, scriptWarnings } from '../../src/renderer/src/scripting/ScriptingService'
 import { objectActionNoticeKey, ObjectActionService } from '../../src/renderer/src/actions/ObjectActionService'
 import { databaseRenameHooks } from '../../src/renderer/src/actions/database-rename'
 import { databaseGoneHandler } from '../../src/renderer/src/dialogs/database-gone'
@@ -563,7 +563,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   settings.setReporter((message, kind) => kind === 'warning' ? commands.reportWarning(message) : commands.reportError(message))
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   const focusEditor = vi.fn()
-  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
+  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, warn: (key, message) => scriptWarnings(notifications)(key, message), focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
   // As the workbench wires it: Database Properties documents follow a database a dialog took offline or brought online, or deleted.
   const dialogs = new ObjectDialogService({
     api, get starts() { return starts }, connections, explorer, documents, files, focusEditor,
@@ -579,7 +579,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
-  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
+  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf,
+    notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })

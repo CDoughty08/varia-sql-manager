@@ -16,33 +16,30 @@ function highestSeverity(severities: readonly ToastSeverity[]): ToastSeverity {
 }
 
 /**
- * Status-bar notification bell segment: renders nothing (0 px, 0 DOM nodes) when there are no active notifications,
- * and toggles tucking/showing the floating toast stack when notifications are present.
+ * The status bar's notification bell, always in its place with room for its count, so a notification that comes or goes
+ * moves nothing. It hides and shows the floating toasts; with none it is quiet, and hands on the focus it had.
  */
-export default function NotificationBell({ onFocusLost }: { /** Takes the focus the bell had when its last notification left. */ readonly onFocusLost?: () => void }) {
+export default function NotificationBell({ onFocusLost }: { /** Takes the focus the bell had when its last notification left; without it the quiet bell keeps it. */ readonly onFocusLost?: () => void }) {
   const workbench = useOptionalWorkbench()
   const snapshot = useServiceSnapshot(workbench?.notifications ?? emptyNotifications)
   const total = snapshot.visible.length + snapshot.queued
-  if (total === 0 || !workbench?.notifications) return null
+  const bell = useFocusLost<HTMLButtonElement>(onFocusLost, !total)
+  if (!workbench?.notifications) return null
   const tone = highestSeverity(snapshot.visible.map(toast => toast.severity))
   const noun = total === 1 ? 'notification' : 'notifications'
-  const label = snapshot.tucked ? `Show ${total} ${noun}` : `Hide ${total} ${noun}`
-  return <Bell tone={tone} label={label} total={total} pressed={!snapshot.tucked} onToggle={() => workbench.notifications.setTucked(!snapshot.tucked)} onFocusLost={onFocusLost} />
-}
-
-function Bell({ tone, label, total, pressed, onToggle, onFocusLost }: { readonly tone: ToastSeverity; readonly label: string; readonly total: number; readonly pressed: boolean; readonly onToggle: () => void; readonly onFocusLost?: () => void }) {
-  const bell = useFocusLost<HTMLButtonElement>(onFocusLost)
+  const label = !total ? 'No notifications' : snapshot.tucked ? `Show ${total} ${noun}` : `Hide ${total} ${noun}`
   return <button
     ref={bell}
     type="button"
     className="notification-bell"
-    data-tone={tone}
+    data-tone={total ? tone : undefined}
     aria-label={label}
-    aria-pressed={pressed}
+    aria-disabled={!total || undefined}
+    aria-pressed={total ? !snapshot.tucked : undefined}
     title={label}
-    onClick={onToggle}
+    onClick={() => { if (total) workbench.notifications.setTucked(!snapshot.tucked) }}
   >
     <Icon name="bell" />
-    <span className="notification-bell-count">{total}</span>
+    <span className="notification-bell-count">{total || ''}</span>
   </button>
 }

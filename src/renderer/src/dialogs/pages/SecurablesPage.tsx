@@ -70,7 +70,7 @@ function SecurablesGrid({ model, draft, onSelect, onRemove }: { model: Securable
   }
   const { first, last } = mappingRange(top, height, count)
   const rowId = (index: number) => `securables-row-${index}`
-  return <div onCopy={copyRow} ref={root} className="user-mapping-grid securables-grid" role="grid" aria-labelledby="securables-label" aria-rowcount={count + 1} aria-colcount={2} tabIndex={0}
+  return <div onCopy={copyRow} ref={root} className="user-mapping-grid securables-grid" data-scrolls={count > shownRows || undefined} role="grid" aria-labelledby="securables-label" aria-rowcount={count + 1} aria-colcount={2} tabIndex={0}
     aria-activedescendant={row < 0 ? undefined : rowId(row)} onKeyDown={keyDown}>
     <div className="user-mapping-head" role="row" aria-rowindex={1}>
       <span className="user-mapping-cell" role="columnheader">Name</span><span className="user-mapping-cell" role="columnheader">Type</span>
@@ -139,7 +139,7 @@ function ExplicitGrid({ model, draft, securable, editable, onChange }: {
   }
   if (!permissions.length) return <p className="field-note">{securablesMessages.noPermissions}</p>
   const cellId = (index: number, column: PermissionColumn) => `securables-permission-${index}-${column}`
-  return <div onCopy={copyRow} ref={root} className="user-mapping-grid securables-permissions" role="grid" aria-label="Explicit permissions" aria-rowcount={permissions.length + 1} aria-colcount={5} tabIndex={0}
+  return <div onCopy={copyRow} ref={root} className="user-mapping-grid securables-permissions" data-scrolls={permissions.length > permissionRows || undefined} role="grid" aria-label="Explicit permissions" aria-rowcount={permissions.length + 1} aria-colcount={5} tabIndex={0}
     aria-activedescendant={row < 0 ? undefined : cellId(row, active.column)} onKeyDown={keyDown}>
     <div className="user-mapping-head" role="row" aria-rowindex={1}>
       <span className="user-mapping-cell" role="columnheader">Permission</span><span className="user-mapping-cell" role="columnheader">Grantor</span>

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
 import { deltaEOK, hexColor } from '../src/shared/theme/color'
+import { spaceScale } from '../src/shared/theme/metrics'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
@@ -32,6 +33,128 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('keeps the fill of the open workspace\'s tab under the pointer, and fills the bell\'s count only while the notifications are hidden', () => {
+    // The hover fill of every button outranks a single class, so the open tab's rule names its hover too, in forced colors as well.
+    const open = rules.filter(({ selector }) => selector === '.workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled)')
+    expect(open.map(({ at, declarations }) => [at.length, declarations.find(({ property }) => property === 'background')?.value])).toEqual([[0, 'var(--varia-list-activeSelectionBackground)'], [1, 'Highlight']])
+    expect(specificity('button.workspace-switch-btn.active:hover:not(:disabled)')).toEqual([0, 4, 1])
+    expect(base.some(({ selector }) => selector === '.workspace-switch-btn:hover:not(:disabled, .active)')).toBe(true)
+    const badge = '.notification-bell[aria-pressed="false"] .notification-bell-count'
+    expect([value('.notification-bell-count', 'background'), value(badge, 'background')]).toEqual([undefined, 'var(--varia-badge-background)'])
+    // Only colors change, so the bell keeps its size.
+    expect(rules.filter(({ selector }) => selector === badge).flatMap(({ at, declarations }) => declarations.map(({ property }) => [at.length, property]))).toEqual([[0, 'background'], [0, 'color'], [1, 'background'], [1, 'color'], [1, 'forced-color-adjust']])
+  })
+
+  it('folds the title bar\'s toolbar with and without the workspace switcher, and the status bar before anything pushes the memory figure and the bell out', () => {
+    const folds = rules.flatMap(({ selector, at, declarations }) => {
+      const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = / \.title-bar-actions (\[data-fold="[12]"\]|> \.header-toolbar)$/.exec(selector)?.[1]
+      return width && part && !selector.includes('.title-bar[data-platform="darwin"]') && declarations.some(({ property, value }) => property === 'display' && value === 'none') ? [[selector.includes('[data-has-switcher]') ? 'with' : 'without', part, Number(width)] as const] : []
+    })
+    const widths = (kind: string) => ['[data-fold="1"]', '[data-fold="2"]', '> .header-toolbar'].map(part => folds.find(fold => fold[0] === kind && fold[1] === part)?.[2] ?? 0)
+    // What the menus, the search box and the buttons still shown need beside each other, without and with the switcher.
+    for (const [kind, needs] of [['without', [479, 414, 358]], ['with', [707, 642, 442]]] as const) widths(kind).forEach((width, index) => expect(width, `${kind} ${index}`).toBeGreaterThanOrEqual(needs[index]!))
+    // macOS has no menus there: its document's name goes first, then the same buttons, then the ends of the workspaces' names.
+    const mac = rules.flatMap(({ selector, at, declarations }) => {
+      const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = /^\.title-bar\[data-platform="darwin"\].* (\.title-bar-caption|\[data-fold="[12]"\]|\.workspace-switch-name > \.tab-label)$/.exec(selector)?.[1]
+      return width && part && declarations.some(({ property, value }) => property === 'display' && value === 'none' || property === 'position' && value === 'absolute') ? [[part, Number(width)] as const] : []
+    })
+    expect(mac.map(([part]) => part)).toEqual(['.title-bar-caption', '[data-fold="1"]', '[data-fold="2"]', '.workspace-switch-name > .tab-label'])
+    for (const [index, need] of [483, 459, 394, 338].entries()) expect(mac[index]![1], mac[index]![0]).toBeGreaterThanOrEqual(need)
+    // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
+    const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
+    expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
+    expect([shrink[1], value('.status-bar > .editor-status', 'min-width'), value('.status-bar > .editor-status', 'overflow'), value('.status-bar > :not(.status-scripting)', 'flex-shrink')]).toEqual([1, '0', 'hidden', '0'])
+    // In SSIS Studio the solution's name goes first, then its trust state and the host, all cut inside their own segment.
+    const segment = '.status-bar > .ssis-status-segment'
+    expect(['flex-shrink', 'min-width', 'overflow'].map(property => value(segment, property))).toEqual(['1', '0', 'hidden'])
+    expect([value('.status-bar > .ssis-status-solution', 'flex-shrink'), value('.ssis-status-solution-name', 'flex-shrink'), value('.ssis-status-text, .ssis-status-solution-name', 'text-overflow')]).toEqual(['100000', '100000', 'ellipsis'])
+  })
+
+  it('cuts the title of a squeezed SSIS Studio panel before the buttons beside it', () => {
+    for (const title of ['.pane-title', '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child']) expect([value(title, 'overflow'), value(title, 'text-overflow')], title).toEqual(['hidden', 'ellipsis'])
+    // A flex item keeps its text's width unless told otherwise.
+    expect([value('.pane-title', 'min-width'), value('.ssis-props-header-lines', 'min-width'), value('.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child', 'min-width')]).toEqual(['0', '0', '0'])
+  })
+
+  it('gives the buttons of a squeezed Solution Explorer a row of their own, so its search box keeps room for text', () => {
+    expect([value('.ssis-explorer-filter-row', 'flex-wrap'), value('.ssis-explorer-filter-row', 'height'), value('.ssis-explorer-filter-row', 'min-height')]).toEqual(['wrap', undefined, '36px'])
+    expect(parseInt(value('.ssis-explorer-search', 'min-width')!)).toBeGreaterThanOrEqual(72)
+    // In the narrowest one the four buttons shrink rather than reach past the edge.
+    expect([value('.ssis-explorer-filter-row > .explorer-toolbar', 'flex-shrink'), value('.ssis-explorer-filter-row > .explorer-toolbar .icon-button', 'flex')]).toEqual(['1', '0 1 auto'])
+  })
+
+  it('keeps the room of the bell\'s count and of the switcher\'s before there is anything to count', () => {
+    const room = 'calc(2ch + 2 * var(--varia-space-1))'
+    expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])
+    expect([value('.notification-bell-count', 'box-sizing'), value('.workspace-switch-count', 'display')]).toEqual(['border-box', 'inline-flex'])
+    // Hidden, not gone: `display: none` would give the room back.
+    expect(rules.filter(({ selector }) => /\.workspace-switch-count\[data-empty\]|\.notification-bell-count:empty/.test(selector)).flatMap(({ declarations }) => declarations)).toEqual([{ property: 'visibility', value: 'hidden' }])
+  })
+
+  it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
+    const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
+    expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
+    expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
+    expect(value(':is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible))', 'box-shadow')).toContain(red)
+  })
+  it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
+    expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
+    expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
+  })
+  it('shows what the person stopped in the warning color, and information in the color of information', () => {
+    for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
+      expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')
+    expect(value('.object-dialog-message.stopped', 'background')).toBe('var(--varia-banner-warningBackground)')
+    expect(value('.object-dialog-message.info', 'background')).toBe('var(--varia-statusPill-infoBackground)')
+    expect(value('.object-dialog-message.info', 'color')).toBe('var(--varia-statusPill-infoForeground)')
+  })
+  it('draws the Table Designer grid\'s own ring only while it has no active cell, whose outline shows whole', () => {
+    expect(value('.designer-grid:focus-visible:not(:has([data-active]))', 'outline')).toBe('2px solid var(--varia-focusBorder)')
+    expect(value('.designer-grid:focus-visible', 'outline')).toBeUndefined()
+  })
+  it('frames New Login\'s Search, Add and Remove like the same buttons on its other pages', () => {
+    expect(value('.securables-actions button, .new-login-inline button', 'border-color')).toBe('var(--varia-button-border)')
+  })
+  it('draws every read-only field alike, apart from the fields that take typing', () => {
+    const readOnly = ':is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to'
+    expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'var(--varia-dialog-separatorBackground)'])
+    expect(value('select, input, textarea.property-input', 'background')).not.toBe('transparent')
+    expect(value('.property-value.restore-to', 'border-style')).toBe('solid')
+    expect(rules.some(({ selector, at }) => selector === readOnly && at.some(rule => rule.includes('forced-colors')))).toBe(true)
+  })
+  it('draws an object dialog\'s destructive button as the ones of the dialogs over it', () => {
+    expect(value(':is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled)', 'color')).toBe('var(--varia-errorForeground)')
+  })
+  it('gives Delete Object\'s row the height of its Status chip before there is one', () => {
+    expect(value('.object-dialog-delete-object td', 'height')).toBe('calc(var(--varia-space-5) + 2px)')
+  })
+  it('keeps New Login\'s fields in place: the unseen lists of notes take their room, and Passwords match lies inside its field', () => {
+    expect([value('.new-login-notes', 'display'), value('.new-login-notes > .new-login-hints', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([value('.new-login-notes > .reserved', 'visibility'), value('.new-login-notes > .reserved', 'display')]).toEqual(['hidden', undefined])
+    expect([value('.new-login-confirm', 'position'), value('.new-login-match', 'position')]).toEqual(['relative', 'absolute'])
+    // The field's padding, which keeps a long password clear of those words, wins over every dialog input's.
+    const at = (test: (selector: string) => boolean, property: string) => base.findIndex(rule => test(rule.selector) && rule.declarations.some(item => item.property === property))
+    const room = at(selector => selector.includes(':has(> .new-login-match)'), 'padding-inline-end'), dialogs = at(selector => selector.startsWith('.connection-modal input:not('), 'padding')
+    expect(Math.min(room, dialogs)).toBeGreaterThan(-1)
+    expect(compare(specificity(base[room].selector), specificity(base[dialogs].selector)) || room - dialogs).toBeGreaterThan(0)
+  })
+  it('keeps an object dialog\'s page as wide with a scroll bar as without, its grids ending at the message below', () => {
+    expect([value('.object-dialog-page', 'overflow'), value('.object-dialog-page', 'scrollbar-gutter')]).toEqual(['auto', 'stable'])
+    // The scroll bar is as wide as the padding it leaves: together they are the margin of the message and the toolbar.
+    const bar = rules.find(({ selector, at }) => selector === '::-webkit-scrollbar' && at.some(rule => rule.includes('forced-colors: none')))!.declarations.find(({ property }) => property === 'width')!.value
+    expect([value('.object-dialog-page', 'padding'), bar, spaceScale[2] + parseInt(bar)]).toEqual(['4px var(--varia-space-2) 10px var(--varia-space-4)', '8px', spaceScale[4]])
+  })
+  it('dims a footer button that waits, and marks a field to correct in high contrast too', () => {
+    const forced = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.some(at => at.includes('forced-colors: active'))).flatMap(rule => rule.declarations).map(({ property, value: set }) => `${property}: ${set}`)
+    const waiting = '.dialog-footer button[aria-disabled="true"]'
+    expect([value(waiting, 'opacity'), value(waiting, 'opacity')]).toEqual([value('button:disabled', 'opacity'), '.4'])
+    expect(forced(waiting)).toEqual(['opacity: 1', 'color: GrayText'])
+    expect(forced('.new-login-page :is(input, select, table)[aria-invalid="true"]:not(:focus)')).toEqual(['outline: 2px dashed CanvasText', 'outline-offset: -2px'])
+  })
+  it('keeps the place of the line that asks for a file to restore once one is checked', () => {
+    expect(value('.restore-files-hint[data-answered]', 'visibility')).toBe('hidden')
+    expect(value('.restore-files-hint[data-answered]', 'display')).toBeUndefined()
+  })
   it('frames a tab\'s rename box once, inside the strip that would cut a ring around it', () => {
     expect([value('.tab-rename', 'border-color'), value('.tab-rename:focus-visible', 'outline'), value('.editor-groups .dv-tab:has(.tab-rename)::after', 'display')]).toEqual(['var(--varia-focusBorder)', 'none', 'none'])
     const forced = rules.find(({ selector, at }) => selector === '.tab-rename:focus-visible' && at.some(rule => rule.includes('forced-colors')))
@@ -258,6 +381,11 @@ describe('shared control styles', () => {
     for (const { selector } of hovered) for (const part of selector.split(/, (?=select|input|textarea)/)) expect(part).toContain(':not(.ui-field')
   })
 
+  it('marks every kind of field New Login sends you to, a grid with a frame included', () => {
+    expect(value('.new-login-page :is(input, select, table)[aria-invalid="true"]', 'border-color')).toBe('var(--varia-errorForeground)')
+    expect(value('.new-login-credentials-grid', 'border')).toMatch(/^1px solid /)
+  })
+
   it('gives every dialog the width its own rule asks for', () => {
     const width = (rule: typeof base[number]) => rule.declarations.some(({ property }) => property === 'width')
     const modal = base.findIndex(rule => rule.selector === '.connection-modal' && width(rule))
@@ -288,7 +416,7 @@ describe('shared control styles', () => {
     const start = (selector: string) => { const sides = (value(selector, 'padding') ?? value(selector, 'margin'))?.split(' ') ?? []; return sides[3] ?? sides[1] }
     const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',
       '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page', '.object-dialog-steps', '.create-catalog-outcome',
-      '.options-heading', '.options-filter-bar', '.options-form', '.options-dialog .options-list', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.tab-studio', '.connect-sources-pane']
+      '.options-heading', '.options-filter-bar', '.options-form', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.connect-sources-pane']
     expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
     // The footer holds its first item at that edge, so neither a status nor what leads the footer adds a start of its own.
     const footers = globSync('src/renderer/src/**/*.tsx').flatMap(file => readFileSync(file, 'utf8').split(/<DialogFooter\b/).slice(1).map(text => text.split(/\btrailing=/)[0]!))
@@ -300,7 +428,7 @@ describe('shared control styles', () => {
     // A message is a box of its own, so its margin holds the edge.
     expect(value('.object-dialog-message', 'margin')?.split(' ')[1]).toBe('var(--varia-space-4)')
     // Their right edge meets the footer's last button.
-    for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
+    expect(value('.object-dialog-toolbar', 'padding')?.split(' ')[1]).toBe('var(--varia-space-4)')
   })
 
   it('starts the statements a production confirmation lists at one x', () => {
@@ -505,6 +633,17 @@ describe('forced colors', () => {
     expect(having('.varia-dock .dv-tab.dv-active-tab .pane-tab::before', 'background', 'Highlight')).toBe(true)
     // An opt-out would leave the open tab's icon and close button in the theme's colors.
     expect(having('.query-tab.active', 'forced-color-adjust', 'none')).toBe(false)
+  })
+
+  it('shows the values of the object dialogs\' and documents\' grids: paths scrolled to their end, statuses and choices whole', () => {
+    // An input scrolled to its end paints nothing with an ellipsis, which every input has.
+    expect(value('input', 'text-overflow')).toBe('ellipsis')
+    expect(value('.attach-database-path > .attach-database-cell', 'text-overflow')).toBe('clip')
+    // One rule sizes Status for its longest word, in Attach Databases and Delete Object; Detach's holds Take Offline's chip.
+    const status = base.filter(rule => rule.selector.includes('.attach-col-status') && rule.selector.includes('.object-dialog-delete-object')).flatMap(rule => rule.declarations)
+    expect(status.map(({ property, value }) => `${property} ${value}`)).toEqual(['width calc(11ch + var(--varia-space-6) * 1.5)'])
+    expect(value('.object-dialog-detach .object-dialog-col-status', 'width')).toBe(value('.object-dialog-state .object-dialog-col-status', 'width'))
+    expect([value('.new-database-cell.new-database-type', 'min-width'), value('.new-database-cell.new-database-filegroup', 'min-width')]).toEqual(['max-content', '14ch'])
   })
 
   it('draws the deadlock graph in the system colors alone', () => {

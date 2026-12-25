@@ -848,7 +848,8 @@ Messages).
   3. **Non-leading clustering column filters** (filtering a secondary clustering column without filtering the first
      clustering column).
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
-  **Show cost as: Bytes only**) tracking billed bytes and on-demand estimates **since Varia started today (resets on
+  **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
+  tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
   reload)** (and resets automatically at local midnight, or via **Reset Today** in the popover / **BigQuery: Reset
   Today's Spend** in the Command Palette). It counts only top-level BigQuery jobs started by Varia since startup/reload
   across single-tab queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and
@@ -905,7 +906,7 @@ listers; nothing in it runs a job.
   punctuation (300 characters, STRUCT fields up to 15 deep). They hold on BigQuery's branches of the zod schemas and C#
   only; SQL Server's names keep their 128 characters.
 - **Copy and drag.** A node inserts its backtick-quoted path (`` `project.dataset.table` ``; a column each part quoted).
-- **Running jobs.** The connection node's status chip, "N jobs running", counts the connection principal's own pending and
+- **Running jobs.** The connection node's status chip, "N jobs", counts the connection principal's own pending and
   running jobs in the billing project: jobs.list with `stateFilter` pending and running, without `allUsers`, projection
   minimal, top-level jobs only (a running script counts once), through the rate limiter above. It is a free API call, never a
   query. Jobs other principals run in the project, and jobs in starred or session projects, are not counted; Job History's All users

@@ -10,7 +10,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
-  expectEditorShown, explorerMultiBar, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
+  expectEditorShown, explorerMultiBar, explorerTree, part, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
   multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, serverTypeChoice, submitConnect, toolbarButton,
   queryCostPrompt
 } from './fixtures/ui.mjs'
@@ -278,9 +278,13 @@ try {
   const hintsBeforeMulti = await application.evaluate(() => globalThis.__multiSmokeHintCalls)
   // 1. Object Explorer multi-select + engine homogeneity lock + New Multi-Server Query.
   await rowEast.click()
+  // Picking servers moves nothing: the bar lies over the footer and each check box takes its icon's place.
+  const places = () => explorerTree(page).evaluate((tree, label) => [tree, ...tree.querySelectorAll('[role="treeitem"] ' + label)].map(element => { const box = element.getBoundingClientRect(); return [box.x, box.y, box.height] }), part.explorerLabel)
+  const placesBefore = await places()
   await rowStage.click({ modifiers: [mod] })
   const bar = explorerMultiBar(page)
   await expect(bar).toContainText('2 SQL Servers selected')
+  expect(await places()).toEqual(placesBefore)
   await expect(rowBq1).toContainText('SQL only')
   await bar.getByRole('button', { name: 'New Query', exact: true }).click()
   await expect(multiTargetTrigger(page)).toContainText('2 SQL Servers')

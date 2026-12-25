@@ -16,6 +16,8 @@ import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { defaultSettings } from '../src/shared/settings/catalog'
+import { stylesheetRules } from './fixtures/css-rules'
+import { deferred } from './fixtures/documents'
 
 const shortcutsPageId = 'environment.shortcuts'
 import * as gestureRowsModule from '../src/renderer/src/settings/shortcuts/gesture-rows'
@@ -310,10 +312,11 @@ describe('Shortcuts page', () => {
     service = createFakeShortcutsService()
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
-  function Harness({ initial, capture }: { initial: ShortcutFile; capture?: CaptureSource }) {
+  let status = ''
+  function Harness({ initial, capture, salvaged }: { initial: ShortcutFile; capture?: CaptureSource; salvaged?: string }) {
     const [draft, setDraft] = useState(initial)
     latest = draft
-    return createElement(ShortcutsPage, { draft, stored: emptyShortcutFile, onChange: setDraft, platform: 'win32', files: service, capture })
+    return createElement(ShortcutsPage, { draft, stored: emptyShortcutFile, onChange: setDraft, platform: 'win32', files: service, capture, salvaged, onStatus: text => { status = text } })
   }
   const render = (initial: ShortcutFile = emptyShortcutFile, capture?: CaptureSource) => act(() => root.render(createElement(Harness, { initial, capture })))
   const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector)
@@ -346,8 +349,11 @@ describe('Shortcuts page', () => {
     await press(capture, { key: 'E', code: 'KeyE', ctrlKey: true, shiftKey: true })
     expect(capture.value).toBe('Ctrl+Shift+E')
     expect(q('.shortcuts-message')?.textContent).toContain('Ctrl+Shift+E is not used.')
+    button('Assign')!.focus()
     await click(button('Assign'))
     expect(latest.bindings).toEqual([{ command: 'file.saveAs', key: 'mod+shift+e' }])
+    // Assign is disabled again, so the box for the next key has the focus.
+    expect(document.activeElement).toBe(capture)
     expect(row('file.saveAs')?.querySelector('[aria-label="Changed"]')).not.toBeNull()
     expect(capture.value).toBe('')
     // Tab is never recorded: it leaves the box.
@@ -356,6 +362,64 @@ describe('Shortcuts page', () => {
     // The row's Reset drops the staged entry.
     await click(button('Reset Ctrl+Shift+E for Save As…'))
     expect(latest.bindings).toEqual([])
+  })
+  it('keeps the focus beside a control its own action takes away or disables', async () => {
+    const store = <T>(value: T) => ({ getSnapshot: () => value, subscribe: () => () => {} })
+    const workbench = { settings: store({ values: defaultSettings }), keybindings: { ...store(0), getRevision: () => 0, lookup: () => undefined } } as unknown as Workbench
+    const initial = file([{ command: 'file.saveAs', key: 'mod+shift+e' }, { command: 'file.saveAs', key: 'mod+alt+f9' }], { gestures: { 'grid.addToSelection': 'alt' } })
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { initial }) })))
+    await search('file.saveAs')
+    const press = async (name: string) => { button(name)!.focus(); await click(button(name)); return document.activeElement }
+    expect(await press('Remove Ctrl+Alt+F9')).toBe(button('Remove Ctrl+Shift+E'))
+    expect(await press('Remove Ctrl+Shift+E')).toBe(q('#shortcuts-scope'))
+    // Reset in the table takes its row away: the command's other row has the focus, or the capture box when the filter leaves no row.
+    await search('')
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'table', initial }) })))
+    await search('file.saveAs')
+    expect(await press('Reset Ctrl+Alt+F9 for Save As…')).toBe(row('file.saveAs'))
+    expect(await press('Reset Ctrl+Shift+E for Save As…')).toBe(row('file.saveAs', -1))
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'filtered', initial: file([{ command: 'file.saveAs', key: 'mod+shift+e' }]) }) })))
+    await search('@modified @kind:keyboard')
+    expect(await press('Reset Ctrl+Shift+E for Save As…')).toBe(q('#shortcuts-capture'))
+    expect(q('section')?.getAttribute('aria-label')).toBe('Shortcuts for Save As…')
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'mouse', initial }) })))
+    await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
+    await search('')
+    const reset = q<HTMLButtonElement>('.mouse-reset:not(:disabled)')!
+    reset.focus()
+    await click(reset)
+    expect(document.activeElement).toBe(reset.closest('tr')!.querySelector('select'))
+    expect(reset.disabled).toBe(true)
+
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'command', initial }) })))
+    await search('file.saveAs')
+    expect(await press('Reset command')).toBe(q('#shortcuts-scope'))
+    expect(button('Reset command')!.disabled).toBe(true)
+    // A disabled button would drop the focus while the system's file dialog is open.
+    for (const [name, method, cancelled] of [['Import…', 'importFile', { ok: true, value: { cancelled: true } }], ['Export…', 'exportFile', { ok: true, value: { cancelled: true } }]] as const) {
+      const pending = deferred<typeof cancelled>()
+      const call = vi.spyOn(service, method).mockReturnValue(pending.promise as never)
+      expect(await press(name)).toBe(button(name))
+      for (const other of ['Import…', 'Export…']) expect([button(other)!.getAttribute('aria-disabled'), button(other)!.disabled], other).toEqual(['true', false])
+      await click(button(name))
+      expect(call).toHaveBeenCalledTimes(1)
+      await act(async () => { pending.resolve(cancelled) })
+      expect(button(name)!.getAttribute('aria-disabled')).toBeNull()
+      expect(document.activeElement).toBe(button(name))
+    }
+  })
+  it('gives the focus to the search box when Clear filters goes with the empty table', async () => {
+    await render()
+    const clear = async () => { await act(() => { button('Clear filters')!.focus() }); await click(button('Clear filters')); return document.activeElement }
+    const box = () => q<HTMLInputElement>('input[aria-label="Search shortcuts"]')
+    await search('no such command')
+    expect(await clear()).toBe(box())
+    expect(box()!.value).toBe('')
+    // Recording keys had taken the box's place.
+    await click(button('Record Keys'))
+    await press(q('#shortcuts-record')!, { key: 'F9', code: 'F9', ctrlKey: true, altKey: true, shiftKey: true })
+    expect(await clear()).toBe(box())
+    expect(box()).not.toBeNull()
   })
   it('refuses a key Assign may not take, and opens the conflict sheet for one in use', async () => {
     await render()
@@ -367,6 +431,7 @@ describe('Shortcuts page', () => {
     expect(button('Assign')?.disabled).toBe(true)
     await press(capture, { key: 'u', code: 'KeyU', ctrlKey: true })
     expect(host.textContent).toContain('Change Database…')
+    button('Assign')!.focus()
     await click(button('Assign'))
     const sheet = q('[role="alertdialog"]')!
     expect(sheet.querySelector('h4')?.textContent).toBe('Ctrl+U is already used')
@@ -374,9 +439,11 @@ describe('Shortcuts page', () => {
     // Escape cancels the sheet and nothing is staged.
     await press(sheet, { key: 'Escape', code: 'Escape' })
     expect(q('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(button('Assign'))
     expect(latest.bindings).toEqual([])
     await click(button('Assign'))
     await click(button('Reassign'))
+    expect(document.activeElement).toBe(capture)
     expect(latest.bindings).toEqual([{ command: 'query.changeDatabase', key: 'mod+u', remove: true }, { command: 'file.saveAs', key: 'mod+u' }])
   })
   it('records through the workbench\'s capture when there is one, two-part chords included', async () => {
@@ -464,11 +531,38 @@ describe('Shortcuts page', () => {
     await click(button('Export…'))
     await act(async () => {})
     expect(service.exports).toEqual([latest])
-    expect(host.textContent).toContain('Exported 2 shortcuts and 0 gestures')
+    // The dialog's footer says so; nothing is inserted above the table.
+    expect(status).toBe('Exported 2 shortcuts and 0 gestures, without the defaults')
+    expect(host.textContent).not.toContain('Exported')
+    vi.spyOn(service, 'exportFile').mockResolvedValueOnce({ ok: false, error: 'The disk is full.' })
+    await click(button('Export…'))
+    await act(async () => {})
+    expect(status).toBe('')
+    expect(q('.shortcuts-sheet')?.textContent).toContain('Export failedThe disk is full.')
+    await click(button('OK'))
+    button('Reset All…')!.focus()
     await click(button('Reset All…'))
     expect(q('[role="alertdialog"]')?.textContent).toContain('1 entry for other platforms stay in the file')
     await click([...q('[role="alertdialog"]')!.querySelectorAll('button')].find(item => item.textContent === 'Reset All'))
     expect(latest.bindings).toEqual([{ command: 'file.closeAll', key: 'meta+q', platform: 'darwin' }])
+    // Other platforms' entries can still be reset, so the button that asked has the focus back.
+    expect(document.activeElement).toBe(button('Reset All…'))
+    await click(button('Reset All…'))
+    await click(q('[role="alertdialog"] input'))
+    await click([...q('[role="alertdialog"]')!.querySelectorAll('button')].find(item => item.textContent === 'Reset All'))
+    expect(document.activeElement).toBe(q('#shortcuts-scheme'))
+  })
+  it('keeps a table header\'s line with the header while the rows scroll under it', () => {
+    // A collapsed border belongs to the table and scrolls away from a sticky header.
+    const value = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
+    expect(value('.shortcuts-table table, .mouse-view', 'border-collapse')).toEqual(['separate'])
+    for (const header of ['.shortcuts-table thead th', '.mouse-view thead th']) expect([value(header, 'position'), value(header, 'border-bottom')[0]]).toEqual([['sticky'], expect.stringMatching(/^1px solid /)])
+  })
+  it('shortens only the notice chip in the heading\'s row, so the table keeps its place when a notice goes', () => {
+    const has = (selector: string, property: string, value: string) => stylesheetRules().some(rule => !rule.at.length && rule.selector === selector && rule.declarations.some(item => item.property === property && item.value === value))
+    expect(has('.shortcuts-title', 'flex', 'none')).toBe(true)
+    expect(has('.shortcuts-title', 'white-space', 'nowrap')).toBe(true)
+    expect(has('.shortcuts-head-main > .state-chip-trigger', 'flex', '0 1 auto')).toBe(true)
   })
   it('keeps the inspector\'s command highlighted when Show other platforms keeps one row a command', async () => {
     // #223
@@ -522,6 +616,8 @@ describe('Shortcuts page', () => {
     await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { initial: emptyShortcutFile }) })))
     await press(host.querySelectorAll<HTMLElement>('tr.shortcuts-gesture')[1], { key: 'Enter', code: 'Enter' })
     expect(host.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Mouse')
+    // The row went with the table.
+    expect(document.activeElement).toBe(host.querySelector('[role="radio"][aria-checked="true"]'))
   })
   it('keeps one tab stop on a gesture row when a search names only a gesture', async () => {
     // #294
@@ -547,10 +643,40 @@ describe('Shortcuts page', () => {
     expect(addCursor()).toContain('Ctrl+Click')
   })
   it('lists entries that no longer apply, and removes them', async () => {
-    await render(file([{ command: 'file.saveAs', key: 'mod+u' }]))
-    expect(host.textContent).toContain('1 shortcut no longer applies.')
-    await click(button('Remove'))
+    // A chip in the heading's row holds what lasts, so the table keeps its place.
+    await act(() => root.render(createElement(Harness, { initial: file([{ command: 'file.saveAs', key: 'mod+u' }]), salvaged: '' })))
+    const chip = () => q<HTMLButtonElement>('.shortcuts-head .shortcuts-notice-chip')
+    expect(chip()?.textContent).toBe('1 no longer applies, some not read')
+    const popover = () => document.querySelector('.shortcuts-notices')
+    const inPopover = (name: string) => [...popover()!.querySelectorAll('button')].find(item => item.textContent === name)
+    await click(chip())
+    expect(popover()?.textContent).toContain('1 shortcut no longer applies.')
+    expect(popover()?.textContent).toContain('Some shortcuts could not be read.')
+    inPopover('Remove')!.focus()
+    await click(inPopover('Remove'))
     expect(latest.bindings).toEqual([])
+    // The other notice stays open, with the focus on its button.
+    expect(document.activeElement).toBe(inPopover('Dismiss'))
+    expect(chip()?.textContent).toBe('Some not read')
+    // The last notice takes the chip away and leaves the focus on the page.
+    await click(inPopover('Dismiss'))
+    expect(chip()).toBeNull()
+    expect(document.activeElement?.id).toBe('shortcuts-scheme')
+  })
+  it('keeps one message slot of a fixed height for the hint, the lock and the verdict', async () => {
+    await render()
+    const slot = () => q('.shortcuts-inspector-message')!
+    expect(slot().textContent).toContain('Tab leaves the box')
+    await press(q('#shortcuts-capture')!, { key: 'o', code: 'KeyO', ctrlKey: true })
+    expect(slot().textContent).toContain('Ctrl+O is already used by')
+    expect(q('.shortcuts-used')?.textContent).toBe('Open File… (Global)')
+    await search('edit.addCursorsToLineEnds')
+    expect(slot().textContent).toContain('Editor key.')
+    // Every message of the inspector is in it, and neither it nor the command's own list sets the pane's height.
+    expect(host.querySelectorAll('.shortcuts-inspector .shortcuts-message')).toHaveLength(1)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.shortcuts-inspector-message \{ flex: none; height: calc\(2lh [^}]*overflow-y: auto; \}/)
+    expect(css).toMatch(/\.shortcuts-current \{ contain: size; \}/)
   })
   it('shows gesture rows for @modified, @conflicts, @unbound, @source:, @scope:, @command: in All view and reflects gestures in chip counts', async () => {
     // On Linux, Alt+Drag for Insert Server Name produces a conflict warning; Off for Peek on Hover makes it unbound.
@@ -711,6 +837,14 @@ describe('Options dialog over the shortcuts service', () => {
     const revision = service.stored().revision
     await ok()
     expect([service.stored().file, service.stored().revision]).toEqual([theirs, revision])
+  })
+  it('says in the footer what was exported, until another page is opened', async () => {
+    await mount(createFakeShortcutsService())
+    const outcome = () => host.querySelector('.options-outcome')!.textContent
+    await act(async () => { button('Export…').click() })
+    expect(outcome()).toBe('Exported 0 shortcuts and 0 gestures, without the defaults')
+    await act(async () => { host.querySelector<HTMLElement>('[data-page="environment"]')!.click() })
+    expect(outcome()).toBe('')
   })
   it('wires onOpenPage from OptionsDialog into ShortcutsPage Mouse view for linked settings', async () => {
     const service = createFakeShortcutsService()

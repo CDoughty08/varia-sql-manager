@@ -26,10 +26,18 @@ export function selectorAlternatives(list: string): string[] {
     return selectorParts(part.slice(start + 4, end - 1)).flatMap(inner => selectorAlternatives(part.slice(0, start) + (inner === '*' ? '' : inner) + part.slice(end)))
   })
 }
-/** Specificity of a compound selector, enough for styles.css: ids; classes, attributes and pseudo-classes (`:not()` counts its argument); types and pseudo-elements. */
+/** A selector without its `:where()` parts, which add no specificity. */
+function withoutWhere(selector: string): string {
+  const start = selector.indexOf(':where(')
+  if (start < 0) return selector
+  let end = start + 7
+  for (let depth = 1; depth > 0; end++) depth += selector[end] === '(' ? 1 : selector[end] === ')' ? -1 : 0
+  return withoutWhere(selector.slice(0, start) + selector.slice(end))
+}
+/** Specificity of a selector, enough for styles.css: ids; classes, attributes and pseudo-classes (`:not()` and `:has()` count their argument, `:where()` nothing); types and pseudo-elements. */
 export function specificity(selector: string): [number, number, number] {
   let a = 0, b = 0, c = 0
-  const rest = selector.replace(/:not\(([^)]*)\)/g, (_, inner: string) => {
+  const rest = withoutWhere(selector).replace(/:(?:not|has)\(([^)]*)\)/g, (_, inner: string) => {
     const most = selectorParts(inner).map(specificity).sort(compare).at(-1) ?? [0, 0, 0]
     a += most[0]; b += most[1]; c += most[2]; return ''
   }).replace(/\[[^\]]*\]/g, () => { b++; return '' }).replace(/::[\w-]+/g, () => { c++; return '' }).replace(/#[\w-]+/g, () => { a++; return '' })
@@ -68,8 +76,10 @@ export function computed(simple: readonly string[], forcedColors = false, ancest
   rules.forEach((rule, order) => {
     if (rule.at.length && !(forcedColors && rule.at.join(' ') === forced)) return
     for (const part of selectorParts(rule.selector)) {
-      if (!applies(part, [...ancestors, simple])) continue
-      const rank = specificity(part)
+      const alternatives = selectorAlternatives(part)
+      if (!alternatives.some(alternative => applies(alternative, [...ancestors, simple]))) continue
+      // `:is()` counts as its most specific argument, whichever one applies.
+      const rank = alternatives.map(specificity).sort(compare).at(-1)!
       for (const { property, value } of rule.declarations) {
         const name = colorProperty[property] ?? property, current = winners.get(name)
         if (!current || compare(rank, current.rank) > 0 || (compare(rank, current.rank) === 0 && order >= current.order)) winners.set(name, { value, rank, order })

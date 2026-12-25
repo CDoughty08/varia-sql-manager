@@ -7,8 +7,8 @@ import { resizeWindow } from './fixtures/window-resize.mjs'
 import { actionsStubData, caution, dependentsMessage, detachFiles, detachScript, installActionsStub, longDatabase, longRole, offlineScript, offlineWarning, propertiesScript, restoreFilesScript, restoreScript, scriptText, stubServerFiles, stubSessions, tablePropertiesScript } from './fixtures/actions-stub.mjs'
 import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
-  errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
-  passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
+  errorBanner, explorerFooter, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogPlaces, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
+  openRenameSchemaMenu, passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
   warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
 
@@ -50,6 +50,16 @@ async function connect(server) {
 /** Opens a row's menu (explorerMenuItems) and returns its item labels; the menu stays open. */
 async function menuOf(...path) {
   return (await explorerMenuItems(page, ...path)).names
+}
+/** The places of what a one-page dialog shows before OK (its page's parts, and the Connection and Progress line with its texts), and a check that the run moved none. */
+async function runMovesNothing(dialog) {
+  const places = () => objectDialogPlaces(dialog)
+  const before = await places()
+  expect(before.length, 'the dialog has parts to compare').toBeGreaterThan(5)
+  return async () => {
+    expect(await objectDialogProgress(dialog).textContent()).toBe('Executing')
+    expect(await places(), 'a run moves nothing in the dialog').toEqual(before)
+  }
 }
 async function closeMenu() {
   await page.keyboard.press('Escape')
@@ -124,10 +134,17 @@ try {
 
   // 3. F2: the box holds the name without its schema, all selected; Escape sends nothing; Enter renames and reselects.
   await select(...ordersPath)
+  const textStart = element => { const range = document.createRange(), style = getComputedStyle(element); range.selectNodeContents(element); return [range.getBoundingClientRect().left, style.fontSize] }
+  const labelStart = await (await explorerRow(page, ...ordersPath)).locator(part.explorerLabel).evaluate(textStart)
   await page.keyboard.press('F2')
   const box = page.getByRole('textbox', { name: 'Rename Table', exact: true })
   await expect(box).toBeFocused()
   await expect(box).toHaveValue('Orders')
+  // The text stays where the label was: the schema, then the name.
+  const schema = box.locator('xpath=preceding-sibling::*[1]')
+  await expect(schema).toHaveText('dbo.')
+  expect(await schema.evaluate(textStart)).toEqual(labelStart)
+  expect(await box.evaluate(input => Math.abs(input.getBoundingClientRect().left - input.previousElementSibling.getBoundingClientRect().right))).toBeLessThan(0.1)
   expect(await box.evaluate(input => [input.selectionStart, input.selectionEnd])).toEqual([0, 6])
   await page.keyboard.press('Escape')
   await expect(box).toHaveCount(0)
@@ -178,45 +195,28 @@ try {
   await expect(dialog()).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(1)
   if (!mac) expect(await page.evaluate(() => window.variaDeleteKey)).toBe(true)
-  await expect(dialog().getByRole('navigation', { name: 'Select a page' }).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')
   await expect(objectDialogConnection(dialog()).locator('dd')).toHaveText(['server-a', 'sa'])
   await expect(objectDialogProgress(dialog())).toHaveText('Ready')
   await expect(dialog().getByRole('grid').locator('tbody td')).toHaveText(['dbo.Lines', 'Table', 'dbo', '', ''])
-  // Where the dialog is narrower than 720 px (zoomed in on a 1024 × 768 window, a viewport under 768 CSS px), "Select a
-  // page" is a row of tabs, the Connection and Progress boxes wrap onto a row of their own inside the dialog, and the
-  // page keeps its room; forced colours mark the selected tab alone. Back at 100 %, the list returns, and a long run's
-  // steps scroll within the column, above OK.
+  // One page: no "Select a page". The page takes the dialog's width, with Connection and Progress on a line above OK, also where the
+  // dialog is narrower than 720 px (zoomed in on a 1024 × 768 window). A long run's steps scroll within the column, above OK.
+  const onePageFrame = async () => {
+    const boxes = await Promise.all([dialog(), objectDialogPage(dialog()), objectDialogConnection(dialog()), dialog().getByRole('region', { name: 'Progress', exact: true }), dialog().getByRole('button', { name: 'OK', exact: true })].map(locator => locator.boundingBox()))
+    if (boxes.some(box => !box)) return 'not laid out'
+    const [form, shown, connection, progress, ok] = boxes
+    return { page: shown.width >= form.width - 4, line: Math.abs(connection.y - progress.y) <= 2, below: connection.y >= shown.y + shown.height - 1, above: progress.y + progress.height <= ok.y, lists: await dialog().getByRole('navigation').count() }
+  }
+  const onePage = { page: true, line: true, below: true, above: true, lists: 0 }
+  await expect.poll(onePageFrame, 'a dialog with one page gives it the whole width').toEqual(onePage)
   const sizeBefore = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize())
   const zoomBefore = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
   const zoom = factor => application.evaluate(({ BrowserWindow }, value) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(value), factor)
   await resizeWindow(application, page, 1024, 768)
   await zoom(1.5)
-  await expect(objectDialogTabs(dialog())).toHaveCount(1)
-  await expect(objectDialogTabs(dialog()).first()).toHaveAttribute('aria-selected', 'true')
-  const narrowFrame = async () => {
-    const boxes = await Promise.all([dialog(), objectDialogTabs(dialog()).first(), objectDialogConnection(dialog()), dialog().getByRole('region', { name: 'Progress', exact: true }), dialog().getByRole('tabpanel')].map(locator => locator.boundingBox()))
-    if (boxes.some(box => !box)) return 'not laid out'
-    const [form, tab, connection, progress, shown] = boxes
-    const inside = box => box.width >= 100 && box.x >= form.x - 1 && box.x + box.width <= form.x + form.width + 1 && box.y >= tab.y + tab.height - 1 && box.y + box.height <= form.y + form.height
-    return { viewport: await page.evaluate(() => innerWidth < 768), tab: tab.height <= 40, boxes: inside(connection) && inside(progress), page: shown.height >= form.height * 0.3 }
-  }
-  await expect.poll(narrowFrame, 'the narrow frame: a short tab row, both boxes inside the dialog below it, and room for the page').toEqual({ viewport: true, tab: true, boxes: true, page: true })
+  await expect.poll(() => page.evaluate(() => innerWidth < 768)).toBe(true)
+  await expect.poll(onePageFrame, 'the narrow dialog with one page').toEqual(onePage)
   await page.screenshot({ path: resolve('artifacts', 'object-actions-delete-narrow-dark.png') })
-  await page.emulateMedia({ forcedColors: 'active' })
-  // A second, unselected tab beside the selected one (Delete Object has one page): only the selected one has a bar.
-  const bars = await objectDialogTabs(dialog()).first().evaluate(tab => {
-    const other = tab.cloneNode(true)
-    other.setAttribute('aria-selected', 'false')
-    tab.after(other)
-    const colors = [tab, other].map(node => getComputedStyle(node).borderBottomColor)
-    other.remove()
-    return colors
-  })
-  await page.emulateMedia({ forcedColors: null })
-  expect(bars[0], 'forced colours: the selected tab\'s bar differs from an unselected tab\'s').not.toBe(bars[1])
   await zoom(zoomBefore)
-  await expect(dialog().getByRole('navigation', { name: 'Select a page' }).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')
-  await expect(objectDialogTabs(dialog())).toHaveCount(0)
   const removeSteps = await addObjectDialogSteps(dialog(), 40)
   const [stepsBox, okBox, pageBox] = await Promise.all([dialog().getByRole('region', { name: 'Steps', exact: true }), dialog().getByRole('button', { name: 'OK', exact: true }), objectDialogPage(dialog())].map(locator => locator.boundingBox()))
   await removeSteps()
@@ -366,6 +366,8 @@ try {
   await expect(documentState(properties())).toHaveText('Normal')
   await expect(verb('Refresh')).toBeEnabled()
   await expect(verb('Discard Changes')).toBeDisabled()
+  const discardLeft = async () => (await verb('Discard Changes').boundingBox()).x
+  const discardAt = await discardLeft()
   await expect(verb('Apply')).toBeDisabled()
   await expect(sectionList().getByRole('button')).toHaveText(['General', 'Files', 'Filegroups', 'Options'])
   await expect(sectionList().getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'location')
@@ -430,7 +432,8 @@ try {
   await expect(autoClose).toHaveAccessibleDescription(`Changed ${autoCloseDescription}`)
   await expect(properties().getByRole('switch', { name: 'Auto Shrink', exact: true })).not.toHaveAttribute('data-changed', 'true')
   await expect(unsavedMark(propertiesTab())).toHaveCount(1)
-  await expect(verb('Apply')).toBeEnabled()
+  await expect(verb('Apply · 2')).toBeEnabled()
+  expect(await discardLeft(), 'the count on Apply moves no button beside it').toBe(discardAt)
   await expect(verb('Refresh')).toBeDisabled()
   // Tab stops at a read-only row too, as SSMS's read-only rows can be selected: a screen reader hears its label, value and
   // description, and the hint strip shows the description.
@@ -566,16 +569,16 @@ try {
   // stays open, reads the database again and is clean, and Databases reloads.
   await properties().getByRole('radiogroup', { name: 'Restrict Access', exact: true }).getByRole('radio', { name: 'SINGLE_USER', exact: true }).click()
   await application.evaluate(() => { globalThis.variaStub.answers.push(1) })
-  await verb('Apply').click()
+  await verb('Apply · 4').click()
   await expect.poll(() => application.evaluate(() => globalThis.variaStub.prompts.length)).toBe(1)
-  await expect(verb('Apply')).toBeEnabled()
+  await expect(verb('Apply · 4')).toBeEnabled()
   expect((await stubCalls('actions.execute')).length).toBe(executes)
   expect((await application.evaluate(() => globalThis.variaStub.prompts))[0]).toEqual({ title: 'Open Connections', buttons: ['Yes', 'No'], defaultId: 1, cancelId: 1,
     message: 'To change the database properties, SQL Server must close all other connections to the database. Are you sure you want to change the properties and close all other connections?' })
   const listings = (await stubCalls('explorer.children')).filter(call => call.node.folder === 'databases').length
   const describes = (await stubCalls('actions.describe')).length
   await application.evaluate(() => { globalThis.variaStub.answers.push(0) })
-  await verb('Apply').click()
+  await verb('Apply · 4').click()
   await expect(documentBanner(properties()).getByRole('status')).toHaveText('The changes were applied.')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'properties', closeConnections: true,
     changes: { owner: 'AppUser', options: { recoveryModel: 'SIMPLE', autoClose: 'true', restrictAccess: 'SINGLE_USER' } } })
@@ -759,7 +762,7 @@ try {
   await expect(picker().getByRole('alert')).toHaveText('The folder C:\\Missing\\ does not exist, or SQL Server\'s service account cannot see it.')
   await fileName().fill(stubServerFiles.backupFolder + 'Empty\\')
   await fileName().press('Enter')
-  await expect(pickerTree().getByText('This folder is empty, or the server\'s account cannot list it.', { exact: true })).toBeVisible()
+  await expect(pickerTree().getByText('No *.bak or *.trn files here. Choose All Files to see everything.', { exact: true })).toBeVisible()
   await fileName().fill('C:\\Legacy\\')
   await fileName().press('Enter')
   await expect(pickerTree().getByText('SQL Server 2016 lists folders only to members of sysadmin. Type the path instead.', { exact: true })).toBeVisible()
@@ -768,7 +771,9 @@ try {
   await fileName().press('Enter')
   await expect(pickerTree()).toHaveAttribute('aria-busy', 'true')
   await expect(item('Slow')).toHaveAttribute('aria-busy', 'true')
-  await expect(item('Old.bak')).toBeVisible()
+  await expect(picker().getByRole('status')).toHaveText(/^Listing… · /)
+  // What the folder holds is in view, not only its own row.
+  await expect(item('Old.bak')).toBeInViewport({ ratio: 1 })
   await expect(pickerTree()).not.toHaveAttribute('aria-busy', 'true')
   await picker().getByLabel('Files of type', { exact: true }).selectOption({ label: 'All Files(*.*)' })
   await expect(item('readme.txt')).toBeVisible()
@@ -991,6 +996,8 @@ try {
   await expect.poll(() => attachFileNameShown(detailsGrid('Sales').getByRole('row').nth(1).getByRole('cell').first())).toBe(true)
   await expect.poll(() => attachFileNameShown(detailsGrid('Sales').getByRole('row').nth(3).getByRole('cell').first())).toBe(true)
   await expect.poll(() => inputShowsEnd(attachDialog().getByLabel('Current File Path for ' + stubServerFiles.dataFolder + 'Sales_log.ldf', { exact: true }))).toBe(true)
+  // Chromium paints nothing of an input scrolled to its end under an ellipsis.
+  expect(await attachDialog().getByLabel('Current File Path for ' + stubServerFiles.dataFolder + 'Sales_log.ldf', { exact: true }).evaluate(input => getComputedStyle(input).textOverflow)).toBe('clip')
   // Owner lines up with Attach As: both take the row height.
   const cellHeights = await Promise.all(['Attach As for ', 'Owner for '].map(async label => (await attachDialog().getByLabel(label + salesMdf, { exact: true }).boundingBox())?.height))
   expect(cellHeights[0]).toBeGreaterThan(0)
@@ -1037,6 +1044,10 @@ try {
   await expect(databaseRow(0).getByRole('cell').nth(4)).toHaveText('Rolled Back')
   await expect(databaseRow(1).getByRole('cell').nth(4)).toHaveText('Error')
   await expect(databaseRow(1).getByRole('cell').nth(5)).toHaveText(/^Msg 5120: Unable to open the physical file/)
+  // Message is the widest column, so an error stays a few lines, and Status fits its longest words.
+  const columnWidths = await databaseRow(1).getByRole('cell').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width))
+  expect(Math.max(...columnWidths), `Message is the widest of ${columnWidths}`).toBe(columnWidths[5])
+  expect(await databaseRow(0).getByRole('cell').nth(4).evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true)
   // The whole Rolled Back explanation is shown (it wraps), not only a tooltip.
   await expect(databaseRow(0).getByRole('cell').nth(5)).toHaveText('The attach succeeded but was rolled back because another database failed to attach.')
   expect(await databaseRow(0).getByRole('cell').nth(5).evaluate(cell => cell.scrollWidth <= cell.clientWidth && cell.scrollHeight <= cell.clientHeight)).toBe(true)
@@ -1192,10 +1203,14 @@ try {
   const restoreRuns = async () => (await stubCalls('actions.execute')).filter(call => call.action === 'restore')
   const stubCancels = () => application.evaluate(() => globalThis.variaStub.cancels.length)
   await restoreSection('Options').getByRole('checkbox', { name: 'Close existing connections to destination database', exact: true }).check()
+  const restoreScroll = () => restoreSection('Options').evaluate(section => { let column = section; while (column && column.scrollTop === 0) column = column.parentElement; return column?.scrollTop ?? 0 })
+  const scrolled = await restoreScroll()
+  expect(scrolled, 'Options is below the fold').toBeGreaterThan(0)
   await restoreVerb('Restore').click()
   const runConfirm = runFrame.getByRole('alertdialog', { name: 'Restore Database', exact: true })
   await expect(runConfirm).toContainText('Closing existing connections ends 1 session in AppData, and rolls back any open transaction.')
   await expect(runConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  expect(await restoreScroll(), 'the page stays where it was while Restore checks and asks').toBe(scrolled)
   // Danger first, the safe default last and drawn as the default whether or not focus shows (its ring is a box shadow).
   expect(await runConfirm.getByRole('button').allTextContents()).toEqual(['Restore', 'Cancel'])
   expect(await runConfirm.getByRole('button', { name: 'Cancel', exact: true }).evaluate(button => getComputedStyle(button).boxShadow)).not.toBe('none')
@@ -1238,6 +1253,10 @@ try {
   await expect(stoppedPanel.getByRole('button', { name: 'Restore again', exact: true })).toBeEnabled()
   await expect(documentState(runFrame)).toContainText('Stopped')
   expect(await stubCancels()).toBe(cancelsBefore + 1)
+  // The whole sections are back at the one the list marks.
+  await expect(runFrame.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Options', exact: true })).toHaveAttribute('aria-current', 'location')
+  await expect.poll(restoreScroll).toBeGreaterThan(0)
+  await expect(restoreSection('Options').getByRole('heading', { name: 'Options', exact: true })).toBeInViewport()
   await page.screenshot({ path: resolve('artifacts', 'object-actions-restore-stop.png') })
   await restoreSection('Options').getByRole('checkbox', { name: 'Close existing connections to destination database', exact: true }).uncheck()
   await restoreVerb('Restore').click()
@@ -1336,17 +1355,54 @@ try {
   // Their labels grey with them, as the option checkboxes' do.
   const labelColor = locator => locator.evaluate(input => getComputedStyle(input.labels[0]).color)
   expect(await labelColor(passwordField(loginDialog(), 'Password')), 'a disabled password row\'s label is dimmed').not.toBe(await labelColor(loginDialog().getByRole('textbox', { name: 'Login name', exact: true })))
+  // The dialog opens ready for the name. Below it, every field stays where it is whichever kind is chosen.
+  const loginName = () => loginDialog().getByRole('textbox', { name: 'Login name', exact: true })
+  await expect(loginName()).toBeFocused()
+  const fieldsBelow = () => Promise.all([loginDialog().getByRole('checkbox', { name: 'Enforce password policy', exact: true }), ...['Certificate name', 'Default database'].map(name => loginDialog().getByRole('combobox', { name, exact: true }))]
+    .map(async field => (await field.boundingBox()).y))
+  const belowBefore = await fieldsBelow()
+  for (const name of ['Microsoft Entra authentication', 'Mapped to asymmetric key', 'Windows authentication']) {
+    await loginDialog().getByRole('radio', { name, exact: true }).check()
+    expect(await fieldsBelow(), `${name} moves no field`).toEqual(belowBefore)
+  }
+  // OK without a name, from another page: General opens at Login name, and the message moves nothing in the form.
+  const nameBox = await loginName().boundingBox()
+  await loginDialog().getByRole('button', { name: 'Status', exact: true }).click()
+  await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
+  await expect(loginDialog().getByRole('alert')).toBeVisible()
+  await expect(loginName()).toBeFocused()
+  await expect(loginName()).toHaveAttribute('aria-invalid', 'true')
+  expect(await loginName().boundingBox()).toEqual(nameBox)
   await loginDialog().getByRole('radio', { name: 'SQL Server authentication', exact: true }).check()
   await expect(loginDialog().getByLabel('Password', { exact: true }), 'only the Password field is named Password').toHaveCount(1)
   await loginDialog().getByRole('textbox', { name: 'Login name', exact: true }).fill('app_reader')
   await passwordField(loginDialog(), 'Password').fill(typed)
   await passwordField(loginDialog(), 'Confirm password').fill(typed)
   await expect(loginDialog().getByText('Passwords match.', { exact: true })).toBeVisible()
+  expect(await fieldsBelow(), 'choosing a kind and matching passwords move no field').toEqual(belowBefore)
+  // However long the password is, it stops before those words.
+  const passwordEnd = await passwordField(loginDialog(), 'Confirm password').evaluate(input => input.getBoundingClientRect().right - parseFloat(getComputedStyle(input).paddingRight))
+  expect(passwordEnd, 'the password ends before Passwords match').toBeLessThanOrEqual((await loginDialog().getByText('Passwords match.', { exact: true }).boundingBox()).x)
   // The narrow frame (1024 × 768 at 150 %): General, taller than the dialog, scrolls inside it above OK, and the password
   // fields line up with Login name.
   await resizeWindow(application, page, 1024, 768)
   await zoom(1.5)
   await expect(objectDialogTabs(loginDialog())).toHaveCount(5)
+  await expect(objectDialogTabs(loginDialog()).first()).toHaveAttribute('aria-selected', 'true')
+  // "Select a page" is a row of tabs, the Connection and Progress boxes wrap onto a row of their own inside the dialog, and the
+  // page keeps its room; forced colours mark the selected tab alone.
+  const narrowFrame = async () => {
+    const boxes = await Promise.all([loginDialog(), objectDialogTabs(loginDialog()).first(), objectDialogConnection(loginDialog()), loginDialog().getByRole('region', { name: 'Progress', exact: true }), loginDialog().getByRole('tabpanel')].map(locator => locator.boundingBox()))
+    if (boxes.some(box => !box)) return 'not laid out'
+    const [form, tab, connection, progress, shown] = boxes
+    const inside = box => box.width >= 100 && box.x >= form.x - 1 && box.x + box.width <= form.x + form.width + 1 && box.y >= tab.y + tab.height - 1 && box.y + box.height <= form.y + form.height
+    return { viewport: await page.evaluate(() => innerWidth < 768), tab: tab.height <= 40, boxes: inside(connection) && inside(progress), page: shown.height >= form.height * 0.3 }
+  }
+  await expect.poll(narrowFrame, 'the narrow frame: a short tab row, both boxes inside the dialog below it, and room for the page').toEqual({ viewport: true, tab: true, boxes: true, page: true })
+  await page.emulateMedia({ forcedColors: 'active' })
+  const bars = await objectDialogTabs(loginDialog()).evaluateAll(tabs => tabs.slice(0, 2).map(tab => getComputedStyle(tab).borderBottomColor))
+  await page.emulateMedia({ forcedColors: null })
+  expect(bars[0], 'forced colours: the selected tab\'s bar differs from an unselected tab\'s').not.toBe(bars[1])
   const loginPage = objectDialogPage(loginDialog())
   const loginOk = loginDialog().getByRole('button', { name: 'OK', exact: true })
   const narrowLogin = async () => {
@@ -1469,6 +1525,9 @@ try {
   await addObjects.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(addObjects).toHaveCount(0)
   await expect(securablesGrid.getByRole('gridcell')).toHaveText(['STUB-SQL', 'Server'])
+  // Too few rows to scroll: they end where the header does, at the grid's right border.
+  const [gridBox, rowBox] = await Promise.all([securablesGrid, securablesGrid.getByRole('row').nth(1)].map(locator => locator.boundingBox()))
+  expect(gridBox.x + gridBox.width - rowBox.x - rowBox.width, 'a row reaches the right border of a grid that does not scroll').toBeLessThanOrEqual(1.5)
   const explicitGrid = loginDialog().getByRole('grid', { name: 'Explicit permissions', exact: true })
   await expect(explicitGrid.getByRole('columnheader')).toHaveText(['Permission', 'Grantor', 'Grant', 'With Grant', 'Deny'])
   await expect(explicitGrid.getByRole('checkbox', { name: 'Grant CONNECT SQL', exact: true })).toBeChecked()
@@ -2122,13 +2181,15 @@ try {
   await offlineDialog().getByRole('button', { name: 'Check Again', exact: true }).click()
   await expect(stateCells(offlineDialog())).toHaveText(['AppData', '', 'Ready', 'No active connections.'])
   await expect(dropBox()).toBeDisabled()
+  const offlineStill = await runMovesNothing(offlineDialog())
   // Enter on OK: OK disables itself as the run starts, so focus moves to Stop, the only way out of a wait.
   await okButton(offlineDialog()).focus()
   await page.keyboard.press('Enter')
   await expect(offlineDialog().getByRole('button', { name: 'Stop', exact: true })).toBeFocused()
-  await expect(stateCells(offlineDialog()).nth(3)).toHaveText('Waiting for other connections to leave the database. Stop to give up.')
+  await expect(stateCells(offlineDialog()).nth(3)).toHaveText('Waiting for connections to close. Stop to give up.')
   expect(await stateCells(offlineDialog()).nth(3).evaluate(cell => cell.firstElementChild?.getAttribute('aria-live')), 'the waiting message is announced').toBe('polite')
   await expect(stateCells(offlineDialog()).nth(2)).toHaveText('In progress')
+  await offlineStill()
   expect(await statusChipFits(offlineDialog()), 'the In progress chip fits').toBe(true)
   await page.emulateMedia({ forcedColors: 'active' })
   expect(await statusChipFits(offlineDialog()), 'the In progress chip fits under forced colours').toBe(true)
@@ -2314,6 +2375,22 @@ try {
   await detachDialog().getByRole('button', { name: 'Copy paths', exact: true }).click()
   await expect.poll(clipboard).toBe(filePaths.join('\n'))
   await detachStatistics().uncheck()
+  // Sessions closed again, the page has no scroll bar; one that the end of the run brings must narrow nothing.
+  await detachSessions().click()
+  await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeHidden()
+  const detachColumns = () => detachDialog().getByRole('columnheader').evaluateAll(cells => cells.filter(cell => cell.checkVisibility()).map(cell => { const { left, right } = cell.getBoundingClientRect(); return [left, right] }))
+  const columnsBefore = await detachColumns()
+  // Closing connections is the longest message; it too fits the row's one line.
+  await application.evaluate(() => { globalThis.variaStub.holding = true })
+  const detachStill = await runMovesNothing(detachDialog())
+  await okButton(detachDialog()).click()
+  await expect(detachRow().nth(3)).toHaveText('In progress')
+  await expect(detachRow().nth(4)).toHaveText('Closing connections and detaching the database…')
+  await detachStill()
+  await application.evaluate(() => { globalThis.variaStub.holding = false })
+  await detachDialog().getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(objectDialogProgress(detachDialog())).toHaveText('Stopped')
+  expect(await detachColumns(), 'the message after a run narrows no grid').toEqual(columnsBefore)
   await okButton(detachDialog()).click()
   await expect(objectDialogProgress(detachDialog())).toHaveText('Success')
   await expect(detachRow()).toHaveText(['AppData', '', '', 'Success', 'The database was detached.'])
@@ -2383,6 +2460,30 @@ try {
   await expect(openDocument(page, 'Database Properties - AppData')).toHaveCount(1)
   await expect(queryDatabase(page)).toHaveValue('AppData')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'rename', target: { kind: 'database', name: 'Billing' }, newName: 'AppData', closeConnections: false })
+  // In a narrow pane the box ends inside its row, so focusing it scrolls nothing sideways; a right-click on its schema opens
+  // the box's own menu, and sends nothing. The name is wider than the box in every font: the text scrolls back as the menu
+  // takes the focus, which leaves the menu open.
+  const wideName = 'Lines with a name wider than the box'
+  const explorerPane = explorerFooter(page).locator('..'), renamesSent = (await stubCalls('actions.execute')).length
+  await explorerPane.evaluate(element => { element.style.width = '200px' })
+  await expandExplorerPath(page, ...appData, 'Tables')
+  await select(...tablesPath, 'dbo.Lines')
+  await page.keyboard.press('F2')
+  await expect(renameBox(page)).toBeFocused()
+  expect(await renameBox(page).evaluate((input, part) => {
+    const box = input.closest(part.explorerRename).getBoundingClientRect(), row = input.closest(part.explorerRow).getBoundingClientRect(), tree = input.closest(part.explorerTree)
+    return { scrolled: tree.scrollLeft, inside: box.right <= row.right && box.right <= tree.getBoundingClientRect().left + tree.clientWidth, room: input.clientWidth > 20 }
+  }, part)).toEqual({ scrolled: 0, inside: true, room: true })
+  await renameBox(page).fill(wideName)
+  await openRenameSchemaMenu(page, 'dbo.')
+  await expect(page.getByRole('menuitem', { name: 'Paste', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(renameBox(page)).toBeFocused()
+  await expect(renameBox(page)).toHaveValue(wideName)
+  await page.keyboard.press('Escape')
+  await expect(renameBox(page)).toHaveCount(0)
+  expect((await stubCalls('actions.execute')).length).toBe(renamesSent)
+  await explorerPane.evaluate(element => { element.style.width = '' })
   expect((await application.evaluate(() => globalThis.variaStub.prompts)).length).toBe(asked + 1)
   await selectOpenDocument(page, 'Database Properties - AppData')
   await closeDocumentButton(page, 'Database Properties - AppData').click()
@@ -2434,7 +2535,8 @@ try {
   console.log('Object action checks: an offline database\'s Delete Object warns that its files stay, and deleting it leaves a toast for its query window and an orphaned Properties document with Close.')
 
   // 6. A database: SSMS's two options (backup history checked, Close existing connections not), the sessions using it and
-  // how many hold a transaction that closing them rolls back, then a lost server leaves only Close. The right-click can
+  // how many hold a transaction that closing them rolls back, then a lost server leaves only Close, while New Login reconnects and
+  // goes on. The right-click can
   // scroll AppData into view first. Chromium sends that scroll's event with a later frame, which must not close the menu:
   // on a Windows run it did, and the forced click on Delete selected the row under the closed menu instead.
   await openExplorerMenu(page, ...appData)
@@ -2477,11 +2579,44 @@ try {
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('varia:backend-state', {
     status: 'restarting', generation: 1, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 }, retryInMs: 60000
   }))
-  await expect(dialog().getByRole('alert')).toHaveText('The server was disconnected.')
+  await expect(dialog().getByRole('alert')).toHaveText('The server was disconnected. Close this dialog, reconnect, and open it again.')
   await expect(dialog().getByRole('button', { name: 'OK', exact: true })).toBeDisabled()
   await dialog().getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog()).toHaveCount(0)
-  console.log('Object action checks: a database\'s Delete Object offers SSMS\'s options with their defaults, and a lost server leaves only Close.')
+  // The backend is back: New Login on the reconnected server, then lost and reconnected from the dialog, which keeps the entries but
+  // not the password.
+  const backendReadyAgain = generation => application.evaluate(({ BrowserWindow }, value) => {
+    globalThis.variaStub.generation = value
+    BrowserWindow.getAllWindows()[0].webContents.send('varia:backend-state', { status: 'ready', generation: value, pid: 1, runtime: 'stub', platform: process.platform })
+  }, generation)
+  await backendReadyAgain(2)
+  await chooseExplorerMenuItem(page, ['server-a'], 'Reconnect…')
+  await expandExplorerPath(page, 'server-a', 'Security')
+  await chooseExplorerMenuItem(page, ['server-a', 'Security'], ['New', 'Login…'])
+  await expect(objectDialogProgress(loginDialog())).toHaveText('Ready')
+  await loginDialog().getByRole('radio', { name: 'SQL Server authentication', exact: true }).check()
+  await loginName().fill('kept_reader')
+  await passwordField(loginDialog(), 'Password').fill(typed)
+  const keptBox = await loginName().boundingBox()
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('varia:backend-state', {
+    status: 'restarting', generation: 2, lost: { generation: 2, reason: 'crash', connections: 1, queries: 0 }, retryInMs: 60000
+  }))
+  const reconnect = loginDialog().getByRole('button', { name: 'Reconnect', exact: true })
+  await expect(reconnect).toBeFocused()
+  await expect(reconnect).toHaveAttribute('aria-disabled', 'true')
+  expect(await loginName().boundingBox(), 'the message moves nothing in the form').toEqual(keptBox)
+  await backendReadyAgain(3)
+  await expect(reconnect).not.toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Enter')
+  await expect(objectDialogProgress(loginDialog())).toHaveText('Ready')
+  await expect(loginName()).toHaveValue('kept_reader')
+  await expect(loginName()).toBeEnabled()
+  await expect(passwordField(loginDialog(), 'Password')).toHaveValue('')
+  // It asks for the password again, and typing goes there.
+  await expect(passwordField(loginDialog(), 'Password')).toBeFocused()
+  await loginDialog().getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(loginDialog()).toHaveCount(0)
+  console.log('Object action checks: a database\'s Delete Object offers SSMS\'s options with their defaults, and a lost server leaves only Close, or Reconnect in New Login.')
 
   expect(failures).toEqual([])
   console.log('Object action checks passed: menus, Select Top for views, inline Rename (a database\'s with its prompt), the Delete Object dialog with Script and errors, Database Properties, a login\'s Disable, Enable, Rename and Delete, database options, and a lost server.')
