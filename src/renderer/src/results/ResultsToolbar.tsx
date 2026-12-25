@@ -796,7 +796,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
     <div className="results-segments results-show" role="group" aria-label="Show">
-      <button type="button" className="results-icon-toggle" aria-label={names.preview} aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
+      <button type="button" className="results-icon-toggle" aria-label={names.preview} data-panel-toggle="preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? `${names.preview}: ${unavailable}` : `${names.preview}: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor`}
         onClick={() => void commands.execute('output.toggleCellPreview', closeArgs, 'toolbar')}><Icon name="eye" /></button>
       <button type="button" className="results-icon-toggle" aria-label={names.profile} data-panel-toggle="profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}

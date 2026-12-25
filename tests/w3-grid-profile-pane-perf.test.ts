@@ -720,10 +720,14 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       expect([dialog(), pressed()], name).toEqual([panel, [name]])
     }
     // The press alone does not dismiss the panel its own button shows, or the click would only open it again.
+    await press(tool('Cell Preview Panel'))
+    expect(pressed()).toEqual(['Cell Preview Panel'])
+    await press(tool('Cell Preview Panel'))
+    expect([dialog(), f.output.get(tab.id).grid?.cellPreview]).toEqual([undefined, false])
     await press(tool('Pivot Results'))
-    expect([dialog(), pressed(), host.querySelectorAll('.results-panel-buttons > button').length]).toEqual([undefined, [], 2])
-    await press(tool('Column Profile'))
-    expect(checked()).toEqual(['output.toggleColumnProfile'])
+    await press(tool('Pivot Results'))
+    // The one panel left fits beside the grid, where it shows without a press.
+    expect([dialog(), pressed(), checked()]).toEqual([undefined, ['Column Profile'], ['output.toggleColumnProfile']])
     await press(tool('Column Profile'))
     expect(f.output.get(tab.id).grid?.columnProfile).toBe(false)
   })
