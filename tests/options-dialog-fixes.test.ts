@@ -333,7 +333,10 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => { keep.blur() })
     expect(keep.getAttribute('aria-invalid')).toBe('true')
     const message = document.getElementById(keep.getAttribute('aria-errormessage')!)!
-    expect(message.textContent).toBe('Enter a whole number from 1 to 90.')
+    // The bounds alone fit beside the widest number in a small window; the panel has the sentence.
+    expect(message.textContent).toBe('Use 1 to 90.')
+    expect(message.title).toBe('Enter a whole number from 1 to 90.')
+    expect(host.querySelector('.options-description .options-field-error')?.textContent).toBe(message.title)
     expect(message.parentElement).toBe(keep.parentElement)
     expect(message.parentElement!.querySelector('.options-hint')).toBeNull()
     await act(async () => { setInputValue(keep, '30') })
@@ -347,6 +350,25 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => { proxy.focus(); setInputValue(proxy, 'http://u@x'); proxy.blur() })
     const beside = document.getElementById(proxy.getAttribute('aria-errormessage')!)!
     expect(beside.parentElement!.className).toBe('options-row-title')
+  })
+
+  it('keeps the mark of a wrong value when another page is reset or its hints change, until the value itself is reset', async () => {
+    await mountOptions('environment.autoRecover')
+    const keep = () => host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    await act(async () => { keep().focus(); setInputValue(keep(), '9999'); keep().blur() })
+    await act(async () => { treeItem('environment.network').click() })
+    await act(async () => { footerButton('Reset Page')!.click() })
+    await act(async () => { treeItem('textEditor').click() })
+    await act(async () => { treeItem('textEditor.queryHints').click() })
+    await act(async () => { treeItem('textEditor.queryHints.inline').click() })
+    await act(async () => { footerButton('Reset hint')!.click() })
+    await act(async () => { treeItem('environment.autoRecover').click() })
+    expect([keep().value, keep().getAttribute('aria-invalid')]).toEqual(['9999', 'true'])
+    await act(async () => { footerButton('Reset Page')!.click() })
+    expect([keep().value, keep().getAttribute('aria-invalid')]).toEqual(['7', null])
+    // The old mark does not come back while a new value is typed.
+    await act(async () => { setInputValue(keep(), '9999') })
+    expect(keep().getAttribute('aria-invalid')).toBeNull()
   })
 
   it('draws the Object Explorer pages like the other forms: bare switches, and limits with their unit', async () => {
@@ -380,6 +402,19 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const policy = host.querySelector('[data-setting="textEditor.sqlFormatting.parseFailurePolicy"]')!.closest('.options-form-row')!
     await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
     expect(panel()).toMatch(/^Parse failure policy/)
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+
+    // The rule with the focus stays described once the pointer leaves it; a setting under the pointer comes first.
+    await act(async () => { rule.querySelector('input')!.focus() })
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(panel()).toMatch(/^Max line width/)
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(panel()).toMatch(/^Parse failure policy/)
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(panel()).toMatch(/^Max line width/)
+    await act(async () => { rule.querySelector('input')!.blur() })
+    expect(panel()).toMatch(/^SQL Formatting/)
   })
 
   it('lets the formatting rules and their preview grow with the window', () => {
@@ -456,6 +491,24 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const back = await press(crumb()) as HTMLElement
     expect(back.textContent).toBe('Back to all search results')
     expect(await press(back)).toBe(crumb())
+  })
+
+  it('gives the focus to the nearest row when the row it resets is greyed', async () => {
+    await mountOptions('objectExplorer.scripting')
+    const control = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[data-setting="objectExplorer.scripting.${name}"]`)!
+    const match = control<HTMLInputElement>('matchSourceSettings')
+    if (match.checked) await act(async () => { match.click() })
+    const version = control<HTMLSelectElement>('targetServerVersion')
+    await act(async () => { version.value = '130'; version.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { match.click() })
+    expect(version.disabled).toBe(true)
+    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for server version"]')!
+    await act(async () => { reset.focus() })
+    await act(async () => { reset.click() })
+    expect(version.value).toBe('160')
+    const now = document.activeElement as HTMLInputElement
+    expect(now.closest('.options-form-row')).not.toBeNull()
+    expect(now.disabled).toBe(false)
   })
 
   it('says once beside the title what applies to every row, and on the rows where they differ', async () => {

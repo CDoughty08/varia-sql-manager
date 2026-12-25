@@ -18,7 +18,7 @@ import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/Dial
 import { trapFocus } from '../trap-focus'
 import {
   ancestorIds, commitOptions, firstPage, labelParts, loadOptionsRailWidth,
-  optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
+  optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue, shortProblem,
   ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
@@ -26,6 +26,7 @@ import { effectiveModeSummary, HintActions, HintPicker, HintPresets, OptionsConf
 import { appearanceHint, appearanceResults, defaultHintText, hintAppearancePage, MatchingHints, otherHintLayout, QueryHintAppearance, type AppearanceMatches, type LabelId } from './QueryHintAppearance'
 import type { QueryHintDraft } from './query-hint-draft'
 import { controlId } from './PropertyGrid'
+import { focusBesideReset } from './reset-focus'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import EditorTabOptionsPreview from './EditorTabOptionsPreview'
 import SqlFormattingStudio from './SqlFormattingStudio'
@@ -124,10 +125,6 @@ interface RowProps {
 /** What follows a control in the hint column: an integer's unit, then the setting's hint ("GiB · 0 = automatic"). */
 export const rowHint = (row: SettingRow): string => [row.def.type === 'integer' ? row.def.unit : undefined, row.def.hint].filter(Boolean).join(' · ')
 
-/** Resetting a row takes its button away, so the row's own control takes the focus first. */
-const focusRowControl = (button: HTMLElement) =>
-  button.closest('.options-row-controls')?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), [role="radio"][tabindex="0"]:not(:disabled)')?.focus()
-
 /**
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
  * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
@@ -143,7 +140,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   const descriptionSnippet = showDescriptionSnippet ? descriptionSnippetFor(def, searchQuery) : undefined
   const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint, effective].filter(Boolean).join(' ') || undefined, onFocus }
   // A number's problem takes its hint's place and a text's sits beside its label, so the row keeps its height.
-  const problem = error && <span className="options-field-error" id={id + '-error'} title={error}>{error}</span>
+  const problem = error && <span className="options-field-error" id={id + '-error'} title={error}>{shortProblem(def, error)}</span>
   let control: ReactNode
   if (def.type === 'boolean') {
     control = <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} data-setting={key} aria-description={[def.description, hint].filter(Boolean).join(' ') || undefined} onFocus={onFocus} onChange={checked => onChange(String(checked))} />
@@ -167,7 +164,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   const resetAction = canRevert && onRevertKey
     ? <button type="button" className="ui-button icon-button options-row-reset" data-revert aria-label={`Revert ${def.label}`} title={`Revert ${def.label} to its saved value`} onClick={event => { event.stopPropagation(); onRevertKey(key) }}><Icon name="discard" /></button>
     : row.changed
-      ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} onClick={event => { event.stopPropagation(); focusRowControl(event.currentTarget); onResetKey(key) }}><Icon name="discard" /></button>
+      ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} onClick={event => { event.stopPropagation(); focusBesideReset(event.currentTarget, '.options-form-row', '.options-page', { otherwise: event.currentTarget.closest('.options-page')?.querySelector<HTMLElement>('.options-search-crumb') }); onResetKey(key) }}><Icon name="discard" /></button>
       : <span className="options-row-reset-slot" aria-hidden="true" />
   return <div className="options-form-row" data-focused={focused || undefined} data-changed={row.changed || undefined} data-disabled={row.disabled || undefined} onPointerDown={onFocus} onPointerEnter={() => onHoverKey(key)} onPointerLeave={() => onLeaveKey(key)}>
     <div className="options-row-meta">
@@ -319,10 +316,11 @@ function createHoverStore(): HoverStore {
   }
 }
 
-function OptionsDescriptionBar({ hover, rule, focused, rows, errors, prompt, fallbackTitle, fallbackText }: {
+function OptionsDescriptionBar({ hover, rule, focusedRule, focused, rows, errors, prompt, fallbackTitle, fallbackText }: {
   readonly hover: HoverStore
-  /** The SQL formatting rule under the pointer or with the focus. */
+  /** The SQL formatting rule under the pointer, and the one with the focus. */
   readonly rule: HoverStore
+  readonly focusedRule: HoverStore
   readonly focused: string | undefined
   readonly rows: readonly SettingRow[]
   readonly errors: ReadonlyMap<string, string>
@@ -332,10 +330,13 @@ function OptionsDescriptionBar({ hover, rule, focused, rows, errors, prompt, fal
   readonly fallbackText: string
 }) {
   const hovered = useSyncExternalStore(hover.subscribe, hover.get, hover.get)
-  const hoveredRule = useSyncExternalStore(rule.subscribe, rule.get, rule.get) as SqlFormatRuleKey | undefined
+  const hoveredRule = useSyncExternalStore(rule.subscribe, rule.get, rule.get)
+  const ruleWithFocus = useSyncExternalStore(focusedRule.subscribe, focusedRule.get, focusedRule.get)
+  // What the pointer is on comes first, a rule or a setting, then what has the focus.
+  const describedRule = (hovered ? undefined : hoveredRule ?? ruleWithFocus) as SqlFormatRuleKey | undefined
   const activeKey = hovered ?? focused
-  const describedRow = hoveredRule ? undefined : rows.find(row => row.key === activeKey) ?? (prompt ? undefined : rows[0])
-  const described: RowDescription = hoveredRule ? ruleDescription(hoveredRule) : describedRow
+  const describedRow = describedRule ? undefined : rows.find(row => row.key === activeKey) ?? (prompt ? undefined : rows[0])
+  const described: RowDescription = describedRule ? ruleDescription(describedRule) : describedRow
     ? { title: describedRow.def.label, text: describedRow.def.description, notes: rowNotes(describedRow.def) }
     : { title: fallbackTitle, text: prompt ?? fallbackText, notes: [] }
   const problem = describedRow && errors.get(describedRow.key)
@@ -411,9 +412,16 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [focused, setFocused] = useState<string>()
   const [hoverStore] = useState(createHoverStore)
   const [ruleStore] = useState(createHoverStore)
-  const describeRule = useCallback((key: SqlFormatRuleKey) => { ruleStore.set(key); return () => ruleStore.clear(key) }, [ruleStore])
+  const [focusedRuleStore] = useState(createHoverStore)
+  const describeRule = useCallback((key: SqlFormatRuleKey, by: 'pointer' | 'focus') => {
+    const store = by === 'pointer' ? ruleStore : focusedRuleStore
+    store.set(key)
+    return () => store.clear(key)
+  }, [ruleStore, focusedRuleStore])
   const [focusSeq, setFocusSeq] = useState(0)
-  const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [marks, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  // A mark lasts as long as its value is wrong: a reset, a preset or a saved value from elsewhere may have replaced it.
+  const errors = useMemo<ReadonlyMap<string, string>>(() => new Map([...marks].filter(([key]) => valueProblem(settingDef(key as SettingKey), draft[key as SettingKey]) !== undefined)), [marks, draft])
   const [error, setError] = useState('')
   const [conflicts, setConflicts] = useState<readonly SettingKey[]>([])
   const [saving, setSaving] = useState(false)
@@ -690,7 +698,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
 
   const changeHints = (update: (next: QueryHintDraft) => void) => {
     setEdit(current => editHints(current, update))
-    setErrors(new Map()); setError(''); setNotice(''); setConfirmClose(false)
+    setError(''); setNotice(''); setConfirmClose(false)
   }
 
   const selectAppearance = (id: LabelId) => {
@@ -974,7 +982,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         </>}
       </div>
     </ResizableSplit>
-    {showDescription && <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
+    {showDescription && <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focusedRule={focusedRuleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
       fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
       prompt={showingUnified ? undefined : pagePrompts[form.page.id]} fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
     {error && <p className="connect-error options-error" role="alert">{error}</p>}
@@ -987,7 +995,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={() => {
         setDraft(current => resetPage(current, page, platform))
         if (page === 'environment.general' && themeState) previewThemePreference(defaultThemePreference)
-        setErrors(new Map()); setError(''); setNotice(''); setConfirmClose(false)
+        setError(''); setNotice(''); setConfirmClose(false)
       }}>{page === formattingPage ? 'Reset Engine Settings' : 'Reset Page'}</button> : undefined}
       status={<span className="options-staged">
         {pendingSummary && <><span className="shortcuts-dot" aria-hidden="true" />{pendingSummary}</>}

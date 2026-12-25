@@ -1207,6 +1207,56 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('keeps the focus on the page when a rule\'s Reset or a default\'s button takes itself away', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    let customProfiles: SqlFormatProfile[] = [{ id: 'mine', name: 'Mine', baseVersion: 1, extends: 'varia-calm', overrides: { maxLineWidth: 77, indentSize: 3 } }]
+    let defaults = { ...defaultScopedDefaults, global: 'mine' } as typeof defaultScopedDefaults
+    const state = () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles, defaults } })
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;') })),
+      formattingProfiles: {
+        listState: async () => state(),
+        saveProfile: async (profile: SqlFormatProfile) => { customProfiles = [...customProfiles.filter(item => item.id !== profile.id), profile]; return state() },
+        setScopedDefault: async (request: { scope: string; dialect?: 'tsql' | 'bigquery'; profileId: string | null }) => {
+          defaults = request.scope === 'global' ? { ...defaults, global: request.profileId } : { ...defaults, dialect: { ...defaults.dialect, [request.dialect!]: request.profileId } }
+          return state()
+        }
+      }
+    }
+    const named = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[aria-label="${name}"]`)!
+    const button = (text: string) => [...host.querySelectorAll('button')].find(item => item.textContent?.trim().startsWith(text))!
+    const press = async (target: HTMLElement) => { await act(async () => { target.focus() }); await act(async () => { target.click() }); return document.activeElement }
+    try {
+      await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
+      await act(async () => {})
+      // Among the modified rules the row goes with its button.
+      await act(async () => { button('Mod (').click() })
+      const rules = () => [...host.querySelectorAll<HTMLElement>('[data-rule]')]
+      expect(rules()).toHaveLength(2)
+      const kept = rules()[1]
+      expect((await press(rules()[0].querySelector<HTMLElement>('[aria-label^="Reset "]')!))?.closest('[data-rule]')).toBe(kept)
+      expect(rules()).toEqual([kept])
+      expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod ('))
+      await act(async () => { button('Mod (').click() })
+
+      expect(await press(named('Clear global default'))).toBe(named('Global default formatting profile'))
+      const profile = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      await act(async () => { profile.value = 'varia-calm'; profile.dispatchEvent(new Event('change', { bubbles: true })) })
+      const list = host.querySelector<HTMLSelectElement>('[data-rule] select:not(:disabled)')!
+      await act(async () => { list.value = [...list.options].find(option => !option.selected)!.value; list.dispatchEvent(new Event('change', { bubbles: true })) })
+      const promote = button('Set as T-SQL default')
+      expect(await press(promote)).toBe(named('T-SQL default formatting profile'))
+      expect(promote.isConnected).toBe(false)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
   it('C-R2-1: formatOnExecute never shifts caret/selection into a preceding DELETE statement', async () => {
     const twoStmtSql = 'delete from dbo.Orders where OrderId = 1;\nselect * from dbo.Orders;'
     const m = createFakeModel(twoStmtSql)

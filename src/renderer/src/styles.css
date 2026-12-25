@@ -707,7 +707,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .recovery-grid input { width: 16px; height: 16px; margin: 0; vertical-align: middle; }
 .recovery-dialog .connect-error { margin: 12px 0 0; }
 /* Tools › Options: resizable navigation rail, unified cross-page search & modified filter, spacious form rows,
-   theme swatches, SQL font preview, and compact PropertyGrid + Shortcuts pages. */
+   theme swatches, SQL font preview, and the Shortcuts page. */
 .connection-modal.options-dialog { width: min(960px, calc(100vw - 48px)); height: min(700px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.options-dialog:focus { outline: none; }
 .options-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); border-bottom: 1px solid var(--varia-dialog-separatorBackground); --sash-border: var(--varia-dialog-separatorBackground); }
@@ -771,7 +771,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; }
 .options-badge[data-tone="warning"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .options-row-desc { margin: 2px 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.options-row-controls { flex: 0 0 min(268px, 44%); min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-2); min-height: var(--varia-control); }
+.options-row-controls { flex: 0 0 min(268px, 50%); min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-2); min-height: var(--varia-control); }
+/* Beside a wide navigation rail its values go on two lines rather than being cut. */
+.options-row-controls > .segmented { min-width: 0; flex-wrap: wrap; }
 .options-row-controls select.options-control { width: 210px; max-width: calc(100% - 28px); }
 .options-number-wrap { display: flex; align-items: center; gap: var(--varia-space-2); flex: 1; min-width: 0; }
 .options-number-wrap .options-number { flex: none; width: 84px; text-align: right; font-variant-numeric: tabular-nums; }

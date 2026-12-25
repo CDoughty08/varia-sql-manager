@@ -35,7 +35,7 @@ export function saveOptionsRailWidth(width: number): void {
 /** The dialog's edits across every page: typed values, or the text of an integer field that is not a whole number yet. */
 export type OptionsDraft = Readonly<Record<SettingKey, boolean | number | string>>
 export interface OptionChoice { readonly value: string; readonly label: string }
-/** One row: its control's value as text, whether it differs from its default (bold in a property grid), and whether it is greyed. */
+/** One row: its control's value as text, whether it differs from its default (its label is bold and has a dot), and whether it is greyed. */
 export interface SettingRow {
   readonly key: SettingKey
   readonly def: SettingDef
@@ -185,6 +185,8 @@ export function valueProblem(def: SettingDef, value: boolean | number | string):
   if (def.type === 'text') return sentence(typeof value === 'string' && value.length > def.maxLength ? `must be at most ${count(def.maxLength)} characters` : def.patternHint ?? 'this value is not supported')
   return 'This value is not supported.'
 }
+/** `problem` as it shows beside the field: a number's bounds alone, so the widest fit the hint's narrow place. The description pane has the whole sentence. */
+export const shortProblem = (def: SettingDef, problem: string): string => def.type === 'integer' ? `Use ${count(def.min)} to ${count(def.max)}.` : problem
 /**
  * What OK may save: every value valid. Otherwise the problems in tree order, so the dialog can show the first one's
  * page and focus its field; an integer that is empty, not whole or out of range says its bounds.

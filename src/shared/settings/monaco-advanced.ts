@@ -41,7 +41,7 @@ export const monacoAdvancedSettings = [
   },
   {
     ...base, key: 'textEditor.monaco.lineHighlightStyle', group: 'Highlights & Selection', label: 'Current line highlight scope', type: 'enum', presentation: 'radio', default: 'line',
-    values: [{ value: 'line', label: 'Line' }, { value: 'gutter', label: 'Gutter' }, { value: 'all', label: 'Line + Gutter' }, { value: 'none', label: 'None' }],
+    values: [{ value: 'line', label: 'Line' }, { value: 'gutter', label: 'Gutter' }, { value: 'all', label: 'Both' }, { value: 'none', label: 'None' }],
     keywords: ['current line', 'highlight', 'gutter', 'active line'],
     description: 'Controls where the current-line highlight appears while Text Editor › General › Highlight current line is enabled.'
   },

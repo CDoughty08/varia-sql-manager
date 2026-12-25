@@ -371,6 +371,17 @@ describe('Shortcuts page', () => {
     const press = async (name: string) => { button(name)!.focus(); await click(button(name)); return document.activeElement }
     expect(await press('Remove Ctrl+Alt+F9')).toBe(button('Remove Ctrl+Shift+E'))
     expect(await press('Remove Ctrl+Shift+E')).toBe(q('#shortcuts-scope'))
+    // Reset in the table takes its row away: the command's other row has the focus, or the capture box when the filter leaves no row.
+    await search('')
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'table', initial }) })))
+    await search('file.saveAs')
+    expect(await press('Reset Ctrl+Alt+F9 for Save As…')).toBe(row('file.saveAs'))
+    expect(await press('Reset Ctrl+Shift+E for Save As…')).toBe(row('file.saveAs', -1))
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'filtered', initial: file([{ command: 'file.saveAs', key: 'mod+shift+e' }]) }) })))
+    await search('@modified @kind:keyboard')
+    expect(await press('Reset Ctrl+Shift+E for Save As…')).toBe(q('#shortcuts-capture'))
+    expect(q('section')?.getAttribute('aria-label')).toBe('Shortcuts for Save As…')
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { key: 'mouse', initial }) })))
     await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
     await search('')
     const reset = q<HTMLButtonElement>('.mouse-reset:not(:disabled)')!
@@ -496,7 +507,7 @@ describe('Shortcuts page', () => {
     await click(button('Export…'))
     await act(async () => {})
     expect(status).toBe('')
-    expect(q('.shortcuts-sheet')?.textContent).toContain('The shortcuts could not be exportedThe disk is full.')
+    expect(q('.shortcuts-sheet')?.textContent).toContain('Export failedThe disk is full.')
     await click(button('OK'))
     button('Reset All…')!.focus()
     await click(button('Reset All…'))
@@ -602,8 +613,11 @@ describe('Shortcuts page', () => {
     await click(chip())
     expect(popover()?.textContent).toContain('1 shortcut no longer applies.')
     expect(popover()?.textContent).toContain('Some shortcuts could not be read.')
+    inPopover('Remove')!.focus()
     await click(inPopover('Remove'))
     expect(latest.bindings).toEqual([])
+    // The other notice stays open, with the focus on its button.
+    expect(document.activeElement).toBe(inPopover('Dismiss'))
     expect(chip()?.textContent).toBe('Some not read')
     // The last notice takes the chip away and leaves the focus on the page.
     await click(inPopover('Dismiss'))

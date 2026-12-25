@@ -159,17 +159,19 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     setBusy(true); onStatus?.('')
     try {
       const result = await files.exportFile(draft)
-      if (!result.ok) setSheet({ kind: 'refused', title: 'The shortcuts could not be exported', message: `${result.error.replace(/\.$/, '')}.` })
+      if (!result.ok) setSheet({ kind: 'refused', title: 'Export failed', message: `${result.error.replace(/\.$/, '')}.` })
       else if (!result.value.cancelled) onStatus?.(`Exported ${plural(draft.bindings.length, 'shortcut')} and ${plural(Object.keys(draft.gestures).length, 'gesture')}, without the defaults`)
     } finally { setBusy(false) }
   }
   const salvage = showSalvage && salvaged !== undefined
   const lapsed = `${problems.length} no longer ${problems.length === 1 ? 'applies' : 'apply'}`
   const noticeLabel = problems.length ? lapsed + (salvage ? ', some not read' : '') : salvage ? 'Some not read' : ''
-  /** The last notice takes its chip with it, and the focus goes to a control that stays. */
-  const settleNotice = (action: () => void, others: boolean) => {
+  /** A settled notice takes its button away: the other notice's button has the focus first, or, as the last one takes the chip too, a control that stays. */
+  const settleNotice = (button: HTMLElement, action: () => void) => {
+    const other = [...button.closest('.shortcuts-notices')?.querySelectorAll('button') ?? []].find(item => item !== button)
+    other?.focus()
     action()
-    if (others) return
+    if (other) return
     setShowNotices(false);
     (windows.activeDocument() ?? document).getElementById('shortcuts-scheme')?.focus()
   }
@@ -190,11 +192,11 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
             <div><strong>{problems.length === 1 ? '1 shortcut no longer applies.' : `${problems.length} shortcuts no longer apply.`}</strong> {problems.length === 1 ? 'It stays in the file until you remove it.' : 'They stay in the file until you remove them.'}</div>
             <ul>{problems.slice(0, 5).map(problem => <li key={problem.index}>{problem.label ? <KeyCaps label={problem.label} /> : <code>{problem.binding.key}</code>} for {problem.binding.command}: {problem.message}</li>)}
               {problems.length > 5 && <li>and {problems.length - 5} more</li>}</ul>
-            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => settleNotice(() => onChange(removeEntries(draft, problems.map(problem => problem.index), platform)), salvage)}>Remove</button>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={event => settleNotice(event.currentTarget, () => onChange(removeEntries(draft, problems.map(problem => problem.index), platform)))}>Remove</button>
           </div>}
           {salvage && <div className="shortcuts-notice">
             <div>{salvaged || salvageText}</div>
-            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => settleNotice(() => setShowSalvage(false), problems.length > 0)}>Dismiss</button>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={event => settleNotice(event.currentTarget, () => setShowSalvage(false))}>Dismiss</button>
           </div>}
         </StateChipPopover>}
         <span className="visually-hidden" role="status">{noticeLabel && `Shortcuts: ${noticeLabel}`}</span>
@@ -233,7 +235,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       : <>
         <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={() => changeView('mouse')}
           selected={current ? selectionOf(current) : undefined}
-          onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => { if (current) setPinned({ command: current.row.id, query: searched }); onChange(resetRow(draft, binding)) }}
+          onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => editCurrent(resetRow(draft, binding))}
           builtIn={filtering ? undefined : { open: builtInOpen, onToggle: () => setBuiltInOpen(!builtInOpen) }}
           byPlatform={platformRows}
           empty={<><div>{recording && record.length ? 'No shortcut uses those keys.' : 'No shortcuts match.'}</div><button type="button" className="shortcuts-link" onClick={clearFilters}>Clear filters</button></>} />
