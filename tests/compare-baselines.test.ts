@@ -624,6 +624,12 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(dialog.textContent).toContain('Open Results from Other Tabs')
     expect(dialog.textContent).toContain('Staging · Prod')
     expect(dialog.textContent).toContain('Windowed BigQuery')
+    // As in This tab, the rows end the name's line, with no second line when every column pairs.
+    for (const name of ['Release 1.0', 'Staging · Prod']) {
+      const target = [...dialog.querySelectorAll('.compare-target-body')].find(body => body.querySelector('.compare-target-name')?.textContent === name)!
+      expect(target.querySelector('.compare-target-line > small')?.textContent, name).toMatch(/^[\d,]+ rows?$/)
+      expect(target.querySelector('.compare-target-meta'), name).toBeNull()
+    }
 
     const loadBtn = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
     expect(loadBtn.textContent).toBe('Load result into memory first')

@@ -296,6 +296,12 @@ describe('CellPreviewPanel remounts', () => {
       expect(panel.prettyTitle()).toBe(title)
       panel.unmount()
     }
+    // A short value is formatted in the panel, without the worker.
+    const short = previewFixture()
+    short.render(true)
+    await short.answer(0, '['.repeat(600) + ']'.repeat(600))
+    expect([short.asked.length, short.prettyTitle()]).toEqual([1, 'Nested too deeply to format'])
+    short.unmount()
     expect(unformattedReason({ text: 'plain', truncated: false }, 'plaintext', undefined)).toBe('Only JSON and XML values can be formatted')
     expect(unformattedReason({ text: '{"a":', truncated: true }, 'json', undefined)).toBe('A truncated value cannot be formatted')
     expect(unformattedReason({ text: ' '.repeat(grid.formattedChars + 1), truncated: false }, 'xml', undefined)).toBe('Too large to format')

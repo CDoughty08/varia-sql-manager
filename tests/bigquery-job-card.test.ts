@@ -245,6 +245,12 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(details.textContent).toContain('INTERACTIVE')
     expect(details.textContent).toContain('false (GoogleSQL)')
     expect(details.textContent).toContain('varia_client=varia')
+    // Only the ID and the table's name are in the code font; the words before the name are not.
+    const facts = [...details.querySelectorAll('.bq-job-fact')].map(fact => ({ label: fact.querySelector('dt')!.textContent, text: fact.querySelector('dd')!.textContent, mono: fact.querySelector('.bq-job-mono')?.textContent }))
+    expect(facts.filter(fact => fact.mono !== undefined)).toEqual([
+      { label: 'Job ID', text: expect.any(String), mono: facts.find(fact => fact.label === 'Job ID')!.text },
+      { label: 'Destination table', text: `Temporary table · ${destinationSqlRef(job.destination!)}`, mono: destinationSqlRef(job.destination!) }
+    ])
   })
 
   it.each([

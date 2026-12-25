@@ -815,14 +815,17 @@ describe('column profile selection peek', () => {
       await view.answer(2, 2000, 100)
       expect(shown()).toEqual([])
       view.unmount()
-      const moved = fixture(40, 'e1', undefined, undefined, undefined, false)
-      moved.panel.select(columns('e1', 35, 35))
-      moved.render(true)
-      shown()
-      act(() => { moved.container.querySelector('.profile-cards')!.dispatchEvent(new WheelEvent('wheel', { bubbles: true })) })
-      await moved.answer(0, 1000, 100)
-      expect(shown()).toEqual([])
-      moved.unmount()
+      // The wheel, a press (on the scroll bar too) and a key each say that the user moved it.
+      for (const event of [new WheelEvent('wheel', { bubbles: true }), new PointerEvent('pointerdown', { bubbles: true }), new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true })]) {
+        const moved = fixture(40, 'e1', undefined, undefined, undefined, false)
+        moved.panel.select(columns('e1', 35, 35))
+        moved.render(true)
+        shown()
+        act(() => { moved.container.querySelector('.profile-cards')!.dispatchEvent(event) })
+        await moved.answer(0, 1000, 100)
+        expect(shown(), event.type).toEqual([])
+        moved.unmount()
+      }
     } finally { reveal.mockRestore() }
   })
 
@@ -862,6 +865,12 @@ describe('column profile selection peek', () => {
     const kept = line(), before = outline()
     expect(kept).not.toBeNull()
     expect(kept!.nextElementSibling).toBe(view.container.querySelector('.profile-cards'))
+    // Blank until the first figures are read, then a line whose tooltip has the whole of it.
+    expect(kept!.textContent).toBe('')
+    await view.answer(0, 1000, 100)
+    const text = kept!.querySelector<HTMLElement>('.profile-line-text')!
+    expect(text.textContent).not.toBe('')
+    expect(text.title).toBe(text.textContent)
     view.panel.select(columns('e1', 1, 2))
     view.panel.setOnly(true)
     expect([line() === kept, outline()]).toEqual([true, before])

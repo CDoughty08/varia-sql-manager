@@ -821,6 +821,36 @@ describe('a grid that a side panel narrows', () => {
       g.view.dispose()
     } finally { vi.unstubAllGlobals() }
   })
+  it('leaves the scroll alone when a sash is dragged or the window is resized after the panel has opened', async () => {
+    try {
+      const { g, narrow } = await open(7)
+      g.view.keepActiveInView()
+      narrow(g, 850)
+      for (let at = 0; at < 3; at++) await g.frame()
+      expect(g.state.scrollLeft).toBe(0)
+      narrow(g, 500)
+      await g.frame()
+      expect(g.state.scrollLeft).toBe(0)
+      g.view.dispose()
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('leaves a column wider than the grid where it was scrolled to', async () => {
+    try {
+      const narrow = observed()
+      const g = mount({ rows: 40, columns: 5, transposed: false, state: { ...freshState(), widths: new Float64Array(5).fill(1500), selection: cells([1, 1]) } })
+      await g.frame()
+      g.scroller.scrollLeft = 1900
+      g.scroller.dispatchEvent(new Event('scroll'))
+      await g.frame()
+      const before = g.state.scrollLeft
+      expect(before).toBeGreaterThan(1500)
+      g.view.keepActiveInView()
+      narrow(g, 500)
+      await g.frame()
+      expect(g.state.scrollLeft).toBe(before)
+      g.view.dispose()
+    } finally { vi.unstubAllGlobals() }
+  })
   it('leaves the scroll alone when the active cell was out of view or stays in it', async () => {
     try {
       for (const column of [20, 1]) {

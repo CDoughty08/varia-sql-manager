@@ -43,6 +43,19 @@ describe('shared control styles', () => {
     expect([value('.messages-strip-errors', 'color'), value('.messages-strip-facts', 'color')]).toEqual(['var(--varia-errorForeground)', undefined])
     expect([value('.bq-job-id', 'font-family'), value('.bq-job-id-value', 'font-family')]).toEqual([undefined, 'var(--varia-font-mono)'])
   })
+  it('marks a server with a small square, apart from the next, and shows every mark or none', () => {
+    const marks = '.tab-swatch, .multi-swatch, .multi-target-swatch, .cross-engine-chip-dot, .multi-exec-target-dot'
+    expect([value(marks, 'width'), value(marks, 'height'), value(marks, 'border-radius')]).toEqual(['8px', '8px', '2px'])
+    expect(value('.tab-swatch-stack, .multi-swatch-stack', 'gap')).toBe('var(--varia-space-0)')
+    // Another rule could round a mark, or hide one of a row in a narrow tab, which would then count its servers wrongly.
+    const single = /\.(?:tab-swatch|multi-swatch|multi-target-swatch|cross-engine-chip-dot|multi-exec-target-dot)(?![\w-])/
+    expect(allRules.filter(({ selector, declarations }) => single.test(selector) && selector !== marks && declarations.some(({ property }) => /^(?:display|visibility|opacity|border-radius|width|height)$/.test(property))).map(({ selector }) => selector)).toEqual([])
+  })
+  it('folds Cell Preview\'s chips to their icons in a narrow panel', () => {
+    const narrow = rules.filter(({ at }) => at.join() === '@container cell-preview-facts (max-width: 320px)')
+    expect(narrow.find(({ selector }) => selector === '.cell-preview-chip-label')?.declarations).toEqual([{ property: 'display', value: 'none' }])
+    expect(narrow.map(({ selector }) => selector)).toContain('.state-chip-trigger.cell-preview-chip')
+  })
   it('cuts a long name in Query History, so one connection cannot push the filters or Error details out of the row', () => {
     const names = '.qh-filter-select, .qh-detail-target > *'
     expect([value(names, 'max-width'), value('.qh-filter-select', 'text-overflow'), value('.qh-detail-target > *', 'text-overflow'), value('.qh-detail-target > *', 'overflow')]).toEqual(['160px', 'ellipsis', 'ellipsis', 'hidden'])

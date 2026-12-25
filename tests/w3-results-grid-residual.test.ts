@@ -374,6 +374,12 @@ describe('M30: ResultGrid, GridShell & ResultsTabs narrow resultsSearch and sett
     expect(renders).toBe(baseline)
     // The grid still hears of the panel: each of its 10 openings keeps the active cell in view, and no closing does.
     expect(kept).toHaveBeenCalledTimes(10)
+    // So does Pivot, which no setting opens.
+    act(() => { f.workbench.pivot.open('t1', entry.key) })
+    expect(kept).toHaveBeenCalledTimes(11)
+    act(() => { f.workbench.pivot.close('t1') })
+    expect(kept).toHaveBeenCalledTimes(11)
+    expect(renders).toBe(baseline)
 
     // 20 search edits in another tab (t2) -> 0 re-renders.
     for (let i = 0; i < 20; i++) {

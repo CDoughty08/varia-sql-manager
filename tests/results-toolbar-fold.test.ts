@@ -98,16 +98,17 @@ describe('results toolbar in a narrow pane', () => {
     const rules = stylesheetRules().filter(rule => rule.at.some(at => at.includes('results-panel') && at.includes('400px')))
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     const status = '.output-panel > .output-toolbar:has(> .results-toolbar) > .output-status'
-    expect([value('.output-toolbar:has(> .results-toolbar) > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
+    expect([value('.output-toolbar > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
     // The views take what their names need; the outcome never gets less than its icon.
     expect(value('.output-panel > .output-toolbar', 'grid-template-columns')).toBe('minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto')
     // Without the tools it has the whole second row, not a cut place above an empty row.
     expect(value('.output-panel > .output-toolbar > .output-status', 'grid-area')).toBe('2 / 1 / auto / -1')
-    // The views then have its place in the first row as well, in every such view alike, so choosing one moves no tab.
-    expect(value('.output-toolbar > .output-views', 'grid-area')).toBe('1 / 1 / auto / span 2')
-    expect(rules.filter(rule => rule.selector.endsWith('> .output-views') && rule.declarations.some(item => item.property === 'grid-area')).map(rule => rule.selector)).toEqual(['.output-toolbar > .output-views', '.output-toolbar:has(> .results-toolbar) > .output-views'])
-    // Beside the status the chosen view's name is not the one cut, and the tight tools add no gap between the rows, which would lift the tabs.
-    expect(value('.output-toolbar:has(> .results-toolbar) > .output-views > [aria-selected="true"]', 'flex-shrink')).toBe('0')
+    // The views have one place whichever is chosen, and none is sized by being chosen or by the results tools, so choosing one moves no tab.
+    const views = rules.filter(rule => rule.selector.includes('.output-views'))
+    expect(views.filter(rule => /results-toolbar|aria-selected|\.active/.test(rule.selector)).map(rule => rule.selector)).toEqual([])
+    expect(views.filter(rule => rule.declarations.some(item => item.property === 'grid-area')).map(rule => rule.selector)).toEqual(['.output-toolbar > .output-views'])
+    expect(value('.output-toolbar > .output-views > [data-output-tab="results"]', 'flex-shrink')).toBe('0')
+    // Nor do the tight tools add a gap between the rows, which would lift the tabs.
     expect(stylesheetRules().filter(rule => rule.selector.startsWith('.output-toolbar:has(> .results-toolbar')).flatMap(rule => rule.declarations).filter(item => item.property === 'gap' || item.property === 'row-gap')).toEqual([])
     expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])
   })

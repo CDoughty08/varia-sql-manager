@@ -50,14 +50,14 @@ function fixture() {
   /** Main hands over the port as the preload does: a message from the page's own window carrying one port. */
   const handOver = () => window.dispatch({ source: window, data: { type: 'varia:results-port' }, ports: [port()] })
   const worker = () => workers.at(-1)!
-  /** Main answers the worker's reads with 4-row pages of the numbers firstRow.. and an end. */
-  const serve = (rows = 10) => {
+  /** Main answers the worker's reads with 4-row pages of the numbers firstRow.. (or their `textOf`) and an end. */
+  const serve = (rows = 10, textOf: (row: number) => string = String) => {
     for (const request of worker().fromWorker.splice(0)) {
       if (request.t !== 'read') continue
       let seq = 0
       for (let first = request.firstRow - request.firstRow % 4; first < Math.min(rows, request.firstRow + request.maxRows); first += 4) {
         const count = Math.min(4, rows - first)
-        const body = encodePage({ resultId: request.resultId, firstRow: first, columns: [{ wire: 'text' }], rows: Array.from({ length: count }, (_, index) => [String(first + index)]) })
+        const body = encodePage({ resultId: request.resultId, firstRow: first, columns: [{ wire: 'text' }], rows: Array.from({ length: count }, (_, index) => [textOf(first + index)]) })
         worker().toWorker({ t: 'page', rid: request.rid, seq: ++seq, body: body.buffer as ArrayBuffer })
       }
       worker().toWorker({ t: 'end', rid: request.rid, ok: true, result: { nextRow: rows, rowsAvailable: rows, complete: true, pages: seq, rows } })
@@ -103,6 +103,19 @@ describe('ResultClient', () => {
     // A value to open asks the worker to format it; '4' is a JSON number, so it formats as itself.
     expect(await handle.getCell(4, 0, { format: 'json' })).toEqual({ text: '4', isNull: false, truncated: false, error: false, formatted: true })
     expect(worker().received.filter(message => message.type === 'cell').map(message => message.type === 'cell' && message.format)).toEqual([undefined, 'json'])
+  })
+
+  it('hands on why the worker did not format a value', async () => {
+    for (const [text, refused] of [['['.repeat(600) + ']'.repeat(600), 'depth'], [JSON.stringify(Array(900_000).fill(1)), 'size']] as const) {
+      const { client, handOver, serve } = fixture()
+      handOver()
+      const cell = client.open(descriptor()).getCell(4, 0, { format: 'json' })
+      await settle()
+      serve(10, () => text)
+      const answer = await cell
+      expect({ ...answer, text: answer.text === text }).toEqual({ text: true, isNull: false, truncated: false, error: false, formatted: false, refused })
+      client.dispose()
+    }
   })
 
   it('fails pending requests when the worker fails, recreates it at most 3 times a minute, then gives up', async () => {

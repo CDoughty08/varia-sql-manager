@@ -1342,7 +1342,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @container (width < 176px) {
   .query-tab .tab-select { gap: 0; padding-inline: 6px var(--varia-space-1); }
   .query-tab .tab-select > .tab-icon { display: none; }
-  .query-tab .tab-swatch-stack .tab-swatch:nth-child(n+3) { display: none; }
 }
 /* Narrow split groups reserve the second line for the complete SID; the environment remains in the tab's description. */
 @container (width < 140px) {
@@ -2032,11 +2031,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 @container results-panel (width < 400px) {
   .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0 var(--varia-space-1); }
-  /* The names have the status's place too while it is in the second row, so they stay whole and in place from view to view. */
-  .output-toolbar > .output-views { grid-area: 1 / 1 / auto / span 2; max-width: none; }
-  .output-toolbar:has(> .results-toolbar) > .output-views { grid-area: 1 / 1; }
-  /* Beside the status the other names are cut first, not the chosen one. */
-  .output-toolbar:has(> .results-toolbar) > .output-views > [aria-selected="true"] { flex-shrink: 0; }
+  /* The names have the same room in every view, whether the status is beside them or in the second row, and are cut alike
+     whichever is chosen, so choosing one moves no other. */
+  .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
+  .output-toolbar > .output-views > [data-output-tab="results"] { flex-shrink: 0; }
+  .output-toolbar > .output-views:has(> :nth-child(4)) > button { padding-inline: var(--varia-space-0); }
   .output-toolbar > .output-tools { grid-area: 1 / 3; }
   /* The status goes between the views and the output's buttons while the results tools have the second row; in the other
      views it has that row, and so room for every fact. */

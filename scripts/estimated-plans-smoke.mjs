@@ -3,10 +3,10 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { connectLive } from './fixtures/live-rows.mjs'
-import { enlargeOutput } from './fixtures/results-pane.mjs'
+import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -61,6 +61,26 @@ try {
     // The result summary can arrive before the worker paints this cell's page.
     await expect(firstCell).toHaveText(/^\d+$/)
     const retainedValue = await firstCell.innerText()
+    if (!live) {
+      // Beside the editor the pane has two toolbar rows. Its four tabs stay in place whichever is chosen.
+      await outputPosition(page).click()
+      await expect(outputSash(page)).toHaveAttribute('aria-orientation', 'vertical')
+      const tabs = outputViews(page).getByRole('tab')
+      await expect(tabs).toHaveCount(4)
+      for (const width of [380, 330]) {
+        await expect.poll(() => sizeOutput(page, width)).toBe(width)
+        const places = () => tabs.evaluateAll(items => items.map(item => { const box = item.getBoundingClientRect(); return [box.x, box.width].map(value => Math.round(value * 10) / 10) }))
+        await tabs.first().click()
+        const before = await places()
+        for (const at of [1, 2, 3, 0]) {
+          await tabs.nth(at).click()
+          await expect(tabs.nth(at)).toHaveAttribute('aria-selected', 'true')
+          expect(await places(), `tab ${at} at ${width} px`).toEqual(before)
+        }
+      }
+      await outputPosition(page).click()
+      await expect(outputSash(page)).toHaveAttribute('aria-orientation', 'horizontal')
+    }
     await outputView(page, 'Client Statistics').click()
     const statistics = localGrid(outputPane(page), 'Client statistics comparison')
     // The live sys.objects plan can have a budget notice.
