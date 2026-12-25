@@ -420,7 +420,7 @@ try {
   await expect(async () => {
     const caret = await sqlPane.locator('.monaco-editor[role="code"] .cursors-layer .cursor').first().boundingBox(), strip = await guardStrip.boundingBox()
     expect(caret && strip && caret.y + caret.height <= strip.y + 1).toBe(true)
-  }).toPass()
+  }).toPass({ timeout: 15000 })
   await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Canceled';", sqlPane)
   await expect(guardStrip).toBeVisible()
   await queryBarButton(page, 'Execute').click()
