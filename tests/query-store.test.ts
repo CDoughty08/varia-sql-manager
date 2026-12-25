@@ -29,7 +29,8 @@ import {
   formatQueryStoreMetricValue,
   formatQueryStoreNumericCell,
   QueryStoreService,
-  type QueryStoreBackendApi
+  type QueryStoreBackendApi,
+  type QueryStoreDocumentState
 } from '../src/renderer/src/query-store/QueryStoreService'
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
 import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
@@ -612,11 +613,105 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')
 
+    // Script opens the drawer and closes it again, and looks pressed in between.
+    const overview = service.getSnapshot().documents[docId]
+    const plan = (planId: number) => ({ planId, queryId: 42, isForcedPlan: false, forceFailureCount: 0, executions: 1, metricValue: 1, avgDurationMs: 1 })
+    await act(async () => { service.seedDocument({ ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: 107, detail: { queryId: 42, sqlText: 'SELECT 1', plans: [plan(107)], intervals: [] } as never }) })
+    const script = () => [...host.querySelectorAll<HTMLButtonElement>('.qs-plan-bar .qs-btn')].find(button => button.textContent === 'Script')!
+    const drawer = () => service.getSnapshot().documents[docId].script.open
+    for (const open of [true, false, true, false]) {
+      await act(async () => { script().click() })
+      expect([drawer(), script().getAttribute('aria-pressed')]).toEqual([open, String(open)])
+    }
+    // What stops a new script never stops closing the drawer.
+    for (const busy of [{ executingAction: true }, { awaitingPlanRefresh: true }]) {
+      const page = service.getSnapshot().documents[docId]
+      await act(async () => { service.seedDocument({ ...page, ...busy, script: { ...page.script, open: true } }) })
+      expect(script().disabled, Object.keys(busy)[0]).toBe(false)
+      await act(async () => { script().click() })
+      expect([drawer(), script().disabled], Object.keys(busy)[0]).toEqual([false, true])
+      await act(async () => { service.seedDocument(page) })
+    }
+
+    // Another query keeps the timeline and the actions of the one before, out of reach, until its own arrive.
+    const plans = (...ids: number[]) => ids.map(id => ({ ...plan(id), isForcedPlan: id === 107 }))
+    const first = { ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: 107, comparePlanId: 112, detail: { queryId: 42, sqlText: 'SELECT 1', plans: plans(107, 112), intervals: [] } } as never as QueryStoreDocumentState
+    const chart = () => host.querySelector<HTMLElement>('.qs-chart-panel')!, legend = () => chart().querySelectorAll('.qs-plan-legend-pill').length
+    const summary = () => host.querySelector<HTMLElement>('.qs-plan-bar-left')!
+    const controls = () => [...host.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('.qs-plan-bar .qs-plan-bar-actions > button, .qs-plan-bar .qs-plan-bar-actions select')]
+    const names = () => controls().map(control => control.getAttribute('aria-label') ?? control.textContent)
+    const all = ['Plan to compare against', 'Compare Plans…', 'Open SQL', 'Unforce Plan', 'Remove Plan', 'Script'], noStatistics = 'No interval statistics recorded'
+    await act(async () => { service.seedDocument(first) })
+    expect([names(), controls().filter(control => control.disabled), legend(), chart().inert, summary().inert]).toEqual([all, [], 2, false, false])
+    expect(chart().textContent).toContain(noStatistics)
+    const next = { ...first, selectedQueryId: 108, selectedPlanId: undefined, comparePlanId: undefined, detail: undefined, loadingDetail: true }
+    await act(async () => { service.seedDocument(next) })
+    expect([names(), controls().filter(control => !control.disabled), legend(), chart().inert, summary().inert]).toEqual([all, [], 2, true, true])
+    expect(summary().textContent).toContain('Query #42 · Plan #107')
+    expect(chart().textContent).not.toContain(noStatistics)
+    expect(chart().textContent).toContain('Loading the plan timeline…')
+    // An open drawer can still be closed.
+    await act(async () => { service.seedDocument({ ...next, script: { ...next.script, open: true } }) })
+    expect(script().disabled).toBe(false)
+    await act(async () => { service.seedDocument({ ...first, selectedQueryId: 108, selectedPlanId: 201, comparePlanId: undefined, detail: { queryId: 108, sqlText: 'SELECT 2', plans: plans(201), intervals: [] } as never }) })
+    expect([legend(), chart().inert, summary().inert, summary().textContent]).toEqual([1, false, false, expect.stringContaining('Query #108 · Plan #201')])
+    // A failure lets go of them: a retry has nothing old to show.
+    await act(async () => { service.seedDocument({ ...next, loadingDetail: false, detailError: { code: 'SQL_ERROR', message: 'It failed.', retryable: true } }) })
+    await act(async () => { service.seedDocument(next) })
+    expect([legend(), summary().textContent]).toEqual([0, 'Query #108'])
+
+    // Without a plan, the page says one is loading only while one may still come.
+    const planless = { ...overview, view: 'regressed', selectedQueryId: 42, selectedPlanId: undefined, planXml: undefined, detail: { queryId: 42, sqlText: 'SELECT 1', plans: [], intervals: [] } } as never as QueryStoreDocumentState
+    const loading = 'Loading execution plan…', none = 'No plan XML available'
+    for (const [name, change, title] of [
+      ['no plans', {}, none],
+      ['detail on its way', { loadingDetail: true }, loading],
+      ['no detail yet', { detail: undefined }, loading],
+      ['plan on its way', { loadingPlanXml: true }, loading],
+      ['plan chosen, not asked for yet', { selectedPlanId: 107 }, loading]
+    ] as [string, Partial<QueryStoreDocumentState>, string][]) {
+      await act(async () => { service.seedDocument({ ...planless, ...change }) })
+      const text = host.querySelector('.qs-plan-viewer-wrap')?.textContent
+      expect([loading, none].filter(words => text?.includes(words)), name).toEqual([title])
+    }
+
+    // A refresh that failed before the query's plans were read leaves nothing on its way, and nothing of another query's.
+    const failed = { code: 'SQL_ERROR', message: 'Refresh failed', retryable: true } as const
+    const said = () => [chart().textContent, host.querySelector('.qs-plan-viewer-wrap')?.textContent, ...controls().map(control => control.title)].join('\n')
+    const unread = 'Execution plan not loaded', rows = [{ queryId: 108, planCount: 1, executions: 1 }] as never as QueryStoreDocumentState['rows']
+    const stranded = { ...next, rows, loadingDetail: false }
+    for (const error of [{ overviewError: failed }, { rankedError: failed }]) {
+      await act(async () => { service.seedDocument({ ...first, rows }) })
+      await act(async () => { service.seedDocument({ ...stranded, ...error }) })
+      expect(said(), Object.keys(error)[0]).not.toMatch(/Loading|No plan XML|No interval statistics/)
+      expect(said()).toContain('The plan timeline was not loaded.')
+      expect(said()).toContain('This query\'s plans were not loaded.')
+      expect(said()).toContain(unread)
+      expect([legend(), summary().textContent, controls().filter(control => !control.disabled)]).toEqual([0, 'Query #108', []])
+      // The next try says it is loading again.
+      for (const busy of [{ loadingOverview: true }, { loadingRanked: true }, { loadingDetail: true }]) {
+        await act(async () => { service.seedDocument({ ...stranded, ...error, ...busy }) })
+        expect(said(), Object.keys(busy)[0]).toContain('Loading the plan timeline…')
+        expect(said()).toContain(loading)
+        expect(said()).not.toContain('not loaded')
+      }
+    }
+    // So does one that failed before the chosen plan was read, while the query's timeline stays.
+    await act(async () => { service.seedDocument({ ...first, rows, planXml: undefined, overviewError: failed }) })
+    expect([legend(), chart().inert, said().includes(unread), said().includes(loading)]).toEqual([2, false, true, false])
+    await act(async () => { service.seedDocument({ ...first, rows, planXml: undefined, overviewError: failed, loadingPlanXml: true }) })
+    expect([said().includes(unread), said().includes(loading)]).toEqual([false, true])
+    // What was read is not called unread: a query without plans, and a plan stored without its XML.
+    await act(async () => { service.seedDocument({ ...planless, rows, overviewError: failed }) })
+    expect([said().includes('not loaded'), said().includes(none)]).toEqual([false, true])
+    await act(async () => { service.seedDocument({ ...first, rows, planXml: '', planXmlQueryId: 42, planXmlPlanId: 107, overviewError: failed }) })
+    expect([legend(), said().includes('not loaded'), said().includes(none)]).toEqual([2, false, true])
+
     // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
     // the focus to its View.
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(900)
     await act(async () => { root.render(null) })
-    service.seedDocument({ ...service.getSnapshot().documents[docId], view: 'regressed', disconnected: true })
+    service.seedDocument({ ...overview, view: 'regressed', disconnected: true })
     await act(async () => {
       root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
     })
@@ -1045,9 +1140,9 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     })
     service.open('a', 'AppData')
     service.open('b', 'AppData')
-    // The database leads: a tab cuts the end of a long name, and two databases of one server must still differ.
+    // Two databases of one server differ too.
     service.open('a', 'SalesArchive')
-    expect(names).toEqual(['AppData · sql-a - Query Store', 'AppData · Reporting - Query Store', 'SalesArchive · sql-a - Query Store'])
+    expect(names).toEqual(['Query Store - AppData · sql-a', 'Query Store - AppData · Reporting', 'Query Store - SalesArchive · sql-a'])
     service.dispose()
   })
 
@@ -1235,6 +1330,49 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     expect(service.gridState(docId).topRow).toBe(0)
 
     service.dispose()
+  })
+
+  it('leaves nothing on its way when a reconnect fails before the plans were read, and reads the next query', async () => {
+    class Store<T> extends SnapshotStore<T> { set(next: T): void { this.publish(next) } }
+    const live = (lost = false) => ({ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1', ...lost ? { lost: true } : {} }) as never
+    for (const held of ['detail', 'planXml']) {
+      const connections = new Store([live()])
+      let failing = false, holding = true
+      const api = {
+        queryStoreQuery: vi.fn(async (request: { operation: string; queryId?: number; planId?: number }) => {
+          if (request.operation === held && holding) return new Promise(() => {})
+          if (request.operation === 'overview') return failing ? { ok: false, error: 'The server is starting.' } : { ok: true, value: { operation: 'overview', options: { actualState: 2 }, capabilities: { canRead: true, canWrite: true } } }
+          if (request.operation === 'detail') return { ok: true, value: { operation: 'detail', detail: { queryId: request.queryId, sqlText: 'SELECT 1', plans: [{ planId: 1, isForcedPlan: false, executions: 1, avgDurationMs: 1 }], intervals: [] } } }
+          if (request.operation === 'planXml') return { ok: true, value: { operation: 'planXml', plan: { queryId: request.queryId, planId: request.planId, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } }
+          return { ok: true, value: { operation: 'ranked', rows: [{ queryId: 7 }, { queryId: 8 }] } }
+        }),
+        cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 0 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
+      } as unknown as QueryStoreBackendApi
+      const service = new QueryStoreService({
+        targetIdOf: () => undefined,
+        documents: { openCustom: () => ({ id: 'doc-stranded' }) as never, activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(), registerProvider: () => ({ dispose: () => {} }) },
+        connections, api
+      })
+      const page = () => service.getSnapshot().documents[docId], docId = service.open(connId, 'SalesDb', 'regressed')
+      await vi.waitFor(() => expect(page().rows).toHaveLength(2))
+      service.selectQuery(docId, 7)
+      await vi.waitFor(() => expect(held === 'detail' ? page().loadingDetail : page().loadingPlanXml, held).toBe(true))
+
+      connections.set([live(true)])
+      failing = true
+      connections.set([live()])
+      await vi.waitFor(() => expect(page().overviewError, held).toBeDefined())
+      expect(page(), held).toMatchObject({ disconnected: false, selectedQueryId: 7, loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false })
+      expect([page().rows.length, !!page().detail, page().planXml], held).toEqual([2, held === 'planXml', undefined])
+
+      // The error stays, and another query is on its way from the moment it is chosen until its plan is there.
+      holding = false
+      service.selectQuery(docId, 8)
+      expect([page().selectedQueryId, page().loadingDetail], held).toEqual([8, true])
+      await vi.waitFor(() => expect(page().planXmlQueryId, held).toBe(8))
+      expect([page().detail?.queryId, !!page().overviewError], held).toEqual([8, true])
+      service.dispose()
+    }
   })
 
   it('follows its server to a new connection, with the comparisons opened from it, but never to another server', async () => {

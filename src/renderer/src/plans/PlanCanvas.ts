@@ -24,6 +24,8 @@ export interface HoveredOperator { id: string; anchor: Rect }
 export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: Camera; colors: CanvasColors
   select(id: string): void; cameraChanged(camera: Camera): void; failed(): void
+  /** The graph is on screen for the first time. */
+  drawn?(): void
   hover(operator: HoveredOperator | undefined): void
   minimap?: boolean; rowFlow?: boolean; collapsed?: ReadonlySet<string>; matchedIds?: ReadonlySet<string>
 }
@@ -93,6 +95,7 @@ export class PlanCanvas {
   private selected = ''
   private readonly pointers = new Map<number, { x: number; y: number; type: string }>()
   private dragMoved = false
+  private announced = false
   private hovered?: PlacedNode
   private hoverDelay?: ReturnType<typeof setTimeout>
   private hoverExit?: ReturnType<typeof setTimeout>
@@ -819,6 +822,7 @@ export class PlanCanvas {
     }
     app.render()
     prunePixiTextCache(app)
+    if (!this.announced) { this.announced = true; this.options.drawn?.() }
   }
   dispose(): void {
     this.dismissHover()

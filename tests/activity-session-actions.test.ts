@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { killOutcomes, liveColumnId } from '../src/shared/activity/catalog'
+import type { ToastInput } from '../src/renderer/src/core/notifications'
 import type { ActivityDetailsResult } from '../src/shared/activity/schema'
 import type { ApiResult } from '../src/shared/contracts'
 import { liveProbes } from '../src/shared/live/catalog'
@@ -131,7 +132,11 @@ function monitorFixture() {
   fixture.api.push(readyBackend())
   fixture.connect(connectionInfo('c1'))
   const id = fixture.activity.open('c1')
-  return { ...fixture, id }
+  /** What the answers said, oldest first. */
+  const toasts: ToastInput[] = []
+  const notify = fixture.notifications.notify.bind(fixture.notifications)
+  vi.spyOn(fixture.notifications, 'notify').mockImplementation(toast => { toasts.push(toast); return notify(toast) })
+  return { ...fixture, id, toasts }
 }
 const tick = (canKill: number): AppliedTick => ({ subscriptionId: 's', tick: { type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'activity.sessions', costMs: 1, effectiveIntervalMs: 2000, status: [{ id: 'canKill', value: canKill }] }] } as never })
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
@@ -178,7 +183,7 @@ describe('ActivityMonitorService session actions', () => {
     expect(activity.get(id)?.details?.status).toBe('loading')
   })
   it('asks before Kill, sends the row\'s identity, reports the outcome and samples again; Cancel kills nothing', async () => {
-    const { activity, api, id, liveViews } = monitorFixture()
+    const { activity, api, id, liveViews, toasts } = monitorFixture()
     activity.askKill(id, session57)
     expect(activity.get(id)?.kill).toEqual({ session: session57, phase: 'confirm' })
     activity.cancelKill(id)
@@ -190,13 +195,13 @@ describe('ActivityMonitorService session actions', () => {
     expect(activity.get(id)?.kill?.phase).toBe('running')
     await running
     expect(api.activityKill).toHaveBeenCalledWith({ connectionId: 'c1', sessions: [{ sessionId: 57, loginTime: '2026-11-09T08:00:00.000', hostProcessId: 4100 }] })
-    expect(activity.get(id)).toMatchObject({ kill: undefined, killReport: { tone: 'success', title: 'Session 57 was killed.' } })
+    expect(activity.get(id)).toMatchObject({ kill: undefined })
+    // A toast, so nothing above the tiles, charts and panes changes height; it names the server, since another tab may show.
+    expect(toasts).toEqual([{ key: `activity:${id}:kill:57`, severity: 'success', message: expect.stringMatching(/^\S.* · Session 57 was killed\. /) }])
     expect(liveViews.last.calls.at(-1)).toEqual({ method: 'refresh' })
-    activity.dismissKillReport(id)
-    expect(activity.get(id)?.killReport).toBeUndefined()
   })
   it('refuses Kill once the sessions probe says the login may not end sessions, and for Varia\'s own pools', async () => {
-    const { activity, api, id, liveViews } = monitorFixture()
+    const { activity, api, id, liveViews, toasts } = monitorFixture()
     liveViews.last.tick(tick(0))
     activity.askKill(id, session57)
     expect(activity.killOffer(id, session57)).toMatchObject({ allowed: false })
@@ -204,7 +209,7 @@ describe('ActivityMonitorService session actions', () => {
     expect(api.activityKill).not.toHaveBeenCalled()
     // A permission gone while the confirm was open closes it with the reason, rather than doing nothing.
     expect(activity.get(id)?.kill).toBeUndefined()
-    expect(activity.get(id)?.killReport).toMatchObject({ tone: 'error', title: 'Session 57 was not killed.', detail: expect.stringMatching(/needs ALTER ANY CONNECTION.*Nothing was killed\./) })
+    expect(toasts).toEqual([expect.objectContaining({ severity: 'error', message: expect.stringMatching(/Session 57 was not killed\. .*needs ALTER ANY CONNECTION.*Nothing was killed\./) })])
     liveViews.last.tick(tick(1))
     expect(activity.killOffer(id, { ...session57, varia: 'Varia Object Explorer' }).allowed).toBe(false)
   })
@@ -220,7 +225,7 @@ describe('ActivityMonitorService session actions', () => {
     expect(activity.activeSessionRows(id)).toBe(second)
   })
   it('opens a session\'s Agent job at its History and stops it by the id its program name carries (AG-16)', async () => {
-    const { activity, api, documents, id, jobDocuments } = monitorFixture()
+    const { activity, api, documents, id, jobDocuments, toasts } = monitorFixture()
     const opened = vi.spyOn(jobDocuments, 'openJob').mockImplementation(() => 'job-1'), focus = vi.spyOn(documents, 'focusActive')
     const job = { jobId: 'A1B2C3D4-0000-4000-8000-000000000001', step: 2, text: 'Nightly, step 2 (Load)', name: 'Nightly' }
     const agent = { ...session57, job }
@@ -232,10 +237,11 @@ describe('ActivityMonitorService session actions', () => {
     expect(activity.jobUnavailable(id, session57, 'stop')).toContain('runs a SQL Server Agent job step')
     await activity.stopJob(id, agent)
     expect(api.executeObjectAction).toHaveBeenLastCalledWith({ action: 'stopJob', connectionId: 'c1', requestId: expect.any(String), target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: job.jobId } })
-    expect(activity.get(id)).toMatchObject({ stopping: undefined, killReport: { tone: 'success', title: 'Stop requested for job Nightly.' } })
+    expect(activity.get(id)).toMatchObject({ stopping: undefined })
+    expect(toasts.at(-1)).toMatchObject({ key: `activity:${id}:stop:${job.jobId}`, severity: 'success', message: expect.stringContaining('Stop requested for job Nightly.') })
     api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'JOB_STATE', message: 'Nightly is not running.', retryable: false } } })
     await activity.stopJob(id, agent)
-    expect(activity.get(id)?.killReport).toMatchObject({ tone: 'error', title: 'Job Nightly was not stopped.', detail: 'Nightly is not running.' })
+    expect(toasts.at(-1)).toMatchObject({ severity: 'error', message: expect.stringContaining('Job Nightly was not stopped. Nightly is not running.') })
     // A second Stop of the same job while the first is in flight is refused, not sent.
     let answer!: (value: Awaited<ReturnType<typeof api.executeObjectAction>>) => void
     api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
@@ -244,23 +250,24 @@ describe('ActivityMonitorService session actions', () => {
     expect(activity.jobUnavailable(id, agent, 'stop')).toBe('Stop Job is already stopping Nightly.')
     await activity.stopJob(id, agent)
     expect(api.executeObjectAction.mock.calls.length).toBe(calls + 1)
-    expect(activity.get(id)?.killReport).toMatchObject({ tone: 'error', title: 'Stop Job did not run.', detail: 'Stop Job is already stopping Nightly.' })
+    expect(toasts.at(-1)).toMatchObject({ severity: 'error', message: expect.stringContaining('Stop Job did not run. Stop Job is already stopping Nightly.') })
     answer({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
     await first
-    expect(activity.get(id)).toMatchObject({ stopping: undefined, killReport: { tone: 'success' } })
+    expect(activity.get(id)).toMatchObject({ stopping: undefined })
+    expect(toasts.at(-1)?.severity).toBe('success')
     // A lost backend or connection may have come after sp_stop_job ran: the outcome is unknown, not a failure.
     for (const code of ['BACKEND_LOST', 'CONNECTION_LOST', 'CANCELLED'] as const) {
       api.executeObjectAction.mockResolvedValueOnce({ ok: false, error: 'The connection was lost.', code })
       await activity.stopJob(id, agent)
-      expect(activity.get(id)?.killReport).toMatchObject({ tone: 'error', title: 'Whether job Nightly stopped is unknown.' })
+      expect(toasts.at(-1)).toMatchObject({ severity: 'error', message: expect.stringContaining('Whether job Nightly stopped is unknown.') })
     }
   })
   it('reports a kill the backend could not try as nothing killed', async () => {
-    const { activity, api, id } = monitorFixture()
+    const { activity, api, id, toasts } = monitorFixture()
     api.activityKill.mockResolvedValueOnce({ ok: false, error: 'Another Kill Process is running on this connection.', code: 'BUSY' })
     activity.askKill(id, session57)
     await activity.confirmKill(id)
-    expect(activity.get(id)?.killReport).toMatchObject({ tone: 'error', detail: 'Another Kill Process is running on this connection. Nothing was killed.' })
+    expect(toasts).toEqual([expect.objectContaining({ severity: 'error', message: expect.stringContaining('Another Kill Process is running on this connection. Nothing was killed.') })])
   })
 })
 

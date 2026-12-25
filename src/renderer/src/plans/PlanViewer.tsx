@@ -41,6 +41,8 @@ export interface PlanViewerProps {
   /** Compare reserves both graphs together before it starts matching. */
   pairedView?: MutableRefObject<SavedPlanView | undefined>
   onPause?(): () => void
+  /** The plan shows, or what stands in for a graph that cannot be drawn does: a host may then drop what it kept in its place. */
+  onReady?(): void
   prepared?: Pick<Content, 'statements' | 'notices'>; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
 }
 
@@ -182,7 +184,7 @@ export default function PlanViewer(props: PlanViewerProps) {
 }
 
 function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = identity, visible = true, connectionId, database, openQueryTab, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
-  prepared, navigation, marks, compact = false, transient = false }: PlanViewerProps & {
+  prepared, navigation, marks, compact = false, transient = false, onReady }: PlanViewerProps & {
     seat: PlanReservation
     recovery: MutableRefObject<SavedPlanView | undefined>
   }) {
@@ -286,6 +288,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   useEffect(() => setOutlineWidth(preferences['queryResults.plan.outlineWidth']), [preferences['queryResults.plan.outlineWidth']])
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
   const [gpuFailed, setGpuFailed] = useState(false)
+  const [drawn, setDrawn] = useState(false)
   const [retry, setRetry] = useState(0)
   const [zoomStore] = useState(() => new ZoomStore(saved?.camera?.scale))
   const zoomPlan = useCallback((factor: number) => canvas.current?.zoom(factor), [])
@@ -434,6 +437,11 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       } else setLayoutState({ scope, identity, topology, error: reply.error })
     })
   }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner, seat])
+  // With its operators read, a viewer whose graph is not in view (SQL shown, scrolled away) has nothing more to draw.
+  const ready = drawn || gpuFailed || !!content.error || !!content.empty || statements.length > 0 && (showSql || active && !canvasOnScreen)
+  const readyRef = useRef(onReady)
+  readyRef.current = onReady
+  useEffect(() => { if (ready) readyRef.current?.() }, [ready])
   const matches = useMemo(() => findOperators(content.statements, appliedQuery, warningsOnly), [content.statements, appliedQuery, warningsOnly])
   const filterActive = Boolean(appliedQuery.trim() || warningsOnly)
   useLayoutEffect(() => {
@@ -471,7 +479,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
         select: id => selection.current(id), hover: setHovered,
         minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed, matchedIds: canvasPreferences.current.matchedIds,
-        cameraChanged: value => { camera.current = value; zoomStore.set(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
+        cameraChanged: value => { camera.current = value; zoomStore.set(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true), drawn: () => setDrawn(true) })
       canvas.current.setLiveTelemetry?.(liveRunningRef.current)
       canvas.current.select(latest.current.selected, revealPending.current)
       revealPending.current = false

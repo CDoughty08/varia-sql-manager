@@ -8,6 +8,8 @@ export interface EmptyAction {
   /** The one action most people take next; at most one per empty state. */
   readonly primary?: boolean
   readonly disabled?: boolean
+  /** Its tooltip: why it is disabled. */
+  readonly title?: string
   readonly buttonRef?: Ref<HTMLButtonElement>
 }
 
@@ -31,7 +33,7 @@ export default function EmptyState({ icon, title, detail, actions = [], classNam
     {title && <p className="empty-state-title">{title}</p>}
     {detail !== undefined && <p className="empty-state-detail">{detail}</p>}
     {actions.length > 0 && <div className="empty-state-actions">
-      {actions.map((action, index) => <button key={action.label} type="button" ref={action.buttonRef} className={index === primary ? 'primary' : undefined} disabled={action.disabled} onClick={action.run}>{action.label}</button>)}
+      {actions.map((action, index) => <button key={action.label} type="button" ref={action.buttonRef} className={index === primary ? 'primary' : undefined} disabled={action.disabled} title={action.title} onClick={action.run}>{action.label}</button>)}
     </div>}
   </div>
 }

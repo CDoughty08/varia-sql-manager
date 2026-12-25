@@ -12,6 +12,8 @@ import { defaultTierBDisplayName } from '../src/shared/ssis-studio/scripts'
 import { HelpService } from '../src/renderer/src/help/HelpService'
 import GuidePage from '../src/renderer/src/help/GuidePage'
 import Variants from '../src/renderer/src/help/Variants'
+import { activityPanes, paneSpecs } from '../src/shared/activity/catalog'
+import ActivityMonitorGuide from '../src/renderer/src/help/guides/activity-monitor'
 import HelpDocument, { guideLoaders } from '../src/renderer/src/help/HelpDocument'
 import { CommandRef, GestureRef, GuideAction, SettingRef } from '../src/renderer/src/help/References'
 import { BigQueryResultsSample, MultiServerSample, SsisStudioWorkflowSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome, ssisStudioSampleSummary } from '../src/renderer/src/help/Samples'
@@ -464,6 +466,9 @@ describe('read-only guide document', () => {
       expect(fixture.help.getSnapshot().route).toEqual({ kind: 'guide', id: 'results' })
       await fixture.commands.execute('preferences.options', { settingsPage: 'queryResults.sqlServer.grid' }, 'toolbar')
       expect(fixture.settings.dialog.getSnapshot()).toMatchObject({ open: true, page: 'queryResults.sqlServer.grid' })
+      const page = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(ActivityMonitorGuide, { documentId: fixture.help.getSnapshot().documentId! }) })).replaceAll('&amp;', '&')
+      for (const pane of activityPanes) expect(page()).toContain(paneSpecs[pane].title)
+      expect(page()).not.toContain('Processes')
       fixture.help.open('../private-server')
       const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(HelpDocument, { documentId: fixture.help.getSnapshot().documentId! }) }))
       expect(html).toContain('This guide is not available')

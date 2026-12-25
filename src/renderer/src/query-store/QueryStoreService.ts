@@ -244,8 +244,8 @@ export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: num
 
 /** Where a page reads from. It can change that server's plans, so it always says which server it is. */
 export const queryStoreSource = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
-/** The tab's name: the database, then the server, then the page, as a tab is too narrow for all three and cuts the end. */
-export const queryStoreTitle = (serverLabel: string, database: string): string => `${database} · ${serverLabel} - Query Store`
+/** The tab's name, the page first as in every monitoring tab. A narrow tab cuts the page's words before the database and server (tabNameParts). */
+export const queryStoreTitle = (serverLabel: string, database: string): string => `Query Store - ${database} · ${serverLabel}`
 
 export function buildComparisonInput(
   database: string,
@@ -1134,7 +1134,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
     const leftInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, leftPlan, leftRes.xml)
     const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
-    const title = `Compare Plans · #${leftId} vs #${rightId}`
+    const title = `Compare Plans - #${leftId} vs #${rightId}`
     const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
     this.targetBindings.bind(tab.id, doc.connectionId)
     this.comparisons.set(tab.id, {

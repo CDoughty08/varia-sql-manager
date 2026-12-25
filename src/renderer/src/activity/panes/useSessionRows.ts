@@ -52,7 +52,8 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
       can: action => {
         const { grid: shown, key, session } = current.current
         const snapshot = shown?.getSnapshot()
-        if (!snapshot?.selection) return false
+        // A stopped monitor's rows cannot be read, though its grid still has the selection.
+        if (!snapshot?.selection || activity.stoppedReason(monitorId)) return false
         if (snapshot.activeKey === undefined || snapshot.activeKey !== key) return true
         if (action === 'openJob' || action === 'stopJob') return !jobUnavailable(session, action === 'openJob' ? 'open' : 'stop')
         if (action === 'viewLivePlan' || action === 'viewCachedPlan') return !!session

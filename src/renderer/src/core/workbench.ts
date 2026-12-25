@@ -950,7 +950,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       if (kind === 'error') commands.reportError(message)
       else if (kind === 'warning') commands.reportWarning(message)
       else notifications.notify({ severity: 'info', message })
-    }
+    },
+    toast: toast => { notifications.notify(toast) }
   })
   const ssisPlaces = new SsisPlacesService({ api })
   const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
