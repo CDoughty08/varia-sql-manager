@@ -4881,6 +4881,16 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
   .scroll-strip-end > .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @container activity-tools (max-width: 480px) { .scroll-strip-end > .activity-filter-box { width: 110px; min-width: 110px; } }
+/* Narrower still, the filter box is an icon too, lit while it holds a filter. It opens over the choices while it has the focus: the negative margin
+   keeps its place in the row one icon wide, so nothing beside it moves. */
+@container activity-tools (max-width: 420px) {
+  .scroll-strip.activity-pane-strip .scroll-strip-end { gap: var(--varia-space-1); }
+  .scroll-strip-end > .activity-filter-box { --filter-box-open: min(200px, calc(100cqi - 5 * var(--varia-control))); position: relative; z-index: 1; width: var(--filter-box-open); min-width: 0; margin-left: calc(var(--varia-control) - var(--filter-box-open)); }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) { justify-content: center; width: var(--varia-control); margin-left: 0; padding: 0; cursor: pointer; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) > input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) > .search-field-clear { display: none; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within):has(> input:not(:placeholder-shown)) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+}
 /* A narrow monitor shows its verbs as their icons, their names kept in the tooltip and for assistive technology, so the
    title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
    does too, for its filters. */
@@ -4896,6 +4906,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 }
 @media (forced-colors: active) {
   .activity-banner, .activity-pane, .activity-chart { border-color: CanvasText; }
+  @container activity-tools (max-width: 420px) { .scroll-strip-end > .activity-filter-box:not(:focus-within):has(> input:not(:placeholder-shown)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; } }
   .activity-tile-toggle[aria-pressed="true"], .activity-tile-toggle[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
 

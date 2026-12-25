@@ -120,5 +120,5 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: st
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
   }
   return <SearchField id={`activity-${id}-processes-filter`} className="activity-filter-box" label="Filter sessions" spellCheck={false} placeholder="Filter sessions" value={draft} maxLength={activityLimits.filterText}
-    title={`Matches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+    title={`Filter sessions${draft ? `: ${draft}` : ''}\nMatches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }

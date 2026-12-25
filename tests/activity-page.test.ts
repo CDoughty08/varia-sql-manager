@@ -354,6 +354,8 @@ describe('Activity Monitor page', () => {
 
   it('puts the panes back to their first sizes with a double-click on the splitter', async () => {
     const { host } = await monitor(), splitter = host.querySelector<HTMLElement>('.activity-splitter')!
+    // The shared sash gives it its size, cursor and touch behavior.
+    expect(splitter.classList.contains('varia-sash')).toBe(true)
     const initial = splitter.getAttribute('aria-valuenow')
     await act(async () => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })) })
     expect(splitter.getAttribute('aria-valuenow')).not.toBe(initial)

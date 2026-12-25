@@ -418,6 +418,23 @@ try {
   })
   expect(rows.rows, `Sessions toolbar rows at 800 px: ${JSON.stringify(rows.widths)}`).toBe(1)
   await expect(filters.getByRole('checkbox')).toHaveCount(0)
+  // In a pane 330 px wide (a monitor split in a small window) the chosen view is whole, and the filter box, an icon there,
+  // opens over the choices without moving them.
+  const filterBox = filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })
+  await filters.evaluate(element => { element.style.width = '330px' })
+  for (const view of ['Blocked', 'All']) {
+    const chip = filters.getByRole('button', { name: view, exact: true })
+    await chip.evaluate(element => element.click())
+    await expect(chip).toHaveAttribute('aria-pressed', 'true')
+    await expect(chip, `${view} in a 330 px pane`).toBeInViewport({ ratio: 0.995 })
+  }
+  const allAt = () => box(filters.getByRole('button', { name: 'All', exact: true })), closed = await box(filterBox), chipAt = await allAt()
+  await filterBox.focus()
+  await expect.poll(async () => (await box(filterBox)).width, 'the open filter box').toBeGreaterThan(closed.width * 3)
+  expect(await allAt()).toEqual(chipAt)
+  await filterBox.evaluate(element => element.blur())
+  await expect.poll(() => box(filterBox), 'the closed filter box').toEqual(closed)
+  await filters.evaluate((element, width) => { element.style.width = width }, '')
   // The header's sort button sorts in the backend (the probe's sort), as a results grid's header does: Login ascending,
   // then descending; Query Output's context menu (the results grid's own) Clear Sort and Sort Ascending do the same.
   await columnHeader('Login').hover()

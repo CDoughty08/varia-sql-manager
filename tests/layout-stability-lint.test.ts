@@ -336,6 +336,13 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // A narrow pane's pinned buttons are icons that keep their names, so the choices beside them keep the row.
     expect(css).toMatch(/^\.scroll-strip\.activity-pane-strip \{ container: activity-tools \/ inline-size; \}/m)
     expect(css).toMatch(/@container activity-tools \(max-width: 560px\) \{\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) \{[^}]*width: var\(--varia-control\);[^}]*\}\s*\.scroll-strip-end > \.activity-tool:not\(\.icon-only\) > span:last-child \{[^}]*clip-path: inset\(50%\);/)
+    // Narrower still the filter box is an icon that opens over the choices: its margin takes back all but the icon's width.
+    const narrowest = css.match(/@container activity-tools \(max-width: 420px\) \{\n([\s\S]*?)\n\}/)?.[1]
+    expect(narrowest).toMatch(/> \.activity-filter-box \{[^}]*width: var\(--filter-box-open\);[^}]*margin-left: calc\(var\(--varia-control\) - var\(--filter-box-open\)\);/)
+    expect(narrowest).toMatch(/> \.activity-filter-box:not\(:focus-within\) \{[^}]*width: var\(--varia-control\); margin-left: 0;/)
+    // A chart's button is as wide as its longer name, so pressing it moves nothing beside it; an ordinary disconnect is not an error.
+    expect(css).toMatch(/^\.live-chart-toggle\[data-label\]::after \{ content: attr\(data-label\) \/ ''; display: block; height: 0; overflow: hidden; visibility: hidden; \}/m)
+    expect(css).toMatch(/^\.inline-error\[data-state\] > \.codicon \{ color: var\(--varia-descriptionForeground\); \}/m)
     const details = css.match(/^\.activity-details \{([^}]*)\}/m)?.[1]
     expect(details).toMatch(/\bposition: absolute;/)
     expect(details).toMatch(/\bmax-width: 100%;/)
@@ -354,6 +361,11 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(rule('.qs-ranked-pane')).toMatch(/\bflex: none;/)
     expect(rule('.qs-chart-section')).toMatch(/\bflex: none;/)
     expect(rule('.qs-plan-viewer-wrap')).toMatch(/\bflex: 1 0 240px;/)
+    // The plan before the selected one lies over it, dimmed, or its empty viewer would show until it is drawn.
+    expect(rule('.qs-plan-stage')).toMatch(/\bposition: relative;/)
+    expect(rule('.qs-plan-layer')).toMatch(/\bposition: absolute; inset: 0;.*\bbackground: var\(--varia-editor-background\);/)
+    expect(css).toMatch(/^\.qs-plan-layer\[data-previous\] \{ z-index: 1; \}/m)
+    expect(css).toMatch(/^\.qs-plan-layer\[data-previous\] > \.plan-viewer \{ opacity: \.5;/m)
     // Its scroll bar's track is always there: nothing changes width as the page starts to scroll, and the sections' lines end at a line.
     expect(rule('.qs-split')).toMatch(/\boverflow: hidden scroll;/)
     expect(css).toMatch(/\.qs-split::-webkit-scrollbar-track \{ border-inline-start: 1px solid var\(--varia-panel-border\); \}/)
