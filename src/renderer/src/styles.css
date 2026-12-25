@@ -6873,6 +6873,7 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-info-strip { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); }
 .cross-engine-info-strip.is-warning { border-top: 1px solid var(--varia-panel-border); border-bottom: 0; background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .cross-engine-switch-btn, .cross-engine-strip-dismiss { margin-left: auto; flex: none; }
+.cross-engine-switch-btn { height: 22px; min-height: 0; border-color: currentColor; color: inherit; font-size: var(--varia-size-xs); }
 .cross-engine-guard-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-errorForeground); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); }
 .cross-engine-guard-icon { flex: none; }
 .cross-engine-guard-text { flex: 1 1 200px; min-width: 0; }
@@ -7043,7 +7044,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .rs-stmt-btn:focus-visible, .rs-stmt-select:focus-visible, .messages-filter-pill:focus-visible, .messages-filter-select:focus-visible, .multi-grid-notice-btn:focus-visible, .multi-target-link:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 
 @media (forced-colors: active) {
-  .multi-target-trigger, .multi-target-popover, .multi-target-row, .multi-target-apply-btn, .multi-target-reconnect, .cross-engine-chip, .cross-engine-guard-next, .cross-engine-guard-open, .multi-exec-mode-card, .multi-target-card, .multi-summary-banner, .multi-notice, .multi-grid-notice, .messages-filter-pill, .multi-phase-pill { border-color: CanvasText; }
+  .multi-target-trigger, .multi-target-popover, .multi-target-row, .multi-target-apply-btn, .multi-target-reconnect, .cross-engine-chip, .cross-engine-switch-btn, .cross-engine-guard-next, .cross-engine-guard-open, .multi-exec-mode-card, .multi-target-card, .multi-summary-banner, .multi-notice, .multi-grid-notice, .messages-filter-pill, .multi-phase-pill { border-color: CanvasText; }
   .multi-target-trigger[data-open], .multi-exec-mode-card.is-picked { border-color: Highlight; }
   button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cross-engine-stack-btn[aria-pressed="true"], button.ui-button.cross-engine-view-btn[aria-pressed="true"]:hover:not(:disabled), button.ui-button.cross-engine-stack-btn[aria-pressed="true"]:hover:not(:disabled), button.rs-stmt-btn[aria-pressed="true"], button.rs-stmt-btn[aria-pressed="true"]:hover:not(:disabled), button.rt-stmt-tab[aria-selected="true"], button.rt-stmt-tab[aria-selected="true"]:hover:not(:disabled), button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   button.messages-filter-pill[aria-pressed="true"] .messages-filter-err { background: HighlightText; color: Highlight; }
@@ -15530,7 +15531,11 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-cost-group > .bigquery-hygiene-trigger { flex: none; margin-inline-start: auto; }
 .bigquery-cost-chip[data-stale] .status-pill { background: transparent; color: var(--varia-descriptionForeground); }
 .bigquery-hygiene-trigger { display: inline-flex; align-items: center; padding: 0; border: none; background: transparent; cursor: pointer; }
+/* The badge is the button's whole look: a chip's hover and open fill would show through and around it. */
+.state-chip-trigger.bigquery-hygiene-trigger:is(:hover, [aria-expanded="true"]) { background: transparent; }
+.state-chip-trigger.bigquery-hygiene-trigger:hover { filter: brightness(1.06); }
 .bigquery-hygiene-badge { display: inline-flex; align-items: center; gap: 3px; height: var(--varia-row); padding: 0 6px; border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.bigquery-hygiene-trigger[data-tone="warning"] > .bigquery-hygiene-badge { border-color: var(--varia-notificationsWarning-border); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-popover.bigquery-hygiene-popover { width: min(440px, calc(100vw - 16px)); max-width: min(440px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-hygiene-head > span { color: var(--varia-descriptionForeground); }
@@ -15539,10 +15544,12 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-hygiene-list { display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 360px; overflow-y: auto; }
 .bigquery-hygiene-item { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .bigquery-hygiene-item-main { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
-.bigquery-hygiene-item-icon { margin-top: 2px; flex: none; color: var(--varia-chip-activeForeground); }
+.bigquery-hygiene-item-icon { margin-top: 2px; flex: none; color: var(--varia-notificationsInfoIcon-foreground); }
+.bigquery-hygiene-item[data-tone="warning"] .bigquery-hygiene-item-icon { color: var(--varia-notificationsWarningIcon-foreground); }
 .bigquery-hygiene-item-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .bigquery-hygiene-item-msg { color: var(--varia-foreground); font-weight: 500; overflow-wrap: anywhere; }
 .bigquery-hygiene-item-detail { color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
+.bigquery-hygiene-item code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-item-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
 .bigquery-hygiene-foot { display: flex; justify-content: flex-end; padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
@@ -15552,7 +15559,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .state-chip-popover.bigquery-spend-popover { width: min(400px, calc(100vw - 16px)); max-width: min(400px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-spend-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--varia-space-2); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-spend-date { color: var(--varia-descriptionForeground); margin-top: 2px; }
-.bigquery-spend-total { display: flex; flex-direction: column; align-items: flex-end; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
+.bigquery-spend-total { display: flex; flex: none; flex-direction: column; align-items: flex-end; white-space: nowrap; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
 .bigquery-spend-total > span { color: var(--varia-descriptionForeground); }
 .bigquery-spend-note { display: flex; align-items: center; gap: var(--varia-space-1); padding: 4px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); }
 .bigquery-spend-jobs { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }

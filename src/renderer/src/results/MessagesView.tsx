@@ -110,6 +110,14 @@ function editorWrapMetrics(instance: MonacoEditor.IStandaloneCodeEditor | undefi
   return { charWidth: 8, viewportColumn: 0 }
 }
 
+/** Messages are sentences, so a line breaks at a space, not after a price's decimal point or a name's dot. Monaco's other break
+ *  characters (Chinese and Japanese punctuation) stay; a word longer than the line still breaks. */
+function sentenceWrap(monaco: Workbench['monaco']): Pick<MonacoEditor.IEditorOptions, 'wordWrapBreakAfterCharacters' | 'wordWrapBreakBeforeCharacters'> {
+  const { wordWrapBreakAfterCharacters: after, wordWrapBreakBeforeCharacters: before } = monaco.editor.EditorOptions
+  const words = (characters: string) => characters.replace(/[!-~]/g, '')
+  return { wordWrapBreakAfterCharacters: words(after.defaultValue), wordWrapBreakBeforeCharacters: words(before.defaultValue) }
+}
+
 function sameTargetLabels(a: ReadonlyMap<string, string> | undefined, b: ReadonlyMap<string, string> | undefined): boolean {
   if (a === b) return true
   if (!a || !b || a.size !== b.size) return false
@@ -628,6 +636,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
         stickyScroll: { enabled: false },
         wordWrap: 'on',
         wrappingIndent: 'none',
+        ...sentenceWrap(workbench.monaco),
         renderWhitespace: 'none',
         renderLineHighlight: 'none',
         guides: { indentation: false, bracketPairs: false, highlightActiveIndentation: false },

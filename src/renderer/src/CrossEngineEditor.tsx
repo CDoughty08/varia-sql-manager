@@ -559,7 +559,7 @@ function CrossEngineEditorBody({
       <div className="cross-engine-file-wrap" data-document-id={tabId}>
         <div className="cross-engine-info-strip" role="status">
           <Icon name="info" />
-          <span>Switch to Split view for per-dialect IntelliSense and syntax checking.</span>
+          <span>Split view has per-dialect IntelliSense and syntax checking.</span>
           <button type="button" className="ui-button cross-engine-switch-btn" disabled={busy} onClick={() => switchView('split')}>Switch to Split view</button>
         </div>
         <div ref={fileHostRef} className="cross-engine-editor-host" />

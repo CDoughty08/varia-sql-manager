@@ -339,6 +339,11 @@
 - **Clearer job questions:** The questions about your own jobs say when they started, such as "Cancel job …, started 7 minutes ago?"
 - **Amber means rows are missing:** The notes that a result is windowed in BigQuery, or loading into memory, are now in the normal text color.
 - **Honest disconnect question:** Disconnecting while a BigQuery job runs says that you choose next whether to cancel it or leave it running, instead of saying it will be canceled.
+- **One way to write a job:** Job History's list and details, and a finished query's job card, write dates and durations the same way, and a value a job does not have is an empty cell instead of NULL.
+- **Readable figures:** Lines in Messages wrap between words, so a price is never split, Today's BigQuery Spend keeps its total on one line, and a query plan's spill warning gives its size in MiB or GiB.
+- **Clearer cost hints:** The Cost Hygiene badge and its list are amber only when a partition filter is missing, and table and column names are drawn as code.
+- **A status bar that says Running:** While a query runs on several servers or projects, the status bar no longer says Ready.
+- **A button that looks like one:** Switch to Split view, above a Cross-Engine file, now has a border.
 
 #### Options, palette and help
 

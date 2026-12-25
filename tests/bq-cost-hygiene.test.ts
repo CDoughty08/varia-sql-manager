@@ -298,6 +298,8 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
     expect(partHint.message).toContain('requires a partition filter')
     const starHint = hints.find(h => h.code === 'select-star-wide')!
     expect(starHint.starLabel).toBe('*')
+    // Quick Fix is the editor's; the badge's list has a button instead.
+    expect([starHint.detail.includes('Quick Fix'), starHint.editorDetail]).toEqual([false, 'Use Quick Fix to expand.'])
     const clusterHint = hints.find(h => h.code === 'clustering-prefix')!
     expect(clusterHint.column).toBe('region')
     expect(clusterHint.leadingColumn).toBe('tenant_id')

@@ -109,6 +109,7 @@ describe('BigQuery job card helpers', () => {
     const job = sampleJob()
     const priced = jobDetailFacts(job, true, 1420)
     expect(priced.find(f => f.label === 'Job ID')?.value).toBe('example-project:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90')
+    expect(priced.find(f => f.label === 'Creation time')?.value).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)
     expect(priced.find(f => f.label === 'User')?.value).toBe('analyst@example.com')
     expect(priced.find(f => f.label === 'Bytes billed')?.value).toContain('$')
     expect(priced.find(f => f.label === 'Use legacy SQL')?.value).toBe('false (GoogleSQL)')

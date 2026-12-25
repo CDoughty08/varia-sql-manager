@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   agoText, cancelQuestion, rerunAsks, rerunQuestion, consoleJobLink, customRange, moveCustomRange, jobHistoryStatusParts, jobHistoryRanges, parseStatements, defaultJobHistoryFilters, jobHistoryActionState, jobHistoryActiveFilters, jobHistoryArgs, jobHistoryColumns, jobHistoryLimits,
-  jobHistoryDetailsSchema, qualifiedJobId, type JobHistoryDetails, type JobHistoryRow
+  jobHistoryDetailsSchema, jobTimeText, qualifiedJobId, type JobHistoryDetails, type JobHistoryRow
 } from '../src/shared/bigquery/history'
 import { jobsByProject, jobsUnavailableText } from '../src/shared/bigquery/jobs'
 import { isPerimeterRefusal, isPermissionRefusal, perimeterOpening } from '../src/shared/bigquery/errors'
@@ -11,6 +13,7 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { documentProvider } from '../src/renderer/src/documents'
+import { Facts } from '../src/renderer/src/bigquery/JobHistory'
 import { actionKeys, cancelNotice, jobHistoryPendingMs, jobHistoryText, noticeKey } from '../src/renderer/src/bigquery/JobHistoryService'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
@@ -218,6 +221,13 @@ const cells = (patch: Partial<Record<(typeof jobHistoryColumns)[number]['id'], s
 
 const details = (patch: Partial<JobHistoryDetails['job']> = {}): JobHistoryDetails => ({
   job: { jobId: 'job_1', project: 'varia-alpha', location: 'US', state: 'done', type: 'query', sql: 'SELECT 42', labels: [], varia: false, hidden: false, ...patch }, children: []
+})
+
+it('writes a job\'s times and slot time in the details as the grid writes them', () => {
+  const at = new Date(2026, 11, 3, 0, 2, 4).getTime()
+  expect(jobTimeText(at)).toBe('2026-12-03 00:02:04')
+  const text = renderToStaticMarkup(createElement(Facts, { details: details({ created: at, started: at, ended: at + 60_000, slotMs: 122_000 }), prices: true }))
+  for (const fact of ['<dt>Created</dt><dd>2026-12-03 00:02:04</dd>', '<dt>Ended</dt><dd>2026-12-03 00:03:04</dd>', '<dt>Slot time</dt><dd>2 min 2 s</dd>']) expect(text).toContain(fact)
 })
 
 /** The notifications of the last `history()`, and what one of its documents last said there. */

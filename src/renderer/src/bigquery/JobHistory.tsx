@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
-import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
+import { formatBytes, formatDollars, formatSlotTime } from '../../../shared/bigquery/cost'
 import {
-  customRange, jobHistoryActiveFilters, jobHistoryStatusParts, moveCustomRange, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
+  customRange, jobTimeText, jobHistoryActiveFilters, jobHistoryStatusParts, moveCustomRange, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
   type JobHistoryAction, type JobHistoryDetails, type JobHistoryHours
 } from '../../../shared/bigquery/history'
 import { liveProbes } from '../../../shared/live/catalog'
@@ -72,9 +72,10 @@ function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearS
   </span>
 }
 
-const pad = (value: number) => String(value).padStart(2, '0')
+/** A local time as the grid's Created column shows it, to the minute: how far back a loading range has come. */
+const gridTime = (ms: number) => jobTimeText(ms).slice(0, 16)
 /** Epoch ms as a datetime-local field's text, in local time. */
-const localText = (ms: number) => { const date = new Date(ms); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}` }
+const localText = (ms: number) => gridTime(ms).replace(' ', 'T')
 const dayMs = 24 * 60 * 60 * 1000
 
 /** The Custom range's From and To, over the page from a button that is always there, so choosing Custom… moves no filter and no job. */
@@ -208,9 +209,6 @@ function pressedRow(container: Element, from: Element): number | undefined {
   return undefined
 }
 
-/** A local time as the grid's Created column shows it, to the minute: how far back a loading range has come. */
-const gridTime = (ms: number) => localText(ms).replace('T', ' ')
-
 /** The status line, at its height from the start: a custom range's ends, how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
  *  locations not read. */
 function StatusLine({ state, unread }: { readonly state: JobHistoryState; /** What it says before the range has a sample. */ readonly unread: string }) {
@@ -236,15 +234,15 @@ function SqlText({ sql }: { readonly sql: string }) {
       : run.text)}</pre>
 }
 
-const time = (ms?: number) => ms === undefined ? undefined : new Date(ms).toLocaleString()
-function Facts({ details, prices }: { readonly details: JobHistoryDetails; readonly prices: boolean }) {
+const time = (ms?: number) => ms === undefined ? undefined : jobTimeText(ms)
+export function Facts({ details, prices }: { readonly details: JobHistoryDetails; readonly prices: boolean }) {
   const job = details.job
   const bytes = (value?: number) => value === undefined ? undefined : prices ? `${formatBytes(value)} (${formatDollars(value)})` : formatBytes(value)
   const rows: [string, string | undefined][] = [
     ['Job ID', job.jobId], ['Location', job.location], ['State', jobHistoryStateLabels[job.state]], ['Statement', job.statement], ['User', job.user],
     ['Created', time(job.created)], ['Started', time(job.started)], ['Ended', time(job.ended)],
     // On-demand cost is from bytes billed; bytes processed carry no price.
-    ['Bytes processed', job.processed === undefined ? undefined : formatBytes(job.processed)], ['Bytes billed', bytes(job.billed)], ['Slot time', job.slotMs === undefined ? undefined : `${(job.slotMs / 1000).toFixed(1)} s`],
+    ['Bytes processed', job.processed === undefined ? undefined : formatBytes(job.processed)], ['Bytes billed', bytes(job.billed)], ['Slot time', job.slotMs === undefined ? undefined : formatSlotTime(job.slotMs)],
     ['Cache hit', job.cacheHit === undefined ? undefined : job.cacheHit ? 'Yes' : 'No'], ['Rows affected', job.rowsAffected?.toLocaleString('en-US')],
     ['Default dataset', job.dataset], ['Destination', job.destination], ['Maximum bytes billed', job.maximumBytesBilled === undefined ? undefined : formatBytes(job.maximumBytesBilled)],
     ['Session', job.session ? 'Ran in a session' : undefined], ['Labels', job.labels.length ? job.labels.map(label => `${label.key}=${label.value}`).join(', ') : undefined], ['Parent script', job.parentJobId]

@@ -472,7 +472,7 @@ describe('CrossEngineEditor surface', () => {
     await act(async () => { fileBtn.click() })
     expect(documents.get(tab.id)?.crossView).toBe('file')
     expect(documents.editorOf(tab.id, 'secondary')).toBeUndefined()
-    expect(host.textContent).toContain('Switch to Split view for per-dialect IntelliSense and syntax checking.')
+    expect(host.textContent).toContain('Split view has per-dialect IntelliSense and syntax checking.')
     const fileGuardStrip = host.querySelector<HTMLElement>('.cross-engine-guard-strip[data-guard-scope="file"]')!
     expect(fileGuardStrip).not.toBeNull()
     expect(fileGuardStrip.textContent).toContain('3 blocked')

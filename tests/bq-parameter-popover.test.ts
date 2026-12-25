@@ -338,6 +338,28 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     params.dispose()
   })
 
+  it('gives the cost hygiene badge, its popover and its icons the tone of the hints, and draws names as code', async () => {
+    const hint = { code: 'select-star-wide' as const, severity: 'hint' as const, message: '`SELECT *` on wide table `ds.t`.', detail: 'Read less.', editorDetail: 'Use Quick Fix to expand.', span: { start: 0, end: 5 }, tableName: 'ds.t' }
+    const scan = { ...hint, code: 'unfiltered-partition' as const, severity: 'info' as const, message: 'No filter on `day`.', editorDetail: undefined }
+    for (const [tone, hints] of [['info', [hint]], ['warning', [hint, scan]]] as const) {
+      const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+      const mounted = createRoot(document.body.appendChild(document.createElement('div')))
+      const workbench = {
+        bigQueryCost: { ...store(new Map()), asksAboveThreshold: () => true, thresholdFor: () => 1 },
+        bigQueryCostHygiene: store(new Map([['tab-tone', { hints, totalHints: hints.length, truncated: false }]])), settings: store({ values: defaultSettings })
+      }
+      await act(async () => { mounted.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(BigQueryCostChip, { tabId: 'tab-tone' }) })) })
+      const trigger = document.querySelector<HTMLButtonElement>('.bigquery-hygiene-trigger')!
+      await act(async () => { trigger.click() })
+      const popover = document.querySelector<HTMLElement>('.bigquery-hygiene-popover')!
+      expect([trigger.dataset.tone, popover.dataset.tone]).toEqual([tone, tone])
+      expect([...popover.querySelectorAll<HTMLElement>('.bigquery-hygiene-item')].map(item => item.dataset.tone)).toEqual(hints.map(item => item === scan ? 'warning' : 'info'))
+      expect([...popover.querySelectorAll('code')].map(code => code.textContent)).toEqual(['SELECT *', 'ds.t', ...hints.length > 1 ? ['day'] : []])
+      expect(popover.textContent).not.toMatch(/`|Quick Fix/)
+      await act(async () => { mounted.unmount() })
+    }
+  })
+
   it('renders truncated cost-hygiene notice in BigQueryCostChip popover when totalHints exceeds capped hints', async () => {
     const cappedHints = Array.from({ length: 200 }, (_, i) => ({
       code: 'unfiltered-partition' as const,

@@ -227,6 +227,8 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(badges.map(b => b.kind)).toEqual(['skew', 'spill', 'wait'])
     expect(badges[0].label).toBe('Skew 6.2×')
     expect(badges[1].label).toBe('Shuffle Spill')
+    // In the unit of the inspector's own Shuffle spilled figure.
+    expect(badges[1].detail).toBe('Spilled 2.00 MiB of shuffle output to disk.')
     expect(badges[2].label).toBe('Wait Contention')
 
     const shares = stagePhaseShares(sampleStages[0])

@@ -18,6 +18,10 @@ import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+// Monaco's own option defaults and line breaker, which its typings leave out.
+const monacoInternal = (path: string) => import(/* @vite-ignore */ `monaco-editor/editor/common/${path}`)
+const { EditorOptions } = await monacoInternal('config/editorOptions.js')
+
 const cleanups = new Set<() => void>()
 afterEach(() => {
   for (const cleanup of [...cleanups].reverse()) cleanup()
@@ -246,6 +250,7 @@ function createFakeMonaco() {
 
   const monaco = {
     editor: {
+      EditorOptions,
       create(container: HTMLElement, options: Record<string, unknown>) {
         const instance = new FakeEditor(container, options)
         editors.push(instance)
@@ -310,7 +315,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     return { f, fake, workbench }
   }
 
-  it('renders large message logs in Monaco, applies red error decorations, supports incremental streaming appends, and virtualizes Go to line', () => {
+  it('renders large message logs in Monaco, applies red error decorations, supports incremental streaming appends, and virtualizes Go to line', async () => {
     const { f, fake, workbench } = setupMonacoWorkbench()
     document.documentElement.style.setProperty('--varia-errorForeground', 'rgb(220, 60, 60)')
     cleanups.add(() => document.documentElement.style.removeProperty('--varia-errorForeground'))
@@ -343,6 +348,19 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const editor = fake.editors[0]
     const model = fake.models[0]
     expect(editor.lastOptions).toMatchObject({ readOnly: true, lineNumbers: 'off', wordWrap: 'on', contextmenu: false })
+    // A sentence wraps at a space, never inside a price; Japanese still wraps after its punctuation.
+    const { MonospaceLineBreaksComputerFactory } = await monacoInternal('viewModel/monospaceLineBreaksComputer.js')
+    const wrapped = (text: string, column: number): string[] => {
+      const { wordWrapBreakBeforeCharacters: before, wordWrapBreakAfterCharacters: after } = editor.lastOptions
+      const computer = new MonospaceLineBreaksComputerFactory(before, after).createLineBreaksComputer(
+        { getLineContent: () => text, getLineInjectedText: () => null }, { typicalFullwidthCharacterWidth: 2, typicalHalfwidthCharacterWidth: 1 }, 4, column, 0, 'normal', false, true)
+      computer.addRequest(1, null)
+      const ends: number[] = computer.finalize()[0]?.breakOffsets ?? [text.length]
+      return ends.map((end, index) => text.slice(ends[index - 1] ?? 0, end))
+    }
+    expect(wrapped('estimates at $6.25 per TiB.', 17)).toEqual(['estimates at ', '$6.25 per TiB.'])
+    expect(wrapped('dbo.a_very_long_name', 10)).toEqual(['dbo.a_very', '_long_name'])
+    expect(wrapped('ｱｱｱ、ｱｱｱｱ', 6)[0]).toBe('ｱｱｱ、')
     expect(model.getValue()).toBe('Batch 1 started\nMsg 8134, Level 16, State 1, Line 2\nDivide by zero error encountered.\nOff-screen filler')
 
     // Red error decoration covers both lines of the error with gutter accent & overview ruler marker,

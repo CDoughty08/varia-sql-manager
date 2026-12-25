@@ -845,7 +845,8 @@ Messages).
   Existing cached indexes saved prior to this update (and tables read only via the billed bulk `INFORMATION_SCHEMA` path
   without a table metadata refresh) require refreshing the dataset or rebuilding the index before `"requires a partition
   filter"` hints appear for those tables.
-  Hints appear as editor markers and an adjacent summary badge beside the estimate chip for:
+  Hints appear as editor markers and an adjacent summary badge beside the estimate chip, amber when a partition filter is
+  missing and in the accent color for advice alone, for:
   1. **Unfiltered partitioned tables** (tables that require a partition filter, or partitioned tables `≥ 100 MiB` missing
      a filter on the partition column, `_PARTITIONDATE`, `_PARTITIONTIME`, or `_TABLE_SUFFIX` in `WHERE`, `JOIN ON`,
      `MERGE ON`/`WHEN`, or an outer `WHERE` over a CTE/subquery),
@@ -1099,7 +1100,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the
   actions read (the job's full reference, its parent script, whether it is the principal's, whether BigQuery hid its details
   and its children's count): hidden columns ([docs/live.md](live.md)), never shown, copied or saved, though Search still
-  matches the job reference. A script shows ▸; "Show statements in grid" in the details pane lists up to
+  matches the job reference. What a job does not have, such as a load's statement, is an empty cell. A script shows ▸; "Show statements in grid" in the details pane lists up to
   1,000 of its statements (the newest, when it has more) under it in statement order (at most 4 scripts at once), read again only while it runs.
 - **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 14 days, or Custom…
   with From and To in a popover, reopened with the pencil beside Range and shown in the status line, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
@@ -1112,7 +1113,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Details** (Enter, or the header's Details) reads the selected job with `bigquery.jobs.get`: its facts (times, bytes
   processed, bytes billed with their cost, slot time, cache hit, rows affected, default dataset, destination, maximum bytes billed, whether it ran
   in a session, labels), its error with its position, its whole SQL with GoogleSQL highlighting (up to 1,000,000
-  characters), and a script's statements. Another user's job without `bigquery.jobs.get` is refused once, remembered for
+  characters), and a script's statements. Dates and durations read as they do in the grid. Another user's job without `bigquery.jobs.get` is refused once, remembered for
   the connection, and shown as hidden from then on.
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which

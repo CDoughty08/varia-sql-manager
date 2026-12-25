@@ -102,8 +102,8 @@ export interface MultiTargetStatusSummary {
   readonly ready: boolean
 }
 
-/** Formats multi-server and cross-engine target summaries (e.g. "3 SQL Servers (1 PROD) · Ready", "2 of 3 connected", "1 SQL Server + 1 BigQuery · Read-only"). */
-export function multiTargetSummaryText(mode: 'same' | 'cross', targets: readonly MultiQueryStatusTarget[]): MultiTargetStatusSummary {
+/** Formats multi-server and cross-engine target summaries (e.g. "3 SQL Servers (1 PROD) · Ready", "… · Running" during a run, "2 of 3 connected", "1 SQL Server + 1 BigQuery · Read-only"). */
+export function multiTargetSummaryText(mode: 'same' | 'cross', targets: readonly MultiQueryStatusTarget[], running = false): MultiTargetStatusSummary {
   const enabled = targets.filter(target => target.enabled)
   const enabledCount = enabled.length
   const connectedCount = enabled.filter(target => target.connected).length
@@ -135,7 +135,7 @@ export function multiTargetSummaryText(mode: 'same' | 'cross', targets: readonly
   const label = enabledCount === 0
     ? 'No targets selected'
     : connectedCount === enabledCount
-      ? `${enabledCount} ${noun}${prodTag} · Ready`
+      ? `${enabledCount} ${noun}${prodTag} · ${running ? 'Running' : 'Ready'}`
       : connectedCount === 0
         ? `${enabledCount} ${noun}${prodTag} · Disconnected`
         : `${enabledCount} ${noun}${prodTag} · ${connectedCount} of ${enabledCount} connected`
@@ -158,7 +158,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const bar = input.variant !== 'segment'
   if (input.multiMode) {
     const targets = input.multiTargets ?? []
-    const multi = multiTargetSummaryText(input.multiMode, targets)
+    const multi = multiTargetSummaryText(input.multiMode, targets, input.running)
     const enabled = targets.filter(target => target.enabled)
     const ended = bar && run && !input.running ? endedStatus(run.status, run.closedFrom ?? run.summary?.status) : undefined
     let tone: QueryStatusTone, icon: QueryStatusIcon, text: string

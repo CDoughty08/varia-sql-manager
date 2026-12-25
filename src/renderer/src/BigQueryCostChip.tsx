@@ -1,4 +1,4 @@
-import { useEffect, useState, type PointerEvent } from 'react'
+import { useEffect, useState, type PointerEvent, type ReactNode } from 'react'
 import { gibibytes, incompleteText, pricedBytes } from '../../shared/bigquery/dry-run'
 import type { CostHygieneHint } from '../../shared/googlesql/cost-hygiene'
 import type { TabCostHygieneState } from './bigquery/BigQueryCostHygieneService'
@@ -52,6 +52,15 @@ function hintBadgeTitle(totalHints: number): string {
   return `${totalHints} free cost-hygiene ${totalHints === 1 ? 'hint' : 'hints'} (0 bytes billed). Click to inspect.`
 }
 
+/** A missing partition filter reads the whole table, so it warns; the other hints are advice. */
+const hintTone = (hint: CostHygieneHint): 'warning' | 'info' => hint.severity === 'info' ? 'warning' : 'info'
+
+/** A hint's text with the names it writes in backticks drawn as code. */
+function withCode(text: string): ReactNode {
+  const parts = text.split('`')
+  return parts.length % 2 ? parts.map((part, index) => index % 2 ? <code key={index}>{part}</code> : part) : text
+}
+
 const EMPTY_HYGIENE_STORE = {
   subscribe: () => () => {},
   getSnapshot: () => new Map<string, TabCostHygieneState>()
@@ -91,7 +100,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
 
   if (hints.length === 0) return <span className="bigquery-cost-group">{estimateNode}</span>
 
-  const popoverTone: StateChipTone = hints.some(h => h.severity === 'info') ? 'warning' : 'info'
+  const popoverTone: StateChipTone = hints.some(hint => hintTone(hint) === 'warning') ? 'warning' : 'info'
   const triggerAria = `Cost hygiene: ${totalHints} ${totalHints === 1 ? 'hint' : 'hints'}`
 
   return (
@@ -113,7 +122,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
         triggerOnPointerDown={keepFocus}
         triggerContent={
           <span className="bigquery-hygiene-badge" aria-hidden="true">
-            <Icon name="info" />
+            <Icon name={popoverTone} />
             <span>{totalHints}</span>
           </span>
         }
@@ -137,12 +146,12 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
         )}
         <div className="bigquery-hygiene-list">
           {hints.map((hint, idx) => (
-            <div key={`${hint.code}-${hint.span.start}-${idx}`} className="bigquery-hygiene-item" data-code={hint.code}>
+            <div key={`${hint.code}-${hint.span.start}-${idx}`} className="bigquery-hygiene-item" data-code={hint.code} data-tone={hintTone(hint)}>
               <div className="bigquery-hygiene-item-main">
-                <Icon name={hint.severity === 'info' ? 'warning' : 'info'} className="bigquery-hygiene-item-icon" />
+                <Icon name={hintTone(hint)} className="bigquery-hygiene-item-icon" />
                 <div className="bigquery-hygiene-item-copy">
-                  <div className="bigquery-hygiene-item-msg">{hint.message}</div>
-                  <div className="bigquery-hygiene-item-detail">{hint.detail}</div>
+                  <div className="bigquery-hygiene-item-msg">{withCode(hint.message)}</div>
+                  <div className="bigquery-hygiene-item-detail">{withCode(hint.detail)}</div>
                 </div>
               </div>
               <div className="bigquery-hygiene-item-actions">

@@ -10,6 +10,13 @@ import {
 
 export * from './history-catalog'
 
+const pad = (value: number) => String(value).padStart(2, '0')
+/** A job's time as the grid's Created column writes it, in local time: "2026-12-23 00:02:24". */
+export function jobTimeText(ms: number): string {
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 /** A job a view names: its id and, when known, its location (jobs.get outside the US and EU multi-regions needs it). */
 export const historyJobRefSchema = z.object({ jobId: jobIdSchema, location: jobLocationSchema.optional() }).strict()
 export type HistoryJobRef = z.infer<typeof historyJobRefSchema>

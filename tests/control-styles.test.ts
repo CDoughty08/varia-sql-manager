@@ -606,6 +606,17 @@ describe('forced colors', () => {
     expect([value('.bq-jobs-sql', 'min-height'), definition >= 0 && sql > definition]).toEqual(['0', true])
   })
 
+  it('draws the File view\'s Switch to Split view as a bordered button, high contrast included', () => {
+    expect([value('.cross-engine-switch-btn', 'border-color'), value('.cross-engine-switch-btn', 'height')]).toEqual(['currentColor', value('.cross-engine-guard-next, .cross-engine-guard-open', 'height')])
+  })
+
+  it('keeps the day\'s BigQuery total on one line, and the cost hygiene badge, its icons and its popover in one tone', () => {
+    expect([value('.bigquery-spend-total', 'flex'), value('.bigquery-spend-total', 'white-space')]).toEqual(['none', 'nowrap'])
+    expect(value('.bigquery-hygiene-trigger[data-tone="warning"] > .bigquery-hygiene-badge', 'border-color')).toBe(value('.state-chip-popover[data-tone="warning"]', 'border-color'))
+    expect(value('.bigquery-hygiene-item[data-tone="warning"] .bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsWarningIcon-foreground)')
+    expect(value('.bigquery-hygiene-item-icon', 'color')).toBe('var(--varia-notificationsInfoIcon-foreground)')
+  })
+
   it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
     expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
     // The widths CrossEngineEditor counts with.
