@@ -75,7 +75,7 @@ describe('Object Explorer rows', () => {
     expect(rowName(node({ label: 'dbo.‮sredro' }))).toBe('dbo.⟨U+202E⟩sredro')
   })
   it('give a tooltip with the kind, creation date, facts, status, and any error, within the detail limit', () => {
-    expect(rowTooltip(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('dbo.Orders (System-Versioned)\nTable · Created 2024-05-01 09:30:00\nOwner dbo')
+    expect(rowTooltip(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('dbo.Orders (System-Versioned)\nTable · Created 2024-05-01 09:30\nOwner dbo')
     expect(rowTooltip(node({ kind: 'folder', folder: 'audits', label: 'Audits', load: 'error', error: { code: 'PERMISSION_DENIED', message: 'You do not have permission to view Audits.', retryable: true } })))
       .toBe('Audits\nCould not load: You do not have permission to view Audits.')
     expect(rowTooltip(node({ kind: 'database', label: 'Legacy', status: 'unavailable' }))).toBe('Legacy\nDatabase\nThe database is not available. Bring it online, then refresh Databases.')
@@ -88,7 +88,7 @@ describe('Object Explorer rows', () => {
     expect(long.endsWith('…')).toBe(true)
   })
   it('describe a row with its tooltip after the name, which the accessible name already says', () => {
-    expect(rowDescription(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('Table · Created 2024-05-01 09:30:00\nOwner dbo')
+    expect(rowDescription(node({ sublabel: '(System-Versioned)', created: '2024-05-01T09:30:00', detail: 'Owner dbo' }))).toBe('Table · Created 2024-05-01 09:30\nOwner dbo')
     expect(rowDescription(node({ kind: 'database', label: 'Legacy', sublabel: '(Offline)', status: 'unavailable' })))
       .toBe('Database\nThe database is not available. Bring it online, then refresh Databases.')
     expect(rowDescription(node({ kind: 'folder', folder: 'tables', label: 'Tables' }))).toBeUndefined()

@@ -14,6 +14,7 @@ import PasswordField from '../kit/PasswordField'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
+import { dateText } from '../properties/fields'
 import { errorInDocument } from './document-feedback'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
@@ -82,8 +83,8 @@ function CredentialSection(props: SectionProps) {
     {credential && <>
       <h2 className="agent-eyebrow">Lifecycle</h2>
       <FactGrid facts={[
-        { id: 'created', label: 'Created', value: credential.created.replace('T', ' '), mono: true },
-        { id: 'modified', label: 'Last modified', value: credential.modified.replace('T', ' ').slice(0, 19), mono: true }
+        { id: 'created', label: 'Created', value: dateText(credential.created), mono: true },
+        { id: 'modified', label: 'Last modified', value: dateText(credential.modified), mono: true }
       ]} />
     </>}
   </div>

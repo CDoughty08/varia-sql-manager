@@ -256,6 +256,10 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     const disabledPill = Array.from(host.querySelectorAll<HTMLElement>('.status-pill')).find(el => el.textContent?.includes('Disabled'))
     expect(disabledPill?.dataset.tone).toBe('neutral')
 
+    // Its dates have the names and the format Peek, Properties and Search Objects use.
+    const identity = Array.from(host.querySelectorAll('.vitals-block')).find(block => block.querySelector('.vitals-block-title')?.textContent === 'Identity')
+    expect(identity?.textContent).toMatch(/Created2026-01-02 03:04Last modified2026-11-20 14:32$/)
+
     const problemButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-job-vitals-problem'))
     expect(problemButtons.length).toBeGreaterThanOrEqual(2)
     const notifyBtn = problemButtons.find(btn => btn.textContent?.includes('Choose the operator to notify'))!

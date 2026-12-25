@@ -15,6 +15,7 @@ import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { inputTarget } from '../menus/targets'
 import type { GestureEvent } from '../core/gestures'
+import { formatPeekValue } from './peek-format'
 import ExplorerIcon, { type BadgeName } from './ExplorerIcon'
 import { ConnectionFolderBadge, PinnedItemActions } from './ExplorerPins'
 import type { RowStatus } from './ExplorerStatusService'
@@ -165,7 +166,7 @@ const connectionWords: Readonly<Record<ConnectionState, string>> = { online: 'Co
  * What the tooltip says after the name: kind and creation date, facts, item count, status, and any error.
  */
 function tooltipFacts(node: TreeNode, note?: string): string[] {
-  const kind = node.kind === 'folder' ? undefined : [kindSpecs[node.kind].title, node.created && `Created ${node.created.replace('T', ' ')}`].filter(Boolean).join(' · ')
+  const kind = node.kind === 'folder' ? undefined : [kindSpecs[node.kind].title, node.created && `Created ${formatPeekValue({ format: 'date' }, node.created)}`].filter(Boolean).join(' · ')
   const error = node.error ?? node.connectionError, count = itemCount(node)
   const listed = listedChips(node)
   const status = serverConnectionStatus(node)?.sentence ?? (listed.length ? listed.map(chip => chip.title).join('\n') : node.status && statusSentences[node.status])

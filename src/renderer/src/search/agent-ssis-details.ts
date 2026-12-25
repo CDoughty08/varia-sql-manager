@@ -169,7 +169,7 @@ export function agentOperatorDetails(model: AgentOperatorDocumentModel): { reado
     operator.email ? { id: 'ao-email', label: 'E-mail', value: operator.email, mono: true } : undefined,
     operator.pager ? { id: 'ao-pager', label: 'Pager', value: operator.pager, mono: true } : undefined,
     operator.netSend ? { id: 'ao-net', label: 'Net send', value: operator.netSend, mono: true } : undefined,
-    operator.lastEmail ? { id: 'ao-last', label: 'Last e-mailed', value: formatTimestamp(operator.lastEmail) } : undefined
+    operator.lastEmail ? { id: 'ao-last', label: 'Last e-mail', value: formatTimestamp(operator.lastEmail) } : undefined
   ])
   if (!model.jobs) return { facts }
   const notified = !operator ? [] : model.jobs.flatMap(job => {

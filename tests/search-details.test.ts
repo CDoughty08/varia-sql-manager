@@ -403,13 +403,15 @@ describe('Agent and SSISDB search details', () => {
     // Operator details filter jobs to those notifying the selected operator only.
     const opDetails = agentOperatorDetails({
       login: 'sa', sysadmin: true, platform: 'windows', mail: { checked: true, sysadmin: true }, alerts: [], notifications: [],
-      operator: { id: 1, name: 'DBA Team', enabled: true, email: 'dba@example.test', pager: '', netSend: '', pagerDays: 0, weekday: { start: 0, end: 0 }, saturday: { start: 0, end: 0 }, sunday: { start: 0, end: 0 } },
+      operator: { id: 1, name: 'DBA Team', enabled: true, email: 'dba@example.test', pager: '', netSend: '', pagerDays: 0, weekday: { start: 0, end: 0 }, saturday: { start: 0, end: 0 }, sunday: { start: 0, end: 0 }, lastEmail: '2026-11-25T18:14:01' },
       jobs: [
         { id: 'j1', name: 'Nightly', email: 'DBA Team', page: 'dba team', netSend: '' },
         { id: 'j2', name: 'OtherJob', email: 'On Call', page: '', netSend: '' }
       ]
     })
     expect(opDetails.jobsTable?.rows).toEqual([['Nightly', 'E-mail, Pager']])
+    // The operator's own tab calls it the same.
+    expect(opDetails.facts.at(-1)).toMatchObject({ label: 'Last e-mail', value: '2026-11-25 18:14' })
 
     // Numeric table columns carry kind: 'number' and SSIS references format validation status.
     expect(agentJobStepsTable({ login: 'sa', sysadmin: true, platform: 'windows', categories: [], alertsEditable: true, mail: { checked: false, sysadmin: true }, steps: [] }).columns[0]).toEqual({ name: '#', kind: 'number' })

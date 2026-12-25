@@ -25,6 +25,7 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { dateText } from '../properties/fields'
 import { errorInDocument } from './document-feedback'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
@@ -363,7 +364,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   </SubDialog>
 }
 
-/** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Modified), and active Problems. */
+/** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Last modified), and active Problems. */
 function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSelectTab }: {
   readonly state: JobDocumentState
   readonly model: AgentJobDocumentModel
@@ -403,8 +404,8 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
   const identityFacts: FactItem[] = [
     { id: 'jobId', label: 'Job ID', value: job?.jobId ?? (createdUnread(state) ? '—' : 'Not saved yet'), mono: !!job, copyable: !!job },
     { id: 'startStep', label: agentJobText.startStep, value: startLabel },
-    { id: 'created', label: 'Created', value: job ? job.created.replace('T', ' ') : '—', mono: !!job, copyable: !!job },
-    { id: 'modified', label: 'Modified', value: job ? job.modified.replace('T', ' ').slice(0, 19) : '—', mono: !!job, copyable: !!job }
+    { id: 'created', label: 'Created', value: job ? dateText(job.created) : '—', mono: !!job, copyable: !!job },
+    { id: 'modified', label: 'Last modified', value: job ? dateText(job.modified) : '—', mono: !!job, copyable: !!job }
   ]
   return <>
     <div className="vitals-block">
