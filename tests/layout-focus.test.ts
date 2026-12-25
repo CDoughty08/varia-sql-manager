@@ -3,9 +3,10 @@
 // layout draws for the focused view takes it back. Whether a grid had it is read at the switch, so a grid removed some
 // other way (a re-run, Close Results) leaves nothing behind for a later switch to act on.
 import { afterEach, describe, expect, it } from 'vitest'
-import { act, createElement } from 'react'
+import { act, createElement, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { useLayoutFocus } from '../src/renderer/src/results/OutputPane'
+import { useLayoutFocus, useRunFocus } from '../src/renderer/src/results/OutputPane'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -73,5 +74,62 @@ describe('the focus across a results layout switch', () => {
         other.remove()
       })
     })
+  })
+})
+
+/** An output whose run and view replace what it shows, with the popover (of its own or another output's) its content opened. */
+function Output({ run, view = 'results', popover }: { run: string; view?: string; popover?: string }) {
+  const pane = useRef<HTMLElement>(null)
+  useRunFocus(pane, `${run}|${view}`)
+  return createElement('section', { ref: pane, 'data-output-owner': 'a' },
+    ['results', 'messages'].map(name => createElement('button', { key: name, 'data-output-tab': name, 'aria-selected': name === view })),
+    createElement('div', { key: `${run}|${view}`, 'data-content': '', tabIndex: 0 }),
+    popover && createPortal(createElement('form', { 'data-output-owner': popover }, createElement('input')), document.body))
+}
+
+describe('the focus across a new run', () => {
+  const shown = () => { container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+    return (run: string, view?: string, popover?: string) => act(() => { root!.render(createElement(Output, { run, view, popover })) }) }
+  const content = () => container!.querySelector<HTMLElement>('[data-content]')!
+
+  it('stays in the output, so F5 there runs the query again and again', () => {
+    const draw = shown()
+    draw('q1')
+    content().focus()
+    draw('q2')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
+    // The run opens another view than the one it was started from.
+    content().focus()
+    draw('q3', 'messages')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('messages')
+    draw('q3', 'results')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
+  })
+  it('stays in the output when a popover of it had the focus and closes with the old run', () => {
+    const draw = shown(), field = () => document.querySelector<HTMLElement>('form input')!
+    draw('q1', 'results', 'a')
+    field().focus()
+    draw('q2')
+    expect(document.activeElement?.getAttribute('data-output-tab')).toBe('results')
+    // One that stays open keeps it, and another output's leaves it alone.
+    draw('q2', 'results', 'a')
+    field().focus()
+    draw('q3', 'results', 'a')
+    expect(document.activeElement).toBe(field())
+    draw('q3', 'results', 'b')
+    field().focus()
+    draw('q4')
+    expect(document.activeElement).toBe(document.body)
+  })
+  it('is not taken from anywhere else', () => {
+    const draw = shown(), field = document.createElement('input')
+    draw('q1')
+    container!.append(field)
+    field.focus()
+    draw('q2')
+    expect(document.activeElement).toBe(field)
+    field.blur()
+    draw('q3')
+    expect(document.activeElement).toBe(document.body)
   })
 })

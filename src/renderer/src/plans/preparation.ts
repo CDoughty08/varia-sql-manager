@@ -2,7 +2,7 @@ import type { ApiResult } from '../../../shared/contracts'
 import type { ResultKey } from '../results/worker-protocol'
 import { maxQueryPlanDocuments, planLimits, type PlanDocument } from '../../../shared/plans'
 import type { Disposable } from '../core/types'
-import type { Camera, PlanLayout } from './geometry'
+import type { PlanCamera, PlanLayout } from './geometry'
 import { loadPlanSources, parseSourceXml, PlanInputBudgetError, PlanSourceParseError, type PlanSource, type SourceStatement } from './sources'
 import type { OperatorRanking } from './diagnostics'
 import type { PlanXmlTarget } from './navigation'
@@ -12,7 +12,7 @@ import { PlanLayoutWorkers } from './layout-workers'
 export const preparationLimits = { entries: 64, nodes: 20_000, units: 16 * 1024 * 1024, layouts: 32, layoutNodes: 20_000, layoutUnits: 4 * 1024 * 1024 } as const
 export interface PreparedSource { document: PlanDocument; characters: number; units?: number }
 export interface SavedPlanView {
-  camera?: Camera; selected: string; statement?: Pick<SourceStatement, 'id' | 'sourceKey'>; xmlSource?: string; query: string; collapsed?: string[]
+  camera?: PlanCamera; selected: string; statement?: Pick<SourceStatement, 'id' | 'sourceKey'>; xmlSource?: string; query: string; collapsed?: string[]
   capture?: Pick<SourceStatement, 'sourceKey' | 'sourceRevision' | 'sourceStatementIndex' | 'id'> & { nodeId?: string } | null
   scroll?: number; running?: boolean; mode?: 'live' | 'actual'; warningsOnly?: boolean; ranking?: OperatorRanking; compactInspector?: boolean; showSql?: boolean; consumedXml?: PlanXmlTarget
 }

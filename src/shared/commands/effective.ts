@@ -2,8 +2,8 @@ import { validateShortcut, type RefusalReason } from './conflicts'
 import { defaultRules, KeySpecError, parseKeySpec, platforms, type Platform, type ResolvedRule } from './keybindings'
 import { defaultSchemeId, shortcutScheme, shortcutSchemes, type ShortcutScheme } from './schemes'
 import { scopeOfWhen } from './scopes'
-import { bindingApplies, emptyShortcutFile, type ShortcutBinding, type ShortcutFile } from './shortcut-schema'
-import { ruleLock, sameChords } from './shortcut-rules'
+import { bindingApplies, emptyShortcutFile, removesRule, type ShortcutBinding, type ShortcutFile } from './shortcut-schema'
+import { ruleLock } from './shortcut-rules'
 
 /** A binding that is kept in the file but not applied, with fixed wording for the Shortcuts page's banner. */
 export interface ShortcutProblem {
@@ -30,7 +30,7 @@ function matchesElsewhere(binding: ShortcutBinding): boolean {
   return platforms.some(platform => {
     try {
       const chords = parseKeySpec(binding.key, platform)
-      return defaultRules(platform).some(rule => rule.command === binding.command && sameChords(rule.chords, chords))
+      return defaultRules(platform).some(rule => removesRule(binding, chords, rule))
     } catch { return false }
   })
 }
@@ -40,7 +40,7 @@ const byRank = (rules: readonly ResolvedRule[]) => [...rules].sort((a, b) => sco
 
 /**
  * The effective rules on `platform`: catalogue ⊕ scheme ⊕ user. Removals take out the catalogue or scheme rule of their
- * command and key; additions are checked one by one with `validateShortcut` against what is already effective, and one
+ * command and key (of one scope when they name it); additions are checked one by one with `validateShortcut` against what is already effective, and one
  * that is refused or conflicts is not applied but reported. Entries for another platform are skipped. Pure, memoised
  * per file object, and never throws.
  */
@@ -64,7 +64,7 @@ export function effectiveRules(platform: Platform, file: ShortcutFile = emptySho
         if (!(error instanceof KeySpecError)) throw error
         problems.push({ source, index, code: 'parse', message: 'This removal names a key Varia cannot read.' }); return
       }
-      const matches = (rule: ResolvedRule) => rule.command === binding.command && sameChords(rule.chords, chords)
+      const matches = (rule: ResolvedRule) => removesRule(binding, chords, rule)
       const taken = [...base.filter(matches), ...additions.filter(entry => entry.source === 'scheme' && matches(entry.rule)).map(entry => entry.rule)]
       if (!taken.length) {
         // A removal without a platform also travels to platforms where its default does not exist; report only one that

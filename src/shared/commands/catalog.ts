@@ -3,6 +3,7 @@ import type { MenuId } from './menus'
 import type { SettingKey } from '../settings/catalog'
 import { actionCommandEntries, newDatabaseCommandEntries, propertiesCommandEntries, restoreCommandEntries, serverActionCommandEntries, tablePropertiesCommandEntries } from '../actions/catalog.ts'
 import { designerCommandEntries } from '../designer/catalog.ts'
+import { queryOutputWhen } from './scopes.ts'
 import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalog.ts'
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
@@ -328,7 +329,9 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected || backendReady)',
     unavailableHint: 'Open a query, wait for its running query to finish, and reconnect a lost connection.',
     // The query's bar shows F5 on Execute, so its keys work there too, as in SSMS's SQL Editor toolbar.
-    keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' }],
+    // F5 also runs the query from its output, as in SSMS's results pane.
+    keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' },
+      { key: 'f5', when: queryOutputWhen }],
     menus: [{ menu: 'query', group: '1_execute', order: 1, mnemonic: 'x' }, { menu: 'editor.context', group: '2_execute', order: 1, mnemonic: 'x' }]
   },
   'query.executeStatementAtCaret': {

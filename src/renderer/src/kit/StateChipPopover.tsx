@@ -107,10 +107,13 @@ export default function StateChipPopover({
   const triggerRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
+  const [outputOwner, setOutputOwner] = useState<string>()
   const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
     // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
     setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
+    // Drawn outside its trigger's output, it still belongs to that query: F5 in it runs the query, whose prompt sets it aside.
+    setOutputOwner(node?.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
@@ -356,6 +359,7 @@ export default function StateChipPopover({
     aria-describedby={popoverAriaDescribedBy}
     aria-live={popoverAriaLive}
     tabIndex={-1}
+    data-output-owner={outputOwner}
     onKeyDown={handlePopoverKeyDown}
     {...popoverDataAttributes}
   >

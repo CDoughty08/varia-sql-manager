@@ -6,4 +6,5 @@
 .plan-diagnostic-note { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .plan-diagnostic-detail { padding: 8px 0; border-bottom: 1px solid var(--varia-panel-border); }
 .plan-inspector details { margin: 8px 0; }
+.plan-statement-section { padding-top: 8px; border-top: 1px solid var(--varia-panel-border); }
 .plan-hover-predicate { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }

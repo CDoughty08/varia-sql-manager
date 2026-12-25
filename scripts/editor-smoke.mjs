@@ -1094,7 +1094,7 @@ try {
   await page.keyboard.press('Control+O')
   await expect.poll(() => activeDocumentName(page)).toBe(outlineName)
   const outlineTree = () => planViewer(page).getByRole('tree', { name: 'Plan operators', exact: true })
-  await expect(planViewer(page).getByRole('status')).toHaveText('101 operators')
+  await expect(planViewer(page).getByRole('complementary', { name: 'Plan outline', exact: true }).getByRole('status')).toHaveText('101 operators')
   await outlineTree().evaluate(element => { element.scrollTop = element.scrollHeight / 2 })
   const outlineScroll = await outlineTree().evaluate(element => element.scrollTop)
   expect(outlineScroll).toBeGreaterThan(0)

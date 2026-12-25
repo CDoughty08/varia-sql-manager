@@ -2,13 +2,15 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { focusedOutputOwner } from '../src/renderer/src/contributions/output-focus'
+import { focusFacts } from '../src/renderer/src/core/contextkeys'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { outputTarget } from '../src/renderer/src/menus/targets'
 import ResultPlans from '../src/renderer/src/plans/ResultPlans'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
-import EstimatedPlans from '../src/renderer/src/plans/EstimatedPlans'
+import EstimatedPlans, { EstimatedPlanChip } from '../src/renderer/src/plans/EstimatedPlans'
 import ClientStatisticsPane from '../src/renderer/src/statistics/ClientStatisticsPane'
 import type { PaneService } from '../src/renderer/src/services/panes'
 import type { EstimatedPlanState } from '../src/renderer/src/services/queries'
@@ -19,7 +21,7 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
-vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => createElement('button', { 'data-plan-stub': '' }) }))
 
 function bindPlans(panes: PaneService, onScreen: (id: string) => boolean = () => true) {
   panes.bindOutput({ onScreen, hostVisible: () => true, popout: () => false, subscribe: () => () => {} })
@@ -83,7 +85,6 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(host.textContent).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
     await act(async () => fixture.documents.update(tab.id, { connectionId: undefined }))
     expect(host.textContent).toContain('connected SQL Server query outside Multi-Server mode')
-    expect(host.querySelector<HTMLButtonElement>('.estimated-plan-context button')?.disabled).toBe(true)
     expect(host.textContent).not.toContain('Display Estimated Execution Plan')
     expect(estimate).not.toHaveBeenCalled()
     await draw({ requestId: 'other', error: 'Compilation failed.' })
@@ -125,6 +126,54 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     act(() => { f.results.begin(tab.id, 'next') })
     expect(sampling()).toBe(false)
     await act(async () => run.finish())
+  })
+
+  it('keeps the focus in the output when a run started from there replaces what had it, run after run', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    const tab = f.documents.create('Again.sql', 'SELECT 1', 'master', 'c1')
+    f.documents.update(tab.id, { includeLivePlan: true })
+    let run = f.startQuery()
+    cleanups.push(f.output.mount(tab.id, document))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench,
+        children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} }) }))
+    })
+    // A press on its text or a blank part focuses the nearest element that takes the focus: the output itself.
+    const pane = host.querySelector<HTMLElement>('.output-status, .run-summary, .output-toolbar')!.closest<HTMLElement>('[tabindex]')!
+    pane.focus()
+    expect(document.activeElement).toBe(pane)
+    expect(focusFacts(document.activeElement, undefined).activePanel).toBe('output')
+    expect(focusedOutputOwner(document.activeElement)).toBe(tab.id)
+    for (let again = 0; again < 2; again++) {
+      await act(async () => run.finish())
+      await act(async () => f.output.show(tab.id, 'plan'))
+      const plan = host.querySelector<HTMLElement>('[data-plan-stub]')!
+      plan.focus()
+      expect(document.activeElement).toBe(plan)
+      await act(async () => { run = f.startQuery() })
+      // The new run took the old plan with it. The shown view's tab has the focus, so F5 still belongs to the output.
+      expect(plan.isConnected).toBe(false)
+      expect(document.activeElement?.matches('[data-output-tab][aria-selected="true"]')).toBe(true)
+    }
+    await act(async () => run.finish())
+    // An estimate has no run of its own, and replaces the run's plan, then the estimate before it.
+    const plan = () => host.querySelector<HTMLElement>('[data-plan-stub]')!
+    await act(async () => f.output.show(tab.id, 'plan'))
+    for (let again = 0; again < 2; again++) {
+      const answer = deferred<{ ok: true; value: { plans: { batchNumber: number; iteration: number; xml: string }[]; database: string } }>()
+      Object.assign(f.api, { estimatePlan: () => answer.promise })
+      const old = plan()
+      old.focus()
+      expect(document.activeElement).toBe(old)
+      let estimated!: Promise<void>
+      await act(async () => { estimated = f.queries.estimate(tab.id) })
+      expect(old.isConnected).toBe(false)
+      expect(document.activeElement?.matches('[data-output-tab="plan"][aria-selected="true"]')).toBe(true)
+      await act(async () => { answer.resolve({ ok: true, value: { plans: [{ batchNumber: 1, iteration: 1, xml: '<ShowPlanXML />' }], database: 'master' } }); await estimated })
+      expect(document.activeElement?.matches('[data-output-tab="plan"]')).toBe(true)
+    }
   })
 
   it('registers the displayed run and drops it when a different or released snapshot arrives', async () => {
@@ -191,7 +240,7 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     other.dispose()
   })
 
-  it('EstimatedPlans targets its tabId rather than documents.active and updates disabled state reactively', async () => {
+  it('the estimate\'s chip targets its tabId rather than documents.active and updates disabled state reactively', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
     fixture.connect(connectionInfo('c1'))
@@ -206,48 +255,75 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: fixture as unknown as Workbench,
-        children: createElement(EstimatedPlans, { state, tabId: tabA.id, visible: true })
+        children: createElement('section', { 'data-output-owner': tabA.id }, createElement(EstimatedPlanChip, { state, tabId: tabA.id }))
       }))
     })
 
-    const btn = () => host.querySelector<HTMLButtonElement>('.estimated-plan-context button')!
-    expect(btn().disabled).toBe(false)
+    const chip = () => host.querySelector<HTMLButtonElement>('[data-estimated-plan-mode]')!
+    const btn = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Estimate in query session')!
+    // Never `disabled`: the button keeps the focus, and takes it back from a prompt of its query.
+    const unavailable = () => { expect(btn().disabled).toBe(false); return btn().getAttribute('aria-disabled') === 'true' }
+    expect(chip().textContent).toBe('Estimated · Isolated')
+    // A narrow pane cuts the chip's text off: its tooltip names the mode and the state whole.
+    expect(chip().title).toBe('How this plan was estimated: Isolated')
+    const draw = (value: EstimatedPlanState) => act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+      children: createElement('section', { 'data-output-owner': tabA.id }, createElement(EstimatedPlanChip, { state: value, tabId: tabA.id })) })))
+    for (const [value, status] of [[{ loading: true }, 'Compiling…'], [{ released: true }, 'Released'], [{ error: 'Failed' }, 'Unavailable']] as const) {
+      await draw({ requestId: 'req-1', mode: 'isolated', ...value })
+      expect([chip().textContent, chip().title]).toEqual([`Estimated · Isolated · ${status}`, `How this plan was estimated: Isolated · ${status}`])
+    }
+    await draw(state)
+    expect(btn()).toBeUndefined()
+    await act(async () => { chip().click() })
+    expect(document.body.textContent).toContain('Submitted SQL is compiled without execution')
+    // Drawn outside the output, the popover is still Tab A's: F5 in it runs that query.
+    btn().focus()
+    expect(host.contains(btn())).toBe(false)
+    expect(focusFacts(document.activeElement, undefined).activePanel).toBe('output')
+    expect(focusedOutputOwner(document.activeElement)).toBe(tabA.id)
+    expect(unavailable()).toBe(false)
 
     // Clicking Estimate in Tab A's pane must estimate tabA, NOT active tabB.
     await act(async () => { btn().click() })
     expect(estimateSpy).toHaveBeenCalledWith(tabA.id, 'session')
+    expect(btn()).toBeUndefined()
+    await act(async () => { chip().click() })
 
     // Disconnecting Tab A's connection disables Tab A's button reactively even though Tab B is active.
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: undefined }) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
 
     // Reattaching Tab A re-enables the button reactively.
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Running a document task disables the button reactively, and finishing re-enables it.
     const task = deferred<void>()
     let runningTask: Promise<void> | undefined
     await act(async () => { runningTask = fixture.documents.runTask(() => task.promise) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
     await act(async () => { task.resolve(); await runningTask })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Starting a query on Tab A disables Tab A's estimate button reactively even while Tab B stays idle.
     const pendingQuery = deferred<{ ok: true; value: QueryResult }>()
     fixture.api.execute.mockReturnValueOnce(pendingQuery.promise)
     let execPromise: Promise<void> | undefined
     await act(async () => { execPromise = fixture.queries.execute(tabA.id) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
+    estimateSpy.mockClear()
+    await act(async () => { btn().focus(); btn().click() })
+    expect(estimateSpy).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(btn())
     await act(async () => { pendingQuery.resolve({ ok: true, value: { status: 'completed', elapsedMs: 1, messages: [], resultSets: [] } as unknown as QueryResult }); await execPromise })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
 
     // Switching Tab A to BigQuery disables Tab A's estimate button reactively (SQL Server only).
     fixture.connect({ ...connectionInfo('bq1'), providerId: 'bigquery' })
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'bq1' }) })
-    expect(btn().disabled).toBe(true)
+    expect(unavailable()).toBe(true)
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
-    expect(btn().disabled).toBe(false)
+    expect(unavailable()).toBe(false)
   })
 
   it('restores the chosen execution per tab and grid selection and scroll per report across remounts', async () => {

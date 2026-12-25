@@ -1,9 +1,10 @@
 // Shares Pixi WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts
 // and spatial/camera math via plans/geometry.ts.
-import { CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js'
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle } from 'pixi.js'
 import { resourceKindLabel } from '../../../shared/deadlocks/parser'
 import type { DeadlockGraph } from '../../../shared/deadlocks/schema'
-import { composite, contrast, hexColor, opaqueHex } from '../../../shared/theme/color'
+import { iconStroke, svgIcons } from '../../../shared/icons'
+import { alpha, composite, contrast, hexColor, opaqueHex } from '../../../shared/theme/color'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import type { ColorKey } from '../../../shared/theme/registry'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
@@ -37,6 +38,7 @@ export interface DeadlockCanvasColors {
   readonly victimPillFg: string
   readonly survivorBg: string
   readonly survivorFg: string
+  readonly survivorBorder: string
   readonly ownerEdge: string
   readonly ownerBadgeBg: string
   readonly ownerBadgeFg: string
@@ -70,15 +72,17 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
   const warningFg = pick('warningForeground')
   const infoFg = colors.infoForeground ?? accent
 
-  const victimBg = opaqueHex(composite(hexColor(colors['statusPill.criticalBackground'] ?? pick('banner.errorBackground')), surface))
-  const victimFg = colors['statusPill.criticalForeground'] ?? errorFg
-  const victimPillBg = opaqueHex(composite(hexColor(pick('banner.errorBackground')), surface))
-  const victimPillFg = pick('banner.errorForeground')
+  // The victim's badge is the critical status pill; its header is a paler tint, so the badge shows on it.
+  const critical = hexColor(pick('statusPill.criticalBackground'))
+  const victimPillBg = opaqueHex(composite(critical, surface))
+  const victimPillFg = pick('statusPill.criticalForeground')
+  const victimBg = opaqueHex(composite(alpha(critical, 40), hexColor(headerBg)))
+  const victimFg = victimPillFg
   const survivorBg = opaqueHex(composite(hexColor(colors['statusPill.infoBackground'] ?? colors['badge.background'] ?? headerBg), surface))
   const survivorFg = colors['statusPill.infoForeground'] ?? infoFg
   const ownerBadgeBg = opaqueHex(composite(hexColor(colors['statusPill.infoBackground'] ?? headerBg), surface))
   const ownerBadgeFg = colors['statusPill.infoForeground'] ?? infoFg
-  const waiterBadgeBg = opaqueHex(composite(hexColor(colors['statusPill.warningBackground'] ?? colors['banner.warningBackground'] ?? victimBg), surface))
+  const waiterBadgeBg = opaqueHex(composite(hexColor(colors['statusPill.warningBackground'] ?? pick('banner.warningBackground')), surface))
   const waiterBadgeFg = colors['statusPill.warningForeground'] ?? warningFg
   const gridDot = pick('charts.canvasDots')
 
@@ -98,10 +102,11 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
     victimPillFg,
     survivorBg,
     survivorFg,
+    survivorBorder: survivorBg,
     ownerEdge: infoFg,
     ownerBadgeBg,
     ownerBadgeFg,
-    waiterEdge: errorFg,
+    waiterEdge: warningFg,
     waiterBadgeBg,
     waiterBadgeFg,
     gridDot
@@ -127,6 +132,7 @@ export function deadlockSystemColors({ text, canvas, gray, highlight }: SystemCo
     victimPillFg: text,
     survivorBg: canvas,
     survivorFg: text,
+    survivorBorder: text,
     ownerEdge: text,
     ownerBadgeBg: canvas,
     ownerBadgeFg: text,
@@ -164,6 +170,7 @@ function sameColors(a: DeadlockCanvasColors, b: DeadlockCanvasColors): boolean {
     && a.victimPillFg === b.victimPillFg
     && a.survivorBg === b.survivorBg
     && a.survivorFg === b.survivorFg
+    && a.survivorBorder === b.survivorBorder
     && a.ownerEdge === b.ownerEdge
     && a.ownerBadgeBg === b.ownerBadgeBg
     && a.ownerBadgeFg === b.ownerBadgeFg
@@ -172,6 +179,9 @@ function sameColors(a: DeadlockCanvasColors, b: DeadlockCanvasColors): boolean {
     && a.waiterBadgeFg === b.waiterBadgeFg
     && a.gridDot === b.gridDot
 }
+
+/** The victim badge's glyph: 12 px, as a small status pill's. */
+const victimGlyph = { path: new GraphicsPath(svgIcons.victim.path), size: 12 }
 
 export const deadlockCanvasScaleLimits = { min: 0.00001, max: 3 } as const
 
@@ -249,7 +259,8 @@ export class DeadlockCanvas {
   getCamera(): Camera { return { ...this.camera } }
 
   fit(): void {
-    this.setCamera(fit(this.options.layout.bounds, this.width, this.height), true)
+    // The layout's bounds have a margin around the cards already; a second one costs a short pane its readable text.
+    this.setCamera(fit(this.options.layout.bounds, this.width, this.height, 0), true)
   }
 
   zoom(factor: number): void {
@@ -457,14 +468,19 @@ export class DeadlockCanvas {
         if (this.camera.scale >= 0.3) {
           const spidTitle = proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
           const pillLabel = proc.isVictim ? 'VICTIM' : 'SURVIVOR'
-          const pillW = Math.ceil(CanvasTextMetrics.measureText(pillLabel, this.pillStyle).width) + 12
+          const glyphW = proc.isVictim ? victimGlyph.size + 4 : 0
+          const pillW = Math.ceil(CanvasTextMetrics.measureText(pillLabel, this.pillStyle).width) + 12 + glyphW
           const pillX = placed.x + placed.width - pillW - 10
           const pillY = placed.y + 6
 
           badgesGfx.roundRect(pillX, pillY, pillW, 18, 9)
             .fill({ color: proc.isVictim ? colors.victimPillBg : colors.survivorBg })
-            .stroke({ color: proc.isVictim ? colors.victimBorder : colors.ownerEdge, width: 1, alpha: 0.65 })
-          putLabel(`p:${proc.id}:pill`, pillLabel, pillX + 6, pillY + 2, this.pillStyle, proc.isVictim ? colors.victimPillFg : colors.survivorFg)
+          if (proc.isVictim) {
+            // Scaled before it is moved: Pixi applies each call after the ones before it.
+            const scale = victimGlyph.size / 16
+            badgesGfx.context.save().scale(scale).translate(pillX + 6, pillY + 3).path(victimGlyph.path).stroke({ color: colors.victimPillFg, width: iconStroke }).restore()
+          } else badgesGfx.stroke({ color: colors.survivorBorder, width: 1 })
+          putLabel(`p:${proc.id}:pill`, pillLabel, pillX + 6 + glyphW, pillY + 2, this.pillStyle, proc.isVictim ? colors.victimPillFg : colors.survivorFg)
 
           putLabel(
             `p:${proc.id}:title`,

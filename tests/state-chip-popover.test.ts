@@ -95,6 +95,19 @@ describe('StateChipPopover', () => {
     expect(trigger.classList.contains('state-chip-trigger')).toBe(false)
   })
 
+  it('belongs to the output its chip or control is in, and to none elsewhere', () => {
+    const popover = (label: string) => document.querySelector(`[aria-label="${label}"]`)!
+    const props = { open: true, onOpenChange: vi.fn(), tone: 'info', dismissOnOutsideClick: false } as const
+    const { host } = mountIn(document, createElement('div', null,
+      createElement('section', { 'data-output-owner': 't1' },
+        createElement(StateChipPopover, { ...props, triggerContent: 'chip', popoverAriaLabel: 'of a chip', children: 'text' }),
+        createElement('button', { id: 'verb' })),
+      createElement(StateChipPopover, { ...props, anchor: () => document.getElementById('verb'), popoverAriaLabel: 'of a control', children: 'text' }),
+      createElement(StateChipPopover, { ...props, triggerContent: 'chip', popoverAriaLabel: 'elsewhere', children: 'text' })))
+    expect(host.contains(popover('of a chip'))).toBe(false)
+    expect(['of a chip', 'of a control', 'elsewhere'].map(label => popover(label).getAttribute('data-output-owner'))).toEqual(['t1', 't1', null])
+  })
+
   it('closes a transient popover when another workspace covers its trigger, and keeps a pinned one', async () => {
     const layer = document.body.appendChild(document.createElement('div'))
     layer.className = 'workspace-layer'

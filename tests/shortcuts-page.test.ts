@@ -65,6 +65,31 @@ describe('Shortcuts draft', () => {
     // Locked keys cannot be removed.
     expect(removeRule(emptyShortcutFile, ruleOf(emptyShortcutFile, 'edit.copy', 'ctrl+c'), 'win32')).toBe(emptyShortcutFile)
   })
+  it('takes F5 from the editor or the output alone, and gives either back alone', () => {
+    const scopes = (draft: ShortcutFile) => rowOf(draft, 'query.execute').bindings.filter(binding => binding.label.text === 'F5' && binding.source === 'default').map(binding => binding.scopeTitle)
+    const ruleIn = (scope: string) => rowOf(emptyShortcutFile, 'query.execute').bindings.find(binding => binding.label.text === 'F5' && binding.scope === scope)!.rule
+    const output = removeRule(emptyShortcutFile, ruleIn('queryOutput'), 'win32')
+    expect(output.bindings).toEqual([{ command: 'query.execute', key: 'f5', scope: 'queryOutput', remove: true }])
+    expect(scopes(output)).toEqual(['SQL Query Editor'])
+    const both = removeRule(output, ruleIn('queryEditor'), 'win32')
+    expect(scopes(both)).toEqual([])
+    expect(scopes(restoreRule(both, ruleIn('queryOutput'), 'win32'))).toEqual(['Query Output'])
+    // A removal from before the output had the key takes both, and each comes back by itself.
+    const old = file([{ command: 'query.execute', key: 'f5', remove: true }])
+    expect(scopes(old)).toEqual([])
+    const editor = restoreRule(old, ruleIn('queryEditor'), 'win32')
+    expect(scopes(editor)).toEqual(['SQL Query Editor'])
+    expect(restoreRule(editor, ruleIn('queryOutput'), 'win32').bindings).toEqual([])
+    // Another command takes F5 in the grid, in the editor, or by an import: Execute keeps it elsewhere.
+    for (const scope of ['resultsGrid', 'global'] as const) {
+      const taken = assignShortcut(emptyShortcutFile, 'file.new', chords('f5'), scope, 'win32', verdictFor(emptyShortcutFile, 'file.new', chords('f5'), scope, 'win32').conflicts)
+      expect(effectiveRules('win32', taken).problems).toEqual([])
+      expect(scopes(taken), scope).toEqual(['SQL Query Editor', 'Query Output'])
+    }
+    const { conflicts } = verdictFor(emptyShortcutFile, 'file.new', chords('f5'), 'queryEditor', 'win32')
+    expect(scopes(assignShortcut(emptyShortcutFile, 'file.new', chords('f5'), 'queryEditor', 'win32', conflicts))).toEqual(['Query Output'])
+    expect(scopes(mergeImport(emptyShortcutFile, file([{ command: 'file.new', key: 'f5', scope: 'queryEditor' }]), 'win32'))).toEqual(['Query Output'])
+  })
   it('reassigns a conflicting key by removing it from the other command, or offers a narrower scope', () => {
     const verdict = verdictFor(emptyShortcutFile, 'file.saveAs', chords('ctrl+u'), 'global', 'win32')
     expect(verdict.verdict).toBe('conflict')
@@ -123,6 +148,9 @@ describe('Shortcuts draft', () => {
     const incoming = file([{ command: 'file.saveAs', key: 'mod+shift+e' }, { command: 'file.closeAll', key: 'mod+shift+e' }, { command: 'file.saveAs', key: 'mod+shift+e' }, { command: 'edit.copy', key: 'mod+c', remove: true }, { command: 'file.new', key: 'f12', remove: true }])
     const summary = importSummary(emptyShortcutFile, incoming, 'win32')
     expect([summary.added, summary.clashes, summary.ignored]).toEqual([4, 1, 2])
+    // Execute has F5 in the editor and the output, not in the grid.
+    const removal = (scope: 'queryOutput' | 'resultsGrid') => importSummary(emptyShortcutFile, file([{ command: 'query.execute', key: 'f5', scope, remove: true }]), 'win32').ignored
+    expect([removal('queryOutput'), removal('resultsGrid')]).toEqual([0, 1])
     expect(mergeImport(emptyShortcutFile, incoming, 'win32').bindings.filter(binding => binding.command === 'file.saveAs')).toHaveLength(1)
   })
   it('checks either mode against main\'s limits, Replace keeping the draft\'s unreadable records', () => {
@@ -363,6 +391,17 @@ describe('Shortcuts page', () => {
     await click(button('Reset Ctrl+Shift+E for Save As…'))
     expect(latest.bindings).toEqual([])
   })
+  it('names the scope at the buttons of a key the command has twice', async () => {
+    await render()
+    await search('query.execute')
+    await click(row('query.execute'))
+    expect([button('Remove F5'), !!button('Remove F5 (SQL Query Editor)'), !!button('Remove Ctrl+Enter')]).toEqual([undefined, true, true])
+    await click(button('Remove F5 (Query Output)'))
+    expect(latest.bindings).toEqual([{ command: 'query.execute', key: 'f5', scope: 'queryOutput', remove: true }])
+    expect(!!button('Restore F5 (Query Output)')).toBe(true)
+    await click(button('Reset F5 (Query Output) for Execute'))
+    expect(latest.bindings).toEqual([])
+  })
   it('keeps the focus beside a control its own action takes away or disables', async () => {
     const store = <T>(value: T) => ({ getSnapshot: () => value, subscribe: () => () => {} })
     const workbench = { settings: store({ values: defaultSettings }), keybindings: { ...store(0), getRevision: () => 0, lookup: () => undefined } } as unknown as Workbench
@@ -573,6 +612,17 @@ describe('Shortcuts page', () => {
     await click([...host.querySelectorAll('label')].find(item => item.textContent === 'Show other platforms')!.querySelector('input'))
     expect(row('file.saveAs', 0)?.getAttribute('aria-selected')).toBe('true')
     expect(q('section')?.getAttribute('aria-label')).toBe('Shortcuts for Save As…')
+  })
+  it('shows a key the command has in two scopes once for each platform, as the user\'s when one of them is', async () => {
+    // F5 is the editor's and the output's; the user has added Ctrl/⌘+Enter for the grid.
+    await render(file([{ command: 'query.execute', key: 'mod+enter', scope: 'resultsGrid' }]))
+    await search('query.execute')
+    await click([...host.querySelectorAll('label')].find(item => item.textContent === 'Show other platforms')!.querySelector('input'))
+    const cells = [...row('query.execute')!.querySelectorAll<HTMLElement>('td[data-copy]')].slice(1)
+    const drawn = cells.map(cell => [...cell.querySelectorAll('.shortcuts-keys')].map(keys => `${keys.textContent} ${keys.getAttribute('data-source')}`))
+    expect(cells.slice(0, 2).map(cell => cell.dataset.copy)).toEqual(Array(2).fill('Ctrl+Enter, F5, Ctrl+E'))
+    expect(drawn.slice(0, 2)).toEqual(Array(2).fill(['Ctrl+Enter user', 'F5 default', 'Ctrl+E default']))
+    expect([cells.length, drawn[2].filter(keys => keys === 'F5 default').length, drawn[2].filter(keys => keys.endsWith(' user')).length]).toEqual([3, 1, 1])
   })
   it('records keys without the search text it hides', async () => {
     // #228
