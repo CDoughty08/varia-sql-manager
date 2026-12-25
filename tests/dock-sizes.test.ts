@@ -138,7 +138,8 @@ describe('dock pane sizes', () => {
     // What a drag of the line between Object Explorer and the editor does.
     for (const [id, width] of [['explorer', 220], ['editor', 353]] as const) api.getPanel(id)!.group.api.setSize({ width })
     fitDock(api)
-    expect(widths()).toEqual([220, 353, 260])
+    // What Object Explorer gives up goes to Properties first, which has less than the user gave it.
+    expect(widths()).toEqual([220, 320, 293])
     after(694)
     after(1440)
     expect(widths()).toEqual([220, 888, 332])
@@ -177,6 +178,70 @@ describe('dock pane sizes', () => {
       expect(widths()).toEqual([220, 320, 484])
       resize(1700)
       expect(widths()).toEqual([300, 916, 484])
+    }
+  })
+
+  it('gives a pane its own width back when the drag that pushed it is undone, and leaves none to jump on the next resize or restart', () => {
+    const wide: Layout = [['explorer', 278], ['editor', 822], ['properties', 600]]
+    const both: Layout = [['explorer', 278], ['search', 400], ['editor', 422], ['properties', 600]]
+    const split: Layout = [['explorer', 278], [[[[['editor', 522], ['search', 300]], 396], ['variables', 240]], 822], ['properties', 600]]
+    type Drag = Record<string, number>
+    const cases: readonly (readonly [Layout, readonly (readonly [Drag, Drag])[]])[] = [
+      [wide, [
+        [{ explorer: 1000, editor: 320, properties: 380 }, { explorer: 1000, editor: 320, properties: 380 }],
+        [{ explorer: 278, editor: 1042, properties: 380 }, { explorer: 278, editor: 822, properties: 600 }]
+      ]],
+      [both, [
+        [{ explorer: 278, search: 200, editor: 320, properties: 902 }, { explorer: 278, search: 200, editor: 320, properties: 902 }],
+        [{ explorer: 278, search: 200, editor: 822, properties: 400 }, { explorer: 278, search: 400, editor: 622, properties: 400 }]
+      ]],
+      [split, [
+        [{ explorer: 700, properties: 420, editor: 320, search: 260 }, { explorer: 700, properties: 420, editor: 320, search: 260 }],
+        [{ explorer: 278, properties: 420, editor: 742, search: 260 }, { explorer: 278, properties: 600, editor: 522, search: 300 }]
+      ]]
+    ]
+    for (const [layout, drags] of cases) {
+      const api = dock(layout, 1700)
+      fitDock(api)
+      for (const [to, settled] of drags) {
+        const widths = (of = api) => Object.fromEntries(Object.keys(to).map(id => [id, boxes(of)[id]!.width]))
+        // Twice, so that the panes set first keep what they were given.
+        for (const [id, width] of [...Object.entries(to), ...Object.entries(to)]) api.getPanel(id)!.group.api.setSize({ width })
+        expect(widths()).toEqual(to)
+        fitDock(api)
+        expect(widths()).toEqual(settled)
+        for (const width of [1698, 1702, 1700]) {
+          api.layout(width, 636)
+          fitDock(api)
+          for (const [id, now] of Object.entries(widths())) expect(Math.abs(now - settled[id]!), `${id} at ${width}`).toBeLessThanOrEqual(2)
+        }
+        expect(widths()).toEqual(settled)
+        const saved = dockLayout(api), restored = dock(layout, 1700)
+        restored.fromJSON(saved)
+        restored.layout(1700, 636)
+        holdSavedWidths(restored, saved)
+        fitDock(restored)
+        expect(widths(restored)).toEqual(settled)
+        for (const of of [api, restored]) { of.layout(2600, 636); fitDock(of) }
+        expect(widths(restored)).toEqual(widths())
+        api.layout(1700, 636)
+        fitDock(api)
+      }
+    }
+  })
+
+  it('lands a pane where the compass showed it, also where the move gives a squeezed one its own width back', () => {
+    for (const target of ['explorer', 'variables']) {
+      const api = dock(under)
+      fitDock(api)
+      api.layout(833, 636)
+      fitDock(api)
+      expect(boxes(api).explorer!.width).toBeLessThan(278)
+      const { preview, after } = drop(api, 'properties', 'bottom', target)
+      expect(after.properties).toEqual(preview)
+      expect(after.explorer!.width).toBe(278)
+      fitDock(api)
+      expect(boxes(api)).toEqual(after)
     }
   })
 

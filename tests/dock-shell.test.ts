@@ -245,8 +245,8 @@ describe('DockShell shared outer dock', () => {
     expect([api.width, all()]).toEqual([711, 711])
     await dock.flush()
     const saved = (saveLayouts.mock.calls.at(-1) as unknown as [SsisLayoutState])[0].current!.grid
-    expect((saved.root.data as { size: number }[]).map(({ size }) => size)).toEqual([own[0], 320, own[2]])
-    expect(saved.width).toBe(own[0] + 320 + own[2])
+    expect((saved.root.data as { data: { initialWidth?: number } }[]).map(({ data }) => data.initialWidth)).toEqual([own[0], undefined, own[2]])
+    expect(saved.width).toBe(711)
     resize(1440)
     expect(widths()).toEqual(own)
     // Without Properties the others fit, each with its own least width again.
