@@ -229,8 +229,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   // --- Opening ---------------------------------------------------------------------------------------------------------
 
   /** Manage Schedules: the connection's Schedules document, brought forward if open. With `create`, a new schedule in its editor.
-   *  With `scheduleName` (Search Objects), selects that schedule once loaded. */
-  /** With `scheduleName` the document takes the focus: on that schedule, once it is read. */
+   *  With `scheduleName` (Search Objects), selects that schedule once loaded and takes the focus, on that schedule once it is read. */
   open(connectionId: string, create = false, scheduleName?: string): string {
     if (this.disposed) throw new Error('The Schedules document is not available.')
     const connection = this.options.connections.getSnapshot().find(item => item.id === connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected'))
@@ -533,13 +532,14 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   setView(id: string, view: SchedulesView): void { if (this.get(id)) this.patch(id, { view }) }
   setMode(id: string, mode: SchedulesMode): void { if (this.get(id)) this.patch(id, { mode }) }
   setSpan(id: string, span: TimelineSpan): void { if (this.get(id)) this.patch(id, { span }) }
-  /** The Timeline's Open: the job's document, on this document's connection. */
+  /** The Timeline's Open: the job's document, on this document's connection, with the focus. */
   openJob(id: string, name: string): void {
     const connectionId = this.connectionOf(id)
     if (!this.get(id)) return
     try {
       if (!connectionId || !this.live(id) || !this.options.openJob) throw new Error(schedulesText.disconnected)
       this.options.openJob(connectionId, name)
+      this.options.documents.focusActive()
     } catch (error) {
       this.patch(id, { error: fallback('SQL_ERROR', error instanceof Error ? error.message : schedulesText.openFailed) })
     }

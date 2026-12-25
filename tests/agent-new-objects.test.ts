@@ -315,6 +315,14 @@ describe('a new object\'s document', () => {
     fixture.jobDocuments.selectSchedule(job, 'pick:1')
     expect(required(fixture.jobDocuments.shownProblems(job))).toContain(scheduleNameField(key))
   })
+  it('New alert for this job opens New Alert with the focus', async () => {
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as unknown as AgentJobDocumentModel })
+    const host = await mount(fixture, JobDocument, fixture.jobDocuments.openJob('c1', 'Nightly')), focused: (string | undefined)[] = []
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-inspector-tab="notifications"]')!.click(); await settled() })
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === agentJobText.alertsNew)!.click(); await settled() })
+    expect(focused).toEqual(['agentAlert'])
+  })
   it('a job with a warning still says in Vitals that its new schedule needs a name, once, and on the schedule\'s row', async () => {
     // The last step goes to a next one that is not there: a warning, which does not stop Save.
     const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true, steps: [{ id: 1, name: 'Load', subsystem: 'TSQL', onSuccessAction: 3, onFailAction: 2 }] } as unknown as AgentJobDocumentModel }), service = fixture.jobDocuments

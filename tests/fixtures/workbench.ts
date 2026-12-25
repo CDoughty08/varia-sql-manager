@@ -124,8 +124,8 @@ import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperation
 import { focusJobActivity, JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
 import { SsisCandidateService } from '../../src/renderer/src/agent/SsisCandidateService'
 import { LaunchCapacity } from '../../src/renderer/src/services/launch-capacity'
-import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
-import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
+import { AgentRunService, focusAgentRun } from '../../src/renderer/src/agent/AgentRunService'
+import { FleetJobActivityService, focusFleetJobs } from '../../src/renderer/src/agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
 import { focusLogViewer, LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
@@ -139,7 +139,6 @@ import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentServ
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
 import { agentObjectsContribution } from '../../src/renderer/src/contributions/agent-objects'
-import { findInWindows, listFocus } from '../../src/renderer/src/core/focus'
 import { focusSchedules, SchedulesService } from '../../src/renderer/src/agent/SchedulesService'
 import { ProxyDocumentService } from '../../src/renderer/src/agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../../src/renderer/src/agent/CredentialDocumentService'
@@ -626,9 +625,9 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
     notify: toast => { notifications.notify(toast) },
     viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName),
-    focus: id => { if (typeof document !== 'undefined') listFocus(findInWindows(`[data-agent-run="${CSS.escape(id)}"]`))?.focus() }
+    focus: id => { if (typeof document !== 'undefined') focusAgentRun(id) }
   })
-  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
+  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications, focus: id => { if (typeof document !== 'undefined') focusFleetJobs(id) } })
   const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, notices: notifications, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('alert', id) } })

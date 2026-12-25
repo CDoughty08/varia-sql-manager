@@ -120,6 +120,32 @@ describe('Agent current run navigation', () => {
     expect(api.executeObjectAction).not.toHaveBeenCalled()
   })
 
+  it('gives the focus to the job a Fleet row opens, and to its own header once its last server is gone', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, documents, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('srv'), engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open(), handle = live.handles[0]!
+    handle.set({ status: 'live' })
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([[name, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', jobId, '2025-01-01', '']]) as never)
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const grid = host.querySelector<HTMLElement>('[role="grid"]')!, press = (key: string) => act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await settled() })
+    await act(async () => { documents.focusActive() })
+    expect(document.activeElement).toBe(grid)
+    const focused: (string | undefined)[] = [], focus = vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.kind) })
+    await press('ArrowDown')
+    await press('Enter')
+    expect(focused).toEqual(['agentJob'])
+    focus.mockRestore()
+    await act(async () => { documents.activate(documentId); connections.disconnected('srv'); await settled() })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(document.activeElement?.closest('.document-actions')).not.toBeNull()
+    expect(host.contains(document.activeElement)).toBe(true)
+  })
+
   it("greys View History in the Fleet monitor's More actions with the command's own reason, so a click never does nothing", async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

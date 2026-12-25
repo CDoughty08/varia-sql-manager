@@ -255,8 +255,12 @@ describe('shared control styles', () => {
     expect(value('.help-variants > [aria-hidden="true"]', 'visibility')).toBe('hidden')
     // A shorter pill in the room of the longest still ends at the card's edge.
     expect(value('.help-ssis-card-head > .help-variants', 'justify-items')).toBe('end')
-    // So does every other pill, group of pills or toggle, beside the title or below it.
-    expect(value('.help-ssis-card-head > :last-child:not(:first-child)', 'margin-inline-start')).toBe('auto')
+    // So does whatever follows a title or a row's label, beside it or on a line below, in every row that wraps.
+    const wrapping = base.filter(({ selector, declarations }) => selector.startsWith('.help-') && ['flex-wrap: wrap', 'justify-content: space-between'].every(wanted => declarations.some(({ property, value }) => `${property}: ${value}` === wanted)))
+    expect(wrapping.length).toBeGreaterThan(5)
+    const atEdge = base.find(({ selector }) => /^:is\(\.help-ssis-.*\) > :not\(:first-child\)$/.test(selector))!
+    expect(atEdge.declarations).toEqual([{ property: 'margin-inline-start', value: 'auto' }])
+    expect(/^:is\((.*?)\)/.exec(atEdge.selector)![1].split(', ').sort()).toEqual(wrapping.map(({ selector }) => selector).sort())
     expect(value('.help-ssis-card-head > .help-ssis-legend', 'justify-content')).toBe('flex-end')
     // In a step, which stacks its parts, a pill is as wide as its text.
     expect(value('.help-ssis-step-box > .help-ssis-pill', 'align-self')).toBe('flex-start')

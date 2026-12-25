@@ -5338,8 +5338,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; container: help-ssis-card / inline-size; }
 .help-ssis-split > .help-ssis-card, .help-ssis-trio > .help-ssis-card, .help-ssis-stack > .help-ssis-card { margin: 0; }
 .help-ssis-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
-/* What follows a card's title ends at the card's edge, beside it or on a line below, and so does a shorter pill in the room of the longest. */
-.help-ssis-card-head > :last-child:not(:first-child) { margin-inline-start: auto; }
+/* What follows a title or a row's label ends at the edge, beside it or on a line below, and so does a shorter pill in the room of the longest. */
+:is(.help-ssis-card-head, .help-ssis-hero-head, .help-ssis-compat-head, .help-ssis-cap-row, .help-ssis-hop, .help-ssis-diff-prop, .help-ssis-runbar) > :not(:first-child) { margin-inline-start: auto; }
 .help-ssis-card-head > .help-variants { justify-items: end; }
 .help-ssis-card-head > .help-ssis-legend { justify-content: flex-end; }
 .help-ssis-card-title { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }

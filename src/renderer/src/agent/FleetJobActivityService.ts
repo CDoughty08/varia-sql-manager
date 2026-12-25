@@ -25,6 +25,7 @@ import {
 import { liveProbes } from '../../../shared/live/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows, listFocus } from '../core/focus'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -93,6 +94,8 @@ export interface FleetJobActivityState {
   /** Optional explicit server scope when opened from Object Explorer multi-select (`fleetScopeId`), which its servers' reconnects keep; cleared by "Include all". */
   readonly scopedIds?: readonly string[]
 }
+
+export function focusFleetJobs(id: string): void { listFocus(findInWindows(`[data-agent-fleet="${CSS.escape(id)}"]`))?.focus() }
 
 export interface FleetJobActivityServiceOptions {
   readonly starts?: AgentJobStarts

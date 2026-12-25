@@ -169,8 +169,8 @@ import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { focusJobActivity, JobActivityService } from '../agent/JobActivityService'
 import { SsisCandidateService } from '../agent/SsisCandidateService'
 import { LaunchCapacity } from '../services/launch-capacity'
-import { AgentRunService } from '../agent/AgentRunService'
-import { FleetJobActivityService } from '../agent/FleetJobActivityService'
+import { AgentRunService, focusAgentRun } from '../agent/AgentRunService'
+import { FleetJobActivityService, focusFleetJobs } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { focusLogViewer, LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
@@ -211,7 +211,7 @@ import { NotificationService } from './notifications'
 import { ContextKeyService } from './contextkeys'
 import { onUnexpectedError } from './errors'
 import { EventBus } from './events'
-import { domFocusAdapter, findInWindows, isNode, listFocus, promptHoldsTab } from './focus'
+import { domFocusAdapter, findInWindows, isNode, promptHoldsTab } from './focus'
 import { InputModeService } from './input-mode'
 import { KeybindingService } from './keybindings'
 import { ProfilePeekService } from '../results/ProfilePeekService'
@@ -940,7 +940,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, connections, live, targetIdOf, owner: id => documentOwner(id, documents, panes, editorGroups), settings: () => settings.getSnapshot().values,
     focus: id => focusLater(() => findInWindows(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
     // AG-16: a session's Agent job link opens the job's document at its History (created below; called only later).
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history'); documents.focusActive() },
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
     // QOL-16: View Live Plan / View Cached Plan opens Showplan XML directly in Varia's Pixi Execution Plan tab.
     openPlan: (xml, title, connectionId, database) => {
       documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
@@ -1028,7 +1028,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('operators') })
   // The Schedules document (AG-6c): Manage Schedules, and New › Schedule… with a new schedule in its editor.
   const schedules = new SchedulesService({
-    api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name); documents.focusActive() },
+    api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) },
     focus: (id, target) => focusLater(() => { focusSchedules(id, target) })
   })
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('proxy') })
@@ -1053,14 +1053,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const agentRuns = new AgentRunService({
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
-    focus: id => focusLater(() => listFocus(findInWindows(`[data-agent-run="${CSS.escape(id)}"]`))?.focus()),
+    focus: id => focusLater(() => { focusAgentRun(id) }),
     notify: toast => { notifications.notify(toast) },
     viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
     starts,
-    focus: id => focusLater(() => listFocus(findInWindows(`[data-agent-fleet="${CSS.escape(id)}"]`))?.focus())
+    focus: id => focusLater(() => { focusFleetJobs(id) })
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, documents, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({

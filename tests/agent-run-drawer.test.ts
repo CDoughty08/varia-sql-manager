@@ -100,6 +100,28 @@ describe('a run in its own tab', () => {
     await act(async () => { await vi.waitFor(() => expect(fixture.agentRuns.get(id)).toMatchObject({ status: 'finished' })) })
     expect(document.activeElement).toBe(host.querySelector('[role="grid"]'))
   })
+  it('gives the focus to the tab that has the run already, from the one that finds it open', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    // Opened by a step's key, then by its outcome's: one run, which the first tab's read finds out.
+    const id = fixture.agentRuns.open('c1', { job, instance: 40 }, name), owner = fixture.agentRuns.open('c1', { job, instance: 41 }, name)
+    await act(async () => { fixture.documents.activate(id) })
+    const handle = (fixture.live.handles as FakeLiveHandle[]).filter(item => item.owner.key === 'agent-run:' + id).at(-1)!
+    await sample(handle, 1, { 0: [run(41, true)], 1: [step(40, 41), step(41, 41, true)] })
+    await vi.waitFor(() => expect(fixture.agentRuns.get(id)).toMatchObject({ status: 'duplicate', ownerId: owner }))
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(AgentRun, { documentId: id }) })))
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.id) })
+    await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Focus run')!.click() })
+    expect(focused).toEqual([owner])
+  })
 })
 
 describe('Job Activity Monitor run drawer', () => {
