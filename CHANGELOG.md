@@ -201,6 +201,7 @@
   copy's notice does not fold or move a tool, and neither pinning a column nor showing white space folds the
   tools while the summary has room to give. To make that room **Export All Results to Excel** is the first tool to move
   into **More**. In a pane too narrow for one row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
+  **Transposed** stays under the pointer when you press it, with **Headers** cut short beside it where room is tight.
 - **Headers and result tabs keep what matters:** A pinned, sorted or filtered column ends its name or type in an ellipsis
   instead of cutting it mid-word under the pin, arrow or funnel, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.
 - **One name for the main results tools:** **Cell Preview Panel**, **Column Profile**, **Row Size**, **Pivot Results**,

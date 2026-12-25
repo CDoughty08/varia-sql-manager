@@ -8,7 +8,7 @@ import { EventBus } from '../src/renderer/src/core/events'
 import type { DistinctList, ResultView } from '../src/renderer/src/results/ResultClient'
 import { CompareService } from '../src/renderer/src/results/CompareService'
 import { HighlightsService } from '../src/renderer/src/results/HighlightsService'
-import { emptyResultsText, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
+import { emptyResultsText, hasResultsView, outputViewOf, summaryRoom } from '../src/renderer/src/results/OutputPane'
 import { PivotService } from '../src/renderer/src/results/PivotService'
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import type { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
@@ -118,6 +118,27 @@ describe('closing one result', () => {
     }
     expect([...widthsAfter({})!]).toEqual([120])
     for (const next of [{ dataType: 'numeric' }, { maxLength: 17 }, { precision: 38 }, { scale: 6 }]) expect(widthsAfter(next), JSON.stringify(next)).toBeUndefined()
+  })
+  it('keeps the room of a long summary while the query runs again, and takes the new run\'s own once that ends', async () => {
+    const { client, results } = fixture()
+    const usual = ['Completed with errors', ' · 999,999 rows'], long = ['Completed with errors', ' · 1,203,299 rows']
+    const room = () => summaryRoom(results.getSnapshot().t1)
+    const end = async (id: string, resultId: number, rows: number) => {
+      const set = descriptor(resultId, { rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+      client.emit(id, { type: 'resultSet.opened', descriptor: set })
+      await results.finish('t1', id, { summary: summaryOf([set], { status: 'completedWithErrors' }) })
+    }
+    results.begin('t1', 'q1')
+    expect(room()).toEqual(usual)
+    await end('q1', 1, 1_203_299)
+    expect(room()).toEqual(long)
+    results.begin('t1', 'q2')
+    expect(room()).toEqual(long)
+    // Started again before that one ended, it still keeps it.
+    results.begin('t1', 'q3')
+    expect(room()).toEqual(long)
+    await end('q3', 3, 204)
+    expect(room()).toEqual(usual)
   })
   it('counts only the query\'s own rows in the run total: a derived result adds none', async () => {
     const { results, pivot, run, tab } = fixture()

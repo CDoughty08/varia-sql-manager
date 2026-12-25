@@ -2566,16 +2566,17 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Highlight', exact: true }).click()
   await page.getByRole('menu', { name: 'Highlight', exact: true }).getByRole('menuitem', { name: 'Yellow', exact: true }).click()
   await expect(grid().locator(gridPart.highlightedRow)).toHaveCount(1)
-  // A toolbar too narrow for every tool (Windows CI's display) folds Transposed into ⋯; the grid's menu has it too. Headers
-  // appearing beside it may fold both away once there, so Headers is then chosen from the grid's menu as well.
+  // A toolbar too narrow for every tool (Windows CI's display) folds Transposed into ⋯; the grid's menu has it too. Where
+  // there is no room for Headers beside it, Headers is chosen from the grid's menu as well.
   const headersTool = name => resultsToolbar(page).getByRole('button', { name: `Headers: ${name}`, exact: true })
   const byToolbar = await show('Transposed').isVisible()
   if (byToolbar) {
     await expect(show('Transposed')).toHaveAttribute('aria-pressed', 'false')
     await show('Transposed').click()
-    // Headers shows beside it, or there was no room for it and Transposed and Headers folded into ⋯ (the toolbar still fits).
-    await expect.poll(async () => await headersTool('Row number').isVisible() || /\bview\b/.test((await resultsToolbarFit(page)).fold)).toBe(true)
-    expect((await resultsToolbarFit(page)).fits).toBe(true)
+    // Headers shows beside it where there is room; it never folds Transposed away.
+    await expect(show('Transposed')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await resultsToolbarFit(page)).fits).toBe(true)
+    await expect(show('Transposed')).toBeVisible()
   } else await (await transposeMenu(cell(0, 0), 'Transposed', 'menuitemcheckbox')).click()
   const headersByToolbar = byToolbar && await headersTool('Row number').isVisible()
   await expect(turned()).toHaveCount(1)
@@ -3385,7 +3386,7 @@ try {
     await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors · 103,299 rows/) })
   }
   expect((await resultsToolbarFit(page)).fold).toContain('tight')
-  // Transposed adds the long Headers label: tools fold for it before the outcome loses a word.
+  // Transposed adds the long Headers label: Export and Tabs fold for it, and it is cut short, before the outcome loses a word.
   const transposeTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
   await resize(...fullSize)
   await transposeTool.click()
@@ -3441,8 +3442,37 @@ try {
   expect(upTo(await chosen(() => chooseSpace('Spaces')), 'White space')).toEqual(upTo(still, 'White space'))
   await chooseSpace('Off')
   expect(upTo(await chosen(() => pinName('Pin')), 'Choose Columns')).toEqual(upTo(still, 'Choose Columns'))
+  // Transposed comes and goes at one place: Headers beside it moves no tool up to it, a pinned column's label among them,
+  // so a second press there turns it off and never lands on another tool.
+  const turnTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
+  const throughTransposed = all => { const at = all.findIndex(tool => tool.startsWith('Transposed ')); return all.slice(1, at + 1) }
+  let turns = 0
+  for (const width of widths) {
+    const before = await places(width)
+    if (!await turnTool.isVisible()) continue
+    const box = await turnTool.boundingBox(), press = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await press()
+    await expect(turnTool).toHaveAttribute('aria-pressed', 'true')
+    expect(throughTransposed(await places(width)), `${width} px`).toEqual(throughTransposed(before))
+    expect((await resultsToolbarFit(page)).fits, `${width} px`).toBe(true)
+    await press()
+    await expect(turnTool).toHaveAttribute('aria-pressed', 'false')
+    expect(await places(width)).toEqual(before)
+    turns++
+  }
+  expect(turns).toBeGreaterThan(widths.length / 2)
   await pinName('Unpin')
   expect(await places(widths[0])).toEqual(still[0].slice(1))
+  // A run of a million rows that ended with errors has the longest summary: its tools keep their places through the next run too.
+  const longest = '-- varia-fake: sets=W1*1203299 messages=3 errors=2'
+  await run(longest)
+  const ended = await placesAt()
+  await writeFile(holdExecute, '')
+  await run(longest, { running: true })
+  await expect(pivotTool).toBeDisabled()
+  expect(await placesAt()).toEqual(ended)
+  await rm(holdExecute)
+  await expect(status()).toContainText(/^Completed with errors/)
   await resize(...fullSize)
   console.log('Results checks: the results toolbar keeps every tool in place while a query runs again, while a search counts and while a sort shows its progress, folds none for the label of a tool, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
 

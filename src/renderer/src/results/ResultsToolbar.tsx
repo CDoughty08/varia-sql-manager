@@ -121,7 +121,8 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
  * groups tighten (no icons beside them, the search box's magnifier and Previous and Next go: Enter, Shift+Enter and F3 still
  * step), then Transposed, Headers and Compare, then Sort text by, White space, and the Show group. The search field never
  * narrows past its placeholder until every group has folded, and the run summary keeps its outcome and rows until then, or
- * lends its rows' room to a tool's label (`lentRoom`); only then do they give up width. Search, Close Results
+ * lends its rows' room to a tool's label (`lentRoom`); only then do they give up width. Headers, which comes and goes at a
+ * click on Transposed, moves no tool up to it (`headersFit`). Search, Close Results
  * and ⋯ (which holds every tool) stay. The toolbar measures its own width, not the window's, so a pane docked beside the
  * editor or popped out into a window of its own folds as a narrow window does, whatever the fonts.
  */
@@ -210,13 +211,28 @@ export function lentRoom(head: HTMLElement, view: Window | null, headDisplay: st
   const outcome = unseenWidth(status, view, '::before')
   return Math.max(0, outcome + unseenWidth(status, view, '::after') - Math.max(summaryKeeps, outcome))
 }
-/** What the shown labels of the tools matching `selector` add to them: a trigger's text beside its icon, and Headers whole. */
+/** Under this width Headers would not show its own name whole: it is left to ⋯ and the grid's menu. */
+export const headersLeast = 88
+/** The space before it in its group (.results-toolbar .results-segments). */
+const headersGap = 2
+/**
+ * The folding, and Headers' width, once Headers joins a toolbar that without it folds to `fold`. Export and Tabs, which lie
+ * after it, make way for it; past that it gets the room there is, or none. It never tightens the groups or folds more of
+ * them: that would move or take away Transposed under the pointer that pressed it, and put another tool there.
+ * `rooms` is what each folding up to `tight` leaves Headers, its gap taken off.
+ */
+export function headersFit(fold: number, rooms: readonly number[], width: number): { readonly fold: number; readonly width: number } {
+  if (fold >= tightFold) return { fold, width: rooms[0] >= headersLeast ? Math.min(width, rooms[0]) : 0 }
+  for (let at = fold; at < rooms.length; at++) if (rooms[at] >= width - 0.5) return { fold: at, width }
+  const last = rooms.length - 1
+  return rooms[last] >= headersLeast ? { fold: last, width: rooms[last] } : { fold, width: 0 }
+}
+/** What the shown labels of the tools matching `selector` add to them: a trigger's text beside its icon. */
 export function labelWidth(element: HTMLElement, view: Window | null, selector: string): number {
   let sum = 0
   for (const tool of element.querySelectorAll<HTMLElement>(selector)) {
     const width = tool.getBoundingClientRect().width
     if (width <= 0) continue
-    if (tool.matches('.results-headers')) { sum += width; continue }
     const label = tool.querySelector(':scope > span:last-child')
     const style = view?.getComputedStyle(tool)
     if (label) sum += label.getBoundingClientRect().width + (parseFloat(style?.columnGap ?? '') || 0) + Math.max(0, (parseFloat(style?.paddingRight ?? '') || 0) - (parseFloat(style?.paddingLeft ?? '') || 0))
@@ -246,6 +262,9 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     // The labels' part of those widths, by fold.
     let normalLabels = 0
     let tightLabels: readonly number[] = []
+    // Headers whole, normal and tight, apart from those widths: the toolbar folds as it does without it.
+    let normalHeaders = 0
+    let tightHeaders = 0
     let lastFold = -1
     let lastHeadDisplay = ''
     let pendingFrame: number | undefined
@@ -259,6 +278,21 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     const updateMoreStop = (fold: number) => {
       const more = element.querySelector<HTMLButtonElement>('.results-more')
       if (more) more.tabIndex = resolveMoreTabIndex(element, fold)
+    }
+    const drawHeaders = (width?: number) => {
+      const headers = element.querySelector<HTMLElement>('.results-headers')
+      if (!headers) return
+      headers.style.display = width === 0 ? 'none' : ''
+      headers.style.maxWidth = width ? width + 'px' : ''
+    }
+    /** Headers' own width, whole, leaving it out of the toolbar for the measures that follow. */
+    const measureHeaders = () => {
+      const headers = element.querySelector<HTMLElement>('.results-headers')
+      if (!headers) return 0
+      drawHeaders()
+      const width = headers.getBoundingClientRect().width
+      drawHeaders(0)
+      return width
     }
     const fit = (remeasure = false) => {
       cancelPending()
@@ -281,22 +315,26 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
       let availNormal = lastFold >= tightFold ? avail - tightGain : avail
       if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeed(0) - 0.5)) {
         if (element.dataset.fold) element.dataset.fold = ''
+        normalHeaders = measureHeaders()
         availNormal = availableWidth(head, element, view, headDisplay)
         const need0 = element.scrollWidth
         const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-export'))
         const need2 = Math.max(0, need1 - widthWithGap(element, view, '.results-layout'))
         normalNeeds = [need0, need1, need2]
-        normalLabels = labelWidth(element, view, `${labelled}, .results-headers`)
+        normalLabels = labelWidth(element, view, labelled)
         normalOverflowing = normalNeed(0) > availNormal + 0.5
         avail = availNormal
         lastFold = 0
       }
       let fold = fitFold(index => normalNeed(index) > availNormal + 0.5, tightFold)
+      // What Headers could have at each folding up to 'tight', or at that one.
+      let rooms = normalNeeds.map(need => availNormal + lent - need - headersGap)
       if (fold === tightFold) {
         let availTight = lastFold >= tightFold ? avail : availNormal + tightGain
         if (!tightNeeds || (!tightOverflowing && availTight < tightNeed(0) - 0.5)) {
           const tightWords = foldWords(tightFold)
           if (element.dataset.fold !== tightWords) element.dataset.fold = tightWords
+          tightHeaders = measureHeaders()
           availTight = availableWidth(head, element, view, headDisplay)
           tightGain = Math.max(0, availTight - availNormal)
           const need3 = element.scrollWidth
@@ -305,11 +343,17 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
           const need6 = Math.max(0, need5 - widthWithGap(element, view, '.results-space'))
           tightNeeds = [need3, need4, need5, need6]
           const space = labelWidth(element, view, `.results-space${labelled}`), sort = labelWidth(element, view, `.results-sort${labelled}`)
-          tightLabels = [labelWidth(element, view, `${labelled}, .results-headers`), space + sort, space, 0]
+          tightLabels = [labelWidth(element, view, labelled), space + sort, space, 0]
           tightOverflowing = tightNeed(0) > availTight + 0.5
           lastFold = tightFold
         }
         fold = fitFold(index => tightNeed(index) > availTight + 0.5, tightNeeds.length) + tightFold
+        rooms = [availTight + lent - tightNeeds[0] - headersGap]
+      }
+      if (element.querySelector('.results-headers')) {
+        const whole = fold >= tightFold ? tightHeaders : normalHeaders, placed = headersFit(fold, rooms, whole)
+        fold = placed.fold
+        drawHeaders(placed.width < whole ? placed.width : undefined)
       }
       const words = foldWords(fold)
       if (element.dataset.fold !== words) element.dataset.fold = words
@@ -661,7 +705,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const activeTotalCols = activeEntry ? visibleColumnCount(activeEntry.descriptor) : 0
   const activeColLayout = activeEntry ? results.columnLayout(tabId, activeEntry.key) : undefined
   const columnsDisabled = gridDisabled || !!turned || !activeEntry || activeTotalCols === 0
-  const columnsModified = !columnsDisabled && !!activeColLayout && !isDefaultColumnLayout(activeColLayout, activeTotalCols)
+  // Its label stays while a transposed grid disables it, so turning a grid moves no tool.
+  const columnsModified = !gridDisabled && !!activeColLayout && !isDefaultColumnLayout(activeColLayout, activeTotalCols)
   const activeHiddenCount = columnsModified && activeColLayout ? activeColLayout.hidden.length : 0
   const activePinnedCount = columnsModified && activeColLayout ? activeColLayout.pinned.length : 0
   const activeVisibleCount = Math.max(0, activeTotalCols - activeHiddenCount)

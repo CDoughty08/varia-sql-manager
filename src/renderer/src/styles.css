@@ -1897,7 +1897,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-segments button.results-icon-toggle { padding: 0 4px; }
 .results-toolbar .results-segments { gap: 2px; padding: 0; border: 0; }
 .results-toolbar .results-segments button { height: 22px; }
-/* Headers, beside Transposed while the focused grid is drawn so: a long column name is cut short. */
+/* Headers, beside Transposed while the focused grid is drawn so: a long column name is cut short, and more so, down to
+   nothing, where the toolbar has less room for it (ResultsToolbar's headersFit). */
 .results-segments button.results-headers { max-width: 180px; padding: 0 4px 0 6px; }
 .results-segments button.results-headers > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Held off while a sort or filter is built (ResultOperations): dimmed, and a click is refused, not queued. */
@@ -1934,7 +1935,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    first in a narrow pane, down to the width of its whole placeholder and no further while a group is left to fold; then
    the toolbar folds (ResultsToolbar's toolbarFolds, by the toolbar's own width, so a narrow docked or popped-out pane folds
    as a narrow window does): Export goes, then Tabs, the groups tighten (the box's magnifier and its Previous and Next go while Clear
-   stays; Enter, Shift+Enter, F3 and Shift+F3 still step), then Transposed, Headers and Compare, Sort text by, White space
+   stays; Enter, Shift+Enter, F3 and Shift+F3 still step), then Transposed, Headers (which until then only takes the room there is) and Compare, Sort text by, White space
    and the Show group go. The ⋯ menu holds them all. */
 /* The shared search box (.search-field) with a count, steps and what to search; never narrower than its placeholder until all is folded. */
 .results-search { flex: 0 1 210px; gap: 3px; min-width: auto; }
@@ -2314,6 +2315,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-cn { unicode-bidi: isolate; font-weight: 600; }
 .rg-ch.unnamed .rg-cn, .rg[data-orientation='transposed'] .rg-rn.unnamed .rg-cn { font-weight: 400; }
 .rg-ct { margin-left: 6px; unicode-bidi: isolate; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-resultsGrid-headerDescriptionForeground); }
+/* No type, no gap: a header sized to its name alone has no room for one, and would end the name in an ellipsis. */
+.rg-ct:empty { margin-left: 0; }
 .rg-ch.sel .rg-ct { color: inherit; }
 .rg-ch.rg-ch-num { text-align: right; }
 /* A pinned, sorted, sorting or filtered header lays its parts out in flow, so its arrow (with a sort's order or

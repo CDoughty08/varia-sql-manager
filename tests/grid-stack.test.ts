@@ -193,6 +193,8 @@ describe('stacked result sets', () => {
     expect(value('.rs-caption', 'height')).toBe(gridLimits.captionHeight + 'px')
     expect(value('.rs-caption', 'box-sizing')).toBe('border-box')
     expect(value('.rg-ct', 'margin-left')).toBe(gridLimits.typeGap + 'px')
+    // A grid that shows no types sizes a header to its name alone, so the empty type takes no room from it.
+    expect(value('.rg-ct:empty', 'margin-left')).toBe('0')
     // The strip: 4 px padding above and below its 16 px line, and its 1 px top border.
     expect(value('.rg-strip', 'padding')).toBe('4px 8px')
     expect(value('.rg-strip', 'font')).toMatch(/\/16px /)

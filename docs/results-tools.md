@@ -639,12 +639,14 @@ count while a tool group is left to fold, a run that ended with errors too, and 
 batches of a script of several, then the time it ended (`at 22:44:51`), the duration, the bytes and cost of a BigQuery job,
 and last the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon. **Output
 progress** and the notice of a finished copy take their room from the summary while they show, so no tool folds or moves
-for them. The label of a tool that is not at its default (`1 pinned`, `Spaces`, `Headers: Id`) takes the room of the
+for them. The label of a tool that is not at its default (`1 pinned`, `Spaces`) takes the room of the
 summary's facts the same way, up to the outcome, so choosing one does not fold the toolbar while the summary has that room,
-and `Completed with errors` stays whole.
+and `Completed with errors` stays whole. **Transposed** stays where it was pressed: **Headers** beside it takes the same
+room and that of **Export All Results to Excel** and **Results as Tabs**, is cut short in less, and is left to **⋯** where
+too little remains.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
-result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last
+result arrives, and the summary keeps the room the last run's needed until the new run ends. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last
 run's rows needed when the columns are the same, and fit themselves to the new rows; widths you set are not carried over.
 
 Each toolbar folds to fit its own editor group. **Export All Results to Excel** moves to **⋯** (More results

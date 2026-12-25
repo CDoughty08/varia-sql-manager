@@ -324,6 +324,8 @@ export interface ResultJob {
   /** The job writes a grid drawn transposed: its progress counts the result's columns (its lines), not rows. */
   readonly columns?: boolean
 }
+/** What a run's summary says first: how it ended, and its rows. */
+export type EndedRun = Pick<TabResults, 'status' | 'closedFrom' | 'rowsRead' | 'multi' | 'parseOnly'>
 /** What the output pane shows for one query tab. */
 export interface TabResults {
   readonly queryId: string; readonly startedAt: number; readonly status: RunStatus
@@ -370,6 +372,8 @@ export interface TabResults {
   /** While a query runs again: Results, and Execution plan when it was there, as the run before left them. They keep their
    *  places until the run ends, so its output's tabs and tools do not come and go at every Execute. */
   readonly heldViews?: readonly OutputViewName[]
+  /** While a query runs again: how the run before ended, whose room its summary keeps until this one ends. */
+  readonly heldRun?: EndedRun
   /** The run was made with Discard results after execution on: its sets were read and none kept (plans are), so the
    *  Results view says so in place of grids, whatever the setting is now. */
   readonly discard?: true
@@ -551,6 +555,7 @@ interface Run {
   /** Its last entry was closed by `removeEntry`. */
   emptied: boolean
   readonly heldViews?: readonly OutputViewName[]
+  readonly heldRun?: EndedRun
   readonly discard: boolean
   readonly cellCaps?: CellCapLimits
   /** Lines written outside the execution (`addMessage`), after its own; the summary does not replace them. */
@@ -861,6 +866,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const shown = this.output?.get(tabId)
     const heldViews = !o.bare && !o.parseOnly && !o.multi && !o.discard && shown?.available.includes('results')
       ? shown.available.filter(view => view === 'results' || view === 'plan') : undefined
+    const heldRun: EndedRun | undefined = previous?.status === 'running' ? previous.heldRun : previous && {
+      status: previous.status, rowsRead: this.totalRows(previous), ...previous.closedFrom ? { closedFrom: previous.closedFrom } : {}, ...previous.multi ? { multi: previous.multi } : {}, ...previous.parseOnly ? { parseOnly: true as const } : {}
+    }
     this.disposeRun(tabId)
     this.clearJobNotice(tabId)
     this.selectionAnnounced.delete(tabId)
@@ -872,7 +880,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const run: Run = {
       tabId, bare: o.bare === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
       queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
-      completedBatches: 0, totalBatches: 0, view: multi || heldViews && shown?.view === 'results' ? 'results' : 'messages', manualView: false, ...heldViews ? { heldViews } : {}, strip: this.stripChoices.get(tabId) === true, stripManual: false,
+      completedBatches: 0, totalBatches: 0, view: multi || heldViews && shown?.view === 'results' ? 'results' : 'messages', manualView: false, ...heldViews ? { heldViews } : {}, ...heldRun ? { heldRun } : {}, strip: this.stripChoices.get(tabId) === true, stripManual: false,
       settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, ...o.parseOnly ? { parseOnly: true as const } : {}, notes: [], loads: new Map(),
       ...multi ? { multi } : {}, activeSummary: !!multi, rolledBackIds: new Map(), staleCombined: new Set(), baseCombineWarnings: [], combineWarnings: new Map(), combinedCounts: new Map(), combining: new Map()
     }
@@ -3967,7 +3975,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,
-      jobNotice: run.jobNotice?.text ?? '', sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.heldViews && run.status === 'running' ? { heldViews: run.heldViews } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
+      jobNotice: run.jobNotice?.text ?? '', sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.heldViews && run.status === 'running' ? { heldViews: run.heldViews } : {}, ...run.heldRun && run.status === 'running' ? { heldRun: run.heldRun } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
       ...run.messagesOnly ? { messagesOnly: true as const } : {}, ...run.loads.size ? { loads: run.loads } : {},
       ...run.multi ? { multi: run.multi } : {}, ...run.multiSummary ? { multiSummary: run.multiSummary } : {},
       ...run.parseSummary ? { parseSummary: run.parseSummary } : {},

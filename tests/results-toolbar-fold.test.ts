@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { stylesheetRules } from './fixtures/css-rules'
 import { motion, reducedMotion, reducedMotionRoot } from '../src/shared/theme/metrics'
 import { buildMenuModel, contextMenuIds } from '../src/shared/commands/menus'
-import { fitFold, foldWords, moreIsTabStop, summaryKeeps, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
+import { fitFold, foldWords, headersFit, headersLeast, moreIsTabStop, summaryKeeps, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
 import { jobText, progressPosition } from '../src/renderer/src/results/OutputPane'
 import { evaluateWhen } from '../src/shared/commands/when'
 import { menuMargin } from '../src/renderer/src/menus/geometry'
@@ -21,6 +21,19 @@ describe('results toolbar in a narrow pane', () => {
     // White space holds the toolbar's Tab stop; once it folds away, ⋯ takes the stop, so the toolbar stays reachable.
     expect(toolbarFolds.map((_, fold) => moreIsTabStop(fold + 1))).toEqual([false, false, false, false, false, true, true])
     expect(moreIsTabStop(0)).toBe(false)
+  })
+  it('gives Headers the room there is without tightening the tools before it or folding Transposed away', () => {
+    const tight = toolbarFolds.indexOf('tight') + 1
+    // Whole where it fits, Export and Tabs making way for it.
+    expect(headersFit(0, [140, 170, 200], 139)).toEqual({ fold: 0, width: 139 })
+    expect(headersFit(0, [100, 130, 160], 139)).toEqual({ fold: 2, width: 139 })
+    // Then cut short, then left to ⋯, in which case nothing folds for it.
+    expect(headersFit(1, [-20, 74, 104], 139)).toEqual({ fold: 2, width: 104 })
+    expect(headersFit(1, [-70, 24, headersLeast - 1], 139)).toEqual({ fold: 1, width: 0 })
+    // A toolbar already tight, or tighter, stays as it is.
+    expect(headersFit(tight, [300], 135)).toEqual({ fold: tight, width: 135 })
+    expect(headersFit(tight, [100], 135)).toEqual({ fold: tight, width: 100 })
+    expect(headersFit(tight + 1, [-5], 135)).toEqual({ fold: tight + 1, width: 0 })
   })
   it('keeps every tool in reach from the ⋯ menu, Results as Tabs first, acting on the toolbar\'s query', () => {
     expect(contextMenuIds).toContain('output.tools')

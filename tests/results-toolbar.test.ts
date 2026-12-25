@@ -132,6 +132,15 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(f.results.orientation(tabId, key).transposed).toBe(false)
   })
 
+  it('keeps a pinned column\'s label on Choose Columns, disabled, while the grid is transposed, so no tool after it moves', async () => {
+    const f = await setupToolbar()
+    const key = f.results.focusedEntry(f.tab.id)!.key, columns = () => f.container.querySelector<HTMLButtonElement>('.results-columns')!
+    await act(async () => { f.results.togglePinColumn(f.tab.id, key, 0) })
+    expect([columns().textContent, columns().disabled]).toEqual(['1 pinned', false])
+    await act(async () => { f.results.setOrientation(f.tab.id, key, { transposed: true }) })
+    expect([columns().textContent, columns().disabled]).toEqual(['1 pinned', true])
+  })
+
   it('stay compact at default and expand into tinted state chips when White space or Sort text by is non-default', async () => {
     const { commands, settings, trigger, menu, items, output, tab } = await setupToolbar()
     const execute = vi.spyOn(commands, 'execute')

@@ -309,6 +309,9 @@ try {
   await expect(sessionsGrid).toBeVisible()
   await expect(monitor().getByText(/^3 sessions · system sessions and Varia's own hidden$/)).toBeVisible()
   await expect(sessionsGrid.getByRole('gridcell', { name: 'svc_reporting', exact: true })).toBeVisible()
+  // A header sized to its name shows it whole where grids show no column types.
+  await expect.poll(() => sessionsGrid.locator(gridPart.columnHeader).filter({ visible: true }).evaluateAll(headers => ({
+    some: headers.length > 3, cut: headers.filter(header => !header.hasAttribute('aria-sort') && header.scrollWidth > header.clientWidth).map(header => header.textContent) }))).toEqual({ some: true, cut: [] })
   // The view chip goes to the backend as args: Blocked leaves the session waiting on 57.
   await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
   await expect(filters.getByRole('button', { name: 'Blocked', exact: true })).toHaveAttribute('aria-pressed', 'true')

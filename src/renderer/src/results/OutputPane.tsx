@@ -33,7 +33,7 @@ import MessagesView from './MessagesView'
 import ResultsToolbar from './ResultsToolbar'
 import OperationStrip from './OperationStrip'
 import { usePulse } from './usePulse'
-import type { OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
+import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
 import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, endedAt } from './status'
@@ -49,13 +49,30 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
   return { what: job.kind === 'save' ? `Saving${job.fileName ? ' ' + job.fileName : ''}…` : `Copying ${job.label}…`, done }
 }
 
-const usualOutcome = 'Completed with errors', usualRows = ' · 999,999 rows'
-/** The run summary in its room. Beside the results tools the room is that of the longest usual outcome and its rows, drawn
- *  unseen (styles.css), so no tool moves as a run counts its rows or ends with errors; a longer one asks for its own. */
-function RunStatus({ status, tone, sentence, icon, outcome, facts, rowsAt }: { status: string; tone: string; sentence: string; icon: IconId; outcome: string; facts: readonly string[]; rowsAt: number }) {
-  const needed = facts.slice(0, rowsAt + 1).map(fact => ' · ' + fact).join('')
-  const longer = needed !== '' && outcome.length + needed.length > usualOutcome.length + usualRows.length
-  return <span className="output-status run-status" data-status={status} data-tone={tone} title={sentence} data-room={longer ? outcome : usualOutcome} data-room-rows={longer ? needed : usualRows}>
+type SummaryRoom = readonly [outcome: string, rows: string]
+const usualRoom: SummaryRoom = ['Completed with errors', ' · 999,999 rows']
+const roomOf = (outcome: string, facts: readonly string[]): SummaryRoom => [outcome, facts.map(fact => ' · ' + fact).join('')]
+/** How a run's summary starts, on several servers or on one: the outcome, and the facts up to its rows. */
+function summaryStart(run: EndedRun): SummaryRoom {
+  if (hasMultiSummary(run)) return roomOf(multiOutcomeInfo(run).label, multiCounts(run))
+  const { outcome, facts } = runSummary({ status: run.status, closedFrom: run.closedFrom, elapsedMs: 0, rows: run.rowsRead, completedBatches: 0, totalBatches: 0, parseOnly: run.parseOnly })
+  return roomOf(outcome, facts.slice(0, 1))
+}
+function multiCounts(run: EndedRun): string[] {
+  const targets = run.multi!.targets, okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
+  return [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(run.rowsRead)} ${plural(run.rowsRead, 'row')}`]
+}
+/** The room a run's summary asks for beside the results tools: that of the longest usual outcome and its rows, so no tool
+ *  moves as a run counts its rows or ends with errors. A longer one asks for its own, and keeps it while the query runs
+ *  again (`heldRun`), so the tools do not unfold only to fold again when that run ends the same way. */
+export function summaryRoom(tab: EndedRun & Pick<TabResults, 'heldRun'>): SummaryRoom {
+  const rooms = [summaryStart(tab), ...tab.heldRun ? [summaryStart(tab.heldRun)] : []].filter(([, rows]) => rows !== '')
+  return rooms.reduce((most, room) => room.join('').length > most.join('').length ? room : most, usualRoom)
+}
+/** The run summary in its room, drawn unseen (styles.css). */
+function RunStatus({ tab, tone, sentence, icon, outcome, facts }: { tab: TabResults; tone: string; sentence: string; icon: IconId; outcome: string; facts: readonly string[] }) {
+  const [room, rows] = summaryRoom(tab)
+  return <span className="output-status run-status" data-status={tab.status} data-tone={tone} title={sentence} data-room={room} data-room-rows={rows}>
     <span className="run-summary">
       <span className="run-outcome"><Icon name={icon} spin={icon === 'loading'} /><strong>{outcome}</strong></span>{facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
     </span>
@@ -72,22 +89,20 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
   if (hasMultiSummary(tab)) {
     const outcome = multiOutcomeInfo(tab)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
-    const targets = tab.multi!.targets
-    const okCount = targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
-    const bytes = aggregateBytesProcessed(targets)
-    const facts = [`${formatCount(okCount)}/${formatCount(targets.length)} ${plural(targets.length, 'server')}`, `${formatCount(tab.rowsRead)} ${plural(tab.rowsRead, 'row')}`]
+    const bytes = aggregateBytesProcessed(tab.multi!.targets)
+    const facts = multiCounts(tab)
     if (bytes !== undefined) facts.push(processedFact(bytes, prices))
     facts.push(tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
     const time = tab.status === 'running' ? '' : endedAt(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
     const sentence = [outcome.label, ...facts].join(' · ')
-    return <RunStatus status={tab.status} tone={tone} sentence={sentence} icon={outcome.icon} outcome={outcome.label} facts={facts} rowsAt={1} />
+    return <RunStatus tab={tab} tone={tone} sentence={sentence} icon={outcome.icon} outcome={outcome.label} facts={facts} />
   }
   const summary = runSummary({
     status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
     bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
   })
-  return <RunStatus status={tab.status} tone={summary.tone} sentence={summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} rowsAt={0} />
+  return <RunStatus tab={tab} tone={summary.tone} sentence={summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} />
 }
 
 /** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
