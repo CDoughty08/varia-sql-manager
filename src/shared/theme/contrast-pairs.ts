@@ -52,7 +52,7 @@ function cellStacks(): ColorKey[][] {
  */
 const kitSurfaces: ColorKey[][] = [editor, panel, sideBar, widget, strip, ['documentTabs.background', 'documentTabs.activeBackground'], dock, treeHover, treeServer, treeActive, treeInactive, ...statusBars, tile, input]
 /** Where a server's color mark (or the neutral one) is drawn. */
-const serverMarkSurfaces: ColorKey[][] = [strip, ...(['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground'] as const).map(fill => [...strip, fill]),
+const serverMarkSurfaces: ColorKey[][] = [strip, ...(['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground', 'list.inactiveSelectionBackground'] as const).map(fill => [...strip, fill]),
   input, hovered('editor.background'), panel, editor, ['editor.background', 'list.hoverBackground'], ['menu.background'], ['menu.background', 'menu.selectionBackground'], widget, activeSelection]
 /** Chips, live labels and tiles sit in documents, panels, side bars and dialogs. */
 const contentSurfaces: ColorKey[][] = [editor, panel, sideBar, widget, dock, tile]
@@ -298,7 +298,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['titleBar.iconForeground'], titleBar),
   // A connection's edge stays on both status bars, and the backend's dot on the main one, in every state.
   ...graphic(['connection.red', 'connection.orange', 'connection.yellow', 'connection.green', 'connection.blue', 'connection.purple'], sideBar, strip, editor, widget, ...statusBars),
-  // A server's color mark: the query tab in each of its fills, the target button at rest and hovered, target rows and chips,
+  // A server's color mark: the query tab at rest, hovered, pinned and active (not the drop color, shown only during a drag), the target button at rest and hovered, target rows and chips,
   // Search Objects' server headings and list, and the dialogs' lists. The neutral mark is the only sign of a server without a color.
   ...graphic(['connection.default', ...connectionColorNames.map(name => `connection.${name}` as ColorKey)], ...serverMarkSurfaces),
   ...graphic(['connection.favoriteForeground'], widget),

@@ -84,8 +84,8 @@ describe('built-in theme contrast', () => {
     ]
     for (const pair of expected) expect(contrastPairs).toContainEqual(pair)
   })
-  it('holds a server\'s color mark, the neutral one included, to 3:1 on every query tab fill, the target button and the target list', () => {
-    const surfaces = [['documentTabs.background'], ...['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground'].map(fill => ['documentTabs.background', fill]),
+  it('holds a server\'s color mark, the neutral one included, to 3:1 on a query tab at rest, hovered, pinned and active, the target button and the target list', () => {
+    const surfaces = [['documentTabs.background'], ...['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground', 'list.inactiveSelectionBackground'].map(fill => ['documentTabs.background', fill]),
       ['input.background'], ['editor.background', 'button.secondaryHoverBackground'], ['panel.background'], ['editorWidget.background']]
     for (const name of ['default', ...connectionColorNames]) for (const background of surfaces) expect(contrastPairs).toContainEqual({ foreground: `connection.${name}`, background, minimum: 3 })
   })
