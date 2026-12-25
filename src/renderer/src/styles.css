@@ -3109,8 +3109,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-environment > .environment-tag { max-width: 5.6em; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .query-status-server:has(~ .query-status-database) { display: none; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) :is(.query-status-server ~ .query-status-database, .query-status-server + .query-status-login + .status-spid-room + .query-status-segment)::before { content: none; }
-}
-@media (max-width: 460px) {
   .status-bar:not(.query-popout-footer) .editor-status-sql > [data-icon] + span { display: none; }
   /* With no script running, its place leaves its room to the connection. */
   .status-bar:not(.query-popout-footer) > .status-scripting:empty { margin: 0; padding: 0; }

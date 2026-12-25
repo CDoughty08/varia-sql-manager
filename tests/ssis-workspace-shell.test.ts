@@ -543,8 +543,8 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
   })
 
   it('says on the SQL Workbench tab that a query runs, or has finished, behind SSIS Studio until it is shown', () => {
-    const fixture = workbenchFixture(), queries = new SnapshotStore<Readonly<Record<string, { readonly running?: object }>>>({})
-    const publish = (value: Readonly<Record<string, { readonly running?: object }>>) => act(() => { (queries as unknown as { publish(next: typeof value): void }).publish(value) })
+    const fixture = workbenchFixture(), queries = new SnapshotStore<Readonly<Record<string, { readonly running?: { readonly gated?: true } }>>>({})
+    const publish = (value: Readonly<Record<string, { readonly running?: { readonly gated?: true } }>>) => act(() => { (queries as unknown as { publish(next: typeof value): void }).publish(value) })
     const popped = new Set<string>()
     const workbench = { ...fixture, queries, editorGroups: { windowOf: (id: string) => popped.has(id) ? 'window-2' : undefined } } as unknown as Workbench
     const host = document.createElement('div')
@@ -574,6 +574,16 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       expect(state()).toEqual(running)
       publish({ a: {} })
       expect(state()).toEqual(none)
+      // Waiting at its own prompt, nothing has been sent: it neither runs nor, once declined or blocked, has finished.
+      publish({ b: { running: { gated: true } } })
+      expect(state()).toEqual(none)
+      publish({ b: {} })
+      expect(state()).toEqual(none)
+      publish({ b: { running: { gated: true } } })
+      publish({ b: { running: {} } })
+      expect(state()).toEqual(running)
+      publish({ b: {} })
+      expect(state()).toEqual(finished)
     } finally {
       act(() => { root.unmount() })
       host.remove()

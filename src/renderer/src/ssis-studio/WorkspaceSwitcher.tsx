@@ -10,10 +10,11 @@ import TabLabel from '../kit/TabLabel'
 /**
  * What queries do while the main window shows SSIS Studio: `running` while any runs, also one in a window of its own, and
  * `finished` once one in SQL Workbench has ended unseen, until that is shown again. One in its own window ends in sight.
+ * A run still waiting at its own prompt or checks counts as neither: nothing of it has been sent.
  */
 function useHiddenRun(hidden: boolean): 'running' | 'finished' | undefined {
   const { queries, editorGroups } = useWorkbench()
-  const running = useServiceSelector(queries, snapshot => Object.keys(snapshot).filter(id => snapshot[id]?.running).sort().join('\n'))
+  const running = useServiceSelector(queries, snapshot => Object.keys(snapshot).filter(id => { const run = snapshot[id]?.running; return run && !run.gated }).sort().join('\n'))
   const before = useRef<readonly string[]>([])
   const [finished, setFinished] = useState(false)
   useEffect(() => {
