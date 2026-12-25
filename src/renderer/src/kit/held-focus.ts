@@ -1,4 +1,6 @@
-import { useEffect, useRef, type FocusEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, type FocusEvent } from 'react'
+import { windows } from '../core/windows'
+import type { DocumentService } from '../services/documents'
 
 /**
  * Keeps the keyboard focus in part of a document while a save or a read turns its controls off, draws them anew or takes them away, each of
@@ -49,4 +51,18 @@ export function useFocusNext(): (find: () => HTMLElement | null | undefined) => 
     if (target && !target.matches(':disabled')) target.focus()
   })
   return find => { next.current = find }
+}
+
+/**
+ * For a document that opens before its first read, with the focus on a tab or a header button until then: the document puts it where it belongs
+ * once `read`, unless the user has pressed something meanwhile or is in another document. Its window stays where it is, behind another application too.
+ */
+export function useFocusWhenRead(documents: Pick<DocumentService, 'focusAfterRead'>, documentId: string, read: boolean): void {
+  const waiting = useRef<number | undefined>(read ? undefined : windows.inputRevision)
+  useLayoutEffect(() => {
+    if (!read || waiting.current === undefined) return
+    const untouched = waiting.current === windows.inputRevision
+    waiting.current = undefined
+    if (untouched) documents.focusAfterRead(documentId)
+  }, [documentId, documents, read])
 }

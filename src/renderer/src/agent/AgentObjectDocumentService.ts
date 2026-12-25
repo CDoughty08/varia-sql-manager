@@ -11,6 +11,7 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -28,6 +29,21 @@ import type { QueryDocument } from '../documents'
 import { forgetFields, leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
+
+/** The attribute that names each document's frame, and what takes the focus in it. */
+const agentObjectFocus = {
+  alert: ['data-agent-alert', '[data-agent-object-focus]'],
+  operator: ['data-agent-operator', '[data-agent-object-focus]'],
+  operators: ['data-agent-operators', '[data-cell][tabindex="0"]'],
+  proxy: ['data-agent-proxy', '[data-agent-proxy-focus]'],
+  credential: ['data-credential', '[data-credential-focus]']
+} as const
+export type AgentObjectKind = keyof typeof agentObjectFocus
+/** Puts the focus in one of these documents: the first field of a new object or the operators grid's cell, else its section's tab, as until its first read. */
+export function focusAgentObject(kind: AgentObjectKind, id: string): void {
+  const [attribute, target] = agentObjectFocus[kind], root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
+  ;(root?.querySelector<HTMLElement>(`${target}:not(:disabled)`) ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
+}
 
 export type AgentObjectDocumentPhase = 'loading' | 'loadFailed' | 'ready' | 'saving'
 export interface AgentObjectDocumentState<Model, Draft> {

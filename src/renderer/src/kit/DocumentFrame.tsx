@@ -277,9 +277,10 @@ export function DocumentFrameView(props: DocumentFrameViewProps) {
 /**
  * The sections in one scrolling column. Choosing one in the list scrolls its heading to the top; scrolling marks the
  * section in view, checked once a frame. Near the end, where the last sections cannot reach the top, the one chosen
- * stays marked (`spySection`).
+ * stays marked (`spySection`). `lead` is an introduction above the first section, which scrolls with it: going to the
+ * first section shows both.
  */
-export function DocumentSections({ id, title, sections, brief = false, frame, onFrame }: { readonly id: string; readonly title: string; readonly sections: readonly FrameSection[]; readonly brief?: boolean; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void }) {
+export function DocumentSections({ id, title, lead, sections, brief = false, frame, onFrame }: { readonly id: string; readonly title: string; readonly lead?: ReactNode; readonly sections: readonly FrameSection[]; readonly brief?: boolean; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void }) {
   const content = useRef<HTMLDivElement>(null)
   // The latest frame and handler for the scroll callback, which runs a frame after the render that set it up.
   const latest = useRef({ frame, onFrame, sections, brief })
@@ -312,20 +313,21 @@ export function DocumentSections({ id, title, sections, brief = false, frame, on
       reveal.current = marked
     }
   }
+  const topOf = (section: string, element: HTMLElement) => lead !== undefined && section === sections[0].id ? 0 : element.offsetTop
   // After a choice has rendered (a collapsed section opens first), its heading goes to the top of the column.
   useLayoutEffect(() => {
     const target = reveal.current, column = content.current
     if (!target || !column || !sections.some(section => section.id === target)) return
     reveal.current = undefined
     const element = column.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, target))}`)
-    if (element) column.scrollTop = element.offsetTop
+    if (element) column.scrollTop = topOf(target, element)
   })
   const choose = (section: string) => {
     restoring.current = false
     chosen.current = section
     const element = content.current?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section))}`)
     // An open section scrolls now; a collapsed one once it has opened (the render that opens it runs the effect above).
-    if (element && content.current && !frame.collapsed.includes(section)) content.current.scrollTop = element.offsetTop
+    if (element && content.current && !frame.collapsed.includes(section)) content.current.scrollTop = topOf(section, element)
     else reveal.current = section
     onFrame(selectSection(frame, sections, section))
   }
@@ -369,6 +371,7 @@ export function DocumentSections({ id, title, sections, brief = false, frame, on
       onPointerDownCapture={scrollInput}
       onKeyDown={scrollKey}
       role="region" aria-label={`${title} sections`} tabIndex={0}>
+      {lead}
       {sections.map(section => <FrameSectionView key={section.id} id={id} section={section} collapsed={frame.collapsed.includes(section.id)} onToggle={() => onFrame(toggleSection(frame, section.id))} />)}
     </div>
   </div>

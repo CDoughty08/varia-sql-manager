@@ -417,6 +417,8 @@ export function queryContribution(
       }
     }),
     commands.register('bigquery.resetTodaySpend', {
+      when: () => (bigQuerySpend?.getSnapshot().jobCount ?? 0) > 0,
+      unavailable: () => 'No BigQuery spend has been counted today.',
       run: () => {
         bigQuerySpend?.resetToday()
       }

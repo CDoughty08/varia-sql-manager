@@ -413,7 +413,7 @@ export function FleetSuspendSnapshotsChip() {
             <div className="fleet-snapshot-actions">
               {conn && <button type="button" className="primary" disabled={isBusy} onClick={() => {
                 setOpen(false)
-                try { workbench.jobActivity.open(conn.id) }
+                try { workbench.jobActivity.open(conn.id); workbench.documents.focusActive() }
                 catch (error) { workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Job Activity Monitor could not open.' }) }
               }}>Open Monitor</button>}
               <button type="button" disabled={isBusy} onClick={() => setConfirmDismissId(snap.id)}>Dismiss</button>

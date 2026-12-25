@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { actionsStubData, designerScript, installActionsStub } from './fixtures/actions-stub.mjs'
-import { activeDocument, activeDocumentName, backendReady, closeDocumentButton, connectDialogWindow, kindIcon, menuItemNames, openDocument, openDocuments, part, queryBar, submitConnect, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { activeDocument, activeDocumentName, backendReady, closeDocumentButton, connectDialogWindow, kindIcon, menuItemNames, openDocument, openDocuments, part, placesDuring, queryBar, seeToast, submitConnect, toastAnnouncer, toastMessage, toasts, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'table-designer-profile-'))
@@ -173,7 +173,12 @@ try {
     action: 'createTable', connectionId: expect.any(String), requestId: expect.any(String), target: { kind: 'database', name: 'AppData' },
     design: { schema: 'dbo', name: 'Orders', columns: [{ name: 'Id', type: { system: 'int' }, allowNulls: false, identity: { seed: '1', increment: '1' } }, { name: 'Name', type: { system: 'nvarchar', length: 50 }, allowNulls: true }], primaryKey: [0] }
   })
-  await expect(designer().getByRole('status').filter({ hasText: 'dbo.Orders was created. Changing an existing table in the designer is not available yet.' })).toBeVisible()
+  await seeToast(page, 'dbo.Orders was created.')
+  await designer().getByRole('button', { name: 'Read-only', exact: true }).click()
+  const why = page.getByRole('dialog', { name: 'Read-only', exact: true })
+  await expect(why).toHaveText('dbo.Orders was created. Changing an existing table in the designer is not available yet.')
+  await page.keyboard.press('Escape')
+  await expect(why).toHaveCount(0)
   await expect(page.getByRole('tab', { name: 'server-a.AppData - dbo.Orders', exact: true })).toBeVisible()
   await expect(unsavedMark(activeDocument(page))).toHaveCount(0)
   await expect(rows().nth(0).getByRole('checkbox')).toBeDisabled()
@@ -202,13 +207,21 @@ try {
   await page.keyboard.press('Enter')
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
   await chooseName.getByLabel('Enter a name for the table:', { exact: true }).fill('Held')
-  await chooseName.getByRole('button', { name: 'OK', exact: true }).click()
   const stop = designer().getByRole('button', { name: 'Stop', exact: true })
-  await expect(stop).toBeVisible()
-  await stop.click()
-  // A Stop is the person's own: a status, not an error.
-  await expect(designer().getByRole('status').filter({ hasText: 'The save was stopped.' })).toHaveText('The save was stopped. SQL Server rolled back the table; nothing was created.')
-  await expect(designer().getByRole('alert')).toHaveCount(0)
+  const stopped = toasts(page).filter({ hasText: 'The save was stopped.' })
+  const gridPlaces = await placesDuring(grid(), async () => {
+    await chooseName.getByRole('button', { name: 'OK', exact: true }).click()
+    await expect(stop).toBeVisible()
+    await expect(designer().getByRole('status')).toHaveText('Saving the table…')
+    await stop.click()
+    // A Stop is the person's own: read politely, not as an error.
+    await expect(toastMessage(stopped)).toHaveText('dbo.Held: The save was stopped. SQL Server rolled back the table; nothing was created.')
+  })
+  expect(gridPlaces, 'nothing moves the column grid while a save runs, stops and says so').toHaveLength(1)
+  await expect(toastAnnouncer(page, true)).toHaveText('')
+  // Stop is gone, so the keyboard is back in the grid.
+  await expect(stop).toHaveCount(0)
+  await expect(grid()).toBeFocused()
   const held = (await stubCalls('actions.execute')).at(-1)
   expect(held).toMatchObject({ action: 'createTable', design: { name: 'Held' } })
   expect(await application.evaluate(() => globalThis.variaStub.cancels)).toContain(held.requestId)
@@ -236,15 +249,18 @@ try {
   await page.keyboard.type('Extra')
   await expect(grid().getByRole('textbox', { name: 'Column Name', exact: true })).toHaveValue('Extra')
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
-  await expect(designer().getByRole('alert')).toHaveText('An object named Taken already exists in schema dbo.')
+  const refused = toasts(page).filter({ hasText: 'An object named Taken already exists in schema dbo.' })
+  await expect(refused).toBeVisible()
   await expect(page.getByRole('dialog', { name: 'Choose Name', exact: true })).toHaveCount(0)
   const taken = (await stubCalls('actions.execute')).at(-1)
   expect(taken).toMatchObject({ action: 'createTable', design: { name: 'Taken', columns: [{ name: 'Id' }, { name: 'Extra' }], primaryKey: [] } })
   await expect(rows().nth(1).locator(part.designerText).first()).toHaveText('Extra')
   await tableProperties.getByLabel('(Name)', { exact: true }).fill('Fixed')
+  // The change answers the error, which goes.
+  await expect(refused).toHaveCount(0)
   await grid().focus()
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
-  await expect(designer().getByRole('status').filter({ hasText: 'dbo.Fixed was created.' })).toBeVisible()
+  await expect(toasts(page).filter({ hasText: 'dbo.Fixed was created.' })).toBeVisible()
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'createTable', design: { name: 'Fixed', columns: [{ name: 'Id' }, { name: 'Extra' }] } })
   console.log('Table designer checks: a retry after NAME_IN_USE sends the cell being typed, shows the error, and saves under a new name.')
 

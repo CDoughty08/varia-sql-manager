@@ -304,6 +304,7 @@ export const contextKeys = {
   ssisCanvasTargetIsScript: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component.' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },
+  outputGridHeader: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, and the commands for the whole result that More results tools also has." },
   outputGridComparison: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a comparison's results grid." },
   comparisonExactText: { type: 'boolean', scope: 'state', description: "That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle)." },
   comparisonOneRow: { type: 'boolean', scope: 'state', description: "That comparison shows one row per entry (its Layout is One row)." },

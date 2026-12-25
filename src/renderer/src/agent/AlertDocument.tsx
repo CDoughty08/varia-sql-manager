@@ -12,7 +12,7 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
-import { useFocusNext } from '../kit/held-focus'
+import { useFocusNext, useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
@@ -239,9 +239,10 @@ function History({ model }: { readonly model?: AgentAlertDocumentModel }) {
 }
 
 export default function AlertDocument({ documentId }: { documentId: string }) {
-  const { alertDocuments } = useWorkbench()
+  const { alertDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(alertDocuments)
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-alert-document" />
   const { model, draft } = state
   const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.shownProblems(state.id) as readonly AgentAlertProblem[]

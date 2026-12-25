@@ -11,6 +11,7 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField from '../kit/PropertyField'
@@ -119,7 +120,7 @@ function SidePane({ state, model, operator, service, onDelete }: { readonly stat
       { id: 'jobs', label: 'Jobs', value: String(uses.jobs), copyable: false }
     ]} />
     <p className="agent-operators-side-actions">
-      <button type="button" disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => operatorDocuments.open(connectionId, { kind: 'agentOperator', name: operator.name }), 'The operator could not be opened.') }}><Icon name="go-to-file" />Open Operator</button>
+      <button type="button" disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { operatorDocuments.open(connectionId, { kind: 'agentOperator', name: operator.name }); documents.focusActive() }, 'The operator could not be opened.') }}><Icon name="go-to-file" />Open Operator</button>
       <button type="button" title={testBlocked} disabled={!!testBlocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, operator)}><Icon name="mail" />Send test e-mail</button>
       {model.sysadmin && <button type="button" className="danger" disabled={!service.canReload(state.id) || !!deleteBlocked(state.changes, model)} title={deleteBlocked(state.changes, model)} onClick={onDelete}><Icon name="trash" />Delete &amp; reassign…</button>}
     </p>
@@ -195,7 +196,7 @@ function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: read
           : <table className="agent-table borderless">
             <thead><tr><th scope="col">Job</th><th scope="col">E-mail</th><th scope="col">Page</th><th scope="col"><span className="visually-hidden">Open</span></th></tr></thead>
             <tbody>{jobs.map(job => <tr key={job.id}><th scope="row">{job.name}</th><td>{job.email || '—'}</td><td>{job.page || '—'}</td>
-              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => jobDocuments.openJob(connectionId, job.name), 'The job could not be opened.') }}>Open job</button></td>
+              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => { jobDocuments.openJob(connectionId, job.name); documents.focusActive() }, 'The job could not be opened.') }}>Open job</button></td>
             </tr>)}</tbody>
           </table>}
       </section>
@@ -207,12 +208,13 @@ function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: read
 }
 
 export default function OperatorsDocument({ documentId }: { documentId: string }) {
-  const { operatorsDocuments, commands } = useWorkbench()
+  const { operatorsDocuments, documents: openDocuments, commands } = useWorkbench()
   const { documents } = useServiceSnapshot(operatorsDocuments)
   const [selected, setSelected] = useState<string>()
   const [activeTab, setActiveTab] = useState<'matrix' | 'jobs'>('matrix')
   const [chosen, setDialog] = useState<'delete' | 'recommended'>()
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   // Add recommended alerts from the Alerts folder asks for its dialog once the grid has read the server.
   const askable = !!state?.model?.sysadmin && !!state.model.alerts && !state.model.readOnly && state.changes === 0
   const dialog = chosen ?? (state?.ask && askable ? state.ask : undefined)
@@ -261,7 +263,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const tools = model?.sysadmin ? <span className="agent-operators-tools">
-    <button type="button" disabled={!operatorsDocuments.canReload(state.id) || !model.alerts || state.changes > 0} title={state.changes > 0 ? agentObjectText.saveFirst : undefined} onClick={() => setDialog('recommended')}><Icon name="check" />Add Recommended Alerts…</button>
+    <button type="button" disabled={!operatorsDocuments.canReload(state.id) || !model.alerts || state.changes > 0} title={state.changes > 0 ? agentObjectText.saveFirst : undefined} onClick={() => setDialog('recommended')}><Icon name="add" />Add Recommended Alerts…</button>
     <button type="button" onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
   </span> : null
   return <>

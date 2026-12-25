@@ -423,8 +423,8 @@ function contextKeysEqual(a: ContextKeys, b: ContextKeys): boolean {
  */
 export class ContextKeyService implements Disposable {
   private listeners = new Set<() => void>()
-  private keyListeners = new Set<() => void>()
-  private lastKeys?: ContextKeys
+  /** Listeners of the computed keys, by the workspace whose keys they hear (`undefined`: the active window's). */
+  private readonly keyListeners = new Map<WorkspaceId | undefined, { readonly listeners: Set<() => void>; last: ContextKeys }>()
   private readonly caches = new Map<WorkspaceId, { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }>()
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly options: ContextKeyOptions) {
@@ -476,12 +476,13 @@ export class ContextKeyService implements Disposable {
     for (const listener of [...this.listeners]) {
       try { listener() } catch (error) { onUnexpectedError(error) }
     }
-    if (!this.keyListeners.size) return
-    const next = this.getState()
-    if (this.lastKeys && contextKeysEqual(this.lastKeys, next)) return
-    this.lastKeys = next
-    for (const listener of [...this.keyListeners]) {
-      try { listener() } catch (error) { onUnexpectedError(error) }
+    for (const [workspace, scope] of [...this.keyListeners]) {
+      const next = this.getState(workspace)
+      if (contextKeysEqual(scope.last, next)) continue
+      scope.last = next
+      for (const listener of [...scope.listeners]) {
+        try { listener() } catch (error) { onUnexpectedError(error) }
+      }
     }
   }
   /** Fires on any backing store emission (used by MenuStatePublisher for non-key command availability such as Reopen Closed Query). */
@@ -489,14 +490,17 @@ export class ContextKeyService implements Disposable {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
-  /** Fires only when the computed `ContextKeys` actually change, avoiding fanout across command hooks on unrelated store updates. */
-  subscribeKeys(listener: () => void): () => void {
-    if (!this.keyListeners.size) this.lastKeys = this.getState()
-    this.keyListeners.add(listener)
+  /** Fires only when the computed `ContextKeys` actually change, avoiding fanout across command hooks on unrelated store updates.
+   *  With `workspace`, those are that workspace's keys, whichever window is active. */
+  subscribeKeys(listener: () => void, workspace?: WorkspaceId): () => void {
+    let scope = this.keyListeners.get(workspace)
+    if (!scope) this.keyListeners.set(workspace, scope = { listeners: new Set(), last: this.getState(workspace) })
+    const { listeners } = scope
+    listeners.add(listener)
     return () => {
-      this.keyListeners.delete(listener)
-      if (!this.keyListeners.size) this.lastKeys = undefined
+      listeners.delete(listener)
+      if (!listeners.size && this.keyListeners.get(workspace)?.listeners === listeners) this.keyListeners.delete(workspace)
     }
   }
-  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.caches.clear(); this.lastKeys = undefined }
+  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.caches.clear() }
 }

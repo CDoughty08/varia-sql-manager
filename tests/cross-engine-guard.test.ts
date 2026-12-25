@@ -2023,7 +2023,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
 
     const prodStatusView = await mountReal(createElement(QueryStatusBar, { tab: prodTab, variant: 'bar' }))
     const prodStatusEl = prodStatusView.host.querySelector<HTMLElement>('.query-status-bar')!
-    expect(prodStatusEl.style.borderTop).toContain('var(--varia-connection-red)')
+    expect(prodStatusEl.style.getPropertyValue('--status-accent')).toBe('var(--varia-connection-red)')
 
     // Cross-Engine fallback (no Production targets) -> var(--varia-connection-purple) on all 3 surfaces.
     const crossTabView = await mountReal(createElement(DocumentTab, makeTabProps(crossTab.id)))
@@ -2038,7 +2038,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
 
     const crossStatusView = await mountReal(createElement(QueryStatusBar, { tab: crossTab, variant: 'bar' }))
     const crossStatusEl = crossStatusView.host.querySelector<HTMLElement>('.query-status-bar')!
-    expect(crossStatusEl.style.borderTop).toContain('var(--varia-connection-purple)')
+    expect(crossStatusEl.style.getPropertyValue('--status-accent')).toBe('var(--varia-connection-purple)')
   })
 
   it('Finding 2: clearDetachedRow deletes the entry from tab.multiTargets so disconnecting the live server never resurrects a ghost Disconnected row', async () => {

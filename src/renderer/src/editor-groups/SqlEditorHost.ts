@@ -123,9 +123,11 @@ export class SqlEditorHost {
     }
   }
 
-  /** The status bar's Ln and Col follow the active document's editor globally AND each popout's active editor locally. */
+  /** Each window's Ln and Col follow the editor that window shows: the main one's does not follow a query window's. */
   followStatus(): void {
-    const globalEditor = this.workbench.documents.boundEditor
+    const { documents } = this.workbench, { activeId } = documents.getSnapshot()
+    const elsewhere = !!activeId && [...this.panes.values()].some(pane => !!pane.windowId && !!pane.api.getPanel(activeId))
+    const globalEditor = elsewhere ? documents.editorOf(this.panes.get(paneKey(undefined))?.api.activePanel?.id ?? '') : documents.boundEditor
     if (this.globalStatus?.editor !== globalEditor) {
       this.globalStatus?.binding.dispose()
       this.globalStatus = globalEditor ? { editor: globalEditor, binding: this.workbench.editorStatus.bindEditor(globalEditor) } : undefined

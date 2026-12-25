@@ -4,6 +4,7 @@
 // when it shows; each tick swaps in a newly sampled table. Sparklines (a tile's trace) have
 // no legend, labels, crosshair or table, and take no focus; the tile around them says the value.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import type { LiveProbeId } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table'
 import type { ChartSurface } from '../../../shared/theme/charts'
@@ -35,9 +36,11 @@ export interface LiveChartProps {
   /** Whether the table shows instead of the plot; the chart keeps this itself unless it is given. */
   readonly tableShown?: boolean
   readonly onTableShownChange?: (shown: boolean) => void
-  /** The "View as table" button under the plot; true by default. A document that offers the command from its catalogue
-   *  instead passes false, and drives the table with `tableShown`. */
+  /** The "View as table" button under the plot; true by default. A document that offers the choice elsewhere (its catalogue,
+   *  a card's title row with ChartTableToggle) passes false, and drives the table with `tableShown`. */
   readonly tableToggle?: boolean
+  /** Where the table's caption goes instead of over its rows (a card's title row): the rows have the whole plot then. */
+  readonly captionSlot?: HTMLElement | null
   readonly className?: string
   /** The chart's view once it exists, and undefined when it goes: for a tile's headline value, or tests. */
   readonly onView?: (view: ChartView | undefined) => void
@@ -64,8 +67,13 @@ export function ChartLineSwatch({ at, color, width = 2 }: { readonly at: number;
   </svg>
 }
 
+/** Swaps a chart's plot and its table. It says what a press shows, and keeps the room of either label. */
+export function ChartTableToggle({ shown, onToggle }: { readonly shown: boolean; readonly onToggle: () => void }) {
+  return <button type="button" className="live-chart-toggle" data-label={shown ? 'View as table' : 'View as chart'} onClick={onToggle}>{shown ? 'View as chart' : 'View as table'}</button>
+}
+
 export function LiveChart(props: LiveChartProps) {
-  const { handle, probe, title, scale, window, variant = 'chart', labels, surface, link, tableRows, className, onView, onTableShownChange, tableToggle = true } = props
+  const { handle, probe, title, scale, window, variant = 'chart', labels, surface, link, tableRows, className, onView, onTableShownChange, tableToggle = true, captionSlot } = props
   const { theme, live } = useWorkbench()
   const series = useMemo(() => props.series.slice(0, chartLimits.series), [props.series])
   const rootRef = useRef<HTMLDivElement>(null), canvasRef = useRef<HTMLCanvasElement>(null), viewRef = useRef<ChartView | undefined>(undefined)
@@ -147,6 +155,7 @@ export function LiveChart(props: LiveChartProps) {
   const chart = variant === 'chart'
   const legend = useMemo(() => series.map((entry, at) => ({ ...entry, at })), [series])
   const tableOn = chart && tableShown
+  const caption = table.total === 0 ? 'no samples yet' : `${table.shown < table.total ? `${table.shown} of ${table.total}` : table.total} samples, newest first`
   return <div ref={rootRef} className={`live-chart${className ? ' ' + className : ''}`} data-variant={variant} data-table={tableOn ? '' : undefined}>
     {chart && series.length > 1 && <ul className="live-chart-legend" aria-label={`${title} series`}>
       {legend.map(entry => <li key={entry.index}>
@@ -155,11 +164,11 @@ export function LiveChart(props: LiveChartProps) {
     </ul>}
     <canvas ref={canvasRef} className="live-chart-canvas" tabIndex={chart ? 0 : undefined} onKeyDown={chart ? keyDown : undefined} />
     {tableOn && <div className="live-chart-table-wrap">
-      <p className="live-chart-table-caption">{table.total === 0 ? `${title}: no samples yet` : `${title}: ${table.shown < table.total ? `${table.shown} of ${table.total}` : table.total} samples, newest first`}</p>
+      {captionSlot ? createPortal(<span title={caption}>{caption}</span>, captionSlot) : <p className="live-chart-table-caption">{`${title}: ${caption}`}</p>}
       <div ref={setRoom} className="live-chart-table-room">
         {roomHeight !== undefined && <LocalGrid table={table.data} label={`${title} table`} preset="card" sortable={false} maxRows={maxRows} state={gridState} empty="No samples yet." />}
       </div>
     </div>}
-    {chart && tableToggle && <button type="button" className="live-chart-toggle" aria-pressed={tableShown} onClick={toggleTable}>View as table</button>}
+    {chart && tableToggle && <ChartTableToggle shown={tableShown} onToggle={toggleTable} />}
   </div>
 }

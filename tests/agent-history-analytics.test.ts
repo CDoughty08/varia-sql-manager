@@ -600,6 +600,11 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
       await settled()
     })
+    // The run and the viewer opened from here take the focus.
+    const focused: (string | undefined)[] = [], focus = vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    for (const label of ['Open in tab', jobHistoryCopy.logViewer]) await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === label)!.click(); fixture.documents.activate(docId); await settled() })
+    focus.mockRestore()
+    expect(focused).toEqual(['agentRun', 'agentLogViewer'])
     const cells = [...host.querySelectorAll<HTMLElement>('.agent-step-delta')]
     expect(cells.map(cell => cell.textContent)).toEqual([expect.not.stringContaining('total'), '', expect.stringMatching(/14 s total$/)])
     expect(cells.map(cell => cell.title)).toEqual(['', '', 'All 2 passes of this step together against its usual 00:00:10'])

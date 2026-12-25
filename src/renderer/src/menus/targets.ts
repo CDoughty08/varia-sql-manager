@@ -295,6 +295,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),
     outputGridBare: target?.kind === 'output' && target.view === 'grid' && !!target.bare,
+    outputGridHeader: target?.kind === 'output' && target.view === 'grid' && !target.bare && target.column !== undefined && target.row === undefined,
     outputGridComparison: target?.kind === 'output' && target.view === 'grid' && target.resultKind === 'diff',
     outputLiveSortable: target?.kind === 'output' && !!target.live?.sortable,
     outputLiveFilterable: target?.kind === 'output' && !!target.live?.filterable,

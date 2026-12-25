@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { checkingRun, multiTargetSummaryText, queryStatusModel, serverText, versionLabel, type QueryStatusInput } from '../src/renderer/src/results/query-status'
 import { statusLeads } from '../src/renderer/src/results/status'
 import { iconSpec } from '../src/shared/icons'
-import QueryStatusBar, { deriveMultiStatus } from '../src/renderer/src/QueryStatusBar'
+import QueryStatusBar, { deriveMultiStatus, markSqueezed } from '../src/renderer/src/QueryStatusBar'
 import EditorStatus, { sqlStatusChip } from '../src/renderer/src/EditorStatus'
 import { classifyQuerySourceHealth, extractBigQueryQuerySources, summarizeBigQueryWaves } from '../src/renderer/src/languages/IntelliSensePopover'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -30,6 +30,21 @@ describe('the query status bar', () => {
     const model = queryStatusModel(input({ session: { login: 'CONTOSO\\ana', spid: 57 }, run: run('completed', { summary: { status: 'completed', elapsedMs: 3_725_000 } }) }))
     expect(model).toMatchObject({ tone: 'ready', icon: 'pass', text: 'Query executed successfully.', place: 'sql01 (16.0) | CONTOSO\\ana (57) | AppData' })
     expect(texts(model)).toEqual(['Server: sql01 (16.0)', 'Login: CONTOSO\\ana (57)', 'Database: AppData', 'Elapsed time: 01:02:05', 'Rows: 1,234 rows'])
+  })
+  it('shows a connected query\'s login before its first run, which adds only the SPID, in room kept for it', () => {
+    const own = { ...connection, login: 'CONTOSO\\ana' }, login = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ connection: own, variant: 'segment', ...patch })).segments.find(segment => segment.key === 'login')
+    expect(login({})).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana', room: ' (000)' })
+    expect(login({ session: { login: 'CONTOSO\\ana', spid: 57 } })).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana (57)', room: '0' })
+    expect([login({ session: { spid: 157 } })?.room, login({ session: { spid: 1157 } })?.room]).toEqual(['', ''])
+    expect(login({ session: { spid: 57 } })?.text).toBe('CONTOSO\\ana (57)')
+    expect([login({ connection: { ...own, lost: true } }), login({ connection: { ...own, disconnected: true } }), login({ connection })]).toEqual([undefined, undefined, undefined])
+    // BigQuery has no SPID to keep room for, and the query window status bar ends at its right edge, after the time and rows.
+    expect(login({ connection: { ...own, providerId: 'bigquery' } })).not.toHaveProperty('room')
+    expect(login({ variant: 'bar' })).not.toHaveProperty('room')
+    // The room is no part of the login, and gives way before any fact does.
+    const value = (name: string, property: string) => stylesheetRules().find(({ selector }) => selector === name)?.declarations.find(declaration => declaration.property === property)?.value
+    expect(value('.status-spid-room::before', 'content')).toBe("attr(data-room) '·'")
+    for (const fact of ['.query-status-server', '.query-status-login']) expect(Number(value('.status-spid-room', 'flex-shrink')), fact).toBeGreaterThan(100 * Number(value(fact, 'flex-shrink')))
   })
   it('says what the query is doing, in SSMS\'s words, with its colours', () => {
     const lead = (patch: Partial<QueryStatusInput>) => { const model = queryStatusModel(input(patch)); return [model.tone, model.icon, model.text] }
@@ -148,6 +163,20 @@ describe('the query status facts\' environment tag', () => {
     expect(render('segment')).not.toContain('PROD')
   })
 
+  it('keeps an empty row for a document that is no query, and with none open, so the editor area stays where it is', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
+    const workbench = { ...fixture, theme } as unknown as Workbench
+    const query: QueryTab = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master', 'c1')
+    const bar = (tab: QueryTab) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab, variant: 'bar' }) }))
+    expect(bar(query)).toContain('role="status"')
+    for (const tab of [{ ...query, kind: 'activityMonitor' }, { ...query, id: '' }] as QueryTab[]) expect(bar(tab)).toBe('<div class="query-status-bar" data-location="bottom"></div>')
+    // Its height is the filled bar's, and does not come from what is in it.
+    expect(stylesheetRules().find(({ selector }) => selector === '.query-status-bar')?.declarations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ property: 'height', value: 'var(--varia-status)' }), expect.objectContaining({ property: 'flex-shrink', value: '0' })]))
+  })
+
   it('says that the run waits at its prompt, without the running color, until the run is sent', () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -195,7 +224,7 @@ describe('the query status facts\' environment tag', () => {
     expect(barChip).toBeGreaterThan(-1)
     expect(barChip).toBeLessThan(barServer)
     // Outside the facts, which give way to it, it is never cut off by a long server name.
-    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.query-status \.query-status-segments \{ margin-left: 0; overflow: hidden; \}$/m)
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.query-status \.query-status-segments \{ flex-shrink: 1000000; margin-left: 0; overflow: hidden; \}$/m)
   })
 
   it('collapses the redundant plug icon and Connected label when compact is enabled for a ready connection, while keeping non-ready states prominent', () => {
@@ -227,6 +256,9 @@ describe('the query status facts\' environment tag', () => {
     expect(disconnected).not.toContain('query-status-state visually-hidden')
     expect(disconnected).toContain('Disconnected.')
     expect(disconnected).toContain('data-icon="debug-disconnect"')
+    // A state shown in words can be cut short, so the tooltip has it too.
+    expect(disconnected).toContain('title="Disconnected.')
+    expect(compactReady).not.toContain('title="Connected.')
 
     // Classic SSMS bar ignores compact.
     const classic = renderStatus(live, 'bar', true)
@@ -385,7 +417,7 @@ describe('the query status facts\' environment tag', () => {
       ]
     })
     const prodHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab: prodTab, variant: 'bar' }) }))
-    expect(prodHtml).toContain('border-top:3px solid var(--varia-connection-red)')
+    expect(prodHtml).toContain('data-connection-accent="" style="--status-accent:var(--varia-connection-red)"')
 
     const crossTab = fixture.documents.openMultiQuery({
       mode: 'cross',
@@ -395,7 +427,7 @@ describe('the query status facts\' environment tag', () => {
       ]
     })
     const crossHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab: crossTab, variant: 'bar' }) }))
-    expect(crossHtml).toContain('border-top:3px solid var(--varia-connection-purple)')
+    expect(crossHtml).toContain('data-connection-accent="" style="--status-accent:var(--varia-connection-purple)"')
   })
 })
 
@@ -526,7 +558,7 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
   it('replaces vertical pipe separators with calm dividers in the window status bar and clamps popover positioning', () => {
     const rules = stylesheetRules()
     expect(rules.some(rule => rule.selector === '.editor-status > * + *::before')).toBe(false)
-    const querySeg = rules.find(rule => rule.selector === '.query-status .query-status-segment + .query-status-segment::before')
+    const querySeg = rules.find(rule => rule.selector === '.query-status .query-status-segment ~ .query-status-segment::before')
     expect(querySeg?.declarations.find(d => d.property === 'content')?.value).toBe("'·'")
     const groupDivider = rules.find(rule => rule.selector === '.editor-status-group + .editor-status-group::before')
     expect(groupDivider?.declarations.find(d => d.property === 'width')?.value).toBe('1px')
@@ -535,13 +567,110 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(popover?.declarations.find(d => d.property === 'width')?.value).toBe('min(424px, calc(100vw - 16px))')
   })
 
-  it('keeps the server\'s name beside the dot in a narrow query window, ahead of the login, line endings and encoding', () => {
+  it('draws a connection color over the bars, so their contents stay where a plain bar has them', () => {
+    const rules = stylesheetRules().filter(rule => /^\.(?:query-)?status-bar\[data-connection-accent\]/.test(rule.selector))
+    const on = (selector: string) => Object.fromEntries(rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations.map(d => [d.property, d.value])))
+    // The bar itself changes only its line's color: a border of another width would move what is in it.
+    expect(on('.status-bar[data-connection-accent]')).toEqual({ 'border-top-color': 'var(--status-accent)' })
+    expect(on('.query-status-bar[data-connection-accent]')).toEqual({})
+    for (const [bar, width] of [['.status-bar', '1px'], ['.query-status-bar', '3px']]) {
+      expect(on(`${bar}[data-connection-accent]::after`), bar).toMatchObject({ position: 'absolute', 'border-top': `${width} solid var(--status-accent)`, 'pointer-events': 'none' })
+    }
+  })
+
+  it('marks a fact too narrow for any of its name, so that no lone separator shows, but not a short name shown whole', () => {
+    const fact = (key: string, clientWidth: number, scrollWidth: number) => {
+      const marks = new Set<string>()
+      return { classList: { contains: (name: string) => name === `query-status-${key}` }, clientWidth, scrollWidth, toggleAttribute: (name: string, on: boolean) => { if (on) marks.add(name); else marks.delete(name) }, marks }
+    }
+    // The style of the separator a fact draws before itself: none, the status bar's dot or the query bar's line.
+    let margin: number | undefined
+    vi.stubGlobal('getComputedStyle', (element: { classList: { contains(name: string): boolean } }) => margin && !element.classList.contains('query-status-server') ? { content: '"|"', marginLeft: `${margin}px`, marginRight: `${margin}px` } : { content: 'none' })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    margin = 6
+    const facts = [fact('server', 0, 70), fact('login', 30, 57), fact('database', 20, 20), fact('server', 40, 70), fact('login', 48, 90)]
+    markSqueezed(facts as unknown as HTMLElement[])
+    expect(facts.map(({ marks }) => [...marks])).toEqual([['data-squeezed'], ['data-squeezed'], [], [], []])
+    facts[0]!.clientWidth = 70
+    markSqueezed(facts as unknown as HTMLElement[])
+    expect([...facts[0]!.marks]).toEqual([])
+    // The query's own bar has wider separators, so its facts need more room to show a letter.
+    margin = 10
+    const wide = [fact('server', 30, 70), fact('login', 44, 90), fact('database', 50, 90)]
+    markSqueezed(wide as unknown as HTMLElement[])
+    expect(wide.map(({ marks }) => [...marks])).toEqual([[], ['data-squeezed'], []])
+    const own = stylesheetRules().find(rule => rule.selector.startsWith('.query-status-bar [data-squeezed],'))
+    expect(own?.selector).toContain('.query-status-bar .query-status-segment:not(.query-status-segment:not([data-squeezed]) ~ *)::before')
+    expect(own?.declarations).toEqual([{ property: 'opacity', value: '0' }])
+    const hidden = stylesheetRules().find(rule => rule.selector.startsWith('.query-status [data-squeezed],'))
+    expect(hidden?.selector).toContain('.query-status-server[data-squeezed] + .query-status-segment::before')
+    // Clear, not gone: nothing beside it moves, and screen readers still have it.
+    expect(hidden?.declarations).toEqual([{ property: 'opacity', value: '0' }])
+  })
+
+  it('leaves the same room on both sides of every separator in the status bar', () => {
+    const rules = stylesheetRules().filter(rule => !rule.at.length)
+    const value = (selector: string, property: string) => rules.filter(rule => rule.selector.split(', ').includes(selector)).flatMap(rule => rule.declarations).filter(d => d.property === property).at(-1)?.value
+    const step = 'var(--varia-space-1)', wide = 'var(--varia-space-2)'
+    // A button's inner space reaches into the gap of its group, so its text stands where plain text would.
+    expect(value('.editor-status-action', 'padding')).toBe(`0 ${step}`)
+    expect(value('.editor-status-mode', 'margin-right')).toBe(`calc(-1 * ${step})`)
+    for (const button of ['.editor-status-size-warning', '.editor-status-sql']) expect(value(button, 'margin'), button).toBe(`0 calc(-1 * ${step})`)
+    // The last one stays inside its segment, whose margin is as much shorter.
+    const last = '.editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)'
+    expect([last, `.status-bar:not(.query-popout-footer) > .editor-status:has(> ${last})`].map(selector => rules.find(rule => rule.selector === selector)?.declarations)).toEqual([[{ property: 'margin-right', value: '0' }], [{ property: 'margin-right', value: step }]])
+    // Before memory and the Agent items: the neighbor's own space and the item's margin; after: the same two again.
+    expect([value('.memory-status', 'margin-left'), value('.memory-status::before', 'margin-right')]).toEqual([wide, wide])
+    for (const button of ['.memory-indicator', '.discard-status-button', '.update-status > button', '.agent-job-status button', '.agent-stopped-status button']) {
+      expect(value(button, 'border'), button).toBe('0')
+      expect(value(button, 'padding'), button).toBe(`0 ${wide}`)
+    }
+    for (const item of ['.agent-job-status', '.agent-stopped-status']) expect([value(item, 'margin-left'), value(item, 'gap'), value(`${item}::before`, 'margin-right')], item).toEqual([wide, step, step])
+  })
+
+  it('keeps the server\'s name beside the dot in a narrow window, ahead of the login, line endings and encoding', () => {
     const rules = stylesheetRules()
     const value = (selector: string, property: string) => rules.find(rule => rule.selector === selector)?.declarations.find(d => d.property === property)?.value
-    expect(Number(value('.query-popout-footer .query-status-login', 'flex-shrink'))).toBeGreaterThan(Number(value('.query-popout-footer .query-status-server', 'flex-shrink')))
+    const shrink = (selector: string) => Number(value(selector, 'flex-shrink'))
+    // One order in every bar: no window weighs the names its own way.
+    expect(rules.filter(rule => /\.query-status-(server|login|database)$/.test(rule.selector) && rule.declarations.some(d => d.property === 'flex-shrink')).map(rule => rule.selector)).toEqual(['.query-status-server', '.query-status-login', '.query-status-database'])
+    // A name that lost the fraction of a pixel to the one before it would end in an ellipsis with room to spare.
+    expect(shrink('.query-status-server')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-login'))
+    expect(shrink('.query-status-login')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-database'))
+    // The server stops at a start of its name, or at the whole of a shorter one.
+    expect(value('.query-status-server', 'min-width')).toBe('calc-size(max-content, min(size, 10em, 10cqi))')
+    // Where the login is left out, that start would only take the database's room.
+    const without = (rule: (typeof rules)[number], end: string) => `${rule.at.join()} ${rule.selector.slice(0, rule.selector.indexOf(end))}`
+    const hidden = rules.filter(rule => rule.selector.includes('.query-status-server + .query-status-login,') && rule.declarations.some(d => d.property === 'display' && d.value === 'none')).map(rule => without(rule, ' :is('))
+    const lifted = rules.filter(rule => rule.selector.endsWith(' .query-status-server') && rule.declarations.some(d => d.property === 'min-width' && d.value === '0')).map(rule => without(rule, ' .query-status-server'))
+    expect(hidden).toHaveLength(4)
+    expect(lifted).toEqual(hidden)
+    // It can then lose its whole name, and the database's separator would stand alone after the dot.
+    const alone = ' .query-status-server[data-squeezed] ~ .query-status-database::before'
+    expect(rules.filter(rule => rule.selector.endsWith(alone) && rule.declarations.some(d => d.property === 'opacity' && d.value === '0')).map(rule => without(rule, alone))).toEqual(hidden)
+    // The run's state gives way after them, with an ellipsis.
+    expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
+    expect(value('.query-status .query-status-state', 'min-width')).toBe('0')
+    expect(value('.query-status .query-status-text', 'text-overflow')).toBe('ellipsis')
+    // In the narrowest bar an idle script item leaves its room to them, without leaving the page: it is a live region.
+    expect(rules.find(rule => rule.at.includes('@media (max-width: 460px)') && rule.selector.endsWith('> .status-scripting:empty'))?.declarations).toEqual([{ property: 'margin', value: '0' }, { property: 'padding', value: '0' }])
     // The footer spreads its parts out; the connection stays at the dot.
     expect(value('.status-bar.query-popout-footer > .query-status', 'margin-right')).toBe('auto')
     const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@media (max-width')) && rule.selector.includes('.query-popout-footer .editor-status-file'))
     expect(narrow.flatMap(rule => rule.declarations.map(d => `${d.property}: ${d.value}`))).toContain('display: none')
+  })
+
+  it('folds today\'s BigQuery spend to its icon in every narrow bar, before the dataset loses its room', () => {
+    const folds = stylesheetRules().filter(rule => rule.selector.endsWith('.bigquery-spend-label') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
+    expect(folds.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
+      '@media (max-width: 940px) .status-bar .bigquery-spend-label',
+      '@container (max-width: 620px) .query-status-bar .bigquery-spend-label'
+    ])
+    // The icon still takes room, and a BigQuery query's words in the SQL chip are long: those go next, then the position.
+    const beside = stylesheetRules().filter(rule => rule.at.length && rule.selector.includes('.bigquery-spend-chip') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
+    expect(beside.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
+      '@media (max-width: 860px) .status-bar:has(.bigquery-spend-chip) :is(.editor-status-character, .editor-status-sql > [data-icon] + span)',
+      '@media (max-width: 520px) .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position'
+    ])
   })
 })

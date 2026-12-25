@@ -117,7 +117,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     }
 
     const server = connection.displayName || connection.server
-    const doc = this.documents.openCustom('deadlocks', `Deadlocks — ${server}`, connectionId, '')
+    const doc = this.documents.openCustom('deadlocks', `Deadlocks - ${server}`, connectionId, '')
     this.targetBindings.bind(doc.id, connectionId)
     const initial: DeadlockTabState = {
       id: doc.id,

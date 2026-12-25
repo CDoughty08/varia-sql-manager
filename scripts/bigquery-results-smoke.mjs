@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, serverTypeChoice, statusFactsRead, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -253,6 +253,20 @@ try {
   await expect(spendChip).toContainText('Today: 0 B')
   await spendDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(spendDialog).toHaveCount(0)
+  // Zoomed in, the spend folds to its icon, still named with the amount, and the project and dataset stay to read.
+  const zoomTo = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const fullWidth = await page.evaluate(() => innerWidth)
+  for (const width of [840, 720, 590, 495, 415]) {
+    const level = Math.log(fullWidth / width) / Math.log(1.2)
+    await zoomTo(level)
+    await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - width), { message: `window zoomed to ${width}px` }).toBeLessThan(3)
+    await expect(spendChip.getByText('Today: 0 B')).toBeHidden()
+    await expect(spendChip).toBeVisible()
+    await expect.poll(() => statusFactsRead(page), { message: `status bar at ${width}px` }).toEqual({ server: true, database: true, chip: false })
+  }
+  await zoomTo(0)
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(fullWidth)
+  await expect(spendChip.getByText('Today: 0 B')).toBeVisible()
 
   // Switch back to windowed so the parameterized result can also be expired and remote Re-run.
   expect((await page.evaluate(() => window.varia.updateSettings({ 'queryResults.bigQuery.residence': 'windowed' }))).ok).toBe(true)

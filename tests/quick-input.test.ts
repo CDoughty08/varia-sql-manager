@@ -121,9 +121,10 @@ describe('quick input sessions', () => {
     const { service, view } = controller(), accept = vi.fn()
     service.show(options({ items: [{ id: 'x', label: 'Execute', disabled: true, disabledHint: 'Connect first.' }, { id: 'y', label: 'Other', disabled: true }, { id: 'z', label: 'Fine' }], sort: 'none', onDidAccept: accept }))
     service.accept()
-    expect(view().message).toEqual({ text: 'Connect first.', severity: 'info' })
+    expect(view().message).toEqual({ text: 'Execute · Connect first.', severity: 'info' })
+    // A click on another disabled row makes it the active one, so the reason and the highlight are about the same row.
     service.accept(1)
-    expect(view().message?.text).toBe('“Other” is not available right now.')
+    expect(view()).toMatchObject({ activeIndex: 1, message: { text: '“Other” is not available right now.' } })
     service.move('next')
     expect(view().message).toBeUndefined()
     expect(view().visible).toBe(true)
@@ -512,19 +513,25 @@ function palette(options: Parameters<typeof workbenchFixture>[0] = {}) {
 
 describe('command palette', () => {
   it('opens on F1 with every palette command, its key, and why it is unavailable', async () => {
-    const { key, view, labels, row, context } = palette()
+    const { key, view, labels, row, context, quickInput } = palette()
     expect(context.getState().quickInputVisible).toBe(false)
     await key('workbench.showCommands')
     expect(view()).toMatchObject({ visible: true, ariaLabel: 'Command Palette', placeholder: 'Type the name of a command to run', prefix: '>', input: { value: '>', selection: 'end' } })
     expect(context.getState().quickInputVisible).toBe(true)
-    expect(labels()).toEqual([...labels()].sort((a, b) => a.localeCompare(b, 'en')))
+    // What can run now comes first, each part by name.
+    const usable = view().rows.filter(row => !row.item.disabled).length, byName = (values: string[]) => [...values].sort((a, b) => a.localeCompare(b, 'en'))
+    expect(usable).toBeGreaterThan(12)
+    expect(view().rows.slice(0, usable).every(row => !row.item.disabled)).toBe(true)
+    expect(labels()).toEqual([...byName(labels().slice(0, usable)), ...byName(labels().slice(usable))])
     expect(labels()).not.toContain('Show All Commands')
     expect(labels()).not.toContain('Close Window')
     expect(row('File: New Query')?.item).toMatchObject({ id: 'file.new', icon: 'new-file', keybinding: { text: 'Ctrl+N', aria: 'Control+N' } })
     expect(row('File: New Query')?.item.disabled).toBeUndefined()
     expect(row('Edit: Comment Selection')?.item.keybinding?.parts).toEqual(['Ctrl+K', 'Ctrl+C'])
     expect(row('Query: Execute')?.item).toMatchObject({ disabled: true, disabledHint: 'Open a query, wait for its running query to finish, and reconnect a lost connection.' })
-    expect(row('Query: Change Connection…')?.item).toMatchObject({ disabled: true, disabledHint: '“Query: Change Connection…” is not available right now.' })
+    expect(row('Query: Change Connection…')?.item).toMatchObject({ disabled: true, disabledHint: undefined })
+    quickInput.accept(view().rows.findIndex(entry => entry.item.label === 'Query: Change Connection…'))
+    expect(view().message?.text).toBe('“Query: Change Connection…” is not available right now.')
     expect(row('Go to Query…')?.item).toMatchObject({ disabled: true, disabledHint: 'No queries are open.', keybinding: { text: 'Ctrl+P' } })
   })
   it('offers Toggle Developer Tools in the palette and in View, as every build does', async () => {

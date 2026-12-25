@@ -537,6 +537,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       editor.focus()
     } else this.pendingFocus = id
   }
+  /** Focus to custom document `id`, if it is still the active one, for a read that lands after it opened: inside its window only, which does not
+   *  come forward, as the user may be in another application or window by then. */
+  focusAfterRead(id: string): void { if (this.getSnapshot().activeId === id) this.provider(id)?.focus(id) }
   /** Focus went somewhere other than the editor area (Object Explorer, a toast): a focus still waiting for an editor lapses. */
   dropPendingFocus(): void { this.pendingFocus = ''; this.pendingReveal = undefined }
   /** Inserts `text` at the caret or selection of `id`'s active SQL model as one undoable edit. */

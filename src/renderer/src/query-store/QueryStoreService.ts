@@ -40,11 +40,10 @@ import type { FileService } from '../services/files'
 import type { GridViewState } from '../results/ResultsService'
 
 /** Puts the focus in a dashboard: on its queries, or on its View while it has none to show. In a plan comparison: on its first plan. */
-export function focusQueryStorePage(id: string): void {
-  const root = findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`)
-  // A narrow page's controls start with an arrow that scrolls them: a button only when there is no list.
-  ;(root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select') ?? root?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
-}
+export function focusQueryStorePage(id: string): void { queryStoreFocus(findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`))?.focus() }
+/** What takes it. A narrow page's controls start with an arrow that scrolls them: a button only when there is no list. */
+export const queryStoreFocus = (root: ParentNode | null | undefined): HTMLElement | null | undefined =>
+  root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select') ?? root?.querySelector<HTMLElement>('button:not(:disabled)')
 
 export interface QueryStoreScriptState {
   readonly open: boolean
@@ -245,8 +244,8 @@ export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: num
 
 /** Where a page reads from. It can change that server's plans, so it always says which server it is. */
 export const queryStoreSource = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
-/** The tab's name: the database, then the server, then the page, as a tab is too narrow for all three and cuts the end. */
-export const queryStoreTitle = (serverLabel: string, database: string): string => `${database} · ${serverLabel} - Query Store`
+/** The tab's name, the page first as in every monitoring tab. A narrow tab cuts the page's words before the database and server (tabNameParts). */
+export const queryStoreTitle = (serverLabel: string, database: string): string => `Query Store - ${database} · ${serverLabel}`
 
 export function buildComparisonInput(
   database: string,
@@ -1135,7 +1134,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
     const leftInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, leftPlan, leftRes.xml)
     const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
-    const title = `Compare Plans · #${leftId} vs #${rightId}`
+    const title = `Compare Plans - #${leftId} vs #${rightId}`
     const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
     this.targetBindings.bind(tab.id, doc.connectionId)
     this.comparisons.set(tab.id, {

@@ -182,6 +182,12 @@ describe('button-icon alignment DOM structure', () => {
     expect(alertNewButton.textContent).toBe(agentJobText.alertsNew)
     expect(directIcon(alertNewButton).map(el => el.getAttribute('data-icon'))).toEqual(['add'])
 
+    const focus = vi.spyOn(fixture.documents, 'focusActive')
+    await act(async () => { alertNewButton.click() })
+    expect(fixture.documents.active?.kind).toBe('agentAlert')
+    expect(focus).toHaveBeenCalledOnce()
+    fixture.documents.activate(id)
+
     const watched = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === `agent-job:${id}`)!
     await act(async () => {
       watched.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: [1, 1, 1, 0, 1, 0] }] })

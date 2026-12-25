@@ -35,7 +35,8 @@ export interface QueryStatusRun {
 export interface QueryStatusInput {
   readonly connection?: QueryStatusConnection
   readonly database: string
-  /** SSMS's `login (SPID)`: the session the query's last execution ran in, while it is still the query's. */
+  /** The session the query's last execution ran in, while it is still the query's: SSMS's `login (SPID)`. Before it, the
+   *  login is the connection's own. */
   readonly session?: { readonly login?: string; readonly spid: number }
   readonly run?: QueryStatusRun
   readonly running: boolean
@@ -56,7 +57,7 @@ export interface QueryStatusInput {
 /** Which colours the bar takes. */
 export type QueryStatusTone = 'ready' | 'disconnected' | 'executing' | 'error'
 export type QueryStatusIcon = 'plug' | 'debug-disconnect' | 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 'watch'
-export interface QueryStatusSegment { readonly key: 'server' | 'login' | 'database' | 'time' | 'rows'; readonly label: string; readonly text: string }
+export interface QueryStatusSegment { readonly key: 'server' | 'login' | 'database' | 'time' | 'rows'; readonly label: string; readonly text: string; /** SQL Server's login in the window's status bar only: what `text` still lacks of a session id of three digits, whose room is kept. */ readonly room?: string }
 export interface QueryStatusModel {
   readonly tone: QueryStatusTone
   readonly icon: QueryStatusIcon
@@ -81,7 +82,6 @@ export function serverText(connection: QueryStatusConnection, said = false): str
   if (said && (connection.disconnected || connection.lost)) return name
   return connection.disconnected ? name + ' Disconnected' : connection.lost ? name + ' (connection lost)' : version ? `${name} (${version})` : name
 }
-export const sessionText = (session: QueryStatusInput['session']): string => session ? `${session.login ?? ''} (${session.spid})`.trim() : ''
 
 const failed: ReadonlySet<RunStatus> = new Set(['failed', 'cancelled', 'timedOut', 'lost'])
 /** The results head's icons (runSummary), so an outcome looks the same on both. */
@@ -218,10 +218,11 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const segments: QueryStatusSegment[] = []
   // BigQuery has no SPID: its login segment is the account, and its database the default dataset.
   const bigQuery = connection?.providerId === 'bigquery'
-  const server = connection ? serverText(connection) : '', login = !live ? '' : bigQuery ? live.login ?? '' : sessionText(input.session)
+  const server = connection ? serverText(connection) : '', spid = live && !bigQuery && input.session ? ` (${input.session.spid})` : ''
+  const name = !live ? '' : !bigQuery && input.session?.login || live.login || '', login = (name + spid).trim()
   const database = bigQuery && !input.database ? 'No default dataset' : input.database
   if (connection && settings['textEditor.statusBar.showServer']) segments.push({ key: 'server', label: bigQuery ? 'Project' : 'Server', text: serverText(connection, connectionSaid) })
-  if (login && settings['textEditor.statusBar.showLogin']) segments.push({ key: 'login', label: bigQuery ? 'Account' : 'Login', text: login })
+  if (login && settings['textEditor.statusBar.showLogin']) segments.push({ key: 'login', label: bigQuery ? 'Account' : 'Login', text: login, ...bar || bigQuery || !name ? {} : { room: spid ? '0'.repeat(Math.max(0, 6 - spid.length)) : ' (000)' } })
   if (connection && settings['textEditor.statusBar.showDatabase']) segments.push({ key: 'database', label: bigQuery ? 'Dataset' : 'Database', text: database })
   // Before a first run, as in SSMS, a connected query shows 00:00:00 and 0 rows.
   const timed = bar && (!!run || !!live), mode = settings['textEditor.statusBar.executionTime']

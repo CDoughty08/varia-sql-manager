@@ -9,9 +9,10 @@ import { shellContribution, type ShellHost, type SsisShellHost } from './contrib
 import { isLiveConnection } from './services/connection-availability'
 import { backendSeverity } from './services/backend'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
-import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench, WorkspaceScope } from './core/WorkbenchContext'
 import QueryStatusBar from './QueryStatusBar'
 import EditorStatus from './EditorStatus'
+import { mainWindowDocument } from './services/editor-groups'
 import Icon from './Icon'
 import ExplorerPane from './explorer/ExplorerPane'
 import FilterDialog from './explorer/FilterDialog'
@@ -63,7 +64,7 @@ import { focusWhenDrawn } from './core/modal'
 import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
-import { statusBarAppearance } from './status-bar-appearance'
+import { connectionEdge, statusBarAppearance } from './status-bar-appearance'
 import { useUnsentRunWaiting } from './query-prompts'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
@@ -172,16 +173,17 @@ function AppServiceDialogs() {
   </>
 }
 
+/** The document the main window's own bars describe, whichever window is active. */
+function useMainWindowDocument(): string {
+  const { documents, editorGroups } = useWorkbench()
+  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
+  return useServiceSelector(editorGroups, snapshot => mainWindowDocument(snapshot, activeId))
+}
+
 function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspace: string; readonly ssisEnabled: boolean }) {
   const workbench = useWorkbench()
   const { documents, commands } = workbench
-  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
-  const mainTitleTabId = useServiceSelector(workbench.editorGroups, snapshot => {
-    if (!snapshot.groups.some(group => !!group.windowId)) return activeId
-    const mainGroups = snapshot.groups.filter(group => !group.windowId)
-    const current = mainGroups.find(group => group.id === snapshot.activeGroup) ?? mainGroups.find(group => group.activeInWindow) ?? mainGroups[0]
-    return current?.active ?? current?.documents[0] ?? ''
-  })
+  const mainTitleTabId = useMainWindowDocument()
   const mainTabTitle = useServiceSelector(documents, snapshot => {
     const tab = mainTitleTabId ? snapshot.documents.find(item => item.id === mainTitleTabId) : undefined
     return tab?.id ? `${tab.dirty ? '* ' : ''}${tab.name}` : ''
@@ -203,16 +205,23 @@ function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspac
     title={windowTitle}
     switcher={ssisEnabled ? <WorkspaceSwitcher /> : undefined}
     center={<CommandCentre />}
-    actions={activeWorkspace === 'ssis' ? ssisHeaderActions : <StandardToolbar />}
+    // SSIS Studio's shorter toolbar lies over the Standard one, which keeps its room: the search box and Connect stay put.
+    actions={<><StandardToolbar covered={activeWorkspace === 'ssis'} />{ssisHeaderActions}</>}
   />
 }
 
+/** The query window status bar around the main editor area. It stays while the setting is on, so going between documents moves nothing. */
 function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
   const workbench = useWorkbench()
-  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
+  const shownId = useMainWindowDocument()
+  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connection = useServiceSelector(workbench.connections, list => active.connectionId ? list.find(value => value.id === active.connectionId) : undefined)
-  if (!active.id || isCustomKind(documentKind(active))) return null
   return <QueryStatusBar tab={active} connection={connection} versions={versions} variant="bar" compact={false} />
+}
+
+/** The open solution's name, cut short before its trust state is. */
+function SolutionStatusText({ name, state }: { readonly name: string; readonly state: string }) {
+  return <span className="ssis-status-label"><span className="ssis-status-solution-name">{name}</span><span className="ssis-status-text">{` · ${state}`}</span></span>
 }
 
 function SsisFooterSegments() {
@@ -240,14 +249,14 @@ function SsisFooterSegments() {
   }, [activeSolution.kind, activeSolution.trusted])
 
   return <>
-    <span className="ssis-status-segment" title={host.title}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{host.label}</span>
+    <span className="ssis-status-segment" title={[host.label, host.title].filter(Boolean).join('\n')}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" /><span className="ssis-status-text">{host.label}</span></span>
     {activeSolution.kind !== 'none' && (activeSolution.trusted
       ? <span
           className="ssis-status-segment ssis-status-solution"
           title={activeSolution.alias ? `${activeSolution.alias} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
         >
           {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
-          <span>{activeLabel} · Trusted</span>
+          <SolutionStatusText name={activeLabel} state="Trusted" />
         </span>
       : <StateChipPopover
           open={restrictedOpen}
@@ -258,11 +267,11 @@ function SsisFooterSegments() {
           dismissOnOutsideClick
           dismissOnModal
           triggerClassName="ssis-status-segment ssis-status-solution ssis-restricted-chip"
-          triggerTitle="Workspace is in Restricted Mode. Click to review trust options."
+          triggerTitle={`${activeLabel} is in Restricted Mode. Click to review trust options.`}
           triggerContent={<>
             {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
             <Icon name="warning" />
-            <span>{activeLabel} · Restricted Mode</span>
+            <SolutionStatusText name={activeLabel} state="Restricted Mode" />
           </>}
           popoverClassName="ssis-restricted-popover"
           popoverRole="dialog"
@@ -283,21 +292,22 @@ function SsisFooterSegments() {
       {ssisWorkspaces.length} solutions
     </span>}
     <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
-    <span className="ssis-status-segment">SSIS Studio</span>
+    <span className="ssis-status-segment ssis-status-product">SSIS Studio</span>
     <UpdateStatus />
   </>
 }
 
-function SqlFooterSegments({ queryStatusBar, queryStatus }: { readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
+function SqlFooterSegments({ active, queryStatusBar, queryStatus }: { readonly active: QueryTab; readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
   return <>
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus />{active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}<DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
   </>
 }
 
 function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readonly activeWorkspace: string; readonly versions?: string; readonly onNoticeFocusLost: () => void }) {
   const workbench = useWorkbench()
   const { state: backendState } = useServiceSnapshot(workbench.backend)
-  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
+  const shownId = useMainWindowDocument()
+  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
   const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
@@ -341,12 +351,11 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (severity ?? 'ready') : sqlDataState}
-    data-ssis-accent={activeWorkspace === 'ssis' && ssisAccent ? '' : undefined}
-    style={effectiveAccent ? { borderTop: `2px solid ${effectiveAccent}` } : undefined}>
+    {...connectionEdge(effectiveAccent)}>
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} onFocusLost={onNoticeFocusLost} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
-    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
+    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments active={active} queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />
     <NotificationBell onFocusLost={onNoticeFocusLost} />
   </footer>
@@ -450,7 +459,11 @@ export default function App() {
     if (remembered?.isConnected && layer?.contains(remembered)) focusInPlace(remembered)
     else if (workspace === 'sql') documents.focusActive()
     // What was remembered may be in a closed panel, and an empty solution has no row to focus.
-    if (workspace === 'ssis' && layer && !layer.contains(document.activeElement)) focusFirst(layer.querySelectorAll<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]'))
+    if (workspace === 'ssis' && layer && !layer.contains(document.activeElement)) {
+      // One query for them all would answer in the page's order.
+      const places = ['[data-ssis-solution-explorer] [tabindex="0"]', '[data-ssis-solution-explorer] button:not(:disabled)', 'button:not(:disabled), [tabindex="0"]']
+      focusFirst(places.flatMap(place => [...layer.querySelectorAll<HTMLElement>(place)]))
+    }
   }, [documents])
   /** For the backend's notice, whose buttons go away with it: the next key runs the query. */
   const focusAfterNotice = useCallback(() => {
@@ -781,7 +794,7 @@ export default function App() {
     [queryStatusBar, statusTop, versions]
   )
   return <div className="app" ref={appRef}>
-    <AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} />
+    <WorkspaceScope workspace={activeWorkspace}><AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} /></WorkspaceScope>
     <div className="workspace-stack">
       <div
         ref={sqlLayerRef}
@@ -792,7 +805,7 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'sql' || undefined}
         inert={activeWorkspace !== 'sql'}
       >
-        <DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} />
+        <WorkspaceScope workspace="sql"><DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} /></WorkspaceScope>
       </div>
       {ssisEnabled && <div
         ref={ssisLayerRef}
@@ -803,11 +816,11 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'ssis' || undefined}
         inert={activeWorkspace !== 'ssis'}
       >
-        <SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} />
+        <WorkspaceScope workspace="ssis"><SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} /></WorkspaceScope>
       </div>}
     </div>
     {/* Neutral until work runs: tinted while the active query executes, or while the backend is down or not responding. */}
-    <AppStatusBar activeWorkspace={activeWorkspace} versions={versions} onNoticeFocusLost={focusAfterNotice} />
+    <WorkspaceScope workspace={activeWorkspace}><AppStatusBar activeWorkspace={activeWorkspace} versions={versions} onNoticeFocusLost={focusAfterNotice} /></WorkspaceScope>
     {/* First of the dialogs: the ones it can lead to (Connect after its Reconnect, a file picker) cover it when they draw in this window. */}
     <ObjectDialog />
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}

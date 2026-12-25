@@ -1,4 +1,5 @@
 import { useState, type ReactNode, type Ref } from 'react'
+import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import { copyStatus, copyText, errorDetailsText, type CopyRecord, type ErrorReport } from './format'
 
@@ -10,6 +11,8 @@ export interface ErrorAction { readonly label: string; readonly run: () => void;
 type Clipboard = (text: string) => Promise<{ readonly ok: boolean }>
 
 interface Props extends ErrorReport {
+  /** For a state rather than a failure (the server was disconnected): its own glyph, in the text's color. */
+  readonly icon?: IconId
   /** Why nothing fixes it here, or what to do instead: read with the sentence, under it. */
   readonly note?: string
   /** What to do about it (Retry, Reload …), before Copy details. */
@@ -30,13 +33,13 @@ interface Props extends ErrorReport {
 const mainClipboard: Clipboard = text => typeof window !== 'undefined' && window.varia ? window.varia.writeClipboardText(text) : Promise.resolve({ ok: false })
 
 /** An error where it happened: a glyph, the sentence, what to do, and Copy details with the code for a report. */
-export default function InlineError({ actions = [], copy = true, role = 'alert', tone = 'error', className, writeClipboard = mainClipboard, note, children, ...report }: Props) {
+export default function InlineError({ actions = [], copy = true, icon, role = 'alert', tone = 'error', className, writeClipboard = mainClipboard, note, children, ...report }: Props) {
   // Which details the last copy took, so an error that replaces this one offers its own copy again.
   const [copied, setCopied] = useState<CopyRecord>()
   const text = errorDetailsText(report)
   const copyDetails = () => { void copyText(writeClipboard, text).then(setCopied) }
-  return <div className={className ? `inline-error ${className}` : 'inline-error'} data-tone={tone === 'warning' ? tone : undefined}>
-    <Icon name={tone === 'warning' ? 'stop-circle' : 'error'} />
+  return <div className={className ? `inline-error ${className}` : 'inline-error'} data-state={icon ? '' : undefined} data-tone={tone === 'warning' ? tone : undefined}>
+    <Icon name={icon ?? (tone === 'warning' ? 'stop-circle' : 'error')} />
     <div className="inline-error-body">
       {/* Only the sentence is the live region: the copy outcome below is a status of its own, announced once. */}
       <p className="inline-error-message" role={role}>{report.message}{note && <span className="inline-error-note">{note}</span>}</p>

@@ -208,7 +208,7 @@ describe('H21: popout ResizeObserver and ownerDocument fixes', () => {
 
   it('SessionDetails checks ownerDocument.activeElement/body when refocusing after lock load in a popout', () => {
     const fx = workbenchFixture()
-    const workbench = { ...fx, activity: { closeDetails: vi.fn(), refreshDetails: vi.fn(), loadLocks: vi.fn(), openJob: vi.fn() } } as unknown as Workbench
+    const workbench = { ...fx, activity: { closeDetails: vi.fn(), refreshDetails: vi.fn(), loadLocks: vi.fn(), openJob: vi.fn(), offlineReason: () => undefined } } as unknown as Workbench
     const { childDoc } = makeFakeChildWindow()
     const baseDetails: DetailsPanel = {
       session: { sessionId: 55, loginTime: '2026-01-01T00:00:00Z', login: 'sa' },

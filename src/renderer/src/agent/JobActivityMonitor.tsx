@@ -11,10 +11,14 @@ import {
   agentStatusOverride, jobActivityTitle, overCapText, tileValue, type AgentJobColumnFilter
 } from '../../../shared/agent/jobs'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
-import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import type { WorkspaceId } from '../../../shared/workspace'
+import { scoped } from '../core/useCommand'
+import { useServiceSelector, useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
 import { gridTarget } from '../grid/anchor'
 import Icon from '../Icon'
+import { listFocus } from '../core/focus'
 import DocumentFrame from '../kit/DocumentFrame'
+import { useHeldFocus } from '../kit/held-focus'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
@@ -148,7 +152,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   readonly onOpenHistory: () => void
   readonly onHide: () => void
 }) {
-  const { agentRuns, commands, notifications } = useWorkbench()
+  const { agentRuns, commands, documents, notifications } = useWorkbench()
   const [latest, setLatest] = useState<DrawerPreview>()
   const [shown, setShown] = useState<DrawerPreview>()
   const [candidate, setCandidate] = useState(expanded.run)
@@ -264,7 +268,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
       releasePreview.current?.()
       if (beside) agentRuns.openBeside(documentId, connectionId, key, expanded.name,
         () => sourceCurrent() && sameRun(service.get(documentId)?.expanded?.run, key), instance)
-      else agentRuns.open(connectionId, key, expanded.name, instance)
+      else { agentRuns.open(connectionId, key, expanded.name, instance); documents.focusActive() }
     } catch (failure) {
       commands.reportError(failure instanceof Error ? failure.message : 'This run could not be opened.')
       if (needsHistory && shown?.running) setRetry(n => n + 1)
@@ -338,23 +342,24 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
 /** A Job Activity Monitor document. */
 type StartAgentWorkbench = Pick<ReturnType<typeof useWorkbench>, 'explorer' | 'explorerStatus' | 'longRuns' | 'dialogs' | 'commands' | 'jobActivity'>
 /** Start Agent's state on a monitor's Agent stopped chip, as a string that changes only when the button would (AG-10). */
-function startAgentKey(workbench: StartAgentWorkbench, documentId: string): string {
+function startAgentKey(workbench: StartAgentWorkbench, documentId: string, workspace: WorkspaceId | undefined): string {
   const start = workbench.jobActivity.startAgentTarget(documentId)
-  return start ? `${workbench.commands.isEnabled('explorer.startAgent', start.args)}|${start.reason ?? ''}|${!!workbench.dialogs.current}` : ''
+  return start ? `${workbench.commands.isEnabled('explorer.startAgent', scoped(start.args, workspace))}|${start.reason ?? ''}|${!!workbench.dialogs.current}` : ''
 }
 /** Followed only while the chip offers Start (`offered`): otherwise the tree's and the status's publishes cost nothing here. */
 function useStartAgentButton(workbench: StartAgentWorkbench, documentId: string, offered: boolean): string {
+  const workspace = useWorkspaceScope()
   const subscribe = useCallback((listener: () => void) => {
     if (!offered) return () => {}
     const stops = [workbench.explorer.subscribe(listener), workbench.explorerStatus.subscribe(listener), workbench.longRuns.subscribe(listener), workbench.dialogs.subscribe(listener)]
     return () => stops.forEach(stop => stop())
   }, [workbench, offered])
-  const snapshot = () => offered ? startAgentKey(workbench, documentId) : ''
+  const snapshot = () => offered ? startAgentKey(workbench, documentId, workspace) : ''
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
 export default function JobActivityMonitor({ documentId }: { readonly documentId: string }) {
-  const workbench = useWorkbench()
+  const workbench = useWorkbench(), workspace = useWorkspaceScope()
   const service = workbench.jobActivity
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
@@ -377,6 +382,9 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const drawerOwner = useMemo(() => service.drawerOwner(documentId), [service, documentId])
   const drawerVisible = useSyncExternalStore(drawerOwner.subscribe, drawerOwner.visible, drawerOwner.visible)
   const drawerConnection = useServiceSelector(workbench.connections, () => service.isLive(documentId) ? state?.connectionId : undefined)
+  const body = useRef<HTMLDivElement>(null)
+  // A list that a refused or failed read takes away passes the focus on.
+  const heldFocus = useHeldFocus(body, () => listFocus(body.current?.closest('[data-agent-jobs]')))
   if (!state || !handle) return <EmptyState className="workspace-empty" icon="agent-activity" title={jobActivityTitle} detail="This document has closed." />
   const probe = live.probes[agentJobsProbe]
   const table = handle.table(agentJobsProbe, 0)
@@ -386,7 +394,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   // Tiles and the Status note keep the last reading while lost (it is what the grid shows); the header waits.
   const availability = service.availability(documentId), shown = service.shownAvailability(documentId)
   const start = offered ? service.startAgentTarget(documentId) : undefined
-  const canStart = !!start && workbench.commands.isEnabled('explorer.startAgent', start.args)
+  const canStart = !!start && workbench.commands.isEnabled('explorer.startAgent', scoped(start.args, workspace))
   const startWhy = canStart ? undefined : start?.reason ?? (workbench.dialogs.current ? 'Close the open dialog first.' : 'Start SQL Server Agent is not available right now.')
   const banner = agentBanner(shown, state.service, !!start, state.linux)
   const override = agentStatusOverride(availability)
@@ -487,7 +495,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
     </>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-agent-jobs': documentId }}>
-    <div className="agent-jobs">
+    <div className="agent-jobs" ref={body} {...heldFocus}>
       {end ? <div className="agent-jobs-ended">
         {end.denied ? <div role="status"><EmptyState icon="lock" title="No access to SQL Server Agent" detail={end.message} /></div>
           : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
@@ -554,8 +562,8 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           service={service}
           documentId={documentId}
           onRefresh={() => service.refresh(documentId)}
-          onOpenJob={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.jobDocuments.viewJob(drawerConnection, state.expanded, false) }}
-          onOpenHistory={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.logViewer.open(drawerConnection, { jobs: [state.expanded.id] }) }}
+          onOpenJob={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) { workbench.jobDocuments.viewJob(drawerConnection, state.expanded, false); workbench.documents.focusActive() } }}
+          onOpenHistory={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.logViewer.show(drawerConnection, { jobs: [state.expanded.id] }) }}
           onHide={() => { service.toggleExpanded(documentId, undefined); service.focus(documentId) }}
         />}
       </>}

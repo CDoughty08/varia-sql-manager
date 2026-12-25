@@ -182,7 +182,7 @@ export function ParseButton({ args, onBeforeExecute }: { args?: CommandArgs; onB
   return <button type="button" className="ui-button query-bar-action parse-button" aria-label="Parse"
     aria-keyshortcuts={key?.aria} disabled={!enabled} title={withKey('Parse T-SQL syntax without executing', key)}
     onPointerDown={keepFocus} onClick={() => { onBeforeExecute?.(); void commands.execute(id, args, 'toolbar') }}>
-    <Icon name="check" /><span className="query-bar-label">Parse</span>
+    <Icon name="parse" /><span className="query-bar-label">Parse</span>
   </button>
 }
 

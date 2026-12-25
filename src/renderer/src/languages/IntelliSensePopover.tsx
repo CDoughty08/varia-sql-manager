@@ -15,6 +15,7 @@ import { watchModals, windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { QueryTab } from '../documents'
 import Icon from '../Icon'
+import { useToastClearance } from '../kit/toast-clearance'
 import { memoryLevel, type MemoryUsage } from '../results/memory'
 import { panelBytes } from '../results/memory-details'
 import type { IndexEntry, ObjectSearchSnapshot } from '../search/ObjectSearchService'
@@ -278,6 +279,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
     return () => { cancelled = true }
   }, [needsSourceLookup, sourceLookupKey, querySources, indexCompletion, active.id, indexEntry?.status?.namesOnly])
 
+  useToastClearance(panelRef, open)
   useLayoutEffect(() => {
     if (!open || !autoFocus) return
     focusPanelEdge('first')
@@ -578,7 +580,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
         {issues && (issueTone || issues.label === 'SQL analysis incomplete' || issues.label === 'SQL analysis unavailable' || issues.label === 'Dry run unavailable') && (
           <div className="intellisense-popover-section intellisense-popover-issues">
             <div className="intellisense-popover-row">
-              <span className="intellisense-popover-issue" data-tone={issueTone}>{issues.label}</span>
+              <span className="intellisense-popover-issue" data-tone={issueTone ?? 'warning'}>{issues.label}</span>
               {canNextIssue && !isBigQuery && (
                 <button type="button" className="intellisense-popover-inline-action" onClick={() => { onClose(false); if (documents.getSnapshot().activeId !== active.id) documents.activate(active.id); void commands.execute('edit.nextSqlIssue', undefined, 'toolbar') }}>
                   Next issue{nextIssueKey ? ` (${nextIssueKey.text})` : ''}

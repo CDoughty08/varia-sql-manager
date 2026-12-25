@@ -12,10 +12,12 @@ Expanding a user database on SQL Server 2016+ / Azure SQL / Managed Instance sho
 - **Queries With Forced Plans**
 - **Query Store Overview**
 
-Pressing `Enter`, double-clicking any sub-item, right-clicking the folder (**Open Query Store**), or running **Tools: Query Store** (`queryStore.open`) from the Command Palette opens the dashboard for the focused database (resolving Explorer nodes inside a database such as tables or schemas, or prompting with a database quick pick excluding `master` and `tempdb` when no user database is focused; exact case-sensitive database matching) and reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, or `Error`) from `sys.database_query_store_options`. The tab's name and the start of the page's toolbar both say which server and database it is for.
+Pressing `Enter`, double-clicking any sub-item, right-clicking the folder (**Open Query Store**), or running **Tools: Query Store** (`queryStore.open`) from the Command Palette opens the dashboard for the focused database (resolving Explorer nodes inside a database such as tables or schemas, or prompting with a database quick pick excluding `master` and `tempdb` when no user database is focused; exact case-sensitive database matching) and reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, or `Error`) from `sys.database_query_store_options`. The page takes the focus, so its keys work at once; when there is no list to show, as when Query Store is off or cannot be read, the focus is on the view picker. The tab's name and the start of the page's toolbar both say which server and database it is for. The command is unavailable until a SQL Server is connected.
 
 When the connection is lost, the dashboard says so and keeps its view, window and metric. Reconnect and Reconnect All move
-it, and the plan comparisons opened from it, to the new connection to the same server, and it reads again.
+it, and the plan comparisons opened from it, to the new connection to the same server, and it reads again. If Query Store's
+state cannot be read, the queries stay with a **Refresh failed** chip, and a timeline or plan that was never read says so.
+If the queries themselves cannot be read, the page shows the error with **Retry**.
 
 ## Read Path (`queryStore.query`)
 
@@ -40,7 +42,12 @@ All plan modifications route strictly through `ActionService` (`actions.script` 
 
 Before executing, `ActionService` verifies that the database is writable (`sys.databases.is_read_only`, `is_in_standby`, `source_database_id`), not on a secondary replica (`readonly_reason & 8`), and in Query Store `READ_WRITE` mode; SQL Server enforces database `ALTER` permission directly (`229`/`297` → `PERMISSION_DENIED`). Live-checked **Production** connections and **Remove Plan** require explicit confirmation before execution.
 
-The docked **Script** drawer previews the exact T-SQL (`actions.script`). When the selection changes, the open
+Drag the dividers under the ranked list and the plan timeline to resize them (arrow keys work too, and a double-click resets);
+the plan takes the rest, and the page scrolls when that is too little for it. Sizes are remembered on this computer.
+When you choose another query, the timeline, the plan actions and the plan before it stay, dimmed and unavailable, until its own arrive.
+When you choose another plan, the graph before it stays the same way until the new one is drawn.
+
+**Script** opens the docked **Script** drawer, and closes it again. The drawer takes the plan's room, leaving the list and the timeline where they are. It previews the exact T-SQL (`actions.script`). When the selection changes, the open
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.
 You can copy, save or open the script in a query window once the new preview is ready. After a plan
 change, scripts and further plan changes wait for updated details. If the refresh fails, choose **Refresh**.

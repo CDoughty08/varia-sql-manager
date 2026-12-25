@@ -5,6 +5,7 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -38,6 +39,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   }, [files])
 
   const entries = state?.listResult?.entries ?? []
+  useFocusWhenRead(documents, documentId, !!state?.listResult)
   const handleListKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!state || !entries.length) return
     const index = entries.findIndex(e => e.id === state.selectedId)

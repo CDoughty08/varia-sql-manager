@@ -245,6 +245,19 @@ describe('Change category: as many jobs as the list holds', () => {
     expect(jobActivity.get(id)?.form).toMatchObject({ verb: 'changeCategory', state: 'ready' })
     expect(jobActivity.get(id)?.form?.jobs).toHaveLength(150)
   })
+  it("opens Object Explorer's Change Category in the job's monitor, which takes the focus", async () => {
+    const { api, commands, connect, documents, explorer, jobActivity, dispose } = workbenchFixture()
+    cleanups.push(dispose)
+    api.push(readyBackend())
+    connect(connectionInfo('c1'))
+    vi.spyOn(explorer, 'listedJob').mockReturnValue({ id: nightly, name: 'Nightly', category: 'ETL' })
+    const openForm = vi.spyOn(jobActivity, 'openForm').mockResolvedValue(undefined), focused: (string | undefined)[] = []
+    vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.kind) })
+    const node = { id: 7, kind: 'agentJob', connectionId: 'c1', label: 'Nightly', lost: false }
+    expect(await commands.execute('explorer.changeJobCategory', { target: { kind: 'explorer', node } } as never, 'menu')).toBe(true)
+    expect(focused).toEqual(['agentJobActivity'])
+    expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly, category: 'ETL' })])
+  })
   it('counts a wider selection past the kept jobs at once, and refuses Change category past its cap', async () => {
     const jobs = Array.from({ length: agentLimits.listRows + 10 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
     const { jobActivity, id, grid } = await monitor(jobs.slice(0, 200))
