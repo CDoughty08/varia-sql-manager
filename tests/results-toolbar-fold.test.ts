@@ -43,6 +43,9 @@ describe('results toolbar in a narrow pane', () => {
     // Only once the last group has folded may the summary shrink to its icon.
     expect(toolbarFolds.at(-1)).toBe('show')
     expect(value(folded, 'min-width')).toBe('var(--varia-glyph-sm)')
+    // It gives way before the search box, which then shrinks too: neither pushes the output's buttons out of the pane.
+    expect(Number(value(folded, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
+    expect([value('.results-toolbar', 'min-width'), value('.results-toolbar[data-fold~="show"]', 'min-width'), value('.results-toolbar[data-fold~="show"] .results-search', 'min-width')]).toEqual(['0', undefined, '0'])
     // A fact that does not fit wraps below the one line drawn.
     expect([value('.run-summary', 'flex-wrap'), value('.run-summary', 'height'), value('.output-status', 'overflow')]).toEqual(['wrap', 'var(--varia-line-xs)', 'hidden'])
     expect(value('.run-outcome > strong', 'text-overflow')).toBe('ellipsis')
@@ -52,8 +55,6 @@ describe('results toolbar in a narrow pane', () => {
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     const status = '.output-panel > .output-toolbar > .output-status'
     expect([value('.output-toolbar > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
-    // The tools' own row never outgrows the pane.
-    expect(rules.find(rule => rule.selector.startsWith('.results-toolbar[data-fold~="show"]') && rule.declarations.some(item => item.property === 'min-width' && item.value === '0'))).toBeDefined()
     // The views take what their names need; the outcome never gets less than its icon.
     expect(value('.output-panel > .output-toolbar', 'grid-template-columns')).toBe('minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto')
     expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])

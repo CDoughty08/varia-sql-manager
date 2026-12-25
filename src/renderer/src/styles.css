@@ -1991,10 +1991,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-progress .job-strip:not(:has(.job-done)), .output-progress .op-notice { white-space: normal; overflow-wrap: anywhere; }
 .output-panel .output-status { min-width: 0; }
 /* The outcome and its rows keep their room while a tool group is left to fold (availableWidth reads the flex basis). Once all
-   have folded, the summary and the search box share what is left, and a sliver keeps the outcome icon whole. */
+   have folded, the summary gives way first, down to the outcome's icon, then the search box, so the output's buttons stay in view. */
 .output-toolbar:has(.results-toolbar) > .output-status { --run-room: 26ch; flex-basis: var(--run-room); min-width: var(--run-room); container: output-summary / inline-size; }
-.output-toolbar:has(> .results-toolbar[data-fold~="show"]) > .output-status { min-width: var(--varia-glyph-sm); }
-.results-toolbar[data-fold~="show"] { min-width: min-content; }
+.output-toolbar:has(> .results-toolbar[data-fold~="show"]) > .output-status { flex-shrink: 1e6; min-width: var(--varia-glyph-sm); }
+.results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
 .results-toolbar[data-fold~="show"] .results-search-field { min-width: var(--varia-control); overflow: clip; }
 @container output-summary (width < 92px) {
   .run-outcome > .codicon { margin-right: 0; }
@@ -2020,8 +2020,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   /* Plan history, the one button of the Execution plan view. */
   .output-toolbar > button { grid-area: 2 / 1 / auto / -1; justify-self: start; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
-  /* On a row of its own the toolbar never outgrows the pane: the search box gives way. */
-  .results-toolbar[data-fold~="show"], .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
 }
 /* Operations over whole results (OperationStrip, ResultOperations): the toolbar's strip with its meter and Cancel, the
    2 px bar along the top of the grid, the ring on the busy column's sort button, and held-off controls (dimmed, not-allowed). */
