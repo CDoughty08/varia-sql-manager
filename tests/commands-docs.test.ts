@@ -18,6 +18,12 @@ describe('generated command documentation', () => {
     expect(docs).toContain(`## Commands (${commandIds.length})`)
     expect(paletteLabel('query.execute')).toBe('Query: Execute')
   })
+  it('gives one icon to one idea: BigQuery\'s Properties as SQL Server\'s, and Restore / Clone not Copy\'s', () => {
+    const icon = (id: 'explorer.bigQueryProperties' | 'explorer.properties' | 'explorer.bigQueryTimeTravelClone' | 'explorer.copyName') => commandDescriptor(id).icon
+    expect(icon('explorer.bigQueryProperties')).toBe(icon('explorer.properties'))
+    expect(icon('explorer.bigQueryTimeTravelClone')).not.toBe(icon('explorer.copyName'))
+  })
+
   it('shows each platform\'s keys and marks native ones', () => {
     expect(docs).toContain('| New Query | `file.new` | Ctrl+N | Ctrl+N | ⌘N | `!documentBusy` | File › New Query |')
     expect(docs).toContain('| Redo | `edit.redo` | Ctrl+Y *, Ctrl+Shift+Z * | Ctrl+Y *, Ctrl+Shift+Z * | ⇧⌘Z * | Always | Edit › Redo; Text field context menu › Redo |')

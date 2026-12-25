@@ -10,6 +10,7 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
@@ -155,9 +156,10 @@ function NotificationsSection({ state, model, draft, editable, problems, service
 }
 
 export default function OperatorDocument({ documentId }: { documentId: string }) {
-  const { operatorDocuments } = useWorkbench()
+  const { operatorDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(operatorDocuments)
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-operator-document" />
   const { model, draft } = state
   const editable = operatorDocuments.canEdit(state.id), problems = operatorDocuments.shownProblems(state.id) as readonly AgentOperatorProblem[]

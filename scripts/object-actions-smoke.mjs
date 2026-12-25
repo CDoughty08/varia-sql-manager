@@ -7,8 +7,8 @@ import { resizeWindow } from './fixtures/window-resize.mjs'
 import { actionsStubData, caution, dependentsMessage, detachFiles, detachScript, installActionsStub, longDatabase, longRole, offlineScript, offlineWarning, propertiesScript, restoreFilesScript, restoreScript, scriptText, stubServerFiles, stubSessions, tablePropertiesScript } from './fixtures/actions-stub.mjs'
 import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
-  errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogPlaces, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
-  passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
+  errorBanner, explorerFooter, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogPlaces, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
+  openRenameSchemaMenu, passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
   warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
 
@@ -134,10 +134,17 @@ try {
 
   // 3. F2: the box holds the name without its schema, all selected; Escape sends nothing; Enter renames and reselects.
   await select(...ordersPath)
+  const textStart = element => { const range = document.createRange(), style = getComputedStyle(element); range.selectNodeContents(element); return [range.getBoundingClientRect().left, style.fontSize] }
+  const labelStart = await (await explorerRow(page, ...ordersPath)).locator(part.explorerLabel).evaluate(textStart)
   await page.keyboard.press('F2')
   const box = page.getByRole('textbox', { name: 'Rename Table', exact: true })
   await expect(box).toBeFocused()
   await expect(box).toHaveValue('Orders')
+  // The text stays where the label was: the schema, then the name.
+  const schema = box.locator('xpath=preceding-sibling::*[1]')
+  await expect(schema).toHaveText('dbo.')
+  expect(await schema.evaluate(textStart)).toEqual(labelStart)
+  expect(await box.evaluate(input => Math.abs(input.getBoundingClientRect().left - input.previousElementSibling.getBoundingClientRect().right))).toBeLessThan(0.1)
   expect(await box.evaluate(input => [input.selectionStart, input.selectionEnd])).toEqual([0, 6])
   await page.keyboard.press('Escape')
   await expect(box).toHaveCount(0)
@@ -1749,7 +1756,7 @@ try {
   await page.keyboard.insertText('Disable Login')
   await expect(quickInputActive(page)).toContainText('Object Explorer: Disable Login')
   await page.keyboard.press('Enter')
-  await expect(quickInputMessage(page)).toHaveText('A Windows group cannot be disabled. Deny it permission to connect on Login Properties › Status instead.')
+  await expect(quickInputMessage(page)).toHaveText('Object Explorer: Disable Login · A Windows group cannot be disabled. Deny it permission to connect on Login Properties › Status instead.')
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toHaveCount(0)
   await answer(0)
@@ -2453,6 +2460,30 @@ try {
   await expect(openDocument(page, 'Database Properties - AppData')).toHaveCount(1)
   await expect(queryDatabase(page)).toHaveValue('AppData')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'rename', target: { kind: 'database', name: 'Billing' }, newName: 'AppData', closeConnections: false })
+  // In a narrow pane the box ends inside its row, so focusing it scrolls nothing sideways; a right-click on its schema opens
+  // the box's own menu, and sends nothing. The name is wider than the box in every font: the text scrolls back as the menu
+  // takes the focus, which leaves the menu open.
+  const wideName = 'Lines with a name wider than the box'
+  const explorerPane = explorerFooter(page).locator('..'), renamesSent = (await stubCalls('actions.execute')).length
+  await explorerPane.evaluate(element => { element.style.width = '200px' })
+  await expandExplorerPath(page, ...appData, 'Tables')
+  await select(...tablesPath, 'dbo.Lines')
+  await page.keyboard.press('F2')
+  await expect(renameBox(page)).toBeFocused()
+  expect(await renameBox(page).evaluate((input, part) => {
+    const box = input.closest(part.explorerRename).getBoundingClientRect(), row = input.closest(part.explorerRow).getBoundingClientRect(), tree = input.closest(part.explorerTree)
+    return { scrolled: tree.scrollLeft, inside: box.right <= row.right && box.right <= tree.getBoundingClientRect().left + tree.clientWidth, room: input.clientWidth > 20 }
+  }, part)).toEqual({ scrolled: 0, inside: true, room: true })
+  await renameBox(page).fill(wideName)
+  await openRenameSchemaMenu(page, 'dbo.')
+  await expect(page.getByRole('menuitem', { name: 'Paste', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(renameBox(page)).toBeFocused()
+  await expect(renameBox(page)).toHaveValue(wideName)
+  await page.keyboard.press('Escape')
+  await expect(renameBox(page)).toHaveCount(0)
+  expect((await stubCalls('actions.execute')).length).toBe(renamesSent)
+  await explorerPane.evaluate(element => { element.style.width = '' })
   expect((await application.evaluate(() => globalThis.variaStub.prompts)).length).toBe(asked + 1)
   await selectOpenDocument(page, 'Database Properties - AppData')
   await closeDocumentButton(page, 'Database Properties - AppData').click()

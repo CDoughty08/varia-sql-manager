@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { openDialogOptions, openFileKindSchema } from '../src/main/sql-files'
 import { NotificationService } from '../src/renderer/src/core/notifications'
+import { windows } from '../src/renderer/src/core/windows'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
@@ -347,6 +348,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     try {
       accept(first, 1)
       const tab = fixture.deadlocks.open(first)
+      expect(fixture.documents.get(tab)?.name).toMatch(/^Deadlocks - /)
       await vi.waitFor(() => expect(fixture.deadlocks.get(tab)?.loading).toBe(false))
       expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(true)
       expect(fixture.documents.canFollowTarget(tab, '00000000-0000-4000-8000-000000000002')).toBe(false)
@@ -557,6 +559,54 @@ describe('DeadlockReader error codes align with liveErrorCodes', () => {
 })
 
 describe('deadlocks.recent command contribution targeting', () => {
+  it('is greyed with the reason until a SQL Server is connected, as Query Store is, instead of failing in a toast', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    const errors = vi.spyOn(fixture.commands, 'reportError'), notices = vi.spyOn(fixture.notifications, 'notify')
+    const offered = () => (['deadlocks.recent', 'queryStore.open'] as const).map(id => fixture.commands.isEnabled(id))
+    expect(offered()).toEqual([false, false])
+    expect(fixture.commands.unavailableReason('deadlocks.recent')).toBe('Connect to a SQL Server first.')
+    for (const id of ['deadlocks.recent', 'queryStore.open'] as const) expect(await fixture.commands.execute(id, undefined, 'palette')).toBe(false)
+    // A BigQuery connection has neither.
+    fixture.connections.add({ ...connectionInfo('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 1), providerId: 'bigquery' }, { provider: 'bigquery', project: 'bq-project', authentication: 'gcloud' })
+    expect(offered()).toEqual([false, false])
+    expect(errors).not.toHaveBeenCalled()
+    expect(notices).not.toHaveBeenCalled()
+    fixture.connect(connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1))
+    expect(offered()).toEqual([true, true])
+    fixture.dispose()
+  })
+  it('puts the focus in the tab it opens', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    fixture.connect(connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1))
+    vi.spyOn(fixture.api, 'deadlocksList').mockResolvedValue({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    await fixture.commands.execute('deadlocks.recent', undefined, 'palette')
+    expect(focused).toEqual(['deadlocks'])
+    fixture.dispose()
+  })
+  it.each([false, true])('moves the focus to its events as they arrive, unless the user has pressed something (%s)', async pressed => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    fixture.connect(connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1))
+    let land = () => {}
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(() => new Promise(resolve => { land = () => resolve({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } }) }))
+    const documentId = fixture.deadlocks.open('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RecentDeadlocksDocument, { documentId }) })) })
+    const focus = vi.spyOn(fixture.documents, 'focusAfterRead')
+    const input = pressed ? vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1) : undefined
+    await act(async () => { land(); await flushMicrotasks() })
+    expect(fixture.deadlocks.get(documentId)?.listResult?.state).toBe('empty')
+    expect(focus).toHaveBeenCalledTimes(pressed ? 0 : 1)
+    input?.mockRestore()
+    await act(async () => { root.unmount() })
+    fixture.dispose()
+  })
   it('never falls back to another live server when an explicit connectionId is lost or closed', async () => {
     const fixture = workbenchFixture()
     fixture.api.push(readyBackend(1))

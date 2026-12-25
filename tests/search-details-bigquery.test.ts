@@ -233,12 +233,15 @@ describe('Search Objects details pane for BigQuery', () => {
       menus: { registerTarget: () => ({ dispose: () => {} }) }
     } as unknown as Workbench
 
-    const html = renderToStaticMarkup(createElement(WorkbenchProvider, {
+    const render = () => renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench: wb,
       children: createElement(SearchDetails, { searchId: 'tab' })
-    }))
+    })), html = render()
     expect(tokenize).toHaveBeenCalledWith('SELECT SAFE_DIVIDE(a, b) FROM `varia-alpha.sales.orders`', googleSqlLanguageId)
     expect(html).toContain('SAFE_DIVIDE')
+    // The header cuts a column's hit in its table's name, never in its own.
+    show({ object: { kind: 'bqColumn', project: 'varia-alpha', dataset: 'sales', table: 'orders', name: 'discount_amount' }, folder: 'bqColumns', label: 'sales.orders.discount_amount' } as unknown as ObjectSearchHit)
+    expect(render()).toContain('<span class="middle-ellipsis"><span>sales.orders.</span><span>discount_amount</span></span>')
   })
 
   it('cancels in-flight bigquery.properties requests via explorerCancel when superseded, hidden, disconnected, or disposed', async () => {

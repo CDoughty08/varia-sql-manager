@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { platformSubsystems } from '../src/shared/agent/catalog'
 import { copyScheduleChoice, createFromCompare, jobCopySource, withCopyScheduleChoice } from '../src/shared/agent/create-from'
@@ -15,6 +15,7 @@ import JobDiffDocument from '../src/renderer/src/agent/JobDiffDocument'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { modifiedPane } from './fixtures/diff-pane'
 import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -452,17 +453,14 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', engineEdition: 3 })
     fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: makeJobModel(), elapsedMs: 1 } }))
     const created: Record<string, unknown>[] = [], updates: Record<string, unknown>[] = [], hosts: HTMLElement[] = []
-    const layoutChanged: (() => void)[] = []
-    let scrollHeight = 40
-    const nothing = () => ({ dispose() {} })
-    const modified = { getScrollHeight: () => scrollHeight, getLayoutInfo: () => ({ height: 200 }), onDidScrollChange: nothing, onDidLayoutChange: (listener: () => void) => { layoutChanged.push(listener); return nothing() } }
+    const modified = modifiedPane()
     const monaco = {
       ...fixture.monaco, Uri: { parse: (value: string) => ({ toString: () => value }) },
       editor: {
         ...fixture.monaco.editor,
         createDiffEditor: (host: HTMLElement, options: Record<string, unknown>) => {
           hosts.push(host); created.push(options)
-          return { createViewModel: () => ({ dispose() {} }), setModel() {}, updateOptions: (next: Record<string, unknown>) => { updates.push(next) }, getModifiedEditor: () => modified, dispose() {} }
+          return { createViewModel: () => ({ dispose() {} }), setModel() {}, updateOptions: (next: Record<string, unknown>) => { updates.push(next) }, getModifiedEditor: () => modified.editor, dispose() {} }
         },
         createModel: (text: string) => ({ getValue: () => text, setValue() {}, updateOptions() {}, isDisposed: () => false, dispose() {} })
       }
@@ -473,8 +471,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     const host = await mount({ ...fixture, monaco } as unknown as Workbench, createElement(JobDiffDocument, { documentId: diffId }))
     expect(created[0]).toMatchObject({ renderSideBySide: true, useInlineViewWhenSpaceIsLimited: false })
     expect(hosts[0]!.hasAttribute('data-fits')).toBe(true)
-    scrollHeight = 900
-    layoutChanged.forEach(listener => listener())
+    modified.resize(20)
     expect(hosts[0]!.hasAttribute('data-fits')).toBe(false)
 
     const layout = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')].find(group => group.getAttribute('aria-label') === 'Command diff layout')!
@@ -484,7 +481,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(options.map(option => option.getAttribute('aria-checked'))).toEqual(['false', 'true'])
     expect(updates.at(-1)).toMatchObject({ renderSideBySide: false })
     const rules = stylesheetRules()
-    expect(rules.find(rule => rule.selector === '.object-diff-monaco-host[data-fits] .diffOverview .diffViewport')?.declarations).toEqual([{ property: 'visibility', value: 'hidden' }])
+    expect(rules.find(rule => rule.selector === '[data-fits] > .monaco-diff-editor .diffOverview .diffViewport')?.declarations).toEqual([{ property: 'visibility', value: 'hidden' }])
   })
 
   it('shows only the icons of the verbs beside the writing one in a narrow comparison, their names still read out', () => {
@@ -582,6 +579,19 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     // Other jobs (Weekly Report on STAGE-SQL, Cleanup on DEV-SQL) are still selectable
     expect(items.some(item => item.label === 'Weekly Report')).toBe(true)
     expect(items.some(item => item.label === 'Cleanup')).toBe(true)
+
+    // The comparison picked takes the keyboard, on its section's tab once both jobs are read.
+    const focus = vi.spyOn(fixture.jobDiff, 'focus')
+    let land = () => {}
+    const reading = new Promise<void>(resolve => { land = resolve })
+    fixture.api.describeObject.mockImplementation(async () => { await reading; return { ok: true, value: { agentJobDocument: makeJobModel(), elapsedMs: 1 } } })
+    fixture.quickInput.accept(0)
+    const compared = fixture.documents.active!
+    expect(compared.kind).toBe('agentJobDiff')
+    expect(focus.mock.calls).toEqual([[compared.id]])
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: compared.id }))
+    await act(async () => { land(); await settled() })
+    expect(document.activeElement).toBe(host.querySelector('[role="tab"][aria-selected="true"]'))
 
     // M8: openDiff rejects non-Agent-capable connections (Express, Azure SQL DB, BigQuery)
     expect(() => fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-express', jobName: 'X' }))

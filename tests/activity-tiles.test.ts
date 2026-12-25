@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { activityIntervalsSeconds, grantStatement, serverStatePermission, tileSpecs, unavailableMessage } from '../src/shared/activity/catalog'
 import { liveProbes } from '../src/shared/live/catalog'
 import { defaultSettings, settingDef, settingDefs } from '../src/shared/settings/catalog'
-import { chartScaleOf, crossings, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewNotice, seriesIndex, tileReading, tileReadings, tileTone, toneAnnouncement } from '../src/renderer/src/activity/tiles'
+import { chartScaleOf, crossings, gridRows, latestValue, tileBrief, monitorFacts, monitorNotice, nextAnnouncement, lateNote, lateProbes, overviewNotice, seriesIndex, tileReading, tileReadings, tileTone, toneAnnouncement } from '../src/renderer/src/activity/tiles'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing, scaledRing } from '../src/renderer/src/live/ring'
 import { freshness, pillStatus } from '../src/renderer/src/live/status'
@@ -35,12 +35,21 @@ describe('Activity Monitor tiles', () => {
   it('say each value with its unit and secondary figures, leaving out what has no value yet', () => {
     const values = ring({ cpuPercent: 34.4, schedulerDelay: 12, ioMegabytes: 18.4 * 1_048_576, readLatency: 3, writeLatency: 5.25, batchRequests: 1_284, runnablePerScheduler: 0.42 })
     const readings = tileReadings(values, defaultSettings)
-    expect(readings[0]).toEqual({ caption: '% Processor Time', value: '34.4', unit: '%', context: 'Scheduler delay 12 ms/s' })
-    expect(readings[2]).toEqual({ caption: 'Database I/O', value: '18.4', unit: 'MB/s', context: 'Read latency 3 ms · Write latency 5.3 ms' })
+    expect(readings[0]).toEqual({ caption: '% Processor Time', value: '34.4', unit: '%', context: 'Scheduler delay 12 ms/s', brief: '12 ms/s delay' })
+    expect(readings[2]).toEqual({ caption: 'Database I/O', value: '18.4', unit: 'MB/s', context: 'Read latency 3 ms · Write latency 5.3 ms', brief: '5.3 ms write' })
     expect(readings[3]).toEqual({ caption: 'Batch Requests/sec', value: '1,284', unit: '/s' })
-    expect(readings[6]).toEqual({ caption: 'CPU Pressure', value: '0.42', unit: 'per scheduler' })
+    expect(readings[6]).toEqual({ caption: 'CPU Pressure', value: '0.42', unit: 'per scheduler', drawnUnit: '/CPU' })
     // Before the first sample: no value, so the tile shows a dash.
     expect(tileReading(tileSpecs[1], undefined, defaultSettings)).toEqual({ caption: 'Waiting Tasks', unit: 'tasks' })
+  })
+  it('draw one figure whose number leads and stays short, however large it is', () => {
+    const brief = (caption: string, values: Readonly<Record<string, number>>) => tileBrief(tile(caption), id => latestValue(ring(values), id))
+    expect([brief('Blocked Sessions', { longestBlock: 41_200 }), brief('Blocked Sessions', { longestBlock: 11_111_000 }), brief('Memory Grants Pending', { pageLifeExpectancy: 5_400, deadlocks: 2 })])
+      .toEqual(['41.2 s longest', '3.1 h longest', '1.5 h page life'])
+    expect([brief('Database I/O', { readLatency: 9, writeLatency: 2 }), brief('Active Requests', { userSessions: 87, logins: 4 }), brief('Batch Requests/sec', { compilations: 123_456 })]).toEqual(['9 ms read', '87 sessions', '123K/s compiles'])
+    expect(brief('Database I/O', {})).toBeUndefined()
+    // Every tile with secondary figures has one to draw, its number first.
+    for (const spec of tileSpecs) if (spec.secondary.length) expect(tileBrief(spec, () => 987_654), spec.caption).toMatch(/^[\d.,]{1,5}(K|M| ?[a-z])/)
   })
   it('take the worst threshold crossed, from the settings where a threshold has them', () => {
     const tone = (caption: string, values: Readonly<Record<string, number>>, settings = {}) => tileTone(tile(caption), id => latestValue(ring(values), id), { ...defaultSettings, ...settings })
@@ -99,9 +108,31 @@ describe('Activity Monitor header state', () => {
     const probes = { 'activity.overview': probe('fresh', 2_000, { lastSampleAt: 9_000 }), 'activity.sessions': probe('paused', 2_000, { lastSampleAt: 9_500 }) }
     expect(freshness(snapshot('live', probes), 10_000)).toEqual({ updatedAt: 9_000 })
     expect(freshness(snapshot('live', { ...probes, 'activity.overview': probe('failing', 2_000, { lastSampleAt: 4_000 }) }), 10_000)).toEqual({ updatedAt: 4_000, stale: { since: 4_000 } })
-    // Paused is not stale: the pill says why nothing new arrives.
-    expect(freshness(snapshot('paused', { 'activity.overview': probe('paused', 2_000, { lastSampleAt: 4_000 }) }), 10_000)).toEqual({})
+    // Paused is not stale: the pill says why nothing new arrives, and the time says how old the figures are.
+    expect(freshness(snapshot('paused', { 'activity.overview': probe('paused', 2_000, { lastSampleAt: 4_000 }) }), 10_000)).toEqual({ updatedAt: 4_000 })
     expect(freshness(snapshot('live', {}), 10_000)).toEqual({})
+    // The overview runs but has no sample yet: the panes' last one, though their probe is paused now.
+    expect(freshness(snapshot('live', { 'activity.overview': probe('fresh', 2_000), 'activity.sessions': probe('paused', 2_000, { lastSampleAt: 3_000 }) }), 10_000)).toEqual({ updatedAt: 3_000 })
+  })
+  it('lets no fresher probe speak for a late one once sampling has paused or stopped', () => {
+    const shown = ['activity.overview', 'activity.sessions'] as const
+    const failed = { probe: 'activity.overview' as const, code: 'BLOCKED' as const, message: 'Blocked by a lock.', retryInMs: 4_000, terminal: false }
+    const at = (overview: number, extra = {}) => ({ 'activity.overview': probe('paused', 2_000, { lastSampleAt: overview, ...extra }), 'activity.sessions': probe('paused', 2_000, { lastSampleAt: 98_000 }), 'activity.queries': probe('paused', 30_000, { lastSampleAt: 1_000 }) })
+    for (const status of ['paused', 'ended', 'lost'] as const) {
+      expect(freshness(snapshot(status, at(40_000)), 100_000, shown), status).toEqual({ updatedAt: 98_000, stale: { since: 40_000 } })
+      expect(freshness(snapshot(status, at(96_500, { error: failed })), 100_000, shown), status).toEqual({ updatedAt: 98_000, stale: { since: 96_500 } })
+      // A probe of a hidden pane is old, not late.
+      expect(freshness(snapshot(status, at(97_000)), 100_000, shown), status).toEqual({ updatedAt: 98_000 })
+    }
+    expect(lateProbes(snapshot('paused', at(40_000)), shown)).toEqual([{ id: 'activity.overview', title: 'Overview', message: expect.stringMatching(/^The last sample is from \d\d:\d\d:\d\d\.$/) }])
+  })
+  it('promises new data only from a probe that will be sampled again', () => {
+    const trying = { id: 'activity.overview', title: 'Overview', message: 'Late.' }, stopped = { id: 'activity.sessions', title: 'Sessions', message: 'Denied.', stopped: true as const }
+    expect(lateNote([trying], 'live')).toMatch(/ Activity Monitor keeps trying\.$/)
+    expect(lateNote([stopped], 'live')).toMatch(/good sample\. Sampling has stopped until you choose Refresh Now\.$/)
+    expect(lateNote([trying, stopped], 'live')).toMatch(/keeps trying Overview\. Sampling has stopped for Sessions until you choose Refresh Now\.$/)
+    expect(lateNote([trying], 'paused')).toMatch(/ Sampling is paused\.$/)
+    for (const status of ['ended', 'lost'] as const) expect(lateNote([trying], status)).toBe('What is shown is from the last good sample.')
   })
   it('says why the overview shows nothing new: no permission at open or found later, a server it does not cover, a failed sample', () => {
     const error = (code: 'PERMISSION_DENIED' | 'BLOCKED', terminal: boolean) => ({ probe: 'activity.overview' as const, code, message: code === 'BLOCKED' ? 'Blocked by a lock.' : 'No permission.', retryInMs: 4_000, terminal })
@@ -111,9 +142,13 @@ describe('Activity Monitor header state', () => {
     // AM1's sampler stops a server-state probe for good when the session probe finds the permission gone after open.
     expect(overviewNotice(overview({ error: error('PERMISSION_DENIED', true) }, 'failing'))).toEqual({ kind: 'permission' })
     expect(overviewNotice(overview({ reason: 'NOT_SUPPORTED', note: 'Some note.' }, 'unavailable'))).toEqual({ kind: 'unavailable', message: unavailableMessage })
-    expect(overviewNotice(overview({ error: error('BLOCKED', false) }, 'failing'))).toEqual({ kind: 'failing', code: 'BLOCKED', message: 'Blocked by a lock.' })
-    // A probe that recovered keeps no notice, and a view without the probe has none.
-    expect(overviewNotice(overview({ error: error('BLOCKED', false) }, 'fresh'))).toBeUndefined()
+    // A failed sample takes no room above the tiles, which would move them: the header's Stale chip gives its reason.
+    const failing = overview({ error: error('BLOCKED', false) }, 'failing')
+    expect(overviewNotice(failing)).toBeUndefined()
+    expect(lateProbes(failing)).toEqual([{ id: 'activity.overview', title: 'Overview', code: 'BLOCKED', message: 'Blocked by a lock.' }])
+    expect(lateProbes(overview({}, 'stale'))).toEqual([{ id: 'activity.overview', title: 'Overview', message: 'No new sample has arrived in time.' }])
+    expect(lateProbes(overview({ error: error('PERMISSION_DENIED', true) }, 'failing'))).toMatchObject([{ stopped: true }])
+    expect(lateProbes(overview({ error: error('BLOCKED', false) }, 'fresh'))).toEqual([])
     expect(overviewNotice(snapshot('live', {}))).toBeUndefined()
   })
   it('says why a view that ended shows nothing, offering Retry only where it can help', () => {

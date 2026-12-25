@@ -356,6 +356,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
         observeDevicePixelRatio: () => () => {},
         devicePixelRatio: () => 1,
         now: () => 0,
+        room: () => ({ over: 0, under: 0 }),
         setTimeout: () => 1,
         clearTimeout: () => {}
       }

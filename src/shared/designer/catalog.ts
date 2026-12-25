@@ -187,6 +187,12 @@ export const defaultTableName = (n: number): string => `Table_${n}`
 export const designerCaption = (server: string, database: string, schema: string, table: string): string =>
   clipUnits(`${server}.${database} - ${schema}.${table}`, designerLimits.captionChars)
 
+/** What was typed as a name or type, in a message: whole when a name SQL Server takes, else cut to that length, so the reason after it still fits a notification. */
+export const shownName = (name: string): string => name.length > 128 ? clipUnits(name, 127) + '…' : name
+/** How a message names a design's table. Properties can empty its name or schema, which must not leave a bare "dbo.", or hold a pasted script. */
+export const designerTableLabel = (schema: string, table: string, unnamed = 'an unnamed table'): string =>
+  table.trim() === '' ? schema.trim() === '' ? unnamed : `${unnamed} in ${shownName(schema)}` : schema.trim() === '' ? shownName(table) : `${shownName(schema)}.${shownName(table)}`
+
 // --- Strings -------------------------------------------------------------------------------------------------------------
 
 export const designerStrings = {
@@ -196,11 +202,19 @@ export const designerStrings = {
   changeScriptTitle: 'Save Change Script',
   /** Not verified against SSMS 22. */
   changeScriptPrompt: 'Do you want to save this change script to a text file?',
-  saved: (label: string) => `${label} was created. Changing an existing table in the designer is not available yet.`,
+  saved: (label: string) => `${label} was created.`,
+  savedChip: 'Read-only',
+  savedDetail: (label: string) => `${label} was created. Changing an existing table in the designer is not available yet.`,
+  restoredChip: 'Restored',
+  reading: 'Reading the database…',
+  savingStatus: 'Saving the table…',
   stopped: 'The save was stopped. SQL Server rolled back the table; nothing was created.',
   stoppedUnknown: 'The save was stopped, but SQL Server did not confirm it in time, so whether the table was created is unknown. Refresh Object Explorer to check.',
   disconnected: 'The server was disconnected. Reconnect it to save this table.',
   saving: 'Wait for the table to be saved, or stop it first.',
+  savingContext: 'Saving a new table',
+  scriptingContext: 'Generating a change script',
+  readingContext: 'Reading the database for a table design',
   noColumns: 'Add at least one column before saving the table.',
   loadFailed: 'The table designer could not read the database.'
 } as const

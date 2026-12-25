@@ -104,6 +104,8 @@ export class FakeChartEnvironment implements ChartEnvironment {
   /** What the DOM resolves the system colors to under forced colors: a Night sky palette until a test changes it. */
   palette: SystemColors = { text: 'rgb(255, 255, 255)', canvas: 'rgb(0, 0, 0)', gray: 'rgb(166, 166, 166)' }
   ratio = 1
+  /** What the page shows over and under the chart: nothing until a test gives it room. */
+  around = { over: 0, under: 0 }
   timers: { at: number; callback: () => void; id: number }[] = []
   visibility?: (visible: boolean) => void
   size?: () => void
@@ -115,6 +117,7 @@ export class FakeChartEnvironment implements ChartEnvironment {
   observeSize(_element: Element, listener: () => void): () => void { this.size = listener; return () => { this.size = undefined } }
   forcedColors(): boolean { return this.forced }
   systemColors(): SystemColors { return this.palette }
+  room(): { over: number; under: number } { return this.around }
   observeForcedColors(listener: () => void): () => void { this.forcedListener = listener; return () => { this.forcedListener = undefined } }
   observeDevicePixelRatio(listener: () => void): () => void { this.ratioListener = listener; return () => { this.ratioListener = undefined } }
   devicePixelRatio(): number { return this.ratio }

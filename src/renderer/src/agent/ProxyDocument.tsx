@@ -11,7 +11,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
-import { useFocusNext } from '../kit/held-focus'
+import { useFocusNext, useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PasswordField from '../kit/PasswordField'
@@ -197,9 +197,10 @@ function ReferencesSection({ model }: Pick<SectionProps, 'model'>) {
 
 /** The proxy document: header (where it is, Reload and Save), then the three inspector tabs and the Script drawer. */
 export default function ProxyDocument({ documentId }: { documentId: string }) {
-  const { proxyDocuments } = useWorkbench()
+  const { proxyDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(proxyDocuments)
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-proxy-document" />
   const { model, draft } = state
   const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.shownProblems(state.id), problemSections = proxyDocuments.problemSections(state.id)

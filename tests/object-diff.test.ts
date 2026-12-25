@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
@@ -21,6 +22,7 @@ import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputServ
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { searchHitTarget } from '../src/renderer/src/search/hit-actions'
+import { modifiedPane } from './fixtures/diff-pane'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { cpuNow } from './fixtures/cpu-clock'
 
@@ -1204,6 +1206,22 @@ describe('ObjectDiffService actions & error handling', () => {
   })
 })
 
+describe('Object diff layout', () => {
+  it('shows its toolbar as icons in a narrow pane, and keeps the headers one height in both layouts', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\n\.object-diff-document \{ container: object-diff \/ inline-size;/)
+    expect(css).toMatch(/\n@container object-diff \(max-width: 900px\) \{[^@]*\n {2}\.object-diff-wide \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\);/)
+    // Only buttons whose words fold away get narrower: a job comparison's, in the same container, keep theirs.
+    const narrow = css.match(/\n@container object-diff \(max-width: 900px\) \{([^@]*?)\n\}/)![1]
+    expect(narrow).toContain('\n  .object-diff-toolbar .object-diff-btn { position: relative; padding: 0 4px; }')
+    expect(narrow).not.toMatch(/\n\s*\.object-diff-btn\b/)
+    expect(css).toMatch(/\n\.object-diff-headers\[data-layout="split"\] \{ grid-template-columns: minmax\(0, var\(--object-diff-left, calc\(\(100% - 30px\) \/ 2\)\)\) minmax\(0, 1fr\); \}/)
+    // Two lines of 18 px and 2 px between them: 12 px of padding beside each other, 8 px in one column.
+    expect(css).toMatch(/\n\.object-diff-headers\[data-layout="inline"\] \{ grid-template-columns: minmax\(0, 1fr\);[^}]*row-gap: 2px; padding: 4px /)
+    expect(css).toMatch(/\n\.object-diff-side-header \{[^}]*gap: 2px;[^}]*padding: 6px /)
+  })
+})
+
 describe('ObjectDiffDocument Monaco lifecycle', () => {
   it('mounts Monaco Diff Editor and cleanly disposes models and editor on unmount with zero leaks', async () => {
     const fixture = workbenchFixture()
@@ -1232,8 +1250,12 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     const disposeDiffEditor = vi.fn(() => { teardownOrder.push('diff.dispose') })
     let diffUpdateCb: (() => void) | undefined
     const getLineChanges = vi.fn(() => [{ originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 1, modifiedEndLineNumber: 2 }])
+    const modified = modifiedPane()
+    let leftWidth = 560, laidOut: (() => void) | undefined
     const createDiffEditor = vi.fn(() => ({
       createViewModel,
+      getModifiedEditor: () => modified.editor,
+      getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: leftWidth }), onDidLayoutChange: (listener: () => void) => { laidOut = listener; return { dispose: vi.fn() } } }),
       setModel: vi.fn((model: unknown) => {
         setModelCalls.push(model)
         if (model === null) teardownOrder.push('diff.setModel(null)')
@@ -1297,7 +1319,31 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     })
 
     expect(createDiffEditor).toHaveBeenCalledTimes(1)
-    expect(createDiffEditor).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ selectionClipboard: false }))
+    expect(createDiffEditor).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ selectionClipboard: false, useInlineViewWhenSpaceIsLimited: false }))
+    // Every action and the status sit in the scrolling strip, so a pane narrower than the icons still reaches them all.
+    const strip = container.querySelector('.object-diff-toolbar[role="toolbar"] > .scroll-strip-viewport > .scroll-strip-content')!
+    expect([strip.querySelectorAll('button').length, !!strip.querySelector('.object-diff-toolbar-status')]).toEqual([7, true])
+    // Each header covers its own editor, also after the divider moves; inline, they are one header over the one editor.
+    const headers = container.querySelector<HTMLElement>('.object-diff-headers')!
+    const split = () => [headers.dataset.layout, headers.style.getPropertyValue('--object-diff-left')]
+    expect(split()).toEqual(['split', '560px'])
+    leftWidth = 310
+    laidOut!()
+    expect(split()).toEqual(['split', '310px'])
+    // Inline is one toggle whose name and icon stay, so pressing it moves none of the buttons beside it.
+    const inline = container.querySelector<HTMLButtonElement>('button[aria-label="Inline"]')!
+    const face = inline.innerHTML
+    expect([inline.textContent, inline.getAttribute('aria-pressed'), inline.className]).toEqual(['Inline', 'false', 'object-diff-btn'])
+    await act(async () => { inline.click() })
+    expect(headers.dataset.layout).toBe('inline')
+    expect([inline.getAttribute('aria-label'), inline.innerHTML, inline.getAttribute('aria-pressed'), inline.className]).toEqual(['Inline', face, 'true', 'object-diff-btn object-diff-btn-active'])
+    await act(async () => { inline.click() })
+    expect(headers.dataset.layout).toBe('split')
+    // The overview keeps its slider only while there is something to scroll.
+    const pane = container.querySelector('.object-diff-monaco-host')!
+    expect(pane.hasAttribute('data-fits')).toBe(true)
+    modified.resize(20)
+    expect(pane.hasAttribute('data-fits')).toBe(false)
     expect(createdModels).toHaveLength(2)
     expect(container.textContent).toContain('sql-prod')
     expect(container.textContent).toContain('sql-stage')
@@ -1352,6 +1398,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     })
     container.remove()
 
+    expect(modified.listeners.size).toBe(0)
     expect(setModelCalls).toHaveLength(4)
     expect(setModelCalls[3]).toBeNull()
     expect(swapped.dispose).toHaveBeenCalledTimes(1)
@@ -1403,6 +1450,8 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
         editor: {
           ...fixture.monaco.editor,
           createDiffEditor: vi.fn(() => ({
+            getModifiedEditor: () => modifiedPane().editor,
+            getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: 0 }), onDidLayoutChange: () => ({ dispose: vi.fn() }) }),
             createViewModel: vi.fn(() => ({ dispose: vi.fn() })),
             setModel: vi.fn(),
             updateOptions: vi.fn(),

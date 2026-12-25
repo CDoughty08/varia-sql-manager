@@ -84,8 +84,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Editors.** Each group creates its editor (`editor/create-editor.ts`) the first time it shows a text document; the
   editor moves into the panel shown and goes with the group. `DocumentService.showIn` swaps models and keeps each
   document's view state. Custom documents (Table Designer, properties, monitors, Object Search) render their own views.
-- **Active document.** Editing commands and the status bar's line and column follow the active group's current
-  document. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
+- **Active document.** Editing commands follow the active group's current document, and each window's status bar
+  the current document of the group last active in that window. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
   an output activates that query while keeping focus in the output.
 - **Focus** follows a new or moved document: focus requested before the group's editor shows it waits, unless focus goes
   elsewhere first (`dropPendingFocus`). A group editor moving into another panel takes the keyboard only when it had it,
@@ -185,7 +185,13 @@ Last Query, or results while focus is in the results pane):
   (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
   independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar, which shows
-  the connection as the main window's does; under 620 px it leaves out the line endings and encoding.
+  the connection as the main window's does; at 620 px or less it leaves out the line endings and encoding, and at 480 px the login.
+  Beside an environment tag or an open transaction, whose chip then shrinks to its icon and count, the character position, `INS`
+  and the words of the SQL chip go at 620 px too (at 860 px beside both), and the login already at 520 px, to leave the
+  server and database room. A BigQuery query's spend chip shrinks to its icon at 940 px, and
+  the SQL chip and character position give way at 860 px. Without the login, a long database name can take the server's place too. The main window's
+  own status bar keeps describing the query that window shows, whichever window is active, and only Ready and memory
+  when every query is in a window of its own. A query window's commands do not depend on the workspace the main window shows.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
   Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.
 - **Closing.** Closing the last tab in a split group prefers a sibling split group in the same window (`EditorGroupService.successor`);

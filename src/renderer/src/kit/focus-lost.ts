@@ -5,22 +5,31 @@ import { focusWhenDrawn } from '../core/modal'
 import type { DocumentService } from '../services/documents'
 
 /** For something that goes away by itself while it may hold the focus: `onFocusLost` then places the focus, which would
- *  otherwise be left on the page, where keys reach nothing. */
-export function useFocusLost<T extends HTMLElement>(onFocusLost?: () => void): RefObject<T | null> {
+ *  otherwise be left on the page, where keys reach nothing. What keeps its place with nothing left to do is `idle` instead. */
+export function useFocusLost<T extends HTMLElement>(onFocusLost?: () => void, idle = false): RefObject<T | null> {
   const element = useRef<T>(null)
-  const lost = useRef(onFocusLost)
-  lost.current = onFocusLost
+  const latest = useRef({ onFocusLost, idle })
+  latest.current = { onFocusLost, idle }
+  const wasIdle = useRef(idle)
+  const handOn = (page: Document, still: () => boolean) => {
+    const place = () => { if (still()) latest.current.onFocusLost?.() }
+    // Placing the focus may raise the window, so with another application in front it waits for the user to come back.
+    if (page.hasFocus?.() === false) page.defaultView?.addEventListener('focus', place, { once: true })
+    else queueMicrotask(place)
+  }
   useLayoutEffect(() => {
-    const mounted = element.current!
+    const mounted = element.current
+    if (!mounted) return
     return () => {
       const page = mounted.ownerDocument
-      if (!mounted.contains(page.activeElement)) return
-      const place = () => { if (!page.activeElement || page.activeElement === page.body) lost.current?.() }
-      // Placing the focus may raise the window, so with another application in front it waits for the user to come back.
-      if (page.hasFocus?.() === false) page.defaultView?.addEventListener('focus', place, { once: true })
-      else queueMicrotask(place)
+      if (mounted.contains(page.activeElement)) handOn(page, () => !page.activeElement || page.activeElement === page.body)
     }
   }, [])
+  useLayoutEffect(() => {
+    const mounted = element.current, page = mounted?.ownerDocument, became = idle && !wasIdle.current
+    wasIdle.current = idle
+    if (became && page && mounted.contains(page.activeElement)) handOn(page, () => latest.current.idle && mounted.contains(page.activeElement))
+  }, [idle])
   return element
 }
 

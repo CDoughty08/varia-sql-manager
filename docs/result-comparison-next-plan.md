@@ -109,7 +109,7 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
     the Ignore button folds there. The other new commands go in a new group after it, `6_compareactions` (group names are lowercase, per
     `tests/command-catalog.test.ts`). It has only
     j, k and q free, and every letter of "Ignore Columns…" is taken, so the new items are keyless (arrows and type-ahead,
-    as Pivot Results… is in the grid menu) except Script Differences as T-SQL… (Q). `keylessItems['output.tools']` gains
+    as Pivot… is in the grid menu) except Script Differences as T-SQL… (Q). `keylessItems['output.tools']` gains
     Ignore Columns…, Show Change Details, Compare Values in Tab, Copy as Diff, Save as Diff…, Compare Rows as Shown and
     Update Comparison. Go to Next and Previous Difference stay where the navigation work put them.
   - Toolbar buttons and the palette keep their own entries.

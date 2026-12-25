@@ -237,7 +237,7 @@ the box is cleared the Status is Not ready and OK is disabled, with the reason b
 Checked, OK runs `SET OFFLINE WITH ROLLBACK IMMEDIATE` (about 3 s even on an idle database, probed). Either way the run
 can wait for locks, so Stop (focused once OK starts the run) cancels it in SQL Server and the database stays online; the
 row then asks to Check Again. A success keeps the dialog open with Close focused and Script greyed, as
-SSMS's progress dialog does.
+SSMS's progress dialog does; the sessions and what dropping them rolls back are no longer shown.
 
 Tasks › Bring Online opens Bring Database Online - <name> and runs `SET ONLINE` at once, with nothing to confirm; Stop
 cancels a recovery that waits. The menu offers it on any state SQL Server lets `SET ONLINE` act on (offline, recovery
@@ -457,7 +457,7 @@ document is open brings that tab forward). Its header names the server and the d
 state in SMO's words ("Normal", "Restoring, Standby", "Normal, Read-Only"), and offers Refresh, Discard Changes and
 Apply (`Apply · n` with pending edits); Stop replaces them while the changes run. Its sections are SSMS's pages. General shows a Database Space
 `RatioBar` (and a Memory-Optimized Objects `RatioBar` when allocated memory is reported) plus click-to-copy `FactGrid`
-groups for backups, name, status, owner, date created, size, space available, number of users, memory-optimized memory
+groups for backups, name, status, owner, created, size, space available, number of users, memory-optimized memory
 and collation. Files and Filegroups list the database's files and filegroups read-only in this version, as natural-height
 results grids (Database files; Rows, FILESTREAM and Memory Optimized Data filegroups): select, copy with headers, sort
 and Save Results As as in query results, with zero nested vertical scrolling; an empty list says so in its
@@ -1051,7 +1051,7 @@ the backend refuses before any statement ("Refresh Object Explorer and try again
 run, the preflight reads only the login's own rows, never what it owns, so another session's open change to other
 logins (a New Login in its transaction) holds back neither it nor Script Action.
 
-Rename uses Object Explorer's inline box, as for a table. A SQL Server login's name cannot hold a backslash: "A SQL Server login's name cannot contain a backslash."
+Rename uses Object Explorer's inline box, as for a table (where a schema in front of the name shows but stays as it is). A SQL Server login's name cannot hold a backslash: "A SQL Server login's name cannot contain a backslash."
 SQL Server would refuse it (15021). No login may take a name in SQL Server's own form: "Names that start and end with ## are reserved for SQL Server's own logins."
 SQL Server would accept it, and Varia would then take the login for one of SQL Server's own. The box stays open with
 either message, which leaves the banner when the box closes. The backend refuses a name another login or server role

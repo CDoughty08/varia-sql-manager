@@ -1181,6 +1181,9 @@ try {
   await expect.poll(() => widthOf(header('name'))).toBeLessThan(initial / 2)
   await header('name').click({ button: 'right' })
   const columnMenu = page.getByRole('menu', { name: 'Query output', exact: true })
+  // A header's menu is about its column: cells and the whole result have theirs in the cells' menu and the toolbar's.
+  const headerItems = await menuItemNames(columnMenu)
+  for (const item of ['Preview Cell', 'Pivot…', 'Row Size', 'Close Results']) expect(headerItems).not.toContain(item)
   await columnMenu.getByRole('menuitem', { name: 'Copy Column Name', exact: true }).click()
   expect(await clipboard()).toBe('name')
   await page.keyboard.press('Shift+F10')
@@ -1496,7 +1499,7 @@ try {
   const localMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   const localItems = await menuItemNames(localMenu)
   for (const item of ['Copy', 'Copy with Headers', 'Select All', 'Sort Ascending', 'Sort Descending', 'Clear Sort', 'Fit Column']) expect(localItems).toContain(item)
-  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'Column Profile', 'Close Results']) expect(localItems).not.toContain(item)
+  for (const item of ['Filter', 'Pivot…', 'Transpose', 'Column Profile', 'Close Results']) expect(localItems).not.toContain(item)
   expect(await menuItemNames(localMenu, { disabled: true })).toContain('Save Results As…')
   await page.keyboard.press('Escape')
   // A page saves through main's dialog: the same CSV a results grid writes, in the order shown.
@@ -2125,11 +2128,11 @@ try {
   await expect(memoryDetails).toBeHidden()
   await run('-- varia-fake: sets=W1*10 memory=0.96')
   await expect(memory).toHaveAttribute('data-level', 'critical')
-  // Script As's segment, then the query's facts, give way to a long text; the backend status, the editor's segments (Ln/Col,
-  // INS, EOL, encoding) and the indicator keep their size. Every segment keeps one line (step 17 fits a long server name
+  // Script As's segment, then the query's facts, give way to a long text; the editor's segments (Ln/Col, INS, EOL,
+  // encoding) only after all of them; the backend status, the indicator and the bell keep their size. Every segment keeps one line (step 17 fits a long server name
   // into a small window).
   expect(await statusBar(page).locator(`:scope > :not(${part.statusSegment})`).evaluateAll(parts => parts.map(part => getComputedStyle(part).flexShrink + ' ' + getComputedStyle(part).whiteSpace)))
-    .toEqual(['0 nowrap', '1 nowrap', '0 nowrap', '0 nowrap'])
+    .toEqual(['0 nowrap', '100000 nowrap', '1 nowrap', '0 nowrap', '0 nowrap'])
   // Closing the results releases them; the backend reports the fall before it answers, and the Results ring empties. Run
   // while a grid has focus, it moves focus to the Results tab, which stays, rather than dropping it with the grid.
   await cell(0, 0).click()
@@ -2187,7 +2190,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview Panel', 'Column Profile', 'Row Size', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next
@@ -2411,7 +2414,7 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'results-pivot.png') })
   // The Pivot's own menu opens the builder on its group: the source is still Result 1, and it says what building does.
   await cell(0, 0, pivoted).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Pivot…', exact: true }).click()
   await expect(pivotSource(page)).toHaveText('Result 1')
   await expect(pivoting).toContainText('Building again replaces Pivot of Result 1 once the new one is built.')
   // A second build, without Max of id, replaces the group's Pivot in place: still one Pivot, in the same slot (its entry

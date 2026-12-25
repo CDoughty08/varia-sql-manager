@@ -40,7 +40,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 /* Outside, where a ring inside would touch what it surrounds (check boxes, sliders, disclosures and buttons that are only text
    or a color) or vanish in the button's own accent fill. */
 input:where([type="checkbox"], [type="radio"], [type="range"]):focus-visible, summary:focus-visible,
-button:where(.link-button, .mouse-link, .shortcuts-link, .shortcuts-group-toggle, .options-back-link, .index-status-text, .rg-strip-link, .activity-job-link, .agent-schedules-row, .agent-schedules-link.inline, .deadlock-matrix-link, .table-inspector-dep-link, .ssis-exec-log-src.is-jumpable, .ssis-lineage-clear-link, .ssis-prop-hop-comp-btn, .ssis-props-desc-toggle, .ssis-conn-tile-name, .ssis-run-section-toggle, .agent-step-fold, .status-scripting-notice, .document-section-title > button):focus-visible,
+button:where(.link-button, .mouse-link, .shortcuts-link, .shortcuts-group-toggle, .options-back-link, .index-status-text, .rg-strip-link, .activity-job-link, .agent-schedules-row, .agent-schedules-link.inline, .deadlock-matrix-link, .table-inspector-dep-link, .ssis-exec-log-src.is-jumpable, .ssis-lineage-clear-link, .ssis-prop-hop-comp-btn, .ssis-props-desc-toggle, .ssis-conn-tile-name, .ssis-run-section-toggle, .agent-step-fold, .document-section-title > button):focus-visible,
 button:where(.connect-swatch-btn, .tab-studio-swatch, .ssis-gantt-bar):focus-visible,
 button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-accent, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
@@ -70,10 +70,12 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */
 @media (forced-colors: active) { :root svg.icon { color: inherit; } }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 4px; }
-.app { display: flex; flex-direction: column; height: 100vh; min-width: 900px; }
+/* The workbench fits its window at every zoom level: its bars fold and shrink, and the page itself never scrolls. */
+html, body { overflow: clip; }
+.app { display: flex; flex-direction: column; height: 100vh; }
 /* The header: one row of menus, the search box and the Standard toolbar, beside the native window controls. */
 .title-bar { height: var(--varia-header); flex-shrink: 0; background: var(--varia-titleBar-activeBackground); border-bottom: 1px solid var(--varia-titleBar-border); user-select: none; }
-.title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; -webkit-app-region: drag; }
+.title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; container: title-bar / inline-size; -webkit-app-region: drag; }
 /* The overlay stops above the bottom border (windowControls), so the border runs under the window buttons too. */
 .title-bar[data-overlay="true"] { height: calc(env(titlebar-area-height, calc(var(--varia-header) - 1px)) + 1px); }
 .title-bar[data-overlay="true"] .title-bar-content { margin-left: env(titlebar-area-x, 0px); width: env(titlebar-area-width, 100%); }
@@ -82,7 +84,7 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 .title-bar-brand { display: grid; place-items: center; width: 26px; color: var(--varia-titleBar-iconForeground); }
 .title-bar-menus { display: flex; align-items: center; height: 100%; -webkit-app-region: no-drag; }
 .title-bar-menus button { height: 28px; padding: 0 9px; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); outline: 1px solid transparent; outline-offset: -1px; }
-.title-bar-menus button:hover, .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
+.title-bar-menus button:hover:not(:disabled), .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
 .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { transition: none; }
 /* A resting pointer highlights its button only while no other one is open or keyboard-focused. */
 .title-bar-menus:has(button[aria-expanded="true"], button:focus-visible) button:hover:not(.active, [aria-expanded="true"], :focus-visible) { background: transparent; color: var(--varia-button-secondaryForeground); outline: none; }
@@ -91,7 +93,10 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 .title-bar-left { min-width: 0; }
 /* A size container, so the search box shows as much of its label as fits in the room the toolbar leaves it. */
 .title-bar-center { flex: 1 1 0; min-width: var(--varia-control); display: flex; justify-content: center; container-type: inline-size; }
-.title-bar-actions { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; }
+/* The toolbars of the two workspaces share one place, as wide as the longer one. */
+.title-bar-actions { flex: none; display: grid; align-items: center; justify-items: start; }
+.title-bar-actions > * { grid-area: 1 / 1; }
+.header-toolbar[inert] { visibility: hidden; }
 .command-centre { width: 100%; max-width: 440px; min-width: var(--varia-control); overflow: hidden; background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); border-color: var(--varia-commandCenter-border); -webkit-app-region: no-drag; }
 .command-centre:hover:not(:disabled) { background: var(--varia-commandCenter-activeBackground); color: var(--varia-commandCenter-foreground); border-color: var(--varia-descriptionForeground); }
 .command-centre-text, .command-centre-short { flex: 1; min-width: 0; overflow: hidden; text-align: start; }
@@ -155,12 +160,16 @@ select, input, textarea.property-input { background: var(--varia-input-backgroun
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
 select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
+/* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
+@media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
 /* Shared control styles. The containing layout owns the width and chooses the density. */
 .ui-field, .ui-button, .dialog-footer > :where(button) { --ui-control-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); border-radius: var(--varia-radius-sm); }
 :is(.ui-field, .ui-button)[data-control-size="dense"] { --ui-control-height: calc(var(--varia-control) - var(--varia-space-1)); }
 .ui-field { --ui-field-border: var(--varia-input-border); height: var(--ui-control-height); min-width: 0; padding: 0 var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--ui-field-border); }
 .ui-field:hover:not(:disabled, [aria-invalid="true"], :focus-visible) { --ui-field-border: var(--varia-descriptionForeground); }
 .ui-field[aria-invalid="true"] { --ui-field-border: var(--varia-errorForeground); }
+/* The focus ring covers the border: while an invalid field has it, the error color shows as a line inside the ring. */
+:is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible)) { box-shadow: inset 0 0 0 calc(var(--varia-space-0) + 1px) var(--varia-errorForeground); }
 textarea.ui-field { height: auto; min-height: var(--varia-control); padding-block: var(--varia-space-1); }
 /* The native arrow follows the inner border. Reserve the focus stroke without adding an outer gap. */
 select.ui-field { padding: 0; border-inline: var(--varia-space-0) solid transparent; }
@@ -180,10 +189,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .search-field { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); min-height: var(--varia-control); padding: 0 var(--varia-space-0) 0 var(--varia-space-2); background: var(--varia-input-background); color: var(--varia-descriptionForeground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); cursor: text; }
 .search-field:hover:not(:focus-within, [data-disabled]) { border-color: var(--varia-descriptionForeground); }
 .search-field:has(input:focus-visible) { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+.search-field:has(input.ui-field[aria-invalid="true"]) { border-color: var(--varia-errorForeground); }
 .search-field[data-disabled] { opacity: .5; cursor: default; }
 .search-field > [data-icon] { flex: none; pointer-events: none; }
 .search-field > input.ui-field { flex: 1 1 auto; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.search-field > input.ui-field:focus-visible { outline: none; }
+.search-field > input.ui-field:focus-visible { outline: none; box-shadow: none; }
 .search-field > input.ui-field:disabled { opacity: 1; }
 .search-field input::-webkit-search-cancel-button { display: none; }
 /* Every button inside, the clear button or a surface's options, keeps clear of the box's border. */
@@ -349,6 +359,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-header { padding: 0 var(--varia-space-0) 0 var(--varia-space-2); }
   .explorer-header .icon-button { width: 22px; padding-inline: var(--varia-space-0); }
 }
+/* Squeezed below that, the title goes before it is a sliver of a letter. */
+@container explorer (width < 120px) { .explorer-header > .pane-title { visibility: hidden; } }
 .pane-menu { flex-shrink: 0; }
 .explorer-header .pane-menu { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }
@@ -369,7 +381,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-pane .object-search-query { gap: 0; padding: 0; }
 .object-search-pane .object-search-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-tools-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
-.oe-multi-bar { height: 26px; flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); background: var(--varia-list-inactiveSelectionBackground); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-list-inactiveSelectionForeground); }
+/* The selection bar lies over the footer, whose height it takes, so no row moves under the pointer while servers are picked. */
+.oe-multi-bar { position: absolute; inset: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) 0 var(--varia-space-3); background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); color: var(--varia-list-inactiveSelectionForeground); }
 .oe-multi-bar-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); font-weight: 600; }
 .oe-multi-bar-action { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); line-height: 1; }
 .oe-multi-bar-clear { width: 20px; height: 20px; padding: 0; }
@@ -384,11 +397,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-pane .object-search-path { grid-column: 2; max-width: none; text-align: start; }
 .object-search-pane .empty-state { flex: none; padding: var(--varia-space-2) var(--varia-space-3); }
 /*
- * The footer: how fresh the selection's listing is, then the connected servers pinned right so the server count never
- * disappears on long listing names while the freshness scope ellipsizes. Height stays fixed to the stale badge's 20 px
- * pill so a failed refresh never moves the tree's bottom edge.
+ * The footer: how fresh the selection's listing is, then the connected servers pinned right, so the server count stays beside
+ * a long listing name, which ellipsizes. Height stays fixed to the stale badge's 20 px pill so a failed refresh never moves
+ * the tree's bottom edge.
  */
-.explorer-footer { container-type: inline-size; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
+.explorer-footer { position: relative; container-type: inline-size; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-freshness { display: flex; align-items: center; gap: var(--varia-space-1); flex: 1 1 0; height: 20px; min-width: 0; overflow: hidden; }
 .explorer-freshness-scope { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
 /* All of the badge, or what the pane has: shrinking it beside the name would cost it a fraction of a pixel, and so its last letters. */
@@ -406,36 +419,64 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-freshness ~ .explorer-servers > .oe-dot { display: inline-block; }
   .explorer-freshness ~ .explorer-servers .explorer-servers-state { position: absolute; clip-path: inset(50%); }
 }
+/* A live notice stays whole, before the listing's age, which shows beside it only when all of it fits: the reversed wrap puts
+   what does not on a line that the fixed height hides, a gap below the padding. The name gives way the same way inside its
+   part, to the age: it shows with room for its first letters or all of it, and never sends the age away. */
+.explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; row-gap: var(--varia-space-2); }
+.explorer-footer:has(> .explorer-live) .explorer-freshness { flex-basis: min-content; flex-wrap: wrap-reverse; align-content: flex-end; line-height: 20px; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness-scope { flex: 1 1 5em; width: 0; max-width: max-content; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness > .stale-badge { max-width: 100%; line-height: 20px; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 .explorer-live[data-state="slowed"] .live-dot { background: transparent; box-shadow: inset 0 0 0 2px var(--varia-live-indicator); }
 /* Alone on its line (no listing yet), the count may still ellipsize in a very narrow pane. */
 .explorer-servers:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Dockview's 4 px sash covers a docked pane's outer 2 px beside a neighbor. The tree, its rows' outline and the lists'
+   scrollbars stay clear of it, as Search Objects' results do of the one before their details; at the window's left edge
+   there is no sash, and rows reach the edge. */
+.dv-render-overlay :is(.explorer-tree-frame, .object-search-hits) { margin-right: 2px; }
+.dv-render-overlay:not([style*="left: 0px"]) :is(.explorer-tree-frame, .object-search-hits) { margin-left: 2px; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* Windowed rows over a spacer as tall as every row: only the rows in view (and the selected one) are in the DOM. */
-.explorer-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; contain: strict; outline: none; padding: 0; }
+/* The scrollbar's room is kept while nothing scrolls, so the ends of the rows hold still when it appears. */
+.explorer-tree { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; contain: strict; outline: none; padding: 0; }
 .explorer-spacer { position: relative; width: 100%; }
-.explorer-row { position: absolute; top: 0; left: 0; right: 0; container-type: inline-size; height: var(--varia-row); display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-md); line-height: var(--varia-line-md); white-space: nowrap; cursor: default; }
+.explorer-row { position: absolute; top: 0; left: 0; right: 0; container: explorer-row / inline-size; height: var(--varia-row); display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-md); line-height: var(--varia-line-md); white-space: nowrap; cursor: default; }
 /* A server leads its tree as a flush 44 px 2-line band (explorerLimits.serverRowHeight) for 1:1 jump-free sticky handoff. */
-.explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; box-shadow: inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); isolation: isolate; }
+.explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; isolation: isolate; }
+/* Its hairlines, one between two servers: tree-model.ts (serverLines) says which edges are the band's. A `pane` edge already
+   has a line of the pane's own, which only a connection color adds to. The lines and the wash lie under the focus ring. */
+.explorer-row.server::after { content: ''; position: absolute; inset: 0; z-index: -1; border: 0 solid var(--varia-sideBarSectionHeader-border); pointer-events: none; }
+.explorer-row.server:is([data-lines~="above"], [data-accent][data-lines~="pane"])::after { border-top-width: 1px; }
+.explorer-row.server[data-lines~="below"]::after { border-bottom-width: 1px; }
 /* Unified connection-color hairline and soft directional wash: driven strictly by --server-accent, neutral when unset. */
-.explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: 0; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
+.explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::before { opacity: 0.08; }
 .explorer-row.server[data-accent]:hover::before { opacity: 0.14; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]:hover::before { opacity: 0.11; }
-.explorer-row.server[data-accent]::after { content: ''; position: absolute; inset: 0; z-index: 0; border-top: 1px solid var(--server-accent); border-bottom: 1px solid var(--server-accent); opacity: 0.36; pointer-events: none; }
+.explorer-row.server[data-accent]::after { border-color: var(--server-accent); opacity: 0.36; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::after { opacity: 0.32; }
 .oe-server-top { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-md); min-width: 0; }
 .oe-server-sub { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-xs); padding-left: 44px; min-width: 0; }
-.explorer-row.server[data-has-check] .oe-server-sub { padding-left: 62px; }
-.oe-server-check { width: 14px; height: 14px; flex: none; display: inline-grid; place-items: center; box-sizing: border-box; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
+/* As wide as the icon it stands in for, with its margins. */
+.oe-server-check { width: 14px; height: 14px; margin: 0 1px; flex: none; display: inline-grid; place-items: center; box-sizing: border-box; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
 .oe-server-check[data-checked] { background: var(--varia-button-background); border-color: var(--varia-button-background); color: var(--varia-button-foreground); }
 .oe-server-check .codicon { font-size: var(--varia-glyph-sm); line-height: 1; }
 .oe-icon-muted { opacity: 0.55; display: inline-flex; flex: none; }
-.oe-server-sub .oe-sublabel { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.oe-server-sub-end { display: flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; margin-left: auto; }
-.oe-server-sub-end:empty { display: none; }
+/* The address keeps its text and the chips give way beside it: a word that does not fit whole goes, and a chip after the
+   first with it, and only when the first is its glyph and count is the address cut. The end's parts are laid out with the address (display: contents), so the glyph and the buttons never shrink. */
+.oe-server-sub .oe-sublabel { flex: 0 1 auto; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.oe-server-sub-end { display: contents; }
+.oe-server-sub-end > :first-child { margin-left: auto; }
+.oe-server-sub .oe-chips {
+  --oe-chip-least: calc(var(--varia-space-3) + var(--varia-glyph-sm) + var(--varia-space-1) + var(--oe-chip-digits, 0) * 1ch);
+  container: oe-server-chips / inline-size; flex: 1 0 var(--oe-chip-least); flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px;
+  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.oe-server-sub .oe-chips > .status-pill { flex: none; }
+/* The word is as wide as its text or gone; its gap goes with it. */
+.oe-server-sub .oe-chips > .status-pill > .status-pill-label { flex: none; margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; width: calc-size(max-content, clamp(0px, (100cqi - var(--oe-chip-least) + 1px - size) * 9999, size)); }
 /* The active query's server (untinted by default; its glyph, .oe-active, marks it): hover and selection still show on it. */
 .explorer-row.active-connection { background: var(--varia-objectExplorer-activeConnectionBackground); transition: none; }
 .explorer-row:hover { background: var(--varia-list-hoverBackground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
@@ -444,8 +485,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-tree:focus .explorer-row[data-focused] { outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px; }
 /* Pinned shortcuts overlay a fixed scroll window, stopping before its native scrollbars. */
 .explorer-pin-band { position: absolute; left: 0; z-index: 1; width: var(--explorer-tree-width); overflow: clip; background: var(--varia-sideBar-background); }
-.explorer-pin-band[data-edge="top"] { top: 0; anchor-name: --explorer-pins-top; }
-.explorer-pin-band[data-edge="bottom"] { bottom: var(--explorer-scrollbar-height); anchor-name: --explorer-pins-bottom; }
+.explorer-pin-band[data-edge="top"] { top: 0; }
+.explorer-pin-band[data-edge="bottom"] { bottom: var(--explorer-scrollbar-height); }
 .explorer-pinned-server.explorer-row { position: relative; width: 100%; border: 0; border-radius: 0; color: inherit; text-align: start; cursor: pointer; }
 .explorer-pin-more { position: relative; width: 100%; padding: 0 var(--varia-space-2) 0 0; border: 0; border-radius: 0; color: inherit; text-align: start; cursor: pointer; }
 .explorer-pin-band > .explorer-pinned-server { position: absolute; }
@@ -453,17 +494,19 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-pin-band[data-edge="top"] > .explorer-pin-overflow { top: 0; }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow { bottom: 0; }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow > .explorer-pin-more { position: absolute; bottom: 0; }
-.explorer-pin-band > .explorer-pinned-server, .explorer-pin-more { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
-.explorer-pin-band[data-edge="bottom"] > .explorer-pinned-server, .explorer-pin-band[data-edge="bottom"] .explorer-pin-more { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
-.explorer-pin-band > .explorer-pinned-server[data-current-section] { background: var(--varia-list-inactiveSelectionBackground); box-shadow: inset 0 1px 0 var(--varia-sideBarSectionHeader-border), inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); transition: none; }
+.explorer-pin-more[data-lined] { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-more[data-lined] { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
 .explorer-pin-more { display: flex; align-items: center; justify-content: space-between; height: var(--varia-row); padding-inline-start: var(--varia-space-2); color: var(--varia-descriptionForeground); }
 .explorer-pinned-server.explorer-row:hover, .explorer-pin-more:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: inherit; }
-.explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
-.explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+.explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
+.explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .explorer-pinned-server:focus-visible, .explorer-pin-more:focus-visible { outline-offset: -2px; }
-.explorer-pin-menu { position: fixed; inset: auto; margin: 0; width: anchor-size(width); max-height: var(--explorer-tree-height); padding: 2px 0; overflow: auto; overscroll-behavior: contain; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
-.explorer-pin-band[data-edge="top"] .explorer-pin-menu { position-anchor: --explorer-pins-top; position-area: bottom; }
-.explorer-pin-band[data-edge="bottom"] .explorer-pin-menu { position-anchor: --explorer-pins-bottom; position-area: top; }
+/* The list opens against the row that was clicked, over the pinned servers, and is as tall as the rest of the tree at most. */
+.explorer-pin-band[data-edge="top"] .explorer-pin-more { anchor-name: --explorer-more-above; }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-more { anchor-name: --explorer-more-below; }
+.explorer-pin-menu { position: fixed; inset: auto; margin: 0; width: anchor-size(width); max-height: calc(var(--explorer-tree-height) - var(--varia-row)); padding: 2px 0; overflow: auto; overscroll-behavior: contain; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.explorer-pin-band[data-edge="top"] .explorer-pin-menu { position-anchor: --explorer-more-above; position-area: bottom; }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-menu { position-anchor: --explorer-more-below; position-area: top; }
 /* 1 px vertical tree indent guides aligned beneath each ancestor chevron (16 px indent steps). */
 .oe-indent { flex: none; align-self: stretch; background-image: repeating-linear-gradient(to right, transparent 0, transparent 15px, var(--varia-tree-indentGuidesStroke) 15px, var(--varia-tree-indentGuidesStroke) 16px); }
 .oe-twistie { flex: none; width: 16px; height: 16px; display: grid; place-items: center; margin-left: 4px; color: var(--varia-objectExplorer-chevronForeground); }
@@ -471,14 +514,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
 .oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
-.oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-disabledForeground); }
+.oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
 /* The badge's disc takes the row's fill, laid over the side bar as the row's is, so no ring of side bar shows around it on
    the active server's, a hovered or a selected row. The order and states follow the row's own rules above. */
 .explorer-row.active-connection .oe-badge { background: linear-gradient(var(--varia-objectExplorer-activeConnectionBackground), var(--varia-objectExplorer-activeConnectionBackground)) var(--varia-sideBar-background); }
 .explorer-row:hover .oe-badge { background: linear-gradient(var(--varia-list-hoverBackground), var(--varia-list-hoverBackground)) var(--varia-sideBar-background); }
-.explorer-row[aria-selected="true"] .oe-badge, .explorer-pinned-server[data-multi-selected] .oe-badge { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); }
-.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-multi-selected] .oe-badge { background: linear-gradient(var(--varia-list-activeSelectionBackground), var(--varia-list-activeSelectionBackground)) var(--varia-sideBar-background); }
+.explorer-row[aria-selected="true"] .oe-badge, .explorer-pinned-server[data-selected] .oe-badge { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); }
+.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-selected] .oe-badge { background: linear-gradient(var(--varia-list-activeSelectionBackground), var(--varia-list-activeSelectionBackground)) var(--varia-sideBar-background); }
 .oe-badge[data-badge="loading"] { animation: oe-spin var(--varia-motion-spin) steps(30) infinite; }
 @keyframes oe-spin { to { transform: rotate(360deg); } }
 :root.varia-reduced-motion .oe-badge[data-badge="loading"] { animation: none; }
@@ -486,24 +529,68 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * The label grows from nothing to its text (basis 0, max-width max-content), ahead of the sublabel (its grow factor), and
  * the row's end takes the rest; when the row is short of room the label keeps the smaller of its text and its width, min(35
  * cqw, 10em): the automatic minimum of a flex item that clips rather than scrolls (overflow: clip) is the smaller of its
- * min-content and its specified width. So the end's chips show whole beside a short name, and a long name keeps a share.
+ * min-content and its specified width. So a server's tag shows whole beside a short name, and a long name keeps a share. The
+ * share is no more than a row has after its indent, arrow, icon and gaps (48 px; cqw leaves out the padding), so a deep
+ * row's name is cut in the pane instead of making it scroll sideways. The row holds both, so a kind of row can set its own
+ * share: declared on the label, they would win over the row's.
  */
-.oe-label { flex: 1000 1 0; width: min(35cqw, 10em); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
+.explorer-row { --oe-label-room: max(0px, 100cqw - var(--oe-indent, 0px) - 49px); --oe-label-share: min(35cqw, 10em, var(--oe-label-room)); }
+.oe-label { flex: 1000 1 0; width: var(--oe-label-share); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-row.folder .oe-label { color: var(--varia-objectExplorer-headingForeground); }
 .explorer-row.system-folder .oe-label { color: var(--varia-objectExplorer-sublabelForeground); }
 .explorer-row.system-folder .oe-icon.folder { opacity: 0.72; }
 .explorer-row.server .oe-label { font-weight: 600; }
-.explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: var(--varia-disabledForeground); }
+.explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-sublabel { color: var(--varia-disabledForeground); }
 /* Column rows prioritize column names ahead of SQL type sublabels so names stay legible before types truncate. */
 .explorer-row.column .oe-label { flex: 0 1 auto; width: auto; max-width: max-content; min-width: 0; }
 .explorer-row.column .oe-sublabel { flex: 1 1000 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
-/* A login's static chips (M5): its name stays whole up to 65 % of the row, and the chips give way first (the end's shrink
-   factor dwarfs the label's), each ending in an ellipsis; only a name longer than the room left after them shrinks. */
-.explorer-row.static-chips .oe-label { flex: 0 1 auto; width: auto; max-width: 65cqw; min-width: 0; }
-.explorer-row.static-chips .oe-end { flex-shrink: 1000; }
+.oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
+/*
+ * A one-line row with chips. The label starts at its share, a login's or another static chip's up to 65 % of the row (M5),
+ * and the end at its first chip whole. Where both fit they share a line, and the label takes what is left before a second
+ * chip does. Where they do not, the end wraps: the label then has the first line to itself but for .oe-chips-room, as wide
+ * as the end with that chip's glyph and count alone, and the end lies over that room. So a cut name reaches up to its chip.
+ * The end adds no height and stands on the bottom of the lines: the room makes the first a row high and a second one
+ * nothing, unless the room itself wrapped, when the end falls below the row, which clips it.
+ */
+/* The most is the row less its indent, arrow, icon, gaps and padding (54 px), so the name never leaves its icon's line,
+   and less about what .oe-chips-room takes: only a login's chip, never a pinned row's button, goes away for the name. */
+.explorer-row.has-chips { --oe-label-spared: calc(34px + var(--oe-first-digits, 0) * 0.65em); --oe-label-most: calc(100cqw - var(--oe-indent) - 55px - var(--oe-label-spared)); --oe-label-share: min(35cqw, 10em); flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row.static-chips { --oe-label-share: 65cqw; --oe-label-spared: 0px; }
+.explorer-row.has-chips.oe-pinned-item { --oe-label-spared: calc(58px + var(--oe-first-digits, 0) * 0.65em); }
+.explorer-row:is(.has-chips, .counted, .filtered) > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
+/* The label's lead over the sublabel is the base rules' 1000 to 1, and the sublabel's over the end 100 to 1. */
+.explorer-row.has-chips > .oe-label { flex: 100000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most)))); min-width: 0; }
+.explorer-row.has-chips > .explorer-rename { flex: 100000 1 clamp(0px, var(--oe-label-most), 9em); }
+.explorer-row.has-chips > .oe-sublabel { flex-grow: 100; max-width: max-content; }
+/* The first chip's least: its glyph, and its count when it has one. The room and the end share the chips' font, so its ch is the
+   same length in both, and what is inside the end inherits it. */
+.oe-chips-room, .explorer-row.has-chips > .oe-end {
+  --oe-chip-pad: clamp(3px, 12cqw - 25px, 6px); --oe-chip-least: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm) + min(1, var(--oe-first-digits, 0)) * (var(--varia-space-1) + 1px) + var(--oe-first-digits, 0) * 1ch);
+  --oe-room: calc(var(--varia-space-1) + var(--oe-chip-least));
+  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+/* A pinned row's button takes its 20 px and a gap there too. */
+.explorer-row.oe-pinned-item > :is(.oe-chips-room, .oe-end) { --oe-room: calc(2 * var(--varia-space-1) + var(--oe-chip-least) + 20px); }
+.oe-chips-room { flex: none; box-sizing: border-box; width: var(--oe-room); height: var(--varia-row); visibility: hidden; }
+.explorer-row.has-chips > .oe-end { flex: 1 0 auto; align-self: flex-end; height: var(--varia-row); margin: calc(-1 * var(--varia-row)) 0 0 calc(-1 * var(--oe-room) - var(--varia-space-1)); justify-content: flex-end; pointer-events: none; }
+.explorer-row.has-chips > .oe-end :is(.status-pill, .oe-actions) { pointer-events: auto; }
 /* The sublabel takes only the space the label leaves (basis 0), so a label that fits never ellipsizes for its sublabel. */
 .oe-sublabel { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-sm); color: var(--varia-objectExplorer-sublabelForeground); }
+/*
+ * A listing folder's name comes first, then "(filtered)", then the item count, the last two whole or not at all: the name asks
+ * for its whole text, up to the row's room, and what does not fit beside it wraps below the row, which clips it. So widening
+ * the pane never shortens the name, and the tooltip still says what is missing.
+ */
+.explorer-row:is(.counted, .filtered) { flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row:is(.counted, .filtered) > .oe-label { flex: 1000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-room))); min-width: 0; }
+/*
+ * A wrapped "(filtered)" starts at the row's left edge, one row down, and its badge, one row up from there, lands on the folder
+ * icon's top right corner (47 px after the indent; a status badge has the bottom one). Beside the name, the badge is above the
+ * row and clipped. So a folder never looks unfiltered.
+ */
+.oe-filtered { position: relative; flex: none; height: var(--varia-row); line-height: var(--varia-row); }
+.oe-filtered .oe-badge { position: absolute; top: calc((var(--varia-row) - 16px) / 2 - 2px - var(--varia-row)); left: calc(var(--oe-indent) + 47px - var(--varia-glyph-badge)); font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-filtered, .explorer-row.progress .oe-text { color: var(--varia-objectExplorer-countForeground); }
 .explorer-row[aria-selected="true"] .oe-label, .explorer-row[aria-selected="true"] .oe-filtered, .explorer-row[aria-selected="true"] .oe-text, .explorer-row[aria-selected="true"] .oe-actions button, .explorer-row[aria-selected="true"] .oe-count { color: inherit; }
 .oe-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
@@ -511,12 +598,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.error .oe-icon { color: var(--varia-errorForeground); }
 /*
  * The row's end: chips and tags (E2, E3), the item count and the connection dot, then a lost server's buttons. It takes all
- * the row the label leaves (see .oe-label). The chips in it give way first (their shrink factor dwarfs the tag's), then the
- * tag, so the count and dot stay; an item's cap is an em size or a share of the row in cqw (each row is an inline-size
- * container), since a percentage would resolve against this content-sized box and clamp an item to a share of its width.
+ * the row the label leaves (see .oe-label). The chips in it give way first, then the tag, so the count and dot stay; an
+ * item's cap is an em size or a share of the row in cqw (each row is an inline-size container), since a percentage would
+ * resolve against this content-sized box and clamp an item to a share of its width.
  */
 .oe-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: var(--varia-space-1); margin-left: auto; padding-left: var(--varia-space-1); }
 .oe-end:empty { display: none; }
+/* A preset environment is a word of four to seven letters, whole at any width: the server's name gives way beside it. */
+.oe-end > .environment-tag:not([data-custom]) { flex: none; max-width: none; }
+.oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-end { flex-shrink: 0; }
+.oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-label { min-width: 0; }
 .oe-count { flex: none; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .oe-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin: 0 var(--varia-space-1); border: 2px solid var(--varia-objectExplorer-connectedIndicator); border-radius: 50%; background: var(--varia-objectExplorer-connectedIndicator); }
 .oe-dot[data-state="error"] { border-color: var(--varia-objectExplorer-connectionErrorIndicator); background: transparent; }
@@ -524,13 +615,36 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The active query's server: a small accent glyph, on every row state (the dot says the connection, the weight a server). */
 .oe-active { flex: none; display: grid; place-items: center; color: var(--varia-objectExplorer-activeConnectionForeground); }
 .oe-active > .codicon { font-size: var(--varia-glyph-sm); }
-/* Live status chips (ExplorerStatusService), before the environment tag: the first part of the row's end to give way, each
-   chip's word ending in an ellipsis before its number; the row's accessible name and tooltip say them all. */
+/* Live status chips (ExplorerStatusService), before the environment tag: the first part of the row's end to give way; the
+   row's accessible name and tooltip say them all. */
 .oe-chips { display: flex; flex: 0 1000 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
-.oe-chips > .status-pill { flex: 0 1 auto; min-width: 0; }
+.oe-chips > .status-pill { flex: none; }
+/* A length, so its ch is the chip's font's wherever it is read, the glyph's included. */
+@property --oe-chip-least { syntax: '<length>'; inherits: true; initial-value: 0px; }
+/* On a one-line row a chip shows its word whole, or only its glyph and count. An end as wide as the row has wrapped for want
+   of room, so its chips are held to that least; a chip after the first then wraps away. In a narrow pane a chip's padding
+   shrinks, more slowly than the row, so a wider pane never takes a word away again. */
+.oe-end > .oe-chips {
+  flex: 1 1 auto; flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px;
+  max-width: clamp(var(--oe-chip-least), (100cqw - 30px - 100%) * 9999, 100cqw);
+}
+.oe-end > .oe-chips > .status-pill { padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
+/* While the end measures what it needs, 100% is nothing: the first chip then asks for its whole word, and a later one for no
+   room, its padding and gap included. */
+.oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); margin-left: min(0px, 100% * 9999 - 2 * var(--oe-chip-pad) - var(--varia-space-1)); }
+/* The word's gap goes with it. */
+.oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
-@container (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+@container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+/* A pinned row also holds its pin button, so its chips leave out their glyph beside their word. The first chip's is out of
+   the flow: the glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. At every
+   width: a pane where the glyph came back beside the word could have no room for both, and would take the word away again. */
+.oe-pinned-item .oe-chips > .status-pill:first-child { position: relative; justify-content: flex-end; }
+.oe-pinned-item .oe-chips > .status-pill:first-child > :is(.codicon, .icon) { position: absolute; inset-inline-start: clamp(-100px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--oe-chip-pad)); }
+.oe-pinned-item .oe-chips > .status-pill:first-child > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
+/* A later chip shows whole or not at all, and the least width is the first chip's, so its word never depends on that. */
+.oe-pinned-item .oe-chips > .status-pill:not(:first-child) > :is(.codicon, .icon) { display: none; }
 /* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
 .oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .oe-actions { display: flex; gap: 2px; flex: none; }
@@ -679,16 +793,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .go-to-line-dialog input { width: 100%; }
 .go-to-line-dialog .field-note { margin-top: 8px; }
 .filter-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 7px 8px 3px 0; vertical-align: top; line-height: 20px; }
+.filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 3px 8px 3px 0; vertical-align: top; line-height: var(--varia-control); }
 .filter-grid thead th { width: 112px; padding: 0 8px 6px 0; }
 .filter-grid thead th:nth-child(2) { width: 176px; }
 .filter-grid thead th:last-child { width: auto; }
 .filter-grid td { padding: 3px 8px 3px 0; vertical-align: top; min-width: 0; }
 .filter-grid td:last-child { padding-right: 0; }
-.filter-grid input, .filter-grid select { width: 100%; min-width: 0; height: 28px; }
+.filter-grid .ui-field { width: 100%; }
 .filter-dates { display: flex; gap: 6px; }
 .filter-dates input { flex: 1; }
-.filter-problem { margin-top: 4px; font-size: var(--varia-size-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
+/* Held open below the dates, whose values can be wrong or missing, so the message moves nothing. */
+.filter-problem { min-height: var(--varia-line-xs); margin-top: var(--varia-space-0); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
 .filter-dialog .field-note { margin-top: 12px; }
 .filter-dialog .connect-error { margin: 12px 0 0; }
 /* Recover Unsaved Queries: a row a query, long names and paths cut with an ellipsis (whole in their tooltips). */
@@ -1134,7 +1249,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .explorer-row[aria-selected="true"], .explorer-tree:focus .explorer-row[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .explorer-row[aria-selected="true"] .oe-sublabel, .explorer-row[aria-selected="true"] .oe-icon, .explorer-row[aria-selected="true"] .oe-twistie { color: HighlightText; }
-  .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-row[aria-selected="true"] .oe-filtered .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-filtered .oe-badge { color: HighlightText; background: Highlight; }
   /* The connection dot keeps its shape: filled while connected, a ring otherwise. */
   .oe-dot { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; }
   .oe-dot[data-state="error"], .oe-dot[data-state="lost"], .oe-dot[data-state="connecting"], .oe-dot[data-state="disconnecting"] { border-color: CanvasText; background: Canvas; }
@@ -1142,29 +1257,31 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-row[aria-selected="true"] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   .explorer-row[aria-selected="true"] .oe-count, .explorer-row[aria-selected="true"] .oe-active { color: HighlightText; }
   /* Offline, inaccessible and disabled rows stay dimmed, as disabled menu items are. */
-  .explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: GrayText; }
+  .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-sublabel { color: GrayText; }
   .oe-icon-muted { opacity: 1; }
   .oe-icon-muted .oe-icon { color: GrayText; }
-  .oe-multi-bar { background: Canvas; color: CanvasText; border-bottom-color: CanvasText; }
+  .oe-multi-bar { background: Canvas; color: CanvasText; }
   .oe-multi-bar-action { border-color: ButtonText; }
   .oe-multi-bar-action:disabled { border-color: GrayText; color: GrayText; opacity: 1; }
   .oe-server-check { forced-color-adjust: none; background: Canvas; border-color: CanvasText; color: CanvasText; }
   .oe-server-check[data-checked] { background: Highlight; border-color: HighlightText; color: HighlightText; }
-  .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected]:hover,
-  .explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
-  .explorer-pinned-server[data-multi-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
-  .explorer-pinned-server[data-multi-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
-  .explorer-pinned-server[data-multi-selected] .oe-sublabel, .explorer-pinned-server[data-multi-selected] .oe-icon, .explorer-pinned-server[data-multi-selected] .oe-twistie, .explorer-pinned-server[data-multi-selected] .oe-active { color: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
+  .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover,
+  .explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .explorer-pinned-server[data-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
+  .explorer-pinned-server[data-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
+  .explorer-pinned-server[data-selected] .oe-sublabel, .explorer-pinned-server[data-selected] .oe-icon, .explorer-pinned-server[data-selected] .oe-twistie, .explorer-pinned-server[data-selected] .oe-active { color: HighlightText; }
+  .explorer-pinned-server[data-selected] .oe-icon .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-pinned-server[data-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
+  .explorer-pinned-server[data-selected] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   /* The theme's outline can vanish on the system's selection colour; the focused row gets a 2 px outline in CanvasText, or HighlightText when selected. */
   .explorer-tree:focus .explorer-row[data-focused] { outline: 2px solid CanvasText; outline-offset: -2px; }
   .explorer-tree:focus .explorer-row[data-focused][aria-selected="true"] { outline: 2px solid HighlightText; outline-offset: -2px; }
   .oe-indent { background-image: none; }
   .explorer-row.server[data-accent]::before { display: none; }
-  .explorer-row.server[data-accent]::after { border-color: CanvasText; opacity: 1; }
+  .explorer-row.server::after, :root[data-theme-type] .explorer-row.server[data-accent]::after { border-color: CanvasText; opacity: 1; }
   .oe-pk-badge { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  /* The box is not part of the selected fill around it, whose colors opt out of the system's. */
+  .explorer-rename { forced-color-adjust: auto; }
   .explorer-row[aria-selected="true"] .oe-pk-badge { border-color: HighlightText; background: Highlight; color: HighlightText; }
 }
 .workspace { flex: 1; height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -1345,6 +1462,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A monitoring page's tab: the page's words, which its icon says too, give way before the server it is on. */
+.tab-name[data-page-first] { display: flex; }
+.tab-name[data-page-first] > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.tab-name[data-page-first] > span:first-child { flex-shrink: 1e6; min-width: 3ch; }
 .tab-renaming { padding-right: 6px; }
 .tab-rename { flex: 1; min-width: 0; width: 180px; height: var(--varia-line-sm); padding: 0 4px; border-color: var(--varia-focusBorder); }
 /* One frame: its border has the ring's color, and a ring around it, or Dockview's around the tab, would be cut off by the strip. */
@@ -1396,23 +1517,39 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab[data-dirty]:hover .tab-close .codicon, .query-tab[data-dirty] .tab-close:focus-visible .codicon { visibility: visible; }
 /* SSMS's query window status bar: the run's state, then server (version), login (SPID), database, time and rows. The
    server gives way first when the bar is narrow; the tooltip holds the whole text. A value's document names its kind. */
-.query-status-bar { display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
+.query-status-bar { container-type: inline-size; position: relative; display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
 .query-status-bar[data-tone="value"] { background: none; color: var(--varia-breadcrumb-foreground); padding: 0 20px; }
 .query-status-bar[data-tone="executing"] { background: var(--varia-queryStatusBar-executingBackground); color: var(--varia-queryStatusBar-executingForeground); }
 .query-status-bar[data-tone="error"] { background: var(--varia-queryStatusBar-errorBackground); color: var(--varia-queryStatusBar-errorForeground); }
+/* The connection color is drawn over the bar, not as its border, so the text sits at one height with and without it. */
+.query-status-bar[data-connection-accent]::after { content: ''; position: absolute; inset: 0 0 auto; border-top: 3px solid var(--status-accent); pointer-events: none; }
+.query-status-bar[data-connection-accent][data-location="top"]::after { inset: auto 0 0; }
 .query-status-state { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .query-status-state .codicon { font-size: var(--varia-glyph-sm); }
 .query-status-segments { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .query-status-segment { flex-shrink: 0; }
 .query-status-bar .query-status-segment + .query-status-segment::before { content: '|'; margin: 0 10px; opacity: 0.55; }
-.query-status .query-status-segment + .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
+.query-status .query-status-segment ~ .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .query-status[data-compact="true"] .query-status-server { font-weight: 600; }
-/* Short of room, the server gives way first, then the login, then the database (each whole in the bar's tooltip); the
-   time and rows keep their size. The weights make the shrinking all but sequential. */
+/* Short of room, the server gives way first, but keeps a start of its name to read, then the login, then the database
+   (each whole in the bar's tooltip); the time and rows keep their size. The weights are a million apart, so none loses the
+   fraction of a pixel that would already end it in an ellipsis before its turn. Where a narrow bar leaves the login out, the
+   server gives up that start too, so the database stays. */
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.query-status-server { flex-shrink: 1000000; }
-.query-status-login { flex-shrink: 1000; }
+.query-status-server { flex-shrink: 1e12; min-width: calc-size(max-content, min(size, 10em, 10cqi)); }
+.query-status-login { flex-shrink: 1e6; }
+/* The separator after the login, in the middle of the room a session id of three digits still needs, so the database stays
+   put when the first run opens a session. Short of room, this blank gives way before any text. */
+.status-spid-room { display: grid; justify-content: center; justify-items: center; flex-shrink: 1e18; min-width: calc(12px + 0.2em); overflow: hidden; white-space: pre; }
+.status-spid-room::before { content: attr(data-room) '·'; grid-area: 1 / 1; margin: 0 6px; visibility: hidden; }
+.status-spid-room::after { content: '·'; grid-area: 1 / 1; opacity: 0.55; }
+.query-status .status-spid-room + .query-status-segment::before { content: none; }
 .query-status-database { flex-shrink: 1; }
+/* Too narrow for any of its name, a fact shows nothing, nor does the separator beside it. Its room stays, so nothing moves. */
+.query-status [data-squeezed], .query-status .query-status-server[data-squeezed] + .query-status-segment::before,
+.query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .status-spid-room, .query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .query-status-segment::before { opacity: 0; }
+/* The query's own bar draws each separator in the fact after it, so one shows only after a fact that does. */
+.query-status-bar [data-squeezed], .query-status-bar .query-status-segment:not(.query-status-segment:not([data-squeezed]) ~ *)::before { opacity: 0; }
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
@@ -1895,6 +2032,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .rg-cs.busy > .codicon { background: Highlight; forced-color-adjust: none; }
   .rg[data-held] .rg-cs, .rg[data-held] .rg-cf { color: GrayText; opacity: 1; }
 }
+/* Text cut in its middle (MiddleEllipsis): where it does not fit, the start gives way, down to an ellipsis, and only then the end.
+   The start's shrink factor dwarfs the end's, so rounding leaves the end whole until then. */
+/* Holds the text for screen readers, or a list that scrolls would not clip it and the page would grow by its rows. */
+.middle-ellipsis-spoken { display: block; position: relative; }
+.middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
+.middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.middle-ellipsis > span:first-child { flex: 0 1000000 auto; min-width: calc-size(max-content, min(size, 1.25em)); }
+.middle-ellipsis > span:last-child { flex: 0 1 auto; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
    app, it would make the page 1px taller than the window and scroll it. */
@@ -2835,7 +2980,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .memory-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-2); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* Discard results after execution (DiscardStatus): shown only while it is on, as plain as the memory control beside it. */
 .discard-status { display: flex; margin-left: var(--varia-space-2); }
-.discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border-color: transparent; background: transparent; cursor: pointer; }
+.discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border: 0; background: transparent; cursor: pointer; }
 .discard-status-button:focus-visible { outline-offset: -2px; }
 .discard-status-button .codicon { font-size: var(--varia-glyph-sm); }
 .memory-indicator { anchor-name: --status-memory; display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); color: inherit; font-size: inherit; font-variant-numeric: tabular-nums; }
@@ -2980,9 +3125,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
   :is(.memory-bar > span, .memory-swatch):is([data-part="returned"], [data-part="reading"]) { background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 4px); }
 }
-.update-status { display: flex; align-items: center; margin-left: 12px; white-space: nowrap; }
-.update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; }
-.update-status > button { color: inherit; border-color: transparent; padding: 0 4px; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
+.update-status { display: flex; align-items: center; margin-left: var(--varia-space-2); white-space: nowrap; }
+.update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; padding: 0 var(--varia-space-2); }
+.update-status > button { height: 20px; color: inherit; border: 0; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
 .update-status .codicon { font-size: var(--varia-glyph-sm); }
 
 .connection-modal.layout-dialog { width: min(560px, calc(100vw - 40px)); }
@@ -2999,8 +3144,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .layout-dialog .ui-button[aria-disabled="true"] { opacity: .5; cursor: default; }
 @media (forced-colors: active) { .layout-dialog .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 
-/* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
+/* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart. A connection color takes that
+   line and one more pixel, drawn over the bar: a wider border would move the contents down. */
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
+.status-bar[data-connection-accent] { border-top-color: var(--status-accent); }
+.status-bar[data-connection-accent]::after { content: ''; position: absolute; inset: 0 0 auto; border-top: 1px solid var(--status-accent); pointer-events: none; }
 /* Monaco names the footer of its error hovers a status bar too: it keeps Monaco's own look. */
 .hover-row.status-bar { display: block; height: auto; padding: 0; border-top: 0; background: none; }
 .status-bar[data-state="executing"] { background: var(--varia-statusBar-executingBackground); color: var(--varia-statusBar-executingForeground); }
@@ -3020,12 +3168,22 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
 .status-bar > :not(.status-scripting) { flex-shrink: 0; white-space: nowrap; }
+/* In SSIS Studio the solution's name gives way first, down to a floor that keeps its trust state, then the host. */
+.status-bar > .ssis-status-segment { flex-shrink: 1; min-width: 0; min-height: 16px; overflow: hidden; }
+.status-bar > .ssis-status-solution { flex-shrink: 100000; min-width: 6em; }
+.status-bar > .ssis-restricted-chip { min-width: 12em; }
+.status-bar > .ssis-status-segment.ssis-status-solution-count, .status-bar > .ssis-status-segment.ssis-status-product { flex-shrink: 0; }
 /* The active query's facts, after the backend's state: its run, then server, login (SPID) and database, time and rows. */
-.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 1; min-width: 0; overflow: hidden; margin-left: 16px; }
+.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 100000; min-width: 0; overflow: hidden; margin-left: 16px; }
 .status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: var(--varia-space-2); }
-.query-status .query-status-segments { margin-left: 0; overflow: hidden; }
-/* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
-.status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
+.query-status .query-status-segments { flex-shrink: 1000000; margin-left: 0; overflow: hidden; }
+/* The run's state gives way last, and then ends in an ellipsis. */
+.query-status .query-status-state { flex-shrink: 1; min-width: 0; }
+.query-status .query-status-state > .codicon { flex-shrink: 0; }
+.query-status .query-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The editor's facts are short and all but keep their size: the query's facts give way (and ellipsize) first. Whatever is
+   left over is cut here, never the memory figure and the bell after them. */
+.status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 1; min-width: 0; overflow: hidden; margin: 0 var(--varia-space-2); }
 /* It starts at the left like the window's own, so a transaction's chip after the facts moves none of them. */
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
@@ -3037,16 +3195,77 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-status-position { display: flex; gap: 8px; }
 .editor-status-action { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: inherit; line-height: inherit; color: inherit; border: 0; }
 .editor-status-action:focus-visible { outline-offset: -2px; }
+/* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
+.editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
+.editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
+/* The last one ends inside the segment, or it would be cut there; the segment's own margin gives that room back. */
+.editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql) { margin-right: 0; }
+.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-right: var(--varia-space-1); }
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
-/* A query window can be far narrower than the main one: the login gives way before the server's name there, and the line
-   endings and encoding before both. */
-.query-popout-footer .query-status-login { flex-shrink: 1000000; }
-.query-popout-footer .query-status-server { flex-shrink: 1000; }
+/* A query window can be far narrower than the main one: the line endings and encoding give way before the names. */
 @media (max-width: 620px) {
   .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > :not(.editor-status-readonly) { display: none; }
   .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+}
+/* The main window is as narrow only zoomed in. Its status bar folds in steps, so the connection, the memory figure and the bell
+   stay: the character, line endings and encoding, then the words of the size warning, then INS and the login, then the words
+   of the SQL chip. The chips keep their icons and names. */
+@media (max-width: 720px) {
+  .status-bar:not(.query-popout-footer) :is(.editor-status-character, .editor-status-file:not(:has(> .editor-status-readonly)), .editor-status-file > :not(.editor-status-readonly)) { display: none; }
+  .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
+  .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
+}
+/* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
+   its room. A BigQuery query's words in the SQL chip are long too ("parameters needed"), so they go next, with the character
+   position. Both chips' names and tooltips still say it all. */
+@media (max-width: 940px) { .status-bar .bigquery-spend-label { display: none; } }
+@media (max-width: 860px) { .status-bar:has(.bigquery-spend-chip) :is(.editor-status-character, .editor-status-sql > [data-icon] + span) { display: none; } }
+@container (max-width: 620px) { .query-status-bar .bigquery-spend-label { display: none; } }
+/* SSIS Studio's: its name, which the title bar has too, then the host's words beside an open solution. The dot and its tooltip stay. */
+@media (max-width: 720px) { .status-bar > .ssis-status-product { display: none; } }
+@media (max-width: 520px) { .status-bar > .ssis-status-segment:has(+ .ssis-status-solution) > .ssis-status-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); } }
+@media (max-width: 620px) { .status-bar:not(.query-popout-footer) .editor-status-size-warning > [data-icon] + span { display: none; } }
+@media (max-width: 560px) {
+  .status-bar:not(.query-popout-footer) :is(.editor-status-mode[aria-pressed="false"], .query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer) .query-status-server { min-width: 0; }
+  .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+/* An open transaction's chip and an environment's tag never give way, so beside either, in both kinds of window, the chip keeps
+   its icon and count alone, a long label is cut sooner, and the rest folds earlier, sooner still beside both, to leave the names
+   room. The main one, narrower still, ends without the line and column, then beside a transaction without the server, whole:
+   there is no room for a separator that shows nothing. */
+@media (max-width: 940px) { .status-environment > .environment-tag { max-width: 7em; } }
+@media (max-width: 860px) { .status-bar:has(.query-txn-status-chip):has(> .status-environment) :is(.query-txn-chip-word, .editor-status-character, .editor-status-mode[aria-pressed="false"], .editor-status-sql > [data-icon] + span) { display: none; } }
+@media (max-width: 620px) {
+  .status-bar:has(.query-txn-status-chip, > .status-environment) :is(.query-txn-chip-word, .editor-status-character, .editor-status-mode[aria-pressed="false"], .editor-status-sql > [data-icon] + span) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+@media (max-width: 520px) {
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server { min-width: 0; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position { display: none; }
+}
+@media (max-width: 480px) {
+  .query-popout-footer :is(.query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .query-popout-footer .query-status-server { min-width: 0; }
+  .query-popout-footer .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .query-popout-footer .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+@media (max-width: 460px) {
+  .status-environment > .environment-tag { max-width: 5.6em; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) .query-status-server:has(~ .query-status-database) { display: none; }
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip) :is(.query-status-server ~ .query-status-database, .query-status-server + .query-status-login + .status-spid-room + .query-status-segment)::before { content: none; }
+  .status-bar:not(.query-popout-footer) .editor-status-sql > [data-icon] + span { display: none; }
+  /* With no script running, its place leaves its room to the connection. */
+  .status-bar:not(.query-popout-footer) > .status-scripting:empty { margin: 0; padding: 0; }
 }
 .editor-status-size-warning { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); font-weight: 500; }
 .editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
@@ -3103,15 +3322,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .intellisense-popover-bar, .intellisense-popover-pill { border: 1px solid CanvasText; }
   .intellisense-popover-bar > span { forced-color-adjust: none; background: CanvasText; }
 }
-.status-scripting { display: flex; align-items: center; align-self: stretch; justify-content: safe center; gap: 8px; flex: 1 1 0; min-width: 0; overflow: hidden; margin: 0 8px; padding: 0 4px; }
+.status-scripting { display: flex; align-items: center; align-self: stretch; gap: 8px; flex: 1 1 0; min-width: 0; overflow: hidden; margin: 0 8px; padding: 0 4px; }
 .status-scripting:not(:empty) { min-width: 20em; }
 /* Its own left gap: the status bar's second child otherwise loses it to the auto margin above. */
 .status-bar > .status-scripting:not(:empty) { margin-left: 8px; }
+.status-scripting .codicon { flex-shrink: 0; font-size: var(--varia-glyph-sm); }
 .status-scripting-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A notice, which has no spinner, stands where the text it follows stood. */
+.status-scripting-text:first-child { margin-left: calc(var(--varia-glyph-sm) + 8px); }
 .status-scripting-more { flex-shrink: 0; white-space: nowrap; }
 .status-scripting button { flex-shrink: 0; color: inherit; border-color: currentColor; padding: 0 6px; font-size: var(--varia-size-xs); line-height: 14px; }
-.status-scripting button.status-scripting-notice { flex-shrink: 1; min-width: 0; border-color: transparent; padding: 0; text-align: start; cursor: pointer; }
-.status-scripting button.status-scripting-notice:hover { text-decoration: underline; }
 .global-error { display: flex; align-items: center; justify-content: space-between; background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); padding: 6px 12px; font-size: var(--varia-size-sm); }
 .global-error.warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 /* Tier 2 zero-shift state chip triggers & anchored floating popovers (StateChipPopover.tsx). */
@@ -3124,14 +3344,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .theme-notice-chip { margin-left: var(--varia-space-2); }
 .ssis-restricted-chip { color: var(--varia-warningForeground); font-weight: 600; }
 .notification-bell { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); margin-left: var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
-.notification-bell:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
+.notification-bell:hover:not([aria-disabled="true"]) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .notification-bell[aria-pressed="true"] { transition: none; }
 .notification-bell:focus-visible { outline-offset: -2px; }
 .notification-bell .codicon { font-size: var(--varia-glyph-sm); }
 .notification-bell[data-tone="error"] .codicon { color: var(--varia-errorForeground); }
 .notification-bell[data-tone="warning"] .codicon { color: var(--varia-warningForeground); }
 .notification-bell[data-tone="success"] .codicon { color: var(--varia-successForeground); }
-.notification-bell-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+.notification-bell[aria-disabled="true"] { cursor: default; }
+.notification-bell[aria-disabled="true"] .codicon { opacity: 0.55; }
+/* The count has its badge's room in every state, so hiding the notifications moves nothing. */
+.notification-bell-count { box-sizing: border-box; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); font-variant-numeric: tabular-nums; font-weight: 600; line-height: 16px; text-align: center; }
+.notification-bell[aria-pressed="false"] .notification-bell-count { background: var(--varia-badge-background); color: var(--varia-badge-foreground); }
+@media (forced-colors: active) { .notification-bell[aria-pressed="false"] .notification-bell-count { background: CanvasText; color: Canvas; forced-color-adjust: none; } }
 .state-chip-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - var(--varia-status) - 24px); overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .state-chip-popover[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .state-chip-popover[data-tone="success"] { border-color: var(--varia-notificationsSuccess-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsSuccess-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
@@ -3429,8 +3654,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .quick-input-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Object dialogs (Delete Object) and Object Explorer's inline Rename box. */
-.explorer-rename { min-width: 120px; flex: 1 1 auto; height: 20px; padding: 0 4px; font-size: var(--varia-size-sm); line-height: 16px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
-.explorer-rename:focus-visible { outline: none; }
+/* The box starts its border and padding before the label's place, so the name keeps its spot and size; the schema, which
+   stays, is muted in front of what can be edited. An input ignores the line height, so its text shares the baseline of a
+   line like the label's (::before, which is there without a schema too). */
+.explorer-rename { min-width: 0; flex: 1 1 auto; display: flex; align-items: baseline; height: 20px; margin-inline-start: -5px; padding: 0 4px; overflow: hidden; line-height: 18px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
+.explorer-rename::before { content: '\200b'; width: 0; }
+.explorer-rename > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); }
+/* Short of room, the typed name gives way before the schema, down to a few letters, so the name stays where it was. */
+.explorer-rename > input { flex: 1 1000 80px; width: 80px; min-width: min(40px, 100%); padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
 .connection-modal.object-dialog { width: min(820px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus, .connection-modal.layout-dialog:focus { outline: none; }
 .object-dialog-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); }
@@ -3597,7 +3828,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .securables-actions { display: flex; justify-content: flex-end; gap: 8px; }
 /* Framed like the dialogs' other action rows, so they read as buttons beside the bordered grid and fields. */
 .securables-actions button, .new-login-inline button { border-color: var(--varia-button-border); }
-.securables-tabs { border: 1px solid var(--varia-panel-border); border-bottom: 0; }
+.securables-tabs { display: flex; flex: none; overflow-x: auto; border: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .securables-panel { display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
 .securables-effective { margin: 0; padding: 6px 10px; max-height: 200px; overflow: auto; list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); }
 .securables-types > legend { margin-bottom: var(--varia-space-1); padding: 0; }
@@ -3815,10 +4046,15 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .table-designer { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .table-designer-toolbar { display: flex; align-items: center; gap: 2px; padding: 2px 6px; background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-toolbar-border); }
 .table-designer-toolbar .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
-.table-designer-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: var(--varia-size-sm); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border-bottom: 1px solid var(--varia-editorWidget-border); overflow-wrap: anywhere; }
-.table-designer-bar.error { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
-.table-designer-bar.warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.table-designer-bar > span:not(.codicon) { flex: 1; min-width: 0; }
+/* What is running and the design's state keep to the toolbar's right end, in its height: the grid below never moves. */
+.table-designer-status { flex: 0 1 auto; min-width: 0; margin-inline: auto var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
+.table-designer-toolbar > .ui-button { flex: none; }
+.table-designer-status:empty { margin-right: 0; }
+/* In the narrowest editor group the label gives up its end; the icon, its tooltip and its popover still say why. */
+.state-chip-trigger.table-designer-chip { flex: 0 1 auto; min-width: 24px; font-size: var(--varia-size-sm); }
+.table-designer-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.table-designer-chip-detail { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
+.table-designer-problem { flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: safe center; padding: var(--varia-space-4); overflow: auto; }
 .table-designer-main { flex: 1; min-height: 0; display: flex; }
 .table-designer-content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .table-designer-top { flex: 0 0 55%; min-height: 60px; display: flex; overflow: hidden; }
@@ -3833,6 +4069,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .table-designer-section-head .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .table-designer .options-list { font-size: var(--varia-size-sm); }
 .table-designer .options-row input, .table-designer .options-row select { width: 100%; min-width: 0; height: 20px; padding: 0 4px; line-height: 16px; }
+/* The names keep their share of the narrow panel, and a long one wraps; the short values give up the space. */
+.table-designer-properties .options-row { grid-template-columns: minmax(96px, 1fr) minmax(80px, 50%); padding-inline-start: var(--varia-space-4); }
+.table-designer-properties .options-row label { white-space: normal; overflow-wrap: break-word; }
 .table-designer-description { margin: 0; padding: 6px 10px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .table-designer-description { border-top: 1px solid var(--varia-panel-border); color: var(--varia-editorWidget-foreground); }
 .table-designer-script { width: 100%; min-height: 180px; resize: vertical; font: var(--varia-size-sm)/16px var(--varia-font-mono); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--varia-input-border); white-space: pre; overflow: auto; }
@@ -3868,8 +4107,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .live-chart-swatch { flex: none; width: 16px; height: 8px; }
 .live-chart-tip { position: absolute; z-index: 2; pointer-events: none; padding: 3px 7px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .live-chart-toggle { align-self: flex-end; margin-top: 4px; padding: 2px 6px; font-size: var(--varia-size-xs); }
-.live-chart-toggle[aria-pressed="true"] { border-color: var(--varia-button-border); transition: none; }
-.live-chart[data-table] .live-chart-canvas { display: none; }
+.live-chart-toggle[data-label]::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
+/* The table's headings name the series, so the legend gives its line to the rows. */
+.live-chart[data-table] > :is(.live-chart-canvas, .live-chart-legend) { display: none; }
 /* The table takes the plot's place at its size: a one-line caption, then the grid (LocalGrid, card) in the room left,
    sized by LiveChart to the rows that fit, so it never spills over the card or what is around it. */
 .live-chart-table-wrap { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -3881,7 +4121,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .live-chart-swatch line { stroke: CanvasText; }
   /* Read by ChartView (systemColors) and the deadlock graph: the canvas draws in what the DOM resolves these to. */
   .live-chart-system { forced-color-adjust: none; color: CanvasText; background-color: Canvas; border-top-color: GrayText; outline-color: Highlight; }
-  .live-chart-toggle[aria-pressed="true"] { outline: 1px solid CanvasText; }
 }
 /* The states kit (src/renderer/src/kit): one empty state, inline errors, loading placeholders, status pills and tags,
    filter chips, live labels and metric tiles. Colour is never the only sign: pills and badges carry a word, an on chip
@@ -3907,6 +4146,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 }
 .inline-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .inline-error > .codicon { flex: none; color: var(--varia-errorForeground); }
+.inline-error[data-state] > .codicon { color: var(--varia-descriptionForeground); }
 .inline-error[data-tone="warning"] > .codicon { color: var(--varia-warningForeground); }
 .inline-error-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; }
 .inline-error-message { margin: 0; user-select: text; }
@@ -4009,7 +4249,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .tile[data-tone="critical"] .tile-caption > .codicon { color: var(--varia-tile-criticalBorder); }
 .tile-value { margin: 0; font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tile[data-failed] > .tile-value { color: var(--varia-errorForeground); }
-.tile-unit { margin-left: 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); font-weight: 400; }
+.tile-unit { margin-left: 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: 1; font-weight: 400; }
 .tile-context { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .tile-chart { min-width: 0; min-height: 0; }
 /* A tile's sparkline (live/LiveChart.tsx, variant sparkline on surface tile.background). */
@@ -4049,7 +4289,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
 .document-subtitle { flex: 0 1e10 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
-.document-heading > .status-pill, .document-heading > .live-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
+.document-heading > .status-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
+/* It has no box of its own, so its words stand on the title's line, as the age beside it does. */
+.document-heading > .live-pill { flex: none; }
+:is(.document-heading, .activity-state) > .live-pill > span:last-child { align-self: baseline; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
@@ -4208,7 +4451,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-job-status::before, .agent-stopped-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 .agent-job-status .codicon, .agent-stopped-status .codicon { font-size: var(--varia-glyph-sm); }
 .agent-job-status .icon { font-size: var(--varia-glyph-sm); }
-.agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
+.agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
 .agent-job-status button:focus-visible, .agent-stopped-status button:focus-visible { outline-offset: -2px; transition: none; }
 .agent-job-status-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
 .agent-job-status-more { color: inherit; opacity: 0.8; flex-shrink: 0; }
@@ -4772,8 +5015,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    makes it a stacking context, so the layer itself carries the z-index: on the stack it would rank only inside the layer,
    under the dock and the grid. */
 .toast-layer { position: fixed; right: 0; bottom: 0; z-index: 14000; }
-.toast-stack { position: fixed; right: var(--varia-space-3); bottom: calc(var(--varia-status) + var(--varia-space-3)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
-.toast-stack[data-minimap-inset="true"] { bottom: calc(var(--varia-status) + 156px); }
+.toast-stack { position: fixed; right: calc(var(--varia-space-3) + var(--toast-left, 0px)); bottom: calc(var(--varia-status) + var(--varia-space-3) + var(--toast-up, 0px)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
+.toast-stack[data-minimap-inset="true"] { bottom: calc(var(--varia-status) + 156px + var(--toast-up, 0px)); }
 .toast { display: flex; align-items: flex-start; gap: var(--varia-space-2); width: 100%; padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); pointer-events: auto; background: var(--varia-notifications-background); color: var(--varia-notifications-foreground); border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .toast:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .toast > .toast-icon { flex: none; margin-top: 2px; }
@@ -4787,6 +5030,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .toast[data-severity="error"] > .toast-icon { color: var(--varia-notificationsErrorIcon-foreground); }
 .toast-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; padding-top: 2px; }
 .toast-message { margin: 0; overflow-wrap: anywhere; user-select: text; }
+/* Long text to read whole scrolls in the card; the browser makes it a tab stop while it does, and the ring needs room beside the text. */
+.toast-message[data-whole] { margin: 0 calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); max-height: min(240px, 40vh); overflow-y: auto; white-space: pre-line; }
 .toast-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .toast-actions button { padding: 2px 8px; border-color: var(--varia-button-border); }
 .toast-status { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
@@ -4809,50 +5054,66 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    body is the document's height: the tiles keep theirs, the expanded charts give way down to a floor, and the panes keep
    their own (D-am §3.2: a pane never needs expanding to show data); only a document too short for all three scrolls. */
 .activity-body { display: flex; flex-direction: column; gap: var(--varia-space-3); height: 100%; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
+.activity-cost-value { min-width: 7ch; }
 .activity-cost { display: inline-flex; align-items: center; gap: var(--varia-space-0); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-select { height: var(--varia-control); padding: 0 6px; }
 /* The kit's InlineError, its own inset kept, in a box. */
 .activity-banner { flex: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 .activity-note { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .activity-tiles { display: grid; flex: none; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: var(--varia-space-2); }
-.activity-tile { position: relative; display: flex; min-width: 0; cursor: pointer; }
-.activity-tile > .tile { flex: 1; }
-/* Only the caption's first line gives way to the chart button (a float as wide as the button reaches into the caption,
-   one line high), so a word that cannot break ("Requests/sec") has the caption's whole width on the lines below, with
+/* The caption, value, fact and chart of the tiles in one row share four lines of the grid, so a caption that takes a third line, or a tile
+   without a fact, leaves every figure level with its neighbours'. */
+.activity-tile, .activity-tile > .tile { display: grid; grid-row: span 4; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
+.activity-tile { position: relative; min-width: 0; cursor: pointer; }
+.activity-tile > .tile { grid-area: 1 / 1 / -1 / -1; row-gap: var(--varia-space-1); }
+/* Only the caption's first line gives way to the chart button (a float as wide as the button reaches into the caption
+   and a gap, one line high), so a word that cannot break ("Requests/sec") has the caption's whole width on the lines below, with
    room to spare in wider fonts (Linux's DejaVu Sans) in the narrowest row of eight. SSMS's name wraps (to three lines at
    most) rather than being cut; the secondary figures keep to one line, whole in the tile's tooltip and name. */
-/* Every caption also reserves two lines, so a caption that wraps to two leaves its tile's value in line with its
-   neighbours'; the tone icon keeps to the first line. */
+/* Every caption reserves two lines, and the tone icon indents only the first, so a tile that crosses a threshold rarely takes another line. */
 .activity-tile .tile-caption-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-xs)); }
-.activity-tile .tile-caption { align-items: flex-start; }
-.activity-tile .tile-caption > [data-icon] { display: inline-flex; align-items: center; height: var(--varia-line-xs); }
-.activity-tile .tile-caption-text::before { content: ''; float: right; width: calc(var(--varia-control) + var(--varia-space-1) - var(--varia-space-3)); height: var(--varia-line-xs); }
+.activity-tile .tile-caption { position: relative; align-items: flex-start; }
+.activity-tile .tile-caption > [data-icon] { position: absolute; display: inline-flex; align-items: center; height: var(--varia-line-xs); }
+.activity-tile .tile-caption > [data-icon] + .tile-caption-text { text-indent: calc(1em + 6px); }
+.activity-tile .tile-caption-text::before { content: ''; float: right; width: calc(var(--varia-control) + 2 * var(--varia-space-1) - var(--varia-space-3)); height: var(--varia-line-xs); }
 .activity-tile .tile-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-tile-toggle { position: absolute; top: var(--varia-space-1); right: var(--varia-space-1); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; color: var(--varia-descriptionForeground); }
 .activity-tile-toggle[aria-pressed="true"], .activity-tile-toggle[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 .activity-sparkline { height: 28px; }
+.activity-tile .tile-chart { grid-row: 4; }
 /* Each row of charts keeps a chart's floor (150 px); ActivityMonitor's Charts counts the rows the auto-fit columns make. */
-.activity-charts { display: grid; flex: 0 1 auto; min-height: calc(var(--activity-chart-rows, 1) * 150px + (var(--activity-chart-rows, 1) - 1) * var(--varia-space-2)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: var(--varia-space-2); }
+/* They give way to stacked panes first: down to that floor before the panes lose anything (stackedPanes). */
+.activity-charts { display: grid; flex: 0 1000 auto; min-height: calc(var(--activity-chart-rows, 1) * 150px + (var(--activity-chart-rows, 1) - 1) * var(--varia-space-2)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: var(--varia-space-2); }
 .activity-chart { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-tile-border); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); }
 .activity-chart-head { display: flex; align-items: center; gap: var(--varia-space-2); }
-.activity-chart-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
+.activity-chart-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
 .activity-chart-close { display: inline-flex; padding: 2px; }
+/* It has only the room the title leaves, so it gives way first. */
+.activity-chart-caption { flex: 1 1 0; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-charts-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+.activity-chart-head > .live-chart-toggle { flex: none; margin: 0; }
 .activity-chart-plot { flex: 1 1 auto; height: 180px; min-height: 0; }
 .activity-panes { display: grid; flex: 1 1 260px; min-height: 260px; }
 .activity-panes[data-orientation="column"][data-split] { grid-template-columns: minmax(0, 1fr); }
 .activity-panes[data-orientation="row"][data-split] { grid-template-rows: minmax(0, 1fr); }
-.activity-splitter { background: transparent; outline: none; touch-action: none; }
-.activity-panes[data-orientation="row"] > .activity-splitter { width: 6px; cursor: col-resize; }
-.activity-panes[data-orientation="column"] > .activity-splitter { height: 6px; cursor: row-resize; }
-.activity-splitter:hover, .activity-splitter:focus-visible { background: var(--varia-sash-hoverBorder); }
+/* The shared sash, its whole width the gap between the two boxed panes, so no line at rest. */
+.activity-panes > .varia-sash.activity-splitter { margin: 0; --sash-border: transparent; }
+/* As wide as its widest count, so a count that comes, grows or goes moves no tab. */
+.activity-tab-count { display: inline-grid; justify-items: start; }
+.activity-tab-count::after { content: '99+' / ''; height: 0; padding: 0 6px; overflow: hidden; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .activity-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
-.activity-pane-tabs { display: flex; flex: none; overflow-x: auto; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+/* ScrollStrip rows in a pane: the tabs, edge to edge, and the toolbar under them, as tall in either pane. */
+.scroll-strip.activity-pane-tabs { height: auto; background: var(--varia-panelTitle-background); }
+.scroll-strip.activity-pane-tabs .scroll-strip-content { padding: 0; }
+.activity-pane-tablist { display: flex; }
+.scroll-strip.activity-pane-strip { height: calc(var(--varia-control) + var(--varia-space-1) * 2 + 1px); background: transparent; }
+.scroll-strip.activity-pane-strip .scroll-strip-content { padding-inline: var(--varia-space-2); }
+.scroll-strip.activity-pane-strip .scroll-strip-end { padding-right: var(--varia-space-2); }
 .activity-pane-body { display: flex; flex: 1; min-height: 0; overflow: auto; }
 /* A pane with a grid: its toolbar, the grid (which scrolls itself) and a status line. */
 .activity-pane-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .activity-pane-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 /* Each group keeps to one line. A wrapping row breaks by its items' basis before anything shrinks, so the filter box starts
-   small and grows to the right (its auto margin). A one-row toolbar (Sessions) never wraps: its scroll chip row gives way. */
+   small and grows to the right (its auto margin). A one-row toolbar never wraps: its scroll chip row gives way. */
 .activity-pane-tools > .chip-group { flex-wrap: nowrap; }
 .activity-pane-tools.one-row { flex-wrap: nowrap; }
 .activity-pane-tools.one-row > :not(.scroll) { flex-shrink: 0; }
@@ -4863,14 +5124,16 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
 .agent-category-tool[data-filtered] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
 .agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-filter-box { flex: 1 1 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
+.activity-filter-box { flex: 1 1 160px; width: 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
 .activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
-/* Session actions: the Details flyout beside the monitor (nonmodal), Kill Process's confirm and its report. */
-.activity-layout > .document-content { flex: 1; }
-.activity-details { display: flex; flex: 0 0 clamp(300px, 32%, 480px); flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+/* Session actions: the Details flyout over the monitor's right side (nonmodal), so the tiles, charts and panes keep their
+   size and place, and Kill Process's confirm. */
+.activity-layout { position: relative; }
+.activity-layout > .document-content { flex: 1; isolation: isolate; }
+.activity-details { position: absolute; inset: 0 0 0 auto; z-index: 1; display: flex; flex-direction: column; box-sizing: border-box; width: clamp(300px, 32%, 480px); max-width: 100%; box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .activity-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .activity-details-head { display: flex; flex: none; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .activity-details-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--varia-size-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -4895,13 +5158,19 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-kill-warning > .codicon { color: var(--varia-banner-warningForeground); }
 .activity-kill-refusal { color: var(--varia-errorForeground); }
 :is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-.activity-report { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); font-size: var(--varia-size-sm); }
-.activity-report > p { flex: 1; min-width: 0; margin: 0; }
-.activity-report[data-tone="success"] > .codicon { color: var(--varia-successForeground); }
-.activity-report[data-tone="info"] > .codicon { color: var(--varia-descriptionForeground); }
-.activity-report[data-tone="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.activity-report[data-tone="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
-.activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; }
+.activity-pane-problem { color: var(--varia-foreground); }
+.activity-pane-problem > .codicon { margin-right: var(--varia-space-1); font-size: var(--varia-glyph-sm); vertical-align: middle; color: var(--varia-banner-warningForeground); }
+.activity-stale { display: inline-flex; flex: none; }
+/* What it is doing and how old its data is: as tall with the Stale chip as with the words it replaces. */
+.activity-state { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); min-height: 20px; }
+.activity-state > .stale-badge { height: 20px; }
+/* A button here, it keeps its warning color under the pointer. */
+button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-live-staleBackground); color: var(--varia-live-staleForeground); filter: brightness(1.06); }
+.activity-stale-popover .inline-error { padding: 0; }
+.activity-stale-popover .activity-note { margin-top: var(--varia-space-2); }
+/* Clipped: at a pane's smallest its grid's own overlay is taller than the rows' room, and would lie over the status line. */
+.activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; overflow: clip; }
+.activity-pane-live { display: contents; }
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
 .activity-pane-empty { position: absolute; inset: var(--varia-row) 0 auto; z-index: 3; padding: var(--varia-space-4) var(--varia-space-3); text-align: center; pointer-events: none; }
@@ -4910,6 +5179,32 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    which at a 1,280 px window pushes the panes out of the document), four rows of two under 560 px. */
 @container (max-width: 960px) { .activity-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @container (max-width: 560px) { .activity-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* In a narrow document the state has a line of its own, always, so its words never decide how many lines the header has. */
+@container (max-width: 640px) { .activity-state { flex: 1 0 100%; } }
+/* A narrow pane shows the buttons that stay beside its choices as icons, their names kept as the verbs' are, so the choices keep the room;
+   beside the filter box they do so sooner. */
+.scroll-strip.activity-pane-strip { container: activity-tools / inline-size; }
+.scroll-strip-end > .activity-filter-box { flex: none; }
+@container activity-tools (min-width: 1200px) { .scroll-strip-end > .activity-filter-box { width: 240px; } }
+@container activity-tools (max-width: 1120px) {
+  .scroll-strip-end > .activity-filter-box ~ .activity-tool:not(.icon-only) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-filter-box ~ .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container activity-tools (max-width: 560px) {
+  .scroll-strip-end > .activity-tool:not(.icon-only) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .scroll-strip-end > .activity-tool:not(.icon-only) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container activity-tools (max-width: 480px) { .scroll-strip-end > .activity-filter-box { width: 110px; min-width: 110px; } }
+/* Narrower still, the filter box is an icon too, lit while it holds a filter. It opens over the choices while it has the focus: the negative margin
+   keeps its place in the row one icon wide, so nothing beside it moves. */
+@container activity-tools (max-width: 420px) {
+  .scroll-strip.activity-pane-strip .scroll-strip-end { gap: var(--varia-space-1); }
+  .scroll-strip-end > .activity-filter-box { --filter-box-open: min(200px, calc(100cqi - 5 * var(--varia-control))); position: relative; z-index: 1; width: var(--filter-box-open); min-width: 0; margin-left: calc(var(--varia-control) - var(--filter-box-open)); }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) { justify-content: center; width: var(--varia-control); margin-left: 0; padding: 0; cursor: pointer; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) > input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within) > .search-field-clear { display: none; }
+  .scroll-strip-end > .activity-filter-box:not(:focus-within):has(> input:not(:placeholder-shown)) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+}
 /* A narrow monitor shows its verbs as their icons, their names kept in the tooltip and for assistive technology, so the
    title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
    does too, for its filters. */
@@ -4925,9 +5220,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 }
 @media (forced-colors: active) {
   .activity-banner, .activity-pane, .activity-chart { border-color: CanvasText; }
+  @container activity-tools (max-width: 420px) { .scroll-strip-end > .activity-filter-box:not(:focus-within):has(> input:not(:placeholder-shown)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; } }
   .activity-tile-toggle[aria-pressed="true"], .activity-tile-toggle[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .activity-splitter { background: CanvasText; forced-color-adjust: none; }
-  .activity-splitter:hover, .activity-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
 }
 
 /* Search Objects: the query (field, toggles, scope) above a list of hits, each a name, its path and a definition's line. */
@@ -4965,6 +5259,13 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-chosen-types > button { flex: none; padding: 0 var(--varia-space-1); color: var(--varia-chip-activeForeground); font-size: inherit; }
 .object-search-pane-status { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-search-pane-status > .object-search-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* With the searched server's name: the name gives way first, down to room for its first letter and the end it keeps (--kept-end,
+   in characters). Where that is still too long the counts take a line of their own, so the name is not cut twice. The dot is in
+   the name's margin, before the counts: on a line of their own that is outside the summary, which clips it. */
+.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; flex-wrap: wrap; overflow-x: clip; white-space: pre; }
+.object-search-scope-server { flex: 1 1 max(5em, 1.25em + var(--kept-end, 0) * 0.65em); min-width: 0; max-width: max-content; margin-inline-end: 1em; overflow: hidden; text-overflow: ellipsis; }
+.object-search-scope-summary { position: relative; flex: none; max-width: 100%; white-space: pre-wrap; }
+.object-search-scope-dot { position: absolute; inset-inline-end: 100%; width: 1em; text-align: center; white-space: pre; }
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
@@ -5016,7 +5317,6 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-cold-subhead { padding-left: calc(var(--varia-space-3) + var(--varia-space-1)); border-top-style: dashed; }
 .object-search-cold-title { font-weight: 600; color: var(--varia-objectExplorer-sublabelForeground); }
 .object-search-cold-count, .object-search-cold-progress { color: var(--varia-objectExplorer-countForeground); }
-.object-search-summary:empty { display: none; }
 .object-search-hits { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0 0 var(--varia-space-2); list-style: none; }
 .object-search-hit { display: flex; align-items: start; gap: var(--varia-space-1); padding: 0 var(--varia-space-3) 0 var(--varia-space-2); }
 /* All servers: a group per server, its header a disclosure button with the server's colour, name, environment tag and note. */
@@ -5035,7 +5335,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-hit:has(> [aria-selected="true"]) { color: var(--varia-list-inactiveSelectionForeground); background: var(--varia-list-inactiveSelectionBackground); }
 .object-search-hit:has(> [aria-selected="true"]:focus) { color: var(--varia-list-activeSelectionForeground); background: var(--varia-list-activeSelectionBackground); }
 .object-search-open { flex: 1; min-width: 0; display: grid; grid-template-columns: var(--varia-glyph-md) minmax(0, 1fr) auto; column-gap: var(--varia-space-2); align-items: center; padding: var(--varia-space-1); text-align: start; color: inherit; background: transparent; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); cursor: pointer; }
-.object-search-open:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* The ring is the row's, not the option's, so it follows the fill to the list's edges. */
+.object-search-open:focus-visible { outline: none; }
+.object-search-hit:has(> .object-search-open:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .object-search-kind { display: grid; place-items: center; width: var(--varia-glyph-md); height: var(--varia-glyph-md); border-radius: var(--varia-radius-sm); color: var(--varia-searchKind-foreground); font: 700 var(--varia-size-xs)/var(--varia-line-xs) var(--varia-font-mono); letter-spacing: -0.04em; }
 .object-search-kind[data-tone="table"] { background: var(--varia-searchKind-tableBackground); }
 .object-search-kind[data-tone="view"] { background: var(--varia-searchKind-viewBackground); }
@@ -5052,7 +5354,18 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-search-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-search-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50cqw; text-align: end; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); }
 .object-search-line { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: pre; font: var(--varia-size-xs) var(--varia-font-mono); color: var(--varia-descriptionForeground); }
-.object-search-line-number { margin-inline-end: var(--varia-space-1); }
+.object-search-line:has(> .object-search-match) { display: flex; align-items: baseline; }
+.object-search-line > .object-search-match { flex: 1; }
+.object-search-line-number { flex: none; margin-inline-end: var(--varia-space-1); }
+/* A marked line keeps its match in view: the text after the match gives way first, down to an ellipsis, then the start of the
+   text before it, whose box runs right to left so that its ellipsis stands at the start. */
+.object-search-match { display: flex; align-items: baseline; min-width: 0; white-space: pre; }
+.object-search-match > * { overflow: hidden; text-overflow: ellipsis; }
+.object-search-match-lead { flex: 0 1 auto; min-width: 0; direction: rtl; }
+/* A left-to-right mark after the text: a space that ended the line would move to its other end. */
+.object-search-match-lead > bdi::after { content: '\200e'; }
+.object-search-match > mark { flex: none; max-width: calc(100% - 2.5em); }
+.object-search-match-rest { flex: 0 1000000 auto; min-width: 3ch; }
 .object-search-more { font-family: var(--varia-font-ui); }
 .object-search mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
 .object-search mark[data-approximate] { font-weight: inherit; text-decoration: underline dotted; }
@@ -5070,7 +5383,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
   .object-search-details-sash { display: none; }
   .object-search-details { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); }
 }
-.search-details { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.search-details { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); }
 .search-details-head { height: auto; min-height: var(--varia-bar); flex-wrap: wrap; row-gap: var(--varia-space-1); padding-block: var(--varia-space-1); }
 .search-details-head > .peek-title { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 120px; flex: 1 1 140px; }
 @media (forced-colors: active) { .object-search-kind { border: 1px solid CanvasText; } }
@@ -5109,23 +5422,38 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 @container pivot-panel (max-height: 200px) { .pivot-aside { display: none; } }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
-.help-home, .help-prose { font-size: var(--varia-size-md); }
+.help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
+/* Read as pages: a title, a guide's section titles and its text go down in size in that order. The home page's header is as tall
+   as a guide's with its button, so going from one to the other moves nothing below, and a narrow one keeps them on one row too. */
+[data-help-document] .document-header, [data-help-document] .document-heading { flex-wrap: nowrap; }
+[data-help-document] .document-actions { flex: none; }
+[data-help-document] .document-header { min-height: calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2)); }
+[data-help-document] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
+[data-help-guide] .document-section-title { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-home { max-width: 72em; margin: 0 auto; padding: var(--varia-space-5); }
 .help-intro p { margin: var(--varia-space-2) 0; max-width: 72em; }
 .help-intro h2 { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 .help-muted { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
+/* The longest title fits beside its button in the narrowest tab; the header keeps its height. */
+@container (max-width: 500px) {
+  [data-help-document] .document-title, .help-intro h2 { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
+  [data-help-document] .document-subtitle { display: none; }
+}
 .help-search { display: flex; flex-direction: column; gap: var(--varia-space-2); margin-top: var(--varia-space-5); }
 .help-search > .search-field { max-width: 40em; }
 .help-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: var(--varia-space-4); }
 .help-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-3); text-align: left; white-space: normal; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .help-card strong { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-card span { line-height: var(--varia-line-md); }
-.help-card-open { margin-top: auto; color: var(--varia-foreground); }
-.help-prose { max-width: 72em; line-height: var(--varia-line-md); }
+.help-card-open { margin-top: auto; color: var(--varia-list-highlightForeground); }
+.help-prose { max-width: 72em; }
 .help-prose p { margin: 0 0 var(--varia-space-4); }
+.help-prose > .document-verb { margin-bottom: var(--varia-space-3); }
 .help-prose li { margin-bottom: var(--varia-space-3); }
 .help-reference { display: inline; overflow-wrap: anywhere; }
-.help-reference button { white-space: normal; border-color: var(--varia-panel-border); }
+.help-reference button { white-space: normal; }
+.help-reference button:not(.link-button) { border-color: var(--varia-panel-border); }
+.help-reference .link-button { font-weight: 600; text-align: start; overflow-wrap: anywhere; }
 .help-sample { margin: var(--varia-space-5) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); }
 .help-sample figcaption { font-weight: 600; margin-bottom: var(--varia-space-4); }
 .help-sample label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); }
@@ -5135,6 +5463,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-sample-controls { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-bottom: var(--varia-space-3); }
 .help-sample-controls button { border-color: var(--varia-panel-border); white-space: normal; }
 .help-sample-controls button[aria-pressed="true"] { color: var(--varia-button-foreground); background: var(--varia-button-background); transition: none; }
+/* Every variant of a sample in one place, so the sample is as tall as its tallest (Variants.tsx). */
+.help-variants { display: grid; grid-template-columns: minmax(0, 1fr); }
+span.help-variants { display: inline-grid; grid-template-columns: auto; min-width: 0; }
+.help-variants > * { grid-area: 1 / 1; min-width: 0; }
+.help-variants > [aria-hidden="true"] { visibility: hidden; }
 .help-sample-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13em), 1fr)); gap: var(--varia-space-4); }
 .help-sample-fields dt { color: var(--varia-descriptionForeground); }
 .help-sample-fields dd { margin: 0; overflow-wrap: anywhere; }
@@ -5158,15 +5491,25 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-stage-sub { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .help-ssis-stage[aria-pressed="true"] .help-ssis-stage-sub { color: var(--varia-chip-activeForeground); }
 .help-ssis-hero-foot { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.help-ssis-hero-foot > .help-variants { flex: 1; min-width: 0; }
+.help-ssis-stage-line { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.help-ssis-flow { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .help-ssis-stack { display: flex; flex-direction: column; gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
 .help-ssis-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
-.help-ssis-trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
-.help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; }
+/* Wide enough for the environment matrix; a third card beside two takes a row of its own. */
+.help-ssis-trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
+.help-ssis-trio > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; container: help-ssis-card / inline-size; }
 .help-ssis-split > .help-ssis-card, .help-ssis-trio > .help-ssis-card, .help-ssis-stack > .help-ssis-card { margin: 0; }
 .help-ssis-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+/* What follows a title or a row's label ends at the edge, beside it or on a line below, and so does a shorter pill in the room of the longest. */
+:is(.help-ssis-card-head, .help-ssis-hero-head, .help-ssis-compat-head, .help-ssis-cap-row, .help-ssis-hop, .help-ssis-diff-prop, .help-ssis-runbar) > :not(:first-child) { margin-inline-start: auto; }
+.help-ssis-card-head > .help-variants { justify-items: end; }
+.help-ssis-card-head > .help-ssis-legend { justify-content: flex-end; }
 .help-ssis-card-title { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
 .help-ssis-legend { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
-.help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; }
+.help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; min-width: 0; max-width: 100%; overflow-wrap: break-word; }
+.help-ssis-pill > [data-icon], .help-ssis-node-head > [data-icon] { flex: none; }
 .help-ssis-pill.is-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .help-ssis-pill.is-info { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .help-ssis-pill.is-warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
@@ -5197,11 +5540,12 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-node { display: flex; flex-direction: column; gap: var(--varia-space-0); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-tile-background); }
 .help-ssis-node.is-accent { border-color: var(--varia-focusBorder); }
 .help-ssis-node.is-compact { padding: var(--varia-space-1) var(--varia-space-2); }
-.help-ssis-node-head { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
+.help-ssis-node-head { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-sm); }
+.help-ssis-node-head strong { min-width: 0; overflow-wrap: anywhere; }
 .help-ssis-node-meta { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .help-ssis-edge-row { display: flex; justify-content: center; }
 .help-ssis-branch-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-2); }
-.help-ssis-branch { display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); }
+.help-ssis-branch { min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); }
 .help-ssis-inline-toggle { display: inline-flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .help-ssis-inline-toggle button { font-size: var(--varia-size-xs); border-color: var(--varia-panel-border); }
 .help-ssis-inline-toggle button[aria-pressed="true"] { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: var(--varia-button-background); transition: none; }
@@ -5217,9 +5561,17 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-hop-connector { display: flex; justify-content: center; color: var(--varia-descriptionForeground); }
 .help-ssis-steps-3 { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: var(--varia-space-2); }
 .help-ssis-step-box { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
-.help-ssis-step-box p { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.help-ssis-step-box p { margin: 0; overflow-wrap: anywhere; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.help-ssis-step-box > .help-ssis-pill { align-self: flex-start; }
+.help-ssis-branch > .help-ssis-pill { align-self: center; }
 .help-ssis-step-head { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
 .help-ssis-step-arrow { display: flex; align-items: center; justify-content: center; color: var(--varia-descriptionForeground); }
+/* A narrow card puts the steps under one another, and the toolbox above its canvas. */
+@container help-ssis-card (max-width: 560px) {
+  .help-ssis-steps-3 { grid-template-columns: minmax(0, 1fr); }
+  .help-ssis-step-arrow > [data-icon] { rotate: 90deg; }
+}
+@container help-ssis-card (max-width: 460px) { .help-ssis-designer-mini { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-mini-code { display: block; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
 .help-ssis-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-3); margin: 0; }
 .help-ssis-compare-cell { padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); }
@@ -5254,6 +5606,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-gantt-stat { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .help-ssis-problems { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .help-ssis-problem-row { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-xs); }
+.help-ssis-problem-row > .help-ssis-pill { flex: none; }
+.help-ssis-problem-row > :not(.help-ssis-pill) { min-width: 0; overflow-wrap: anywhere; }
 .help-ssis-mode-pills { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .help-ssis-diff-mini { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-xs); }
 .help-ssis-diff-prop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -5764,7 +6118,6 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .inspector-tab-menu-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .inspector-tab-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-tab-menu-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
-.inspector-tab-menu-off { padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .inspector-tab-menu-key { flex: none; color: var(--varia-keybindingLabel-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* Main split and single-scroller pane archetypes. */
 .inspector-pane-flow { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-4) var(--varia-space-4) var(--varia-space-5); container: inspector-pane / inline-size; }
@@ -7563,13 +7916,20 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
    ============================================================================ */
 .title-bar-switcher-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-1); flex: none; }
 .title-bar[data-platform="darwin"] .title-bar-left { flex: 0 1 auto; min-width: 0; }
-.title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 auto; max-width: 180px; }
+.title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 180px; }
 .workspace-switcher { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: var(--varia-space-0); background: var(--varia-input-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
 .workspace-switch-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-descriptionForeground); background: transparent; }
 .workspace-switch-btn > .icon { font-size: var(--varia-glyph-sm); }
-.workspace-switch-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
-.workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
-.workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-switch-btn:hover:not(:disabled, .active) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
+.workspace-switch-btn > .status-dot { position: relative; }
+/* A query still running behind SSIS Studio: a ring around the dot's place, which keeps its size. */
+.workspace-switch-btn > .status-dot[data-run="running"] { background: transparent; }
+.workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid var(--varia-badge-background); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
+:root.varia-reduced-motion .workspace-switch-btn > .status-dot[data-run="running"]::before { animation: none; }
+.workspace-switch-btn > .status-dot[data-run="finished"] { background: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
+.workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-switch-count[data-empty] { visibility: hidden; }
 .workspace-switch-btn.active .workspace-switch-count { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
 @media (max-width: 1120px) {
   .title-bar-menus button { padding: 0 6px; }
@@ -7581,6 +7941,36 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .title-bar-menus button { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
   .title-bar-switcher-sep { margin: 0 var(--varia-space-0); }
   .workspace-switch-btn { padding: 0 5px; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+}
+
+/* A small window zoomed in: what no longer fits beside the menus folds away, or it would lie under the window's own buttons.
+   First the toolbars' buttons, all of them in the menus too, then the ends of the workspaces' names. */
+@container title-bar (max-width: 739px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 659px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 599px) {
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name { position: relative; display: inline-grid; }
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name::before { content: attr(data-short) / ''; }
+  /* As in .tab-label: the room the open tab's weight takes. */
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+}
+@container title-bar (max-width: 479px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions > .header-toolbar { display: none; } }
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] :is(.title-bar-brand, .workspace-switch-btn > [data-icon], .workspace-switch-count) { display: none; } }
+/* Without the switcher (SSIS Studio turned off) there is room for the same toolbar in a narrower title bar. */
+@container title-bar (max-width: 509px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 389px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions > .header-toolbar { display: none; } }
+
+/* macOS has its menus outside the window, so the same parts fit in a narrower title bar. The document's name, which its tab
+   has too, goes before it is cut to nothing. The widths leave out the room of the window's buttons. Without the switcher the name alone gives all the room needed. */
+@container title-bar (max-width: 559px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] .title-bar-caption { display: none; } }
+@container title-bar (max-width: 489px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 419px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 369px) {
+  .title-bar[data-platform="darwin"] .workspace-switch-name { position: relative; display: inline-grid; }
+  .title-bar[data-platform="darwin"] .workspace-switch-name > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .title-bar[data-platform="darwin"] .workspace-switch-name::before { content: attr(data-short) / ''; }
+  .title-bar[data-platform="darwin"] .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 }
 
 /* Both Dockview roots stay mounted at full size; the inactive one uses visibility: hidden + pointer-events: none + inert, never display: none. */
@@ -7612,8 +8002,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Off the icon's top right corner, where a longer count grows away from the icon. */
 .ssis-icon-count { position: absolute; top: calc(-1 * var(--varia-space-1)); left: 50%; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); line-height: 14px; font-weight: 700; text-align: center; pointer-events: none; }
 
-.ssis-explorer-search { flex: 1; }
-.ssis-explorer-filter-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
+/* In a squeezed panel the buttons take a row of their own, so the box keeps room for its text. */
+.ssis-explorer-search { flex: 1 1 72px; min-width: 72px; }
+.ssis-explorer-filter-row > .explorer-toolbar { flex-shrink: 1; min-width: 0; margin-left: auto; }
+.ssis-explorer-filter-row > .explorer-toolbar .icon-button { flex: 0 1 auto; min-width: 0; }
+.ssis-explorer-filter-row { min-height: 36px; flex: none; flex-wrap: wrap; padding: var(--varia-space-0) var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
 /* A field drawn by the box around its input shows the focus as a .ui-field does. */
 .ssis-expr-editor-box:focus-within, .ssis-ed-monaco-box:focus-within { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 /* The editor covers everything inside the border, so half of the ring lies outside it. */
@@ -7694,6 +8087,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-empty-card-desc { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-empty-card-desc code, .ssis-start-card-desc code, .ssis-recent-empty-copy code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-foreground); }
 .ssis-empty-action { width: 100%; justify-content: center; }
+.ssis-empty-action > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-explorer-section { padding-top: var(--varia-space-1); }
 .ssis-explorer-recent-empty { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-disabledForeground); padding: var(--varia-space-1) 0; }
 .ssis-explorer-recent-list { display: flex; flex-direction: column; gap: var(--varia-space-0); }
@@ -7853,7 +8247,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-status-segment { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-statusBar-foreground); white-space: nowrap; }
 .status-bar > .backend-status + .ssis-status-segment,
 .status-bar > .ssis-status-segment + .ssis-status-segment { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
-.ssis-status-spacer { flex: 1; }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
 .ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }
@@ -8183,7 +8576,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-script-build-log { margin: 0; padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-editorGroup-border); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 
 @media (forced-colors: active) {
-  .workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .ssis-start-card:hover:not(:disabled) { border-color: Highlight; }
 }
 
@@ -8204,6 +8597,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* The name is cut only when every action that can has moved to More actions, and before the bar has to scroll. */
 .ssis-variables-dock .ssis-dock-title-group { display: contents; }
 .ssis-variables-dock .ssis-dock-title-group > * { flex: none; }
+/* With no package open the title is alone, and cut before the buttons. */
+.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-variables-dock .ssis-dock-title-group > * + * { margin-left: calc(var(--varia-space-1) - var(--varia-space-2)); }
 .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { min-width: 48px; }
 .ssis-dock-bar:not(:has([data-overflow-item]:not([data-overflowed]))) .ssis-dock-title-group > .ssis-dock-pkg-name { flex-shrink: 1; }
@@ -14184,13 +14579,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   gap: 5px;
   min-width: 0;
 }
-.ssis-status-solution-name {
-  font-weight: 600;
-  color: var(--varia-statusBar-foreground);
+.ssis-status-label {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+.ssis-status-text, .ssis-status-solution-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 240px;
+}
+.ssis-status-solution-name {
+  flex-shrink: 100000;
 }
 .ssis-status-solution-count {
   padding: 0 5px;
@@ -14703,10 +15103,11 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   .tab-studio-live-dot { forced-color-adjust: none; background: CanvasText; }
 }
 /* Object / Schema Diff document (QOL-14): fixed-height toolbar & metadata headers above Monaco Diff Editor. */
-.object-diff-document { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: clip; }
-.object-diff-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-editorGroup-border); font-size: var(--varia-size-xs); overflow-x: auto; overflow-y: hidden; }
-.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
-.object-diff-toolbar-actions { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.object-diff-document { container: object-diff / inline-size; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: clip; }
+.scroll-strip.object-diff-toolbar { height: var(--varia-bar); background: var(--varia-toolbar-background); border-bottom-color: var(--varia-editorGroup-border); font-size: var(--varia-size-xs); }
+.object-diff-toolbar .scroll-strip-content { justify-content: space-between; padding: 0 var(--varia-space-2); }
+.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); }
+.object-diff-toolbar-actions { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-diff-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); white-space: nowrap; cursor: pointer; }
 .object-diff-btn:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
 .object-diff-btn:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -14714,6 +15115,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-btn-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-focusBorder); }
 .object-diff-sep { width: 1px; height: 14px; background: var(--varia-editorGroup-border); margin: 0 2px; flex-shrink: 0; }
 .object-diff-headers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex-shrink: 0; background: var(--varia-editorWidget-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+/* Side by side, each header covers its own editor and follows the divider; until there are editors, where Monaco first puts it (its overview is 30 px). */
+.object-diff-headers[data-layout="split"] { grid-template-columns: minmax(0, var(--object-diff-left, calc((100% - 30px) / 2))) minmax(0, 1fr); }
 .object-diff-side-header { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px var(--varia-space-3); }
 .object-diff-side-header + .object-diff-side-header { border-left: 1px solid var(--varia-editorGroup-border); }
 .object-diff-side-top { display: flex; align-items: center; gap: var(--varia-space-1); min-height: 18px; min-width: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-wrap: nowrap; overflow: hidden; }
@@ -14721,10 +15124,21 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-side-server { font-weight: 500; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-diff-side-db { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-diff-side-object { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Inline there is one editor, so the two sides are one header over all of it: a line each, in the height the columns have. */
+.object-diff-headers[data-layout="inline"] { grid-template-columns: minmax(0, 1fr); align-content: center; row-gap: 2px; padding: 4px var(--varia-space-3); }
+.object-diff-headers[data-layout="inline"] > .object-diff-side-header { flex-direction: row; align-items: center; gap: var(--varia-space-2); padding: 0; border-left: 0; }
+.object-diff-headers[data-layout="inline"] .object-diff-side-role { min-width: 7ch; }
+.object-diff-headers[data-layout="inline"] .object-diff-side-top { flex: 0 1 auto; }
+.object-diff-headers[data-layout="inline"] .object-diff-side-object { flex: 0 1 auto; min-width: 0; }
+/* A narrow comparison shows its verbs as icons, and which side the two that open a query are for. */
+@container object-diff (max-width: 900px) {
+  .object-diff-toolbar .object-diff-btn { position: relative; padding: 0 4px; }
+  .object-diff-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
 .object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
 .object-diff-monaco-host { position: absolute; inset: 0; }
-.object-diff-monaco-host[data-fits] .diffOverview .diffViewport { visibility: hidden; }
+[data-fits] > .monaco-diff-editor .diffOverview .diffViewport { visibility: hidden; }
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
    sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
@@ -14782,7 +15196,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qh-item.is-selected { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-focusBorder); transition: none; }
 .qh-item.is-selected .qh-item-server { color: var(--varia-list-inactiveSelectionForeground); }
 .qh-item-select { display: flex; flex-direction: column; gap: var(--varia-space-1); min-width: 0; cursor: pointer; border-radius: var(--varia-radius-sm); }
-.qh-item-select:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+/* The ring goes around the whole card, whose time and buttons are not in the focused option. */
+.qh-item-select:focus-visible { outline: none; }
+.qh-item:has(> .qh-item-select:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .qh-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); min-width: 0; }
 .qh-item-target { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
 .qh-item-server { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }
@@ -14819,6 +15235,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 @media (forced-colors: active) {
   .qh-options-actions > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; }
   .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  /* Inside the card's own fill, which shows on both sides of it: at its edge the ring would lie against a page of its color. */
+  .qh-item.is-selected:has(> .qh-item-select:focus-visible) { outline-color: HighlightText; outline-offset: -4px; }
 }
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */
 .qs-root { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: hidden; }
@@ -14835,6 +15253,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.qs-btn[aria-pressed="true"], .qs-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .qs-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-btn-primary { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: transparent; }
 .qs-btn-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
@@ -14848,14 +15267,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-kpi-sub { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-overview-jumps { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .qs-overview-grid { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 220px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
-.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.qs-ranked-pane { display: flex; flex-direction: column; flex: 0 0 34%; min-height: 150px; border-bottom: 1px solid var(--varia-panel-border); overflow: hidden; }
+/* The list and the chart are as tall as section-sizes.ts says, and the plan has the rest but never less than is usable: the
+   page scrolls instead, over the Script drawer. The scroll bar's track is always drawn, so the lines end at it and nothing
+   changes width when the page starts to scroll. */
+.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden scroll; }
+@media (forced-colors: none) { .qs-split::-webkit-scrollbar-track { border-inline-start: 1px solid var(--varia-panel-border); } }
+.qs-ranked-pane { display: flex; flex-direction: column; flex: none; box-sizing: border-box; overflow: hidden; }
 .qs-pane-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: 26px; flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .qs-pane-title { font-weight: 600; color: var(--varia-foreground); }
 .qs-pane-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .qs-grid-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.qs-detail-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.qs-chart-section { display: flex; flex-direction: column; flex: 0 0 175px; min-height: 140px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); overflow: hidden; }
+.qs-detail-pane { display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
+.qs-chart-section { display: flex; flex-direction: column; flex: none; box-sizing: border-box; background: var(--varia-panel-background); overflow: hidden; }
 .qs-chart-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-1); }
 .qs-chart-header { background: transparent; height: auto; min-height: var(--varia-control); border: none; }
 .qs-chart-header .scroll-strip-content { padding: 0; }
@@ -14874,14 +15297,23 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .qs-plan-summary { font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .qs-muted { color: var(--varia-descriptionForeground); }
 .qs-compare-picker { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 0 240px; height: 240px; min-width: 0; overflow: hidden; }
+/* The plan before the selected one lies over it, opaque, until that has been drawn (PlanStage). It dims only when that takes
+   long enough to see. */
+.qs-plan-stage { position: relative; flex: 1; min-height: 0; }
+.qs-plan-layer { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); }
+.qs-plan-layer[data-previous] { z-index: 1; }
+.qs-plan-layer[data-previous] > .plan-viewer { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-delay); }
+/* So do its timeline and actions, until the selected query's arrive. */
+.qs-chart-panel[data-previous], .qs-plan-bar-left[data-previous], .qs-plan-bar-actions[data-previous] > :is(.qs-btn:disabled, .qs-compare-picker) { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-delay); }
 .qs-status-popover, .qs-confirm-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 320px; font-size: var(--varia-size-xs); }
 .qs-status-popover p, .qs-confirm-popover p { margin: 0; color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
 .qs-confirm-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); justify-content: flex-end; }
 
 /* Deadlock Graph Viewer (QOL-17): Pixi canvas, docked inspector, lock matrix, Recent Deadlocks split, and Activity tile link. */
-.activity-tile[data-has-deadlocks] .tile-caption-text::before { width: calc(2 * var(--varia-control) + 2 * var(--varia-space-1) - var(--varia-space-3)); }
-.activity-tile-deadlocks { position: absolute; top: var(--varia-space-1); right: calc(var(--varia-space-1) + var(--varia-control) + var(--varia-space-1)); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
+/* On the value's line, under the chart button: beside it, it would leave the caption's first line no room for a word. It is
+   taller than the line, so its margins keep it from making the row taller. */
+.activity-tile-deadlocks { z-index: 1; grid-area: 2 / 1; place-self: center end; margin: calc(-1 * var(--varia-space-1)) var(--varia-space-1) calc(-1 * var(--varia-space-1)) 0; display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
 .activity-tile-deadlocks:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }
 .deadlock-viewer { container: deadlock-viewer / inline-size; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
 .plan-tools { container: plan-tools / inline-size; height: var(--varia-bar); }
@@ -15582,6 +16014,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .bq-plan-fallback-card.selected,
     .bq-tt-preset.active,
     .plan-tools button[aria-pressed="true"],
+    .qs-btn[aria-pressed="true"],
     .deadlock-node-chip[aria-selected="true"],
     .deadlock-recent-item[aria-selected="true"],
     .deadlock-matrix tbody tr[data-selected],

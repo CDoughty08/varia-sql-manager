@@ -168,7 +168,7 @@ export function OpenTransactionChip({
     triggerDataAttributes={{ 'data-state': uncommittable ? 'uncommittable' : transaction.tranState }}
     triggerContent={<>
       <Icon name={icon} />
-      <span>TXN{countText}</span>
+      <span><span className="query-txn-chip-word">TXN</span>{countText}</span>
       {variant === 'toolbar' && elapsed && <span className="query-txn-chip-elapsed"> · {elapsed}</span>}
     </>}
     popoverClassName="query-txn-popover"

@@ -28,6 +28,8 @@ export interface CanvasOptions {
   select(id: string): void
   /** `resized`: the pane's size or a new layout moved the camera, not the person. */
   cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
+  /** The graph is on screen for the first time. */
+  drawn?(): void
   hover(operator: HoveredOperator | undefined): void
   /** Whether there is a minimap to use, told after drawing whenever it changes and whatever the setting says. */
   minimapChanged?(state: MinimapState): void
@@ -110,6 +112,7 @@ export class PlanCanvas {
   private selected = ''
   private readonly pointers = new Map<number, { x: number; y: number; type: string }>()
   private dragMoved = false
+  private announced = false
   private hovered?: PlacedNode
   private hoverDelay?: ReturnType<typeof setTimeout>
   private hoverExit?: ReturnType<typeof setTimeout>
@@ -883,6 +886,7 @@ export class PlanCanvas {
     app.render()
     prunePixiTextCache(app)
     if (this.minimapState !== minimapState) { this.minimapState = minimapState; this.options.minimapChanged?.(minimapState) }
+    if (!this.announced) { this.announced = true; this.options.drawn?.() }
   }
   dispose(): void {
     this.dismissHover()

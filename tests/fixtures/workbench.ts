@@ -66,7 +66,7 @@ import { QueryOutputService } from '../../src/renderer/src/services/query-output
 import { outputContribution, revealFinishedOutput } from '../../src/renderer/src/contributions/output'
 import { outputHeld } from '../../src/renderer/src/contributions/output-target'
 import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
-import { JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
+import { focusJobDiff, JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
 import { editingContribution } from '../../src/renderer/src/contributions/editing'
@@ -89,7 +89,7 @@ import { themeContribution, type ThemeController } from '../../src/renderer/src/
 import { backendContribution } from '../../src/renderer/src/contributions/backend'
 import { helpContribution } from '../../src/renderer/src/contributions/help'
 import { scriptingContribution } from '../../src/renderer/src/contributions/scripting'
-import { ScriptingService } from '../../src/renderer/src/scripting/ScriptingService'
+import { ScriptingService, scriptWarnings } from '../../src/renderer/src/scripting/ScriptingService'
 import { objectActionNoticeKey, ObjectActionService } from '../../src/renderer/src/actions/ObjectActionService'
 import { databaseRenameHooks } from '../../src/renderer/src/actions/database-rename'
 import { databaseGoneHandler } from '../../src/renderer/src/dialogs/database-gone'
@@ -121,14 +121,15 @@ import { searchContribution } from '../../src/renderer/src/contributions/search'
 import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
-import { JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
+import { focusJobActivity, JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
 import { SsisCandidateService } from '../../src/renderer/src/agent/SsisCandidateService'
 import { LaunchCapacity } from '../../src/renderer/src/services/launch-capacity'
-import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
-import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
+import { AgentRunService, focusAgentRun } from '../../src/renderer/src/agent/AgentRunService'
+import { FleetJobActivityService, focusFleetJobs } from '../../src/renderer/src/agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
-import { LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
+import { focusLogViewer, LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
+import { focusAgentObject } from '../../src/renderer/src/agent/AgentObjectDocumentService'
 import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } from '../../src/renderer/src/agent/AgentOverviewService'
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
@@ -138,7 +139,7 @@ import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentServ
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
 import { agentObjectsContribution } from '../../src/renderer/src/contributions/agent-objects'
-import { SchedulesService } from '../../src/renderer/src/agent/SchedulesService'
+import { focusSchedules, SchedulesService } from '../../src/renderer/src/agent/SchedulesService'
 import { ProxyDocumentService } from '../../src/renderer/src/agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../../src/renderer/src/agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../../src/renderer/src/contributions/bigquery-jobs'
@@ -334,7 +335,9 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
+export function workbenchFixture(options: { placeFocus?: (place: () => void) => void; ssisHost?: SsisShellHost; launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
+  // The app places the focus on the next frame, once the change is drawn; here at once, unless a test holds it back.
+  const placeFocus = options.placeFocus ?? (place => place())
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -563,7 +566,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   settings.setReporter((message, kind) => kind === 'warning' ? commands.reportWarning(message) : commands.reportError(message))
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   const focusEditor = vi.fn()
-  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
+  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, warn: (key, message) => scriptWarnings(notifications)(key, message), focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
   // As the workbench wires it: Database Properties documents follow a database a dialog took offline or brought online, or deleted.
   const dialogs = new ObjectDialogService({
     api, get starts() { return starts }, connections, explorer, documents, files, focusEditor,
@@ -579,7 +582,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
-  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
+  const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf,
+    notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
@@ -597,7 +601,8 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     },
     notify: (kind, message) => {
       notifications.notify({ severity: kind, message })
-    } })
+    },
+    toast: toast => { notifications.notify(toast) } })
   const workspace = new WorkspaceService({ settings })
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
@@ -612,7 +617,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusJobActivity(id) }, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
     api, documents, panes, groups: editorGroups, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) }
@@ -620,21 +625,22 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const agentRuns = new AgentRunService({
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
     notify: toast => { notifications.notify(toast) },
-    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName),
+    focus: id => { if (typeof document !== 'undefined') focusAgentRun(id) }
   })
-  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
+  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications, focus: id => { if (typeof document !== 'undefined') focusFleetJobs(id) } })
   const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, notices: notifications, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
-  const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
-  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, agentObjectOptions)
-  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, agentObjectOptions)
-  const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
-  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
-  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const alertDocuments = new AlertOperatorDocumentService(alertSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('alert', id) } })
+  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('operator', id) } })
+  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { ...agentObjectOptions, focus: id => { focusAgentObject('operators', id) } })
+  const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) }, focus: (id, target) => { if (typeof document !== 'undefined') placeFocus(() => focusSchedules(id, target)) } })
+  const proxyDocuments = new ProxyDocumentService({ ...agentObjectOptions, focus: id => { focusAgentObject('proxy', id) } })
+  const credentialDocuments = new CredentialDocumentService({ ...agentObjectOptions, focus: id => { focusAgentObject('credential', id) } })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, notices: notifications, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, notices: notifications, targetIdOf, focus: focusLogViewer, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -768,7 +774,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files, api })
-  const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
+  const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, focus: focusJobDiff, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const sqlFormatting = new SqlFormattingService(
     api,
     settings,
@@ -927,7 +933,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
-    jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
+    jobCategoryContribution({ commands, documents, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),

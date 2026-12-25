@@ -106,6 +106,8 @@ try {
   await runPaletteCommand(page, 'View Recent Deadlocks', 'View Recent Deadlocks…')
   await expect(deadlockEvents(page)).toBeVisible()
   await expect(deadlockEvents(page).getByRole('option').first()).toContainText('SPID 54')
+  // Opened from the palette, the page takes the focus, on its list once the events are read.
+  await expect(deadlockEvents(page).getByRole('option').first()).toBeFocused()
   await expect(deadlockInspector(page)).toContainText('OrderService')
   console.log('Deadlocks checks: View Recent Deadlocks… loaded fake backend deadlocks.list + deadlocks.get graph.')
 

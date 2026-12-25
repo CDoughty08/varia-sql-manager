@@ -26,6 +26,7 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { dateText } from '../properties/fields'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
@@ -248,7 +249,7 @@ function NewAlertForJob({ state, jobId, jobName }: { readonly state: JobDocument
   const connectionId = documents.get(state.id)?.connectionId
   return <span className="agent-job-alerts-new">
     <button type="button" disabled={!connectionId || !state.model?.sysadmin} title={agentJobText.alertsNewHint}
-      onClick={() => { try { if (connectionId) alertDocuments.openNew(connectionId, { jobId, jobName }) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'New Alert could not open.') } }}><Icon name="add" />{agentJobText.alertsNew}</button>
+      onClick={() => { try { if (connectionId) { alertDocuments.openNew(connectionId, { jobId, jobName }); documents.focusActive() } } catch (error) { commands.reportError(error instanceof Error ? error.message : 'New Alert could not open.') } }}><Icon name="add" />{agentJobText.alertsNew}</button>
   </span>
 }
 
@@ -377,7 +378,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   </SubDialog>
 }
 
-/** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Modified), and active Problems. */
+/** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Last modified), and active Problems. */
 function JobVitals({ state, model, draft, problems, missing, nextRun, usualSeconds, onSelectTab }: {
   readonly state: JobDocumentState
   readonly model: AgentJobDocumentModel
@@ -420,8 +421,8 @@ function JobVitals({ state, model, draft, problems, missing, nextRun, usualSecon
   const identityFacts: FactItem[] = [
     { id: 'jobId', label: 'Job ID', value: job?.jobId ?? (createdUnread(state) ? '—' : 'Not saved yet'), mono: !!job, copyable: !!job },
     { id: 'startStep', label: agentJobText.startStep, value: startLabel },
-    { id: 'created', label: 'Created', value: job ? job.created.replace('T', ' ') : '—', mono: !!job, copyable: !!job },
-    { id: 'modified', label: 'Modified', value: job ? job.modified.replace('T', ' ').slice(0, 19) : '—', mono: !!job, copyable: !!job }
+    { id: 'created', label: 'Created', value: job ? dateText(job.created) : '—', mono: !!job, copyable: !!job },
+    { id: 'modified', label: 'Last modified', value: job ? dateText(job.modified) : '—', mono: !!job, copyable: !!job }
   ]
   return <>
     <div className="vitals-block">

@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
+import { globSync, readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { ContextKeyService } from '../src/renderer/src/core/contextkeys'
 import { MenuStatePublisher } from '../src/renderer/src/core/menu-state'
 import { WindowRegistry, windows } from '../src/renderer/src/core/windows'
-import { observeWorkspaceFocusChanges } from '../src/renderer/src/core/workbench'
+import { useCommandEnabled, useCommandsEnabled } from '../src/renderer/src/core/useCommand'
+import { observeWorkspaceFocusChanges, type Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider, WorkspaceScope } from '../src/renderer/src/core/WorkbenchContext'
 import { editContribution } from '../src/renderer/src/contributions/edit'
 import { shellContribution, type SsisShellHost } from '../src/renderer/src/contributions/shell'
 import { contextRecord } from '../src/shared/commands/context-keys'
@@ -485,5 +490,39 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     })
     cleanups.push(() => { ctx.dispose(); dInjected.dispose() })
     expect(ctx.get().inputFocus).toBe(true)
+  })
+})
+
+describe('WorkspaceScope', () => {
+  it('keeps the commands of a query window as they were while the main window shows SSIS Studio', () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    let main: WorkspaceId = 'sql'
+    const bind = windows.setMainWorkspace(() => main)
+    cleanups.push(() => bind.dispose())
+    const context = new ContextKeyService({ platform: 'win32', documents: f.documents, queries: f.queries, connections: f.connections, backend: f.backend, editorOptions: f.editorOptions, workspace: f.workspace, windows })
+    cleanups.push(() => context.dispose())
+    const commands = new CommandService({ state: ws => context.getState(ws), workspace: () => windows.activeWorkspace() })
+    commands.register('file.new', { run: () => {} })
+    const State = () => {
+      const [again] = useCommandsEnabled([{ id: 'file.new' }])
+      return createElement('span', null, `${useCommandEnabled('file.new')} ${useCommandEnabled('file.new', { target: { kind: 'editor' } } as never)} ${again}`)
+    }
+    const host = document.createElement('div'), root = createRoot(host)
+    cleanups.push(() => act(() => { root.unmount() }))
+    const workbench = { commands, context } as unknown as Workbench
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: [createElement(State, { key: 'free' }), createElement(WorkspaceScope, { key: 'sql', workspace: 'sql', children: createElement(State) })] })) })
+    const shown = () => [...host.children].map(element => element.textContent)
+    expect(shown()).toEqual(['true true true', 'true true true'])
+    act(() => { main = 'ssis'; f.workspace.switchTo('ssis') })
+    expect(shown()).toEqual(['false false false', 'true true true'])
+  })
+
+  it('is passed by every component that asks for a command\'s state itself while it draws', () => {
+    const calls = globSync('src/renderer/src/**/*.tsx').flatMap(file => readFileSync(file, 'utf8').split('\n').flatMap(line =>
+      // A test in a handler runs in the active window, which is the one that was clicked.
+      /^\s*if \(/.test(line) ? [] : [...line.matchAll(/\bcommands\.is(?:Enabled|Toggled)\((?:'[^']*'|[^,()]+)(.{0,9})/g)].map(match => ({ file: file.replaceAll('\\', '/'), args: match[1] }))))
+    expect(calls.length).toBeGreaterThan(3)
+    expect(calls.filter(({ args }) => args !== ', scoped(')).toEqual([])
   })
 })

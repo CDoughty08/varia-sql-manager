@@ -193,6 +193,17 @@ describe("the Log File Viewer's Agent error logs", () => {
     await settled()
     expect(logViewer.get(id)?.errorLogs).toMatchObject({ state: 'ready' })
   })
+  it('takes the focus as a command opens it, except with a recycle to confirm, whose Cancel has it', async () => {
+    for (const [command, asks] of [['agent.viewAgentLog', false], ['server.viewErrorLog', false], ['agent.recycleErrorLog', true], ['server.recycleErrorLog', true]] as const) {
+      const { commands, documents, logViewer } = viewer()
+      const focus = vi.spyOn(documents, 'focusActive')
+      expect(await commands.execute(command, undefined, 'palette'), command).toBe(true)
+      const state = logViewer.get(documents.active?.id)
+      expect(state, command).toBeDefined()
+      expect(!!(state!.recycle ?? state!.serverRecycle), command).toBe(asks)
+      expect(focus, command).toHaveBeenCalledTimes(asks ? 0 : 1)
+    }
+  })
   it('recycles behind its confirmation, keeps a refusal in it, and reloads the Error Logs folder after', async () => {
     const { logViewer, api, commands, errorLog, logViewerRecycled, notifications } = viewer()
     api.agentProfile.mockResolvedValue(sysadmin)

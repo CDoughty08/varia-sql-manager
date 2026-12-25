@@ -87,6 +87,9 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...restingOutline(['button.border'], ['menu.background']),
   ...graphic(['focusBorder', 'warningForeground', 'errorForeground'], ['menu.background', 'badge.background']),
   ...text(['input.foreground', 'input.placeholderForeground'], input),
+  // Selected text in a box, and the schema in front of a name being renamed in Object Explorer.
+  ...text(['input.foreground'], [...input, 'editor.selectionBackground']),
+  ...text(['descriptionForeground'], input),
   ...text(['badge.foreground', 'errorForeground'], ['panelTitle.background', 'badge.background']),
   // The kind badges of Search Objects results: the letters on each tone.
   ...text(['searchKind.foreground'], ['editor.background', 'searchKind.tableBackground'], ['editor.background', 'searchKind.viewBackground'], ['editor.background', 'searchKind.procedureBackground'], ['editor.background', 'searchKind.functionBackground'], ['editor.background', 'searchKind.columnBackground'], ['editor.background', 'searchKind.keyBackground'], ['editor.background', 'searchKind.securityBackground'], ['editor.background', 'searchKind.databaseBackground'], ['editor.background', 'searchKind.agentBackground'], ['editor.background', 'searchKind.scheduleBackground'], ['editor.background', 'searchKind.ssisBackground'], ['editor.background', 'searchKind.otherBackground']),
@@ -275,9 +278,11 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['icon.foreground', 'objectExplorer.chevronForeground', 'objectExplorer.folderIconForeground', 'objectExplorer.objectIconForeground'], sideBarHover),
   ...graphic(['objectExplorer.chevronForeground', 'objectExplorer.folderIconForeground', 'objectExplorer.objectIconForeground'], treeHover, treeServer),
   // A row icon's status badge sits on a disc of the row's own fill: disabled and errors in red, no access in amber.
-  ...graphic(['errorForeground', 'warningForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
+  ...graphic(['errorForeground', 'warningForeground', 'descriptionForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // A server's connection dot keeps its color on every row state; its shape (dot or ring) and the row's words say the same.
   ...graphic(['objectExplorer.connectedIndicator', 'objectExplorer.connectionErrorIndicator', 'objectExplorer.disconnectedIndicator'], sideBar, treeHover, treeServer, treeActive, treeInactive),
+  // A column's PK badge, on every row state.
+  ...text(['statusPill.neutralForeground'], ...[sideBar, treeHover, treeServer, treeActive, treeInactive].map(row => [...row, 'statusPill.neutralBackground'] as ColorKey[])),
   // So does the active query's server glyph, which is all that marks that row.
   ...graphic(['objectExplorer.activeConnectionForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // Characters a search hit marks, in bold: Object Explorer's search band sits on the side bar, its hovered hits on the tree's hover.

@@ -221,7 +221,7 @@ try {
     const after = await ready(before.state.generation + 1)
     expect(after.pid).not.toBe(before.pid)
     await expect(banner()).toContainText('1 connection was lost and 1 running query was stopped; nothing was re-run.')
-    await expect(lostServerRows(page)).toContainText('(Disconnected · Backend restarted)')
+    await expect(lostServerRows(page)).toContainText('Disconnected · Backend restarted')
     await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
     // Windows Authentication reconnects directly. This SQL login's password was used once.
     if (liveUser) {
@@ -461,7 +461,7 @@ try {
   await fillLogin(pages.dialog, 'pages-server')
   await submitConnect(pages.window, pages.dialog)
   await toolbarButton(page, 'Activity Monitor').click()
-  const pageTabs = documentTabs(page).getByRole('tab', { name: /^(pages-server - Activity Monitor|AppData · pages-server - Query Store)$/ })
+  const pageTabs = documentTabs(page).getByRole('tab', { name: /^(Activity Monitor - pages-server|Query Store - AppData · pages-server)$/ })
   await expect(pageTabs).toHaveCount(1)
   await expandExplorerPath(page, 'pages-server', 'Databases', 'AppData', 'Query Store')
   await (await revealExplorerRow(page, 'pages-server', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')).dblclick()

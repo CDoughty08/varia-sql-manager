@@ -146,6 +146,7 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
       files: value.files,
       connections: value.connections,
       explorer: value.explorer,
+      notices: value.notifications,
       canPrompt: () => shellMounted
     })
     try {

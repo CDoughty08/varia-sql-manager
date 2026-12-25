@@ -285,7 +285,7 @@ keys it uses are listed below.
 | Compare with Previous Result | `output.compareWithPrevious` | — | — | — | Always | Query Output context menu › Compare with Previous Result |
 | Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare…; Results toolbar › More results tools › Compare… |
 | Pin as Baseline… | `output.pinBaseline` | — | — | — | Always | Query Output context menu › Pin as Baseline…; Results toolbar › More results tools › Pin as Baseline… |
-| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot Results…; Results toolbar › More results tools › Pivot… |
+| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot…; Results toolbar › More results tools › Pivot… |
 | Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Update Pivot |
 | Transpose Results | `output.transpose` | — | — | — | Always; checked when `resultsGridTransposed` | Query Output context menu › Transpose › Transposed; Results toolbar › More results tools › Transposed |
 | Load Result into Memory | `output.loadIntoMemory` | — | — | — | Always | Results toolbar › More results tools › Load into Memory |
@@ -305,7 +305,7 @@ keys it uses are listed below.
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
 | Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
-| Show Cell Preview | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
+| Show Cell Preview | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › Cell Preview Panel; Results toolbar › More results tools › Cell Preview Panel |
 | Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | `activeDocumentIsQuery` | Cell preview context menu › Close Cell Preview |
 | Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |
 | Cell Preview: Move to Left (not in the palette) | `output.moveCellPreviewLeft` | — | — | — | Always | Cell preview context menu › Move to Left |
@@ -331,7 +331,7 @@ keys it uses are listed below.
 | Next Result View | `output.nextResultView` | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | ⌃⌥⇧⇟ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
-| Show Row Size in Results | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Show Row Size in Results | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › Row Size; Results toolbar › More results tools › Row Size |
 | Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
@@ -1408,7 +1408,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Cop**y** Column Name | `output.copyColumnName` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare` |
+| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_select` | Select **A**ll | `output.selectAll` | Always |
 | `2_sort` | S**o**rt Ascending | `output.sortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Sort **D**escending | `output.sortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
@@ -1418,9 +1418,9 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | Filt**e**r › | Submenu: Query Output context menu › Filter | `outputView == 'grid' \|\| outputLiveFilterable` |
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Com**p**are… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pin as Baseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Com**p**are… | `output.compare` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `2_sort` | Pin as Baseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `2_sort` | Pivot… | `output.pivot` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
@@ -1429,14 +1429,14 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
+| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `(outputView == 'grid' \|\| outputView == 'live') && !outputGridHeader` |
+| `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `(outputView == 'grid' \|\| outputView == 'live') && !outputGridHeader` |
+| `4_view` | Cell Preview Panel | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
+| `4_view` | Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
-| `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
+| `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare && !outputGridHeader` |
 
 #### Query Output context menu › Copy Special
 
@@ -1719,7 +1719,7 @@ Click ⋯ (More results tools) on the results toolbar or press Enter or Space on
 | `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
 | `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
 | `2_view` | Columns… | `output.columnPicker` | Always |
-| `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
+| `3_show` | Cell Preview Panel | `output.toggleCellPreview` | Always |
 | `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
 | `3_show` | Profile Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
@@ -1851,7 +1851,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (259)
+## Context keys (260)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2114,6 +2114,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasTargetIsScript` | boolean | target | The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
+| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, and the commands for the whole result that More results tools also has. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |
 | `comparisonExactText` | boolean | state | That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle). |
 | `comparisonOneRow` | boolean | state | That comparison shows one row per entry (its Layout is One row). |

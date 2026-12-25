@@ -647,10 +647,6 @@ export const tileSpecs: readonly TileSpec[] = [
     thresholds: [{ series: 'runnablePerScheduler', warning: 1 }, { series: 'workQueue', error: 1 }] },
   { caption: 'Memory Grants Pending', series: 'grantsPending', value: 'instant', secondary: ['pageLifeExpectancy', 'deadlocks'], thresholds: [{ series: 'grantsPending', warning: 1 }] }
 ]
-/** The Resource Waits chart: the five largest categories, each a categorical hue, and the rest as Other (gray). Benign
- *  categories (Idle) are never charted: their time is threads waiting for work. */
-export const waitsChartSeries = 5
-
 /** Sessions' view chips (one at a time) and toggles. */
 export const viewChips = ['all', 'active', 'blocked', 'blocking', 'idleOpenTransaction', 'rollingBack'] as const
 export type ViewChip = typeof viewChips[number]

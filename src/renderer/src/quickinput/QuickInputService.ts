@@ -21,7 +21,7 @@ export interface QuickPickItem {
   readonly group?: string
   readonly keywords?: readonly string[]
   readonly disabled?: boolean
-  /** Shown when the disabled row is accepted. */
+  /** Why the row is disabled: shown after its label when it is accepted. */
   readonly disabledHint?: string
   readonly ariaLabel?: string
 }
@@ -150,7 +150,7 @@ class VisibilityStore extends SnapshotStore<{ readonly visible: boolean }> {
 }
 
 const errorText = (error: unknown) => error instanceof Error && error.message ? error.message : 'The list could not be loaded.'
-const unavailable = (item: QuickPickItem) => item.disabledHint || `“${item.label}” is not available right now.`
+const unavailable = (item: QuickPickItem) => item.disabledHint ? `${item.label} · ${item.disabledHint}` : `“${item.label}” is not available right now.`
 const formatCount = (count: number) => count.toLocaleString('en-US')
 function invoke(callback: () => unknown): void {
   try {
@@ -260,16 +260,18 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
     this.activate(session, Math.max(0, Math.min(session.rows.length - 1, Math.trunc(index))))
   }
   /**
-   * Accepts a row (the active one by default). A disabled row shows its hint and the widget stays open. With `session`
+   * Accepts a row (the active one by default). A disabled row becomes the active one and shows its hint, and the widget stays open. With `session`
    * (the view's session when the click began), an accept from an earlier picker is ignored, so the second click of a
    * double-click on a row that opens a picker does not pick in that picker.
    */
   accept(index?: number, session = this.current?.id): void {
     if (!this.current || session !== this.current.id) return
     const current = this.current
-    const entry = current.rowEntries[index ?? current.activeIndex]
+    const at = index ?? current.activeIndex, entry = current.rowEntries[at]
     if (!entry) return
     if (entry.view.disabled) {
+      // First, since moving to a row clears the hint.
+      this.activate(current, at)
       current.hint = { text: unavailable(entry.view), severity: 'info' }
       this.publishSession(current)
       return

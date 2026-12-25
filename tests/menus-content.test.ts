@@ -56,7 +56,7 @@ async function resolveAll(platform: Platform): Promise<(readonly ResolvedMenuIte
  * tab, a docked and a popped-out panel's tab, text fields that are editable, read-only, a password, or empty, every
  * kind of Object Explorer node (on server-a, which connects in the second state, and server-l, lost with a backend
  * restart before the first state), and Query Output's views of a query that ran before (on server-r, gone since): its grid
- * with and without selected cells, and Messages with and without selected text.
+ * with and without selected cells and on a column's header, and Messages with and without selected text.
  */
 async function resolveContexts(platform: Platform): Promise<{ labels: string[]; snapshots: (readonly ResolvedMenuItem[])[][] }> {
   const fixture = workbenchFixture({ platform })
@@ -115,7 +115,7 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
     ['a login', object({ kind: 'login', name: 'sa' }, 'sa')],
     ['the SQL Server Agent node', object({ kind: 'agent' }, 'SQL Server Agent')], ['a SQL Server Agent job', object({ kind: 'agentJob', name: 'Nightly' }, 'Nightly')], ['a SQL Server Agent error log', object({ kind: 'agentErrorLog', name: '0' }, 'Current')],
     ['an SSIS Catalog folder', object({ kind: 'ssisFolder', name: 'Finance' }, 'Finance')],
-    ['a results grid with selected cells', output('grid', 1)], ['a results grid without', output('grid', 0)],
+    ['a results grid with selected cells', output('grid', 1)], ['a results grid without', output('grid', 0)], ['a results grid\'s column header', { ...output('grid', 1), column: 0 } as MenuTarget],
     ['Messages with selected text', output('messages', 0, 'Completed.')], ['Messages without', output('messages', 0)]
   ]
   const snapshots: (readonly ResolvedMenuItem[])[][] = []

@@ -251,7 +251,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 ## Query editor and language services
 
-- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`); `tests/diff-editor-lint.test.ts` holds every diff editor to this.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
@@ -439,7 +439,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 - **Rows stay in the backend** (never on disk) under the result budget. Main forwards DATA pages undecoded as exact-size
   ArrayBuffers (`toExactArrayBuffer`); only the results worker decodes them (`decodePage`). Results-port messages from
-  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Top rows are no
+  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Preview Rows are no
   exception: Select Top Rows' script with N = 10 through `query.execute`, in Peek's own session and results entry
   (`PeekService`), released when its card or tab closes, moves on or refreshes, and on backend loss.
 - **A windowed BigQuery result keeps its rows in BigQuery** (docs/bigquery.md, Residence): its set holds no pages, only a
@@ -1349,6 +1349,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 
 ## UI structure
 
+- **Workspace of a button.** A component's commands are judged in the workspace it belongs to (`WorkspaceScope`), not in the
+  active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
+  `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
+  (`tests/window-workspace-scope.test.ts`).
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or
@@ -1473,10 +1477,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Tier 1 (Transient outcomes, one-shot errors & warnings):** Route through `NotificationService` (`src/renderer/src/core/notifications.ts`)
     into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
     and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
-    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `priority` and `autoHide`; no actions, whose callbacks may
-    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), show a stack header with the count and Clear all once more than one is
+    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `whole`, `priority` and `autoHide`; no actions, whose callbacks may
+    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), or show it whole on a scrolling card (`whole`, a script's warnings), show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
-    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.

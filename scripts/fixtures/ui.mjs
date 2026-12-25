@@ -30,6 +30,7 @@ export const part = {
   // Shell
   titleBar: '.title-bar',
   titleBarContent: '.title-bar-content',
+  titleBarLeft: '.title-bar-left',
   titleBarCaption: '.title-bar-caption',
   titleBarMenus: '.title-bar-menus',
   /** The Varia mark at the title bar's start. */
@@ -55,6 +56,7 @@ export const part = {
   queryStatusText: '.query-status-text',
   /** The login and SPID of the query's session. */
   querySession: '.status-session',
+  notificationCount: '.notification-bell-count',
   querySegment: '.query-status-segment',
   // Document tabs
   tabName: '.tab-name',
@@ -148,7 +150,19 @@ export const part = {
   explorerEnd: '.oe-end',
   /** A row's live status chips (ExplorerStatusService), hidden from screen readers: the row's name says them. */
   explorerChips: '.oe-chips',
+  /** A one-line row with chips, and the room its name leaves the first one's glyph and count, which the row's end lies over when its word does not fit. */
+  explorerChipsRow: '.has-chips',
+  explorerChipsRoom: '.oe-chips-room',
+  /** An object under a server's Pinned folder, and a row whose chips come from its listing (a login's). */
+  explorerPinnedItem: '.oe-pinned-item',
+  explorerStaticChips: '.static-chips',
+  /** The Rename box, with the schema before its input. */
+  explorerRename: '.explorer-rename',
+  /** A name in two parts, of which the first gives way. */
+  middleEllipsis: '.middle-ellipsis',
   explorerCount: '.oe-count',
+  /** The buttons at a row's end (a pinned object's Unpin). */
+  explorerActions: '.oe-actions',
   /** A server's connection dot; data-state says online, error or lost (the row's name and tooltip say it in words). */
   explorerDot: '.oe-dot',
   /** The glyph that marks the active query's server. */
@@ -170,6 +184,8 @@ export const part = {
   explorerFreshness: '.explorer-freshness',
   explorerFreshnessScope: '.explorer-freshness-scope',
   explorerServers: '.explorer-servers',
+  /** The live status notice in the servers' place. */
+  explorerLive: '.explorer-live',
   /** The states kit's "Updated …" or, with data-stale, "Stale since …" (src/renderer/src/kit/LivePill.tsx). */
   staleBadge: '.stale-badge',
   // Menus and the quick input
@@ -194,6 +210,7 @@ export const part = {
   statusPill: '.status-pill',
   /** The states kit's live label (kit/LivePill.tsx): "Live · every 2 s", "Paused", "Stopped · backend unavailable". */
   livePill: '.live-pill',
+  liveDot: '.live-dot',
   statusPillLabel: '.status-pill-label',
   /** A pill's number (StatusPill `value`: a percentage, a count), which never gives way to the label beside it. */
   statusPillValue: '.status-pill-value',
@@ -261,10 +278,11 @@ export const part = {
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */
   documentContent: '.document-content',
-  // The Activity Monitor (src/renderer/src/activity): a banner (the kit's InlineError in a box), and a tile's caption, which
+  // The Activity Monitor (src/renderer/src/activity): a tile's caption, which
   // assistive technology hears in the tile's name instead.
-  activityBanner: '.activity-banner',
   tileCaption: '.tile-caption-text',
+  tileValue: '.tile-value',
+  tileChart: '.tile-chart',
   designerText: '.designer-text',
   bookmarkGlyph: '.varia-bookmark',
   dropCaret: '.dnd-target',
@@ -471,6 +489,16 @@ export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
 export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
 /** The same chip in a window's status bar. */
 export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Which of the connection's facts and the open transaction's chip a window's status bar has room to show: a name cut short counts, one with no letters left does not. */
+export const statusFactsRead = page => statusBar(page).evaluate((bar, facts) => {
+  const status = bar.querySelector('[role="status"][aria-label="Query status"]'), { left, right } = status.getBoundingClientRect()
+  const read = item => {
+    if (!item?.checkVisibility() || item.hasAttribute('data-squeezed')) return false
+    const box = item.getBoundingClientRect()
+    return box.width > 0 && box.left >= left - 1 && box.right <= right + 1
+  }
+  return { server: read(status.querySelector(facts.server)), database: read(status.querySelector(facts.database)), chip: read(status.querySelector('button[aria-label^="Open transaction"]')) }
+}, queryFacts)
 /** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
 export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
   [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
@@ -595,6 +623,35 @@ export async function expectEditorShown(page, { timeout = 30000 } = {}) {
 }
 /** The header's search box (the command centre). */
 export const searchBox = page => titleBar(page).getByRole('button', { name: 'Search', exact: true })
+/**
+ * The title bar's parts that lie over each other or past its end, now and, with `mac`, in macOS's form of it (the document's
+ * name, no menus) at every width down to `mac`: only a real Mac draws that one, and its folds depend on the width alone.
+ */
+export const titleBarOverlaps = (page, mac) => titleBar(page).evaluate((bar, { part, mac }) => {
+  const content = bar.querySelector(part.titleBarContent), left = bar.querySelector(part.titleBarLeft)
+  const measure = () => {
+    const end = content.getBoundingClientRect()
+    const shown = [...content.querySelectorAll(`${part.titleBarMenus}, ${part.titleBarCaption}, [role="tablist"], button[aria-label="Search"], [role="toolbar"]`)]
+      .filter(item => item.checkVisibility({ visibilityProperty: true })).map(item => ({ name: item.getAttribute('aria-label') ?? 'Caption', box: item.getBoundingClientRect() }))
+    return shown.filter(({ box }, index) => box.right > (shown[index + 1]?.box.left ?? end.right) + 0.5).map(({ name }) => `${name} at ${Math.round(end.width)}`)
+  }
+  if (!mac) return measure()
+  const { platform, overlay } = bar.dataset, menus = bar.querySelector(part.titleBarMenus), own = bar.querySelector(part.titleBarCaption)
+  const caption = own ?? Object.assign(document.createElement('span'), { className: part.titleBarCaption.slice(1), textContent: 'A query with a long name.sql - server - Varia SQL Manager' })
+  try {
+    Object.assign(bar.dataset, { platform: 'darwin', overlay: 'false' })
+    if (menus) menus.style.display = 'none'
+    if (!own) left.querySelector(part.titleBarBrand).after(caption)
+    const found = measure()
+    for (let width = Math.floor(content.getBoundingClientRect().width); width >= mac; width -= 5) { content.style.width = `${width}px`; found.push(...measure()) }
+    return found
+  } finally {
+    content.style.width = ''
+    if (menus) menus.style.display = ''
+    if (!own) caption.remove()
+    Object.assign(bar.dataset, { platform, overlay })
+  }
+}, { part, mac })
 /** The status bar's Object Explorer segment (renames, scripting, notices), a live region. */
 export const statusSegment = page => statusBar(page).locator(part.statusSegment)
 export const editorStatus = page => statusBar(page).locator(part.editorStatus)
@@ -620,6 +677,8 @@ export const querySession = page => queryStatus(page).locator(part.querySession)
 // Documents
 
 export const documentTabs = page => page.getByRole('tablist', { name: 'Query documents', exact: true })
+/** The document tabs' names, as drawn. */
+export const documentTabNames = page => documentTabs(page).locator(part.tabName)
 export const documentTab = (page, name) => documentTabs(page).getByRole('tab', named(name))
 /** The active document's tab: the tab its group shows, in the active group (each group has a tab strip and a selected tab). */
 export const activeDocument = page => page.locator(part.activeEditorGroup).getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab', { selected: true })
@@ -1355,10 +1414,12 @@ export const explorerDropLine = page => explorerTree(page).locator('[role="treei
 /** Offline roots may name a concise recovery reason and their environment after Disconnected. */
 export const lostServerRows = page => serverRows(page).and(explorerTree(page).getByRole('treeitem', { name: /\(Disconnected(?: · [^)\r\n]{1,80})?\)(?:, [^\r\n]{1,256})?$/ }))
 export const explorerLabel = row => row.locator(part.explorerLabel)
+/** A row's whole name, which a server's label may show without its domain. */
+export const explorerName = row => explorerLabel(row).evaluate(label => label.dataset.name ?? label.textContent)
 export const explorerSublabel = row => row.locator(part.explorerSublabel)
 export const itemCount = row => row.locator(part.explorerCount)
 export const connectionDot = row => row.locator(part.explorerDot)
-/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs running"). */
+/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs"). */
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })
@@ -1408,6 +1469,8 @@ export const waitingChips = row => row.locator(`${part.explorerChips}[data-waiti
 export const staleBadge = scope => scope.locator(part.staleBadge)
 /** The inline Rename box (F2) in a row. */
 export const renameBox = page => explorerTree(page).getByRole('textbox', { name: /^Rename / })
+/** Right-clicks the schema before the Rename box's input. */
+export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator(part.explorerRename).getByText(schema, { exact: true }).click({ button: 'right' })
 
 // Dialogs
 
@@ -1584,6 +1647,11 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 
 /** The toast stack (a region named Notifications) and its toasts, each a group named by its severity. */
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
+/** The status bar's bell, by the name it has while there are notifications, and its count. */
+export const notificationBell = page => statusBar(page).getByRole('button', { name: /^(?:Hide|Show) \d+ notifications?$/ })
+/** The bell, also while there is nothing to show. */
+export const statusBell = page => statusBar(page).getByRole('button', { name: /^(?:(?:Hide|Show) \d+ notifications?|No notifications)$/ })
+export const notificationCount = page => notificationBell(page).locator(part.notificationCount)
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
 /** Waits for the toast saying `text`, then dismisses it, so the same words from the next action are a new toast. */
@@ -1714,10 +1782,9 @@ export const documentActions = (frame, title) => frame.getByRole('group', named(
 export const documentContent = frame => frame.locator(part.documentContent)
 /** Scrolling SSIS operations/execution page inside a document frame. */
 export const ssisPage = frame => frame.locator(part.ssisPage)
-/** An Activity Monitor's banner, and its error glyph. */
-export const activityBanner = frame => frame.locator(part.activityBanner)
-export const bannerGlyph = banner => banner.locator(':scope > .codicon')
 export const tileCaptions = frame => frame.locator(part.tileCaption)
+export const tileValues = frame => frame.locator(part.tileValue)
+export const tileCharts = frame => frame.locator(part.tileChart)
 /** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
 export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })
 export const tempdbFilesGrid = frame => frame.getByRole('grid', { name: /^TempDB Files/ })
@@ -1743,7 +1810,7 @@ export const quickInputBox = page => quickInput(page).getByRole('combobox')
 export const quickInputRows = page => quickInput(page).getByRole('option')
 /** The row the input's active descendant names. */
 export const quickInputActive = page => quickInput(page).getByRole('option', { selected: true })
-/** The live region for a hint or an error under the input; it stays in place while empty. */
+/** The live region for a hint or an error under the rows; it stays in place while empty. */
 export const quickInputMessage = page => quickInput(page).locator('[aria-live="polite"]')
 
 // Live charts (src/renderer/src/live/LiveChart.tsx), inside the box a suite mounted one in.
@@ -1753,6 +1820,8 @@ export const chartLegend = box => box.getByRole('list', { name: / series$/ })
 export const chartSwatchLines = box => box.locator(part.chartSwatch).locator('line')
 /** View as table's grid (LocalGrid, card), named after the chart's title ("Synthetic metrics table, 12 rows, 2 columns"). */
 export const chartTable = box => box.getByRole('grid', { name: / table(?:, |$)/ })
+/** Query Store's plan area, under the plan's toolbar. */
+export const queryStorePlanArea = scope => scope.locator('.qs-plan-viewer-wrap')
 /** The line above it: how many of the window's samples it lists. */
 export const chartTableCaption = box => box.locator(part.chartTableCaption)
 

@@ -20,7 +20,8 @@ export function agentProxyContribution({ commands, documents, connections, explo
     if (selectionFirst && selectedNode) return selected
     return live(documents.active?.connectionId) ?? selected
   }
-  const report = (run: () => void, fallback: string) => { try { run() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
+  /** Opens a document, which takes the focus on its main control. */
+  const report = (run: () => void, fallback: string) => { try { run(); documents.focusActive() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
   const withServer = (args: CommandArgs | undefined, title: string, then: (connectionId: string) => void, selectionFirst = false) => {
     const connectionId = target(args, selectionFirst)
     if (connectionId) return then(connectionId)

@@ -135,7 +135,7 @@ export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
   objectDiff: { language: '', icon: 'git-compare', label: 'Object Diff', value: 'diff', blankName: 'Object Diff' },
   queryHistory: { language: '', icon: 'history', label: 'Query History', value: 'query history', blankName: 'Query History' },
   peek: { language: '', icon: 'eye', label: 'Peek', value: 'peek', blankName: 'Peek' },
-  bigQueryProperties: { language: '', icon: 'info', label: 'BigQuery Properties', value: 'properties', blankName: 'Properties' },
+  bigQueryProperties: { language: '', icon: 'settings-gear', label: 'BigQuery Properties', value: 'properties', blankName: 'Properties' },
   bigQueryJobs: { language: '', icon: 'history', label: 'BigQuery Job History', value: 'job history', blankName: 'Job History' },
   bigQueryPlan: { language: '', icon: 'execution-plan', label: 'BigQuery Query Plan', value: 'query plan', blankName: 'Query Plan' },
   help: { language: '', icon: 'info', label: 'Getting Started', value: 'guide', blankName: 'Getting Started' },

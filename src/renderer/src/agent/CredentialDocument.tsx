@@ -8,12 +8,14 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PasswordField from '../kit/PasswordField'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
+import { dateText } from '../properties/fields'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
@@ -85,8 +87,8 @@ function CredentialSection(props: SectionProps) {
     {credential && <>
       <h2 className="agent-eyebrow">Lifecycle</h2>
       <FactGrid facts={[
-        { id: 'created', label: 'Created', value: credential.created.replace('T', ' '), mono: true },
-        { id: 'modified', label: 'Last modified', value: credential.modified.replace('T', ' ').slice(0, 19), mono: true }
+        { id: 'created', label: 'Created', value: dateText(credential.created), mono: true },
+        { id: 'modified', label: 'Last modified', value: dateText(credential.modified), mono: true }
       ]} />
     </>}
   </div>
@@ -112,9 +114,10 @@ function UsedBySection({ state, model, draft }: Pick<SectionProps, 'state' | 'mo
 
 /** The Credential document: header (where it is, Reload and Save), Credential and Used by, and the Script drawer. */
 export default function CredentialDocument({ documentId }: { documentId: string }) {
-  const { credentialDocuments } = useWorkbench()
+  const { credentialDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(credentialDocuments)
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="credential-document" />
   const { model, draft } = state
   const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.shownProblems(state.id)

@@ -31,6 +31,7 @@ import type { AgentLongRunSource, ExplorerService } from '../explorer/ExplorerSe
 import { isAgentServiceAction } from '../../../shared/actions/catalog'
 import type { LiveFacet } from '../../../shared/live/schema'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows, listFocus } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { gridLimits } from '../grid/constants'
@@ -180,6 +181,8 @@ export interface JobActivitySnapshot { readonly documents: Readonly<Record<strin
 /** How the document's view ended by failing (a login msdb refuses, PERMISSION_DENIED; Agent XPs off at open, AGENT_DISABLED). */
 export interface JobActivityEnd { readonly code?: string; readonly message: string; readonly denied: boolean }
 
+export function focusJobActivity(id: string): void { listFocus(findInWindows(`[data-agent-jobs="${CSS.escape(id)}"]`))?.focus() }
+
 export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly starts?: AgentJobStarts
   /** The Agent node's service verbs (AG-10): Start Agent on the Agent stopped chip runs explorer.startAgent on this node. */
@@ -187,7 +190,7 @@ export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   /** The long-run registry: a start, stop or restart of Agent ending on a monitor's connection reads it again at once (AG-10). */
   readonly longRuns?: AgentLongRunSource
   readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'cancelObjectActions' | 'writeClipboardText' | 'agentProfile'>>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'focusActive'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
@@ -600,6 +603,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   viewRunActivity(connectionId: string, jobId: string, jobName: string): string {
     const id = this.open(connectionId)
     this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
+    this.options.documents.focusActive()
     return id
   }
 

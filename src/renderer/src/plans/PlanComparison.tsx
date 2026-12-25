@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ComparisonNavigation } from './PlanHistoryService'
 import { usePlanReservation } from './usePlanReservation'
 import EmptyState from '../kit/EmptyState'
+import { formatDateClock } from '../kit/format'
 import Summary from '../kit/Summary'
 import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -306,7 +307,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
       <p>{input.provenance}</p>
       {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {runStatusWords[input.snapshot.outcome.status]}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
         <dt>Session</dt><dd>{input.snapshot.outcome.spid ?? 'Unavailable'} · {input.snapshot.outcome.login ?? 'Login unavailable'}</dd>
-        <dt>Ended</dt><dd>{new Date(input.snapshot.outcome.endedAt).toLocaleString()} · {input.snapshot.outcome.elapsedMs === undefined ? 'Elapsed unavailable' : `${input.snapshot.outcome.elapsedMs} ms`}</dd>
+        <dt>Ended</dt><dd>{formatDateClock(input.snapshot.outcome.endedAt)} · {input.snapshot.outcome.elapsedMs === undefined ? 'Elapsed unavailable' : `${input.snapshot.outcome.elapsedMs} ms`}</dd>
         <dt>SQL context</dt><dd>{input.snapshot.context.sqlScope}, line {input.snapshot.context.startLine} · requested database {input.snapshot.context.database} · final database {input.snapshot.outcome.database ?? 'Unavailable'}</dd>
         <dt>Execution error</dt><dd>{input.snapshot.outcome.error ?? 'None reported'}</dd></dl>}
       <button type="button" aria-label={`Open ${sideNames[side].toLowerCase()} comparison XML`} onClick={() => {

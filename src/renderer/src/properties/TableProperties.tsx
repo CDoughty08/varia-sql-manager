@@ -359,7 +359,7 @@ function PreviewRowsTab({ state, part, connected, service }: {
   const { results } = useWorkbench()
   const key = part?.status === 'ready' ? part.value.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
-  if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Reading the top rows…</p>
+  if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Reading the preview rows…</p>
   if (part.status === 'error') return <div className="table-inspector-note error" role="alert">
     <span>{part.message}</span>
     <button type="button" className="ui-button table-inspector-toolbar-btn" data-control-variant="secondary" disabled={!connected}
@@ -379,7 +379,7 @@ function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
   const activeCapabilities = useMemo(() => tableCapabilities(model).filter(item => item.notable), [model])
   return <>
     {spaceRatio && <div className="vitals-block">
-      <h4 className="vitals-block-title">Space Breakdown</h4>
+      <h4 className="vitals-block-title">Space allocation</h4>
       <RatioBar flat title="Data vs. Index" totalLabel={spaceRatio.totalLabel} segments={spaceRatio.segments} />
     </div>}
     <div className="vitals-block">

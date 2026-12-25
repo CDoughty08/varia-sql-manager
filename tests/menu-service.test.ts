@@ -554,6 +554,20 @@ describe('context menus', () => {
     fake.fire('scroll', { target: doc as unknown as EventTarget })
     expect(menus.ownsKeyboard()).toBe(false)
   })
+  it('stays open as a text field scrolls back to its start, which Chromium does when the menu takes its focus', () => {
+    const { menus, doc, event } = setup()
+    const fake = fakeWindow()
+    menus.attach(fake.window)
+    const input = Object.assign(new FakeElement(doc, 'input'), { scrollTop: 0, scrollLeft: 128 })
+    menus.openFromEvent(event(input))
+    expect(menus.ownsKeyboard()).toBe(true)
+    input.scrollLeft = 0
+    fake.fire('scroll', { target: input.dom })
+    expect(menus.ownsKeyboard()).toBe(true)
+    // The wheel over the field is the user scrolling, as anywhere outside the menu.
+    fake.fire('wheel', { target: input.dom })
+    expect(menus.ownsKeyboard()).toBe(false)
+  })
   it('opens a results grid\'s menu from the keyboard below its active cell, with focus in the grid', () => {
     const { menus, doc, first } = setup()
     const cell = new FakeElement(doc, 'div', { className: 'rg-c is-act', attributes: { role: 'gridcell' } })
@@ -561,7 +575,7 @@ describe('context menus', () => {
     const grid = new FakeElement(doc, 'div', { attributes: { 'data-output-view': 'grid', 'data-tab-id': first.id, 'data-result-entry': 'e1', 'data-result-kind': 'rows' } }).append(cell)
     expect(menus.openForElement(grid.dom, { keyboard: true })).toBe(true)
     expect(level(menus)).toMatchObject({ label: 'Query output', active: 0, anchor: { kind: 'below', rect: { left: 408, top: 300, right: 480, bottom: 324 } } })
-    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', '-', 'Fit Column', 'Columns', '-', 'Save Results As…', 'Export All Results to Excel…', '-', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', '-', 'Close Just This Result', 'Close Results'])
+    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot…', 'Update Pivot', 'Transpose', '-', 'Fit Column', 'Columns', '-', 'Save Results As…', 'Export All Results to Excel…', '-', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview Panel', 'Column Profile', 'Row Size', '-', 'Close Just This Result', 'Close Results'])
     expect(doc.activeElement).toBe(grid)
     expect(grid.hasAttribute('data-menu-target')).toBe(false)
   })
