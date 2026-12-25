@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { computed } from './fixtures/css-cascade'
 
 const read = (...parts: string[]) => readFileSync(join(...parts), 'utf8')
 
@@ -364,6 +365,11 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/^\.activity-charts \{[^}]*\bflex: 0 1000 auto;/m)
     // Before it becomes an icon the filter box is smaller, so a choice beside it stays readable.
     expect(css).toMatch(/@container activity-tools \(max-width: 480px\) \{ \.scroll-strip-end > \.activity-filter-box \{ width: 110px; min-width: 110px; \} \}/)
+    // The Stale chip is a button, and button:hover:not(:disabled) outranks a lone state rule: it would turn gray under the pointer.
+    for (const states of [[], ['[aria-expanded="true"]'], [':hover', ':not(:disabled)'], ['[aria-expanded="true"]', ':hover', ':not(:disabled)']]) {
+      const chip = computed(['button', '.state-chip-trigger', '.stale-badge', '[data-stale]', ...states])
+      expect([chip.get('background-color'), chip.get('color')], states.join('')).toEqual(['var(--varia-live-staleBackground)', 'var(--varia-live-staleForeground)'])
+    }
     // The sampling cost keeps its width from the dash to its first figure, so the header's controls stay put.
     expect(css).toMatch(/^\.activity-cost-value \{ min-width: 7ch; \}/m)
     // A chart's table has the legend's line too, and in its title row the sample count gives way before the title.

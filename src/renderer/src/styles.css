@@ -4859,6 +4859,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* What it is doing and how old its data is: as tall with the Stale chip as with the words it replaces. */
 .activity-state { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); min-height: 20px; }
 .activity-state > .stale-badge { height: 20px; }
+/* A button here, it keeps its warning color under the pointer. */
+button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-live-staleBackground); color: var(--varia-live-staleForeground); filter: brightness(1.06); }
 .activity-stale-popover .inline-error { padding: 0; }
 .activity-stale-popover .activity-note { margin-top: var(--varia-space-2); }
 /* Clipped: at a pane's smallest its grid's own overlay is taller than the rows' room, and would lie over the status line. */

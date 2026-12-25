@@ -261,6 +261,17 @@ describe('Activity Monitor page', () => {
     expect(fx.activity.get(fx.documentId)?.paused).toBe(false)
   })
 
+  it('says a paused monitor must resume before Refresh Now', async () => {
+    const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' })), refresh = () => verb(fx.host, 'activity.refresh')
+    const pause = () => act(async () => { fx.activity.togglePause(fx.documentId) })
+    expect([refresh().disabled, refresh().title.includes('Resume sampling first.')]).toEqual([false, false])
+    await pause()
+    expect([refresh().disabled, verb(fx.host, 'activity.togglePause').disabled]).toEqual([true, false])
+    expect(refresh().title).toContain('Resume sampling first.')
+    await pause()
+    expect([refresh().disabled, refresh().title.includes('Resume sampling first.')]).toEqual([false, false])
+  })
+
   it('counts no rows in any pane once the monitor stopped, and says why once', async () => {
     const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' })), { handle } = fx.liveViews.last
     vi.spyOn(handle, 'table').mockImplementation(twoRows())
