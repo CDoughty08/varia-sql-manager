@@ -3611,7 +3611,7 @@ try {
   await expect(picker).toHaveCount(0)
   await expect(grid('Result 1')).toBeFocused()
   // The toolbar folds Compare into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
-  await resize(1280, 800)
+  await resize(1440, 800)
   const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare Results', exact: true })
   // A hidden window unmounts its result tools. Restore must recreate Compare in its enabled state.
   // Restore native focus as well so subsequent Monaco input reaches this query.

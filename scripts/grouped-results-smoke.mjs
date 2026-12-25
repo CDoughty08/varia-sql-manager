@@ -50,10 +50,10 @@ try {
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
   // A hidden window draws about once a second; clicks and focus wait for frames.
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive())
-  // Wide enough for every tool of the results toolbar, Tabs included, which gives way first when the toolbar does not fit
+  // Wide enough for every tool of the results toolbar, Export and Tabs included, which give way first when the toolbar does not fit
   // (CI's Windows display is narrower, but its windows may be wider than it).
-  await resizeContent(application, page, 1500, 900)
-  await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(1440)
+  await resizeContent(application, page, 1600, 900)
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(1540)
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog } = await connectDialogWindow(application)
@@ -692,7 +692,7 @@ try {
   console.log('Grouped results checks: popped out, Results shows the same names, and its toolbar folds to the width of the popout with ⋯ opening there.')
 
   // 11. A second editor keeps its own results controls even when both groups are visible.
-  await resizeContent(application, page, 1500, 900)
+  await resizeContent(application, page, 1600, 900)
   await enlargeOutput(page)
   const tool = name => resultsToolsMenu(page).getByRole('menuitemcheckbox', { name, exact: true })
   for (const name of ['Results as Tabs', 'Show Spaces and Tabs', 'Sort Text by Length in Bytes']) {
