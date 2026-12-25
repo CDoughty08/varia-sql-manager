@@ -1,4 +1,4 @@
-import type { editor } from 'monaco-editor'
+import type { editor, Selection } from 'monaco-editor'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { planLimits } from '../../../shared/plans'
 import { useWorkbench } from '../core/WorkbenchContext'
@@ -20,10 +20,32 @@ function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: 
 /** How many characters of a line Monaco draws unless told otherwise, and the most a plan's XML element makes it draw. */
 const monacoLineLimit = 10_000, longestDrawnLine = 250_000
 
-interface SourceBookkeeping { entry?: { offset: number; revision: number }; preserve: boolean }
+interface SourceBookkeeping {
+  entry?: { offset: number; revision: number }; preserve: boolean
+  /** The farthest column drawn, and where the XML was scrolled with which selection, for when it is shown again. */
+  drawn?: number
+  left?: LeftPlace
+}
+interface LeftPlace { scrollLeft: number; scrollTop: number; width: number; height: number; selection: Selection }
 // The editor area unmounts a plan document whose tab is not showing, so the XML entry position that keeps the
 // caret independent of graph selection is kept with the document's text model, for the document's lifetime.
 const bookkeeping = new WeakMap<object, SourceBookkeeping>()
+
+/**
+ * Scrolls back to a place on a line just drawn farther. Monaco measures a long line only later, and until then scrolls no farther than it knows.
+ * A selection that was in view there stays in view in a smaller editor too.
+ */
+function scrollBack(view: editor.IStandaloneCodeEditor, place: LeftPlace): void {
+  view.setScrollPosition({ scrollTop: place.scrollTop })
+  for (const { startLineNumber, endLineNumber } of view.getVisibleRanges())
+    for (let line = startLineNumber; line <= endLineNumber; line++) view.getWidthOfLine(line)
+  view.setScrollPosition({ scrollLeft: place.scrollLeft })
+  const { startLineNumber, startColumn } = place.selection
+  const x = view.getOffsetForColumn(startLineNumber, startColumn), y = view.getTopForLineNumber(startLineNumber)
+  const inView = (width: number, height: number) => x >= place.scrollLeft && x < place.scrollLeft + width && y >= place.scrollTop && y < place.scrollTop + height
+  const { contentWidth, height } = view.getLayoutInfo()
+  if (inView(place.width, place.height) && !inView(contentWidth, height)) view.revealRangeInCenter(place.selection)
+}
 
 /** Keep the original text model for Save, recovery and an editable XML source view. `place` names the editor group whose editor shows it. */
 export default function PlanDocument({ documentId, place: group, source, onSource, openQueryTab }: { documentId: string; place?: string; source: boolean; onSource(value: boolean): void; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
@@ -66,9 +88,11 @@ export default function PlanDocument({ documentId, place: group, source, onSourc
   useEffect(() => { if (source && kept.preserve && !kept.entry) kept.entry = xmlPosition() }, [source])
   // The editor belongs to the group, whose other documents keep Monaco's own limit.
   const longLines = useRef<editor.IStandaloneCodeEditor | undefined>(undefined)
-  /** A saved plan is often one long line, and Monaco draws only its start. Draws as far as `column`, within reason; false when Monaco does already. */
-  const drawAsFarAs = (view: editor.IStandaloneCodeEditor, column: number) => {
+  /** A saved plan is often one long line, and Monaco draws only its start. Draws as far as `column` and any column drawn before, within reason; false when Monaco does already. */
+  const drawAsFarAs = (view: editor.IStandaloneCodeEditor, wanted: number) => {
+    const column = Math.max(wanted, kept.drawn ?? 0)
     if (column <= monacoLineLimit) return false
+    kept.drawn = column
     view.updateOptions({ stopRenderingLineAfter: Math.min(column + 1_000, longestDrawnLine) })
     longLines.current = view
     return true
@@ -76,10 +100,24 @@ export default function PlanDocument({ documentId, place: group, source, onSourc
   useLayoutEffect(() => {
     const view = source ? documents.editorOf(documentId) : undefined
     measureShownEditor(view)
-    // Back from the graph or another tab, or in another group's editor, the kept caret can be past what Monaco draws by itself.
-    const place = view?.getSelection()
-    if (view && place && drawAsFarAs(view, Math.max(place.startColumn, place.endColumn))) view.revealRangeInCenter(place)
-  }, [source, documents, documentId, group])
+    if (!view || !model) return
+    // Back from the graph or another tab, or in another group's editor, the kept place can be past what Monaco draws by itself.
+    // A selection made meanwhile, such as by a search, is where to go instead.
+    const place = view.getSelection(), left = kept.left
+    if (place && drawAsFarAs(view, Math.max(place.startColumn, place.endColumn))) {
+      if (left?.selection.equalsRange(place)) scrollBack(view, left)
+      else view.revealRangeInCenter(place)
+    }
+    // Followed while it shows: by the time this view goes, the editor can hold another document.
+    const follow = () => {
+      const selection = view.getModel() === model && view.getSelection()
+      if (!selection) return
+      const { contentWidth, height } = view.getLayoutInfo()
+      kept.left = { scrollLeft: view.getScrollLeft(), scrollTop: view.getScrollTop(), width: contentWidth, height, selection }
+    }
+    const listeners = [view.onDidScrollChange(follow), view.onDidChangeCursorSelection(follow)]
+    return () => { for (const listener of listeners) listener.dispose() }
+  }, [source, documents, documentId, group, model])
   useLayoutEffect(() => () => {
     longLines.current?.updateOptions({ stopRenderingLineAfter: monacoLineLimit })
     longLines.current = undefined

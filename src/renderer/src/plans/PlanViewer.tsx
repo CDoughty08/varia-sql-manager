@@ -8,7 +8,7 @@ import { observeIntersection, observeResize, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
 import type { CanvasColors, HoveredOperator, MinimapState, PlanCanvas } from './PlanCanvas'
 import type { PlanCamera, PlanLayout } from './geometry'
-import type { PlanSource, SourceStatement } from './sources'
+import type { PlanSource, PreparedPlans, SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
@@ -32,7 +32,10 @@ import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
-export interface PlanViewerHandle { getCamera(): PlanCamera | undefined; setCamera(camera: PlanCamera): void; restoreCamera(camera: PlanCamera): void; getSelectedOperator(): string
+export interface PlanViewerHandle { getCamera(): PlanCamera | undefined
+  /** Whether a graph is there to fit: none is while Statement SQL shows, or without a GPU. */
+  drawsGraph(): boolean
+  setCamera(camera: PlanCamera): void; restoreCamera(camera: PlanCamera): void; getSelectedOperator(): string
   /** Selects a known operator, or clears the selection when given ''. Unknown non-empty ids are ignored. `onSelectionChanged` fires only when the selection changes, so linked viewers can echo it. */
   selectOperator(id: string): void }
 export interface PlanViewerProps {
@@ -45,10 +48,10 @@ export interface PlanViewerProps {
   /** Compare reserves both graphs together before it starts matching. */
   pairedView?: MutableRefObject<SavedPlanView | undefined>
   onPause?(): () => void
-  prepared?: Pick<Content, 'statements' | 'notices'>; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
+  prepared?: PreparedPlans; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
 }
 
-interface Content { statements: SourceStatement[]; notices: string[]; layout?: PlanLayout; error?: string; empty?: boolean }
+interface Content extends PreparedPlans { layout?: PlanLayout; error?: string; empty?: boolean }
 /** Optional host control for paired views. Remote updates do not emit selection/camera events. */
 export interface PlanNavigation {
   selected?: string; statement?: string; camera?: PlanCamera
@@ -56,7 +59,7 @@ export interface PlanNavigation {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
 const outlineRowHeight = 32
-const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
+const counted = (count: number, one: string, many = one + 's') => `${count} ${count === 1 ? one : many}`
 
 function PlanTool({ icon, label, note, description, pressed, disabled, buttonRef, run }: {
   readonly icon: IconId; readonly label: string; readonly note?: string; readonly description?: string; readonly pressed?: boolean; readonly disabled?: boolean
@@ -254,7 +257,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     ...exactLayout && layoutState.error ? { error: layoutState.error } : {},
     empty,
     statements: statements as SourceStatement[],
-    notices: [...parsed.notices, ...parsed.error && statements.length ? [parsed.error] : [],
+    incomplete: parsed.incomplete || !!parsed.error || !!live?.issue && !released,
+    notices: [...parsed.error && statements.length ? [parsed.error] : [], ...parsed.notices,
       ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note && !waiting ? [live.note] : []]
   }
   const hasLayout = !!content.layout
@@ -301,6 +305,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   useEffect(() => setOutlineWidth(preferences['queryResults.plan.outlineWidth']), [preferences['queryResults.plan.outlineWidth']])
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
   const [gpuFailed, setGpuFailed] = useState(false)
+  const gpuFailedRef = useRef(gpuFailed)
+  gpuFailedRef.current = gpuFailed
   const [minimapState, setMinimapState] = useState<MinimapState>()
   const minimapControl = useRef<HTMLButtonElement>(null)
   const [retry, setRetry] = useState(0)
@@ -373,6 +379,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const events = useRef({ onCameraChanged, onSelectionChanged })
   events.current = { onCameraChanged, onSelectionChanged }
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
+    drawsGraph: () => !!canvas.current && !gpuFailedRef.current,
     getSelectedOperator: () => latest.current.selected,
     setCamera: value => { if (canvas.current) canvas.current.setCamera(value); else if ([value.x, value.y, value.scale].every(Number.isFinite) && value.scale > 0) camera.current = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) } },
     restoreCamera: value => {
@@ -752,13 +759,80 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const noGraph = !content.layout || showSql || gpuFailed
   const placeholder = waiting ? waiting : noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
     : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.'
+  // Always in view, however narrow the toolbar. The notices, which can come while a query runs, are first and so move none of the others.
+  const chips = (content.notices.length > 0 || !outline && filterActive || missingIndexes.length > 0) && <>
+    {content.notices.length > 0 && <NoticesChip notices={content.notices} about="Plan" warning={content.incomplete} />}
+    {!outline && filterActive && <span className="plan-filter-pill" role="status">
+      <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter"
+        aria-label={`Filter: ${counted(matches.length, 'match', 'matches')}`}>
+        Filter: {matches.length}<span className="plan-filter-pill-word"> {matches.length === 1 ? 'match' : 'matches'}</span>
+      </button>
+      <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
+        <Icon name="close" />
+      </button>
+    </span>}
+    {missingIndexes.length > 0 && <StateChipPopover
+      open={missingIndexOpen}
+      onOpenChange={setMissingIndexOpen}
+      tone="warning"
+      placement="below"
+      align="start"
+      autoFocusPopover
+      triggerClassName="plan-missing-index-chip"
+      triggerTitle="View and script missing index suggestions"
+      triggerAriaLabel={`Missing Index (${missingIndexes.length})`}
+      triggerContent={<><Icon name="warning" /><span><span className="plan-missing-index-word">Missing Index </span>({missingIndexes.length})</span></>}
+      popoverClassName="plan-missing-index-popover"
+      popoverAriaLabel="Missing index suggestions"
+    >
+      <div className="plan-missing-index-popover-head">
+        <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
+        <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => {
+          setMissingIndexOpen(false)
+          viewer.current?.querySelector<HTMLButtonElement>('.plan-missing-index-chip')?.focus({ preventScroll: true })
+        }}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
+      {missingIndexes.length > 1 && <div className="plan-missing-index-batch">
+        <button type="button" onClick={() => handleCopyMissingIndex(missingIndexBatchSql, missingIndexes.length)}>Copy All</button>
+        <button type="button" onClick={() => {
+          setMissingIndexOpen(false)
+          handleOpenQueryTab(missingIndexBatchSql, { database: resolveMissingIndexBatchDatabase(missingIndexes, database), title: 'Missing Indexes.sql' })
+        }}>Open All in Query</button>
+      </div>}
+      <div className="plan-missing-index-list">
+        {missingIndexes.map((entry, idx) => <div key={`${entry.statementId}:${entry.indexPosition}:${idx}`} className="plan-missing-index-card">
+          <div className="plan-missing-index-card-head">
+            <strong>{entry.displayTarget || entry.table}</strong>
+            <span className="plan-missing-index-impact">{formatMissingIndexImpact(entry.missingIndex.impact)} impact</span>
+          </div>
+          <div className="plan-missing-index-cols">
+            {content.statements.length > 1 && <span>Statement {entry.statementIndex + 1}</span>}
+            {entry.equalityColumns.length === 0 && entry.inequalityColumns.length === 0 && <span>No key columns specified</span>}
+            {entry.equalityColumns.length > 0 && <span>Equality: {entry.equalityColumns.join(', ')}</span>}
+            {entry.inequalityColumns.length > 0 && <span>Inequality: {entry.inequalityColumns.join(', ')}</span>}
+            {entry.includeColumns.length > 0 && <span>Include: {entry.includeColumns.join(', ')}</span>}
+          </div>
+          <div className="plan-missing-index-actions">
+            <button type="button" onClick={() => {
+              setMissingIndexOpen(false)
+              handleOpenQueryTab(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })
+            }}>Script Missing Index…</button>
+            <button type="button" onClick={() => handleCopyMissingIndex(entry.sql, 1)}>Copy Script</button>
+          </div>
+        </div>)}
+      </div>
+    </StateChipPopover>}
+  </>
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
     event.preventDefault()
     event.stopPropagation()
   }}>
-    <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after">
+    <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after" end={chips}>
       {live && <>
         <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
           { value: 'live', label: 'Live', disabled: released },
@@ -802,69 +876,6 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         {!selectedSource && <option value="" disabled>Selected plan is unavailable</option>}
         {sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
       </select>}
-      {!outline && filterActive && <span className="plan-filter-pill" role="status">
-        <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter">
-          {`Filter: ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}
-        </button>
-        <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
-          <Icon name="close" />
-        </button>
-      </span>}
-      {missingIndexes.length > 0 && <StateChipPopover
-        open={missingIndexOpen}
-        onOpenChange={setMissingIndexOpen}
-        tone="warning"
-        placement="below"
-        align="start"
-        autoFocusPopover
-        triggerClassName="plan-missing-index-chip"
-        triggerTitle="View and script missing index suggestions"
-        triggerAriaLabel={`Missing Index (${missingIndexes.length})`}
-        triggerContent={<><Icon name="warning" /><span><span className="plan-missing-index-word">Missing Index </span>({missingIndexes.length})</span></>}
-        popoverClassName="plan-missing-index-popover"
-        popoverAriaLabel="Missing index suggestions"
-      >
-        <div className="plan-missing-index-popover-head">
-          <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
-          <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => {
-            setMissingIndexOpen(false)
-            viewer.current?.querySelector<HTMLButtonElement>('.plan-missing-index-chip')?.focus({ preventScroll: true })
-          }}>
-            <Icon name="close" />
-          </button>
-        </div>
-        <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
-        {missingIndexes.length > 1 && <div className="plan-missing-index-batch">
-          <button type="button" onClick={() => handleCopyMissingIndex(missingIndexBatchSql, missingIndexes.length)}>Copy All</button>
-          <button type="button" onClick={() => {
-            setMissingIndexOpen(false)
-            handleOpenQueryTab(missingIndexBatchSql, { database: resolveMissingIndexBatchDatabase(missingIndexes, database), title: 'Missing Indexes.sql' })
-          }}>Open All in Query</button>
-        </div>}
-        <div className="plan-missing-index-list">
-          {missingIndexes.map((entry, idx) => <div key={`${entry.statementId}:${entry.indexPosition}:${idx}`} className="plan-missing-index-card">
-            <div className="plan-missing-index-card-head">
-              <strong>{entry.displayTarget || entry.table}</strong>
-              <span className="plan-missing-index-impact">{formatMissingIndexImpact(entry.missingIndex.impact)} impact</span>
-            </div>
-            <div className="plan-missing-index-cols">
-              {content.statements.length > 1 && <span>Statement {entry.statementIndex + 1}</span>}
-              {entry.equalityColumns.length === 0 && entry.inequalityColumns.length === 0 && <span>No key columns specified</span>}
-              {entry.equalityColumns.length > 0 && <span>Equality: {entry.equalityColumns.join(', ')}</span>}
-              {entry.inequalityColumns.length > 0 && <span>Inequality: {entry.inequalityColumns.join(', ')}</span>}
-              {entry.includeColumns.length > 0 && <span>Include: {entry.includeColumns.join(', ')}</span>}
-            </div>
-            <div className="plan-missing-index-actions">
-              <button type="button" onClick={() => {
-                setMissingIndexOpen(false)
-                handleOpenQueryTab(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })
-              }}>Script Missing Index…</button>
-              <button type="button" onClick={() => handleCopyMissingIndex(entry.sql, 1)}>Copy Script</button>
-            </div>
-          </div>)}
-        </div>
-      </StateChipPopover>}
-      {content.notices.length > 0 && <NoticesChip notices={content.notices} about="Plan" />}
       {content.statements.length > 0 && <span className="plan-tools-count"><span className="plan-tools-fact">{counted(content.statements.length, 'statement')} · {counted(allNodes.size, 'operator')}</span></span>}
     </ScrollStrip>
     <span className="visually-hidden" role="status">{[...waiting ? [waiting] : [], ...content.notices].join(' ')}</span>

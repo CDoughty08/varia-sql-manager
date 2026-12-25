@@ -71,6 +71,8 @@ try {
     await expect(estimateChip(page)).toHaveText('Estimated · Isolated')
     if (!live) {
       const notice = planViewer(page).getByRole('button', { name: '1 Plan Notice', exact: true })
+      // In view beside the controls a narrow toolbar scrolls, not among them.
+      await expect(notice).toBeInViewport({ ratio: 1 })
       await notice.click()
       await expect(page.getByRole('listitem').filter({ hasText: /Some plan text, properties or diagnostic details/ })).toBeInViewport()
       await page.keyboard.press('Escape')
@@ -265,6 +267,19 @@ try {
       await expect(editorGroups(page)).toHaveCount(groups)
       await expect(element).toBeInViewport()
     }
+    // Read on along the line, away from the operator, and to another tab: the plan comes back where it was being read.
+    const read = page.getByRole('code').getByText('"Stream Aggregate"', { exact: true }).first()
+    await element.hover()
+    await expect(async () => {
+      await page.mouse.wheel(-120, 0)
+      await expect(element).not.toBeInViewport({ timeout: 250 })
+    }).toPass()
+    await expect(read).toBeInViewport()
+    await selectOpenDocument(page, /^SQLQuery2/)
+    await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('SQLQuery2')
+    await planTab.click()
+    await expect(read).toBeInViewport()
+    await expect(element).not.toBeInViewport()
     await page.keyboard.press(`${mod}+w`)
     await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText('one-line.sqlplan')
     if (live) {

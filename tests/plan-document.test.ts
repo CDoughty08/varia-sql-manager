@@ -9,6 +9,7 @@ import PlanDocument from '../src/renderer/src/plans/PlanDocument'
 const retainedPlans = { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} }
 const captured = vi.hoisted(() => ({ viewer: vi.fn() }))
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: unknown) => { captured.viewer(props); return null } }))
+const follows = { onDidScrollChange: () => ({ dispose() {} }), onDidChangeCursorSelection: () => ({ dispose() {} }) }
 
 it('waits for a new XML document to finish filling before mapping the caret back to an operator', async () => {
   vi.useFakeTimers()
@@ -20,7 +21,7 @@ it('waits for a new XML document to finish filling before mapping the caret back
   const select = vi.fn((value: { startColumn: number; endColumn: number }) => { range = value; position = { lineNumber: 1, column: value.endColumn } })
   const model = { getValue: () => text, getVersionId: () => revision, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: (callback: () => void) => { changed = callback; return { dispose() {} } } }
-  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => filling, editorOf: () => ({ setSelection: select, revealRangeInCenter() {}, focus() {}, getPosition: () => position,
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => filling, editorOf: () => ({ ...follows, setSelection: select, revealRangeInCenter() {}, focus() {}, getPosition: () => position,
     getSelection: () => range ? { startLineNumber: 1, startColumn: range.startColumn, endColumn: range.endColumn, isEmpty: () => false } : undefined }) },
     planPreparation: { takeXml: () => ({ statement: 0, operator: 1, nodeId: '1' }), watchDocument() {} } } as unknown as Workbench
   function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'new', source, onSource: setSource }) }
@@ -65,7 +66,7 @@ it('keeps the XML caret independent of graph selection across a document tab rou
   let position = { lineNumber: 1, column: text.indexOf('<RelOp NodeId="1"') + 2 }
   const model = { getValue: () => text, getVersionId: () => 1, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: () => ({ dispose() {} }) }
-  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ ...follows, setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
     planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
   // The editor area keeps the Graph/XML mode with the document panel and unmounts the document while its tab is hidden.
   let source = false
@@ -104,7 +105,7 @@ it('reads the XML once per revision across Go to XML and caret-to-graph navigati
   let position = { lineNumber: 1, column: 1 }
   const model = { getValue: () => { reads++; return text }, getVersionId: () => revision, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: (callback: () => void) => { changed = callback; return { dispose() {} } } }
-  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ ...follows, setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
     planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
   function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'indexed', source, onSource: setSource }) }
   const buttons = () => host.querySelectorAll<HTMLButtonElement>('button')
@@ -139,7 +140,7 @@ it('measures an editor its tab hid and draws a long line as far as the element G
     onDidChangeContent: () => ({ dispose() {} }) }
   const calls: string[] = []
   let range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } | undefined
-  const editor = { resetLineWidthCaches: () => { calls.push('reset') }, layout: () => { calls.push('layout') }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`draw ${options.stopRenderingLineAfter}`) },
+  const editor = { ...follows, resetLineWidthCaches: () => { calls.push('reset') }, layout: () => { calls.push('layout') }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`draw ${options.stopRenderingLineAfter}`) },
     setSelection: (value: typeof range) => { range = value }, revealRangeInCenter: (value: typeof range) => { calls.push(`reveal ${value!.startColumn}`) }, focus() {}, getPosition: () => ({ lineNumber: 1, column: 1 }),
     getSelection: () => range && { ...range, isEmpty: () => false } }
   const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => editor }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
@@ -187,7 +188,7 @@ it('sets up the editor of the group a plan moves to and gives the old one its li
   document.body.append(host)
   const text = `<ShowPlanXML>${'x'.repeat(12_000)}</ShowPlanXML>`, model = { getValue: () => text, getVersionId: () => 1, onDidChangeContent: () => ({ dispose() {} }) }
   const calls: string[] = [], place = { startLineNumber: 1, startColumn: 11_000, endLineNumber: 1, endColumn: 11_020 }
-  const editor = (name: string) => ({ layout: () => { calls.push(`${name} layout`) }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`${name} draw ${options.stopRenderingLineAfter}`) },
+  const editor = (name: string) => ({ ...follows, layout: () => { calls.push(`${name} layout`) }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`${name} draw ${options.stopRenderingLineAfter}`) },
     revealRangeInCenter: (value: typeof place) => { calls.push(`${name} reveal ${value.startColumn}`) }, getSelection: () => place })
   const editors: Record<string, ReturnType<typeof editor>> = { left: editor('left'), right: editor('right') }
   let group = 'left'
@@ -204,5 +205,64 @@ it('sets up the editor of the group a plan moves to and gives the old one its li
     Object.assign(place, { startColumn: 300_000, endColumn: 300_020 })
     await show('left')
     expect(calls).toEqual(['right draw 10000', 'left layout', 'left draw 250000', 'left reveal 300000'])
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it('comes back to where the XML was scrolled, and to its selection when that changed meanwhile', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const host = document.createElement('div'), root = createRoot(host)
+  document.body.append(host)
+  const text = `<ShowPlanXML>${'x'.repeat(30_000)}</ShowPlanXML>`, other = {}
+  const model = { getValue: () => text, getVersionId: () => 1, onDidChangeContent: () => ({ dispose() {} }) }
+  const range = (startColumn: number) => ({ startLineNumber: 1, startColumn, endLineNumber: 1, endColumn: startColumn + 20, equalsRange: (value: { startColumn: number }) => value.startColumn === startColumn })
+  // As Monaco does, it scrolls no farther than the width it knows, and forgets a long line's width with another limit.
+  let shown: object = model, place = range(20_000), limit = 10_000, known = 0, left = 0, top = 0, width = 800
+  const listeners = new Set<() => void>(), calls: string[] = []
+  const listen = (listener: () => void) => { listeners.add(listener); return { dispose: () => { listeners.delete(listener) } } }
+  const scroll = (scrollLeft: number) => { left = Math.min(scrollLeft, known); for (const listener of [...listeners]) listener() }
+  const editor = { layout() {}, getModel: () => shown, getSelection: () => place, onDidScrollChange: listen, onDidChangeCursorSelection: listen,
+    updateOptions: (options: { stopRenderingLineAfter: number }) => { limit = options.stopRenderingLineAfter; known = 0; scroll(left) },
+    getVisibleRanges: () => [{ startLineNumber: 1, endLineNumber: 1 }], getWidthOfLine: () => known = limit * 8,
+    getOffsetForColumn: (_line: number, column: number) => column * 8, getTopForLineNumber: () => 0, getLayoutInfo: () => ({ contentWidth: width, height: 400 }),
+    getScrollLeft: () => left, getScrollTop: () => top, setScrollPosition: (value: { scrollLeft?: number; scrollTop?: number }) => { top = value.scrollTop ?? top; if (value.scrollLeft !== undefined) scroll(value.scrollLeft) },
+    revealRangeInCenter: (value: typeof place) => { calls.push(`reveal ${value.startColumn}`); editor.getWidthOfLine(); scroll(value.startColumn * 8) } }
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => editor }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
+  const show = (visible: boolean, source = true) => act(async () => root.render(createElement(WorkbenchProvider, { workbench,
+    children: visible ? createElement(PlanDocument, { documentId: 'read', source, onSource() {} }) : null })))
+  try {
+    await show(true)
+    expect(calls).toEqual(['reveal 20000'])
+    calls.length = 0
+    // Read on, away from the selected operator, then to another tab, whose document scrolls the same editor.
+    scroll(120_000)
+    shown = other; scroll(0)
+    await show(false)
+    expect(listeners.size).toBe(0)
+    shown = model
+    await show(true)
+    expect([left, calls]).toEqual([120_000, []])
+    // The same from the graph.
+    scroll(90_000)
+    await show(true, false)
+    expect(left).toBe(0)
+    await show(true)
+    expect([left, calls]).toEqual([90_000, []])
+    // A caret put near the start does not cut the line shorter where the person reads.
+    place = range(5); scroll(130_000)
+    await show(false)
+    await show(true)
+    expect([left, calls]).toEqual([130_000, []])
+    // In a narrower editor, a selection that was in view is kept in view.
+    place = range(16_250); scroll(129_500)
+    await show(false)
+    width = 300
+    await show(true)
+    expect([left, calls]).toEqual([130_000, ['reveal 16250']])
+    calls.length = 0
+    // A place chosen while another tab showed is where to go.
+    await show(false)
+    place = range(15_000)
+    await show(true)
+    expect(calls).toEqual(['reveal 15000'])
   } finally { await act(async () => root.unmount()); host.remove() }
 })

@@ -31,6 +31,8 @@ describe('execution plans', () => {
     expect(result.statements.map(entry => entry.nodes[0].id)).toEqual(['first:root', 'last:root'])
     expect(result.statements[1].nodes[1].parentId).toBe('last:root')
     expect(result.notices[0]).toContain('broken: Truncated plan.')
+    expect(result.incomplete).toBe(true)
+    expect((await loadPlanSources([sources[0]], async () => ({ ok: true, value: document }), new AbortController().signal)).incomplete).toBe(false)
   })
   it('stops loading after cancellation and reports a single invalid source without a misleading graph', async () => {
     const controller = new AbortController()

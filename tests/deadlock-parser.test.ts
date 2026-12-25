@@ -396,7 +396,7 @@ describe('DeadlockViewer UI rendering', () => {
     try {
       await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
         children: createElement(DeadlockViewer, { graph: { ...parsed.graph, notices: [notice] } }) })))
-      const chip = container.querySelector<HTMLButtonElement>('.deadlock-toolbar button[aria-label="1 Deadlock Notice"]')!
+      const chip = container.querySelector<HTMLButtonElement>('.deadlock-toolbar > .scroll-strip-end button[aria-label="1 Deadlock Notice"]')!
       expect(chip.dataset.tone).toBe('info')
       expect(document.body.textContent).not.toContain(notice)
       await act(async () => chip.click())

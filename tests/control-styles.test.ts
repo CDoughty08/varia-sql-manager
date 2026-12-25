@@ -47,9 +47,9 @@ describe('shared control styles', () => {
     }
     // The shared field is as tall as a button, and its ring stays inside it.
     for (const file of ['RetainedPlans', 'PlanComparison']) for (const [tag] of readFileSync(`src/renderer/src/plans/${file}.tsx`, 'utf8').matchAll(/<select\b[^>]*/g)) expect(tag, file).toContain('className="ui-field"')
-    // Only the counts at the end of the plan toolbar are pushed away; the state of a running query keeps the row's gap.
+    // The state of a running query and the counts keep the row's gap, so a chip joining the end of the toolbar moves neither.
     expect(inFile('.plan-tools-fact', 'margin-left')).toBeUndefined()
-    expect(inFile('.plan-tools-count', 'justify-content')).toBe('flex-end')
+    expect(inFile('.plan-tools-count', 'justify-content')).toBeUndefined()
   })
   it('keeps the plan toolbar one bar high, with its controls in place while a plan loads', () => {
     // Both rules are for the same element, so the later one wins.
@@ -59,9 +59,9 @@ describe('shared control styles', () => {
     expect(value('.plan-tools select', 'width')).toMatch(/^\d+px$/)
     expect(value('.plan-tools select', 'min-width')).toBeUndefined()
     expect(value('.plan-tools-count', 'width')).toBe('0')
-    // In a narrow toolbar the chips keep their icon and number, without the words.
+    // In a narrow toolbar the chips keep their icon and number, without the words. A notice that something is missing keeps its word, to differ from the missing index chip.
     const narrow = rules.filter(rule => rule.at.join() === '@container plan-tools (max-width: 819px)' && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
-    expect(narrow.flatMap(rule => selectorAlternatives(rule.selector))).toEqual(['.plan-missing-index-word', '.plan-tools .notices-chip-word'])
+    expect(narrow.flatMap(rule => selectorAlternatives(rule.selector))).toEqual(['.plan-missing-index-word', '.plan-filter-pill-word', '.plan-tools .notices-chip:not([data-tone="warning"]) .notices-chip-word'])
     expect(readFileSync('src/renderer/src/plans/PlanViewer.tsx', 'utf8')).toMatch(/<ScrollStrip className="plan-tools"[^>]* arrows="after"/)
     // An operator's second line starts under its name, past the icon.
     expect(value('.plan-operator-item small', 'padding-left')).toBe('calc(var(--varia-glyph-md) + var(--varia-space-1))')

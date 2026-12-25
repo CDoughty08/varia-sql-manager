@@ -23,7 +23,8 @@ const viewers = vi.hoisted(() => ({
   scopes: [] as (string | undefined)[],
   cameras: [undefined, undefined] as [Camera | undefined, Camera | undefined],
   restored: [vi.fn<(camera: Camera) => void>(), vi.fn<(camera: Camera) => void>()] as [ReturnType<typeof vi.fn<(camera: Camera) => void>>, ReturnType<typeof vi.fn<(camera: Camera) => void>>],
-  renders: [0, 0] as [number, number]
+  renders: [0, 0] as [number, number],
+  graphs: [true, true] as [boolean, boolean]
 }))
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pairedView?: PlanViewerProps['pairedView']; navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
   const index = props.identity.endsWith(':Left') ? 0 : 1
@@ -35,6 +36,7 @@ vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pair
     getCamera: () => viewers.cameras[index],
     setCamera: camera => { viewers.cameras[index] = camera },
     restoreCamera: camera => { viewers.cameras[index] = camera; viewers.restored[index](camera) },
+    drawsGraph: () => viewers.graphs[index],
     getSelectedOperator: () => '',
     selectOperator: () => {}
   }), [index])
@@ -75,7 +77,7 @@ beforeEach(() => {
   cache = new PlanPreparationCache(); history = new RetainedPlansService(); close = vi.fn()
   planHistory = new PlanHistoryService(documents, history, cache, vi.fn()); planHistory.beginComparison()
   MatchingWorker.instances = []; viewers.navigation = []; viewers.scopes = []
-  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]
+  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]; viewers.graphs = [true, true]
   viewers.restored[0].mockClear(); viewers.restored[1].mockClear()
   parse = vi.fn(async () => ({ ok: true, value: model }))
   Object.assign(window, { varia: { parsePlan: parse } })
@@ -130,6 +132,15 @@ it('fits only the plan last fitted again when the panes are resized, and shows t
     expect(viewers.restored[0]).not.toHaveBeenCalled()
     expect(viewers.cameras[1]).toEqual(left)
   }
+  // The left plan shows its Statement SQL: with no graph to fit there, the right one keeps its own middle.
+  forget()
+  viewers.graphs[0] = false
+  await changed(1, { x: 11, y: 12, scale: 0.3 }, true)
+  expect(viewers.restored[1]).not.toHaveBeenCalled()
+  // Its graph is back and fitted to the pane it now has.
+  viewers.graphs[0] = true
+  await changed(0, { ...left, fitted: 0 }, true)
+  expect(viewers.restored[1]).toHaveBeenCalledExactlyOnceWith(left)
   // Moved by hand, neither is fitted: each pane keeps its own middle.
   await changed(1, { x: 5, y: 6, scale: 1 })
   expect(viewers.restored[0]).toHaveBeenCalledExactlyOnceWith({ x: 5, y: 6, scale: 1 })

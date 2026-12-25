@@ -198,7 +198,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   }
 
   return <div className="deadlock-viewer" data-deadlock-viewer="">
-    <ScrollStrip className="deadlock-toolbar" label="Deadlock graph controls">
+    <ScrollStrip className="deadlock-toolbar" label="Deadlock graph controls" end={graph.notices.length > 0 && <NoticesChip notices={graph.notices} about="Deadlock" />}>
       <ZoomControls store={zoomStore} disabled={webglFailed} onZoom={handleZoom} onReset={handleZoomReset} onFit={handleFit} />
 
       <div className="deadlock-toolbar-summary" aria-label="Deadlock summary">
@@ -207,7 +207,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
         <span className="deadlock-toolbar-stat">{graph.resources.length} {graph.resources.length === 1 ? 'Resource' : 'Resources'}</span>
         {sourceLabel && <span className="deadlock-toolbar-stat">{sourceLabel}</span>}
         {timestampUtc && <span className="deadlock-toolbar-stat" title={timestampUtc}>{timestampUtc.replace('T', ' ').replace('Z', ' UTC')}</span>}
-        {graph.notices.length > 0 && <NoticesChip notices={graph.notices} about="Deadlock" />}
       </div>
 
       <div className="deadlock-toolbar-actions">

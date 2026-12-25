@@ -357,7 +357,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
     await show(released, view !== 'hidden')
     expect([...localHost.querySelectorAll('[role="status"]')].some(status => status.textContent?.includes(released.note))).toBe(true)
     // A chip in the toolbar holds the note, so nothing appears over the graph.
-    expect(localHost.querySelector('.plan-tools .notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
+    expect(localHost.querySelector('.plan-tools > .scroll-strip-end .notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
     // Without its word in a narrow toolbar, the icon tells it from the missing index chip's warning.
     expect(localHost.querySelector('.notices-chip [data-icon]')?.getAttribute('data-icon')).toBe('info')
     expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit batch"]')!.disabled).toBe(!prepared)
@@ -494,6 +494,30 @@ it.each(['captured SQL', 'captured SQL with operator', 'captured paused SQL', 'c
     localCache.dispose()
     localHost.remove()
     elsewhere.remove()
+  }
+})
+
+it('warns in the toolbar when one of several plans could not be displayed', async () => {
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div'), localRoot = createRoot(localHost)
+  document.body.append(localHost)
+  const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
+  const show = (...plans: string[]) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench,
+    children: createElement(PlanViewer, { sources: plans.map(key => ({ key, label: key, read: async () => key })), identity: 'several', visible: true }) })))
+  const chip = () => localHost.querySelector<HTMLElement>('.plan-tools > .scroll-strip-end .notices-chip')
+  parse.mockImplementation((async (xml: string) => xml === 'Broken' ? { ok: false, error: 'Truncated plan.' }
+    : { ok: true, value: xml === 'Remark' ? { ...model, notices: ['Some plan text was shortened.'] } : model }) as unknown as typeof parse)
+  try {
+    await show('Good', 'Broken', 'Remark')
+    await act(async () => mocks.observe?.(true))
+    await vi.waitFor(() => expect(chip()).not.toBeNull())
+    expect([chip()!.getAttribute('aria-label'), chip()!.dataset.tone, chip()!.querySelector('[data-icon]')?.getAttribute('data-icon')]).toEqual(['2 Plan Notices, warning', 'warning', 'warning'])
+    expect(localHost.querySelector('.plan-viewer > .visually-hidden')?.textContent).toBe('1 plan document could not be displayed. Broken: Truncated plan. Some plan text was shortened.')
+    await show('Good', 'Remark')
+    await vi.waitFor(() => expect(chip()?.getAttribute('aria-label')).toBe('1 Plan Notice'))
+    expect(chip()!.dataset.tone).toBe('info')
+  } finally {
+    parse.mockImplementation(async () => ({ ok: true, value: model }))
+    await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove()
   }
 })
 

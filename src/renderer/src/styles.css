@@ -2736,9 +2736,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .plan-tools select { width: 180px; font-size: var(--varia-size-xs); text-overflow: ellipsis; }
 .plan-tools-fact { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 /* What only shows once the plan is read gives way first. The counts take no width of their own: without room for all of them they wrap out of sight. */
-.plan-tools-count { display: flex; flex: 1 0 0; flex-wrap: wrap; justify-content: flex-end; width: 0; height: var(--varia-line-xs); overflow: hidden; line-height: var(--varia-line-xs); }
+.plan-tools-count { display: flex; flex: 1 0 0; flex-wrap: wrap; width: 0; height: var(--varia-line-xs); overflow: hidden; line-height: var(--varia-line-xs); }
 .plan-tools-count::before { content: ''; width: 1px; height: 100%; }
-@container plan-tools (max-width: 819px) { .plan-missing-index-word, .plan-tools .notices-chip-word { display: none; } }
+@container plan-tools (max-width: 819px) { .plan-missing-index-word, .plan-filter-pill-word, .plan-tools .notices-chip:not([data-tone="warning"]) .notices-chip-word { display: none; } }
 .plan-filter-pill { display: inline-flex; align-items: stretch; height: var(--varia-control); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
 .plan-tools .plan-filter-pill-open { padding: 2px 6px 2px 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .plan-tools .plan-filter-pill-clear { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px 2px 4px; border: 0; border-left: 1px solid var(--varia-panel-border); border-radius: 0; background: transparent; color: inherit; }
@@ -3142,6 +3142,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-popover[data-tone="warning"] .state-chip-popover-icon { color: var(--varia-notificationsWarningIcon-foreground); flex: none; }
 .state-chip-popover[data-tone="error"] .state-chip-popover-icon { color: var(--varia-notificationsErrorIcon-foreground); flex: none; }
 .notices-chip > .codicon { color: var(--varia-notificationsInfoIcon-foreground); }
+.notices-chip[data-tone="warning"] > .codicon { color: var(--varia-notificationsWarningIcon-foreground); }
 .notices-chip-list { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.query-size-warning { flex-direction: row; align-items: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.backend-banner { max-width: min(268px, calc(100vw - 16px)); gap: var(--varia-space-2); }

@@ -56,12 +56,15 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   operator as one tab-separated line: Operator, Object (empty for an operator without one), Estimated subtree cost and
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
   results grid's copy is.
-- What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip in the toolbar.
+- What Varia has to say about the plan itself, such as text it left out, is behind the **Notice** chip at the end of the toolbar.
+  The chip is a warning when something is missing, such as a captured plan that could not be displayed. It, the filter and
+  **Missing Index** stay in view while a narrow toolbar scrolls.
 - **Statement SQL** shows compiler-supplied text for exactly the current statement; **Back to graph** keeps selection and
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is
   unavailable for live-only operators. It scrolls sideways to the operator when the plan's XML is one long line, drawing up
-  to 250,000 characters of it, also when you come back from the graph or another tab, or move the plan to another editor group. Graph/XML switches keep the XML caret and the graph selection independently.
+  to 250,000 characters of it, also when you come back from the graph or another tab, or move the plan to another editor group: the XML is then where you
+  left it. Graph/XML switches keep the XML caret and the graph selection independently.
   Moving the XML caret or editing XML lets Graph select the containing operator. The lookup runs only on navigation,
   reuses one XML location index per document revision while the tab is open, and handles namespaces, nested statements,
   comments, CDATA and repeated NodeIds.
@@ -355,7 +358,7 @@ short identifier. Hover for the full path or capture context.
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
   different inputs or press **Compare selected plans** to retry.
 - With **Link selection, zoom and pan** on, both graphs show the same part. When their panes change size, a plan you fitted is
-  fitted again and the other follows it.
+  fitted again and the other follows it. While the fitted one shows its Statement SQL, the other keeps what is in its middle.
 - The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
   clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.
