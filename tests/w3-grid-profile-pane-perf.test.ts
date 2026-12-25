@@ -711,7 +711,11 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     const pressed = () => Object.keys(names).filter(name => tool(name).getAttribute('aria-pressed') === 'true')
     const checked = () => ['output.toggleColumnProfile', 'output.toggleCellPreview'].filter(id => f.commands.isToggled(id as 'output.toggleColumnProfile', { tabId: tab.id }))
     const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
-    const press = async (target: HTMLElement) => { await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); target.click() }) }
+    // Drawn between the press and the click, as in the app.
+    const press = async (target: HTMLElement) => {
+      await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+      await act(async () => { target.click() })
+    }
     act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
     expect([dialog(), pressed(), checked()]).toEqual([undefined, [], []])
     expect(f.context.getState()).toMatchObject({ resultsColumnProfile: false, resultsCellPreview: false })
