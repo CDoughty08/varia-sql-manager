@@ -739,14 +739,15 @@ try {
   await expect(messagesStrip(page)).toBeVisible()
   await enlargeOutput(page)
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
-  await expect(messages(page)).toContainText('logical reads 2')
-  await expect(messages(page)).toContainText('CPU time = 1 ms')
   // A run with errors stays on Results, with the Messages strip open under them: its error inline in red in SSMS's
   // two-line form; opening the full Messages tab shows every line (Monaco virtualizes off-screen lines in the short strip),
   // including the line saying the next batch still ran, as in SSMS.
   await expect(errorMessages(page).filter({ hasText: 'Msg 137, Level 15, State 2, Line 8' })).toHaveCount(1)
   await expect(errorMessages(page).filter({ hasText: 'Must declare the scalar variable.' })).toHaveCount(1)
   await outputView(page, /^Messages/).click()
+  // The strip starts at the error, so the server's messages from before it are checked here.
+  await expect(messages(page)).toContainText('logical reads 2')
+  await expect(messages(page)).toContainText('CPU time = 1 ms')
   await expect.poll(async () => messageLines(page).evaluateAll(items => items
     .map(item => ({ top: Number.parseFloat(item.style.top) || 0, text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
     .sort((a, b) => a.top - b.top)
