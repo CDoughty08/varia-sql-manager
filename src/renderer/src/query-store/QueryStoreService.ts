@@ -40,11 +40,10 @@ import type { FileService } from '../services/files'
 import type { GridViewState } from '../results/ResultsService'
 
 /** Puts the focus in a dashboard: on its queries, or on its View while it has none to show. In a plan comparison: on its first plan. */
-export function focusQueryStorePage(id: string): void {
-  const root = findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`)
-  // A narrow page's controls start with an arrow that scrolls them: a button only when there is no list.
-  ;(root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select') ?? root?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
-}
+export function focusQueryStorePage(id: string): void { queryStoreFocus(findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`))?.focus() }
+/** What takes it. A narrow page's controls start with an arrow that scrolls them: a button only when there is no list. */
+export const queryStoreFocus = (root: ParentNode | null | undefined): HTMLElement | null | undefined =>
+  root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select') ?? root?.querySelector<HTMLElement>('button:not(:disabled)')
 
 export interface QueryStoreScriptState {
   readonly open: boolean

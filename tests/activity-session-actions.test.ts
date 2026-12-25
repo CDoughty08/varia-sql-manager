@@ -225,12 +225,13 @@ describe('ActivityMonitorService session actions', () => {
     expect(activity.activeSessionRows(id)).toBe(second)
   })
   it('opens a session\'s Agent job at its History and stops it by the id its program name carries (AG-16)', async () => {
-    const { activity, api, id, jobDocuments, toasts } = monitorFixture()
-    const opened = vi.spyOn(jobDocuments, 'openJob').mockImplementation(() => 'job-1')
+    const { activity, api, documents, id, jobDocuments, toasts } = monitorFixture()
+    const opened = vi.spyOn(jobDocuments, 'openJob').mockImplementation(() => 'job-1'), focus = vi.spyOn(documents, 'focusActive')
     const job = { jobId: 'A1B2C3D4-0000-4000-8000-000000000001', step: 2, text: 'Nightly, step 2 (Load)', name: 'Nightly' }
     const agent = { ...session57, job }
     expect(activity.openJob(id, agent)).toBeUndefined()
     expect(opened).toHaveBeenCalledWith('c1', 'Nightly', 'history')
+    expect(focus).toHaveBeenCalledOnce()
     // Without msdb's names, or for a session that runs no job, neither verb acts, and each says why.
     expect(activity.openJob(id, { ...session57, job: { ...job, name: undefined } })).toContain('msdb did not name')
     expect(activity.jobUnavailable(id, session57, 'stop')).toContain('runs a SQL Server Agent job step')

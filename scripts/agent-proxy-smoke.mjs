@@ -49,6 +49,7 @@ try {
   await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], ['New', 'Proxy…'])
   await expect(documentTab(page, 'New Proxy')).toHaveAttribute('aria-selected', 'true')
   const created = documentFrame(page, 'New Proxy')
+  await expect(created.getByLabel('Name', { exact: true }).first()).toBeFocused()
   await created.getByLabel('Name', { exact: true }).first().fill('ExportRunner')
   const proxy = documentFrame(page, 'ExportRunner')
   await proxy.getByRole('button', { name: 'New credential', exact: true }).click()

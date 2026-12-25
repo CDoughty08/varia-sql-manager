@@ -3,7 +3,7 @@
 // Create that says what it still needs. With it, the shared field rows and their one value column.
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { agentAlertText, notifyEmail, notifyPager } from '../src/shared/actions/agent-alert'
 import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { agentOperatorText, withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
@@ -27,6 +27,7 @@ import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
 import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
 import { newScheduleKey } from '../src/renderer/src/agent/SchedulesService'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -36,7 +37,7 @@ import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workb
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
-afterEach(() => { localStorage.clear(); cleanups.splice(0).forEach(cleanup => cleanup()) })
+afterEach(() => { localStorage.clear(); cleanups.splice(0).forEach(cleanup => cleanup()); vi.restoreAllMocks() })
 
 const mail = { checked: true, xps: true, profiles: 1, sysadmin: true, useDatabaseMail: true, agentProfile: 'Ops' }
 const duty = { start: 80000, end: 180000 }
@@ -128,6 +129,49 @@ const nightly = {
   jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
   netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
 }
+
+describe('a document a command opens', () => {
+  /** Opens with the server still reading, as a command does, and lets the read land. */
+  async function openAndRead(open: (fixture: Fixture) => string, document: ComponentType<{ documentId: string }>, meanwhile?: (fixture: Fixture) => void) {
+    const fixture = workbench()
+    let land = () => {}
+    const reading = new Promise<void>(resolve => { land = resolve })
+    fixture.api.describeObject.mockImplementation(async () => { await reading; return { ok: true, value: described } })
+    const host = await mount(fixture, document, open(fixture))
+    await act(async () => { fixture.documents.focusActive(); await settled() })
+    const before = window.document.activeElement
+    expect(before?.getAttribute('role')).toBe('tab')
+    meanwhile?.(fixture)
+    await act(async () => { land(); await settled() })
+    return { host, before }
+  }
+  it.each(cases.filter(({ title }) => title !== 'New Job'))('$title goes to its Name once read, unless the user has pressed something', async ({ document, open }) => {
+    const { host } = await openAndRead(open, document)
+    expect(window.document.activeElement).toBe(rowOf(host, 'Name').querySelector('input'))
+    const pressed = await openAndRead(open, document, () => vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1))
+    expect(window.document.activeElement).toBe(pressed.before)
+  })
+  it('leaves the focus alone once another document is the active one', async () => {
+    const { document, open } = cases.find(({ title }) => title === 'New Alert')!
+    const { host, before } = await openAndRead(open, document, fixture => { fixture.documents.newQuery() })
+    expect(rowOf(host, 'Name').querySelector('input')).not.toBeNull()
+    expect(window.document.activeElement).toBe(before)
+  })
+  it('takes the focus without bringing its window in front of the application the user has gone to', async () => {
+    const { document, open } = cases.find(({ title }) => title === 'New Alert')!
+    let raised: MockInstance<typeof window.focus> | undefined
+    const { host } = await openAndRead(open, document, () => {
+      vi.spyOn(window.document, 'hasFocus').mockReturnValue(false)
+      raised = vi.spyOn(window, 'focus')
+    })
+    expect(window.document.activeElement).toBe(rowOf(host, 'Name').querySelector('input'))
+    expect(raised).not.toHaveBeenCalled()
+  })
+  it('Operators and notifications goes to the matrix, whose arrow keys then work', async () => {
+    await openAndRead(f => f.operatorsDocuments.open('c1', { kind: 'agent' }), OperatorsDocument)
+    expect(window.document.activeElement?.getAttribute('data-cell')).toBe('0:0')
+  })
+})
 
 describe('a new object\'s document', () => {
   it.each(cases)('$title opens without an error, an unsaved mark or its title twice, and says each as it comes', async ({ title, document, open, save, change, name, missing }) => {
@@ -276,6 +320,14 @@ describe('a new object\'s document', () => {
     expect(required(fixture.jobDocuments.shownProblems(job))).not.toContain(scheduleNameField(key))
     fixture.jobDocuments.selectSchedule(job, 'pick:1')
     expect(required(fixture.jobDocuments.shownProblems(job))).toContain(scheduleNameField(key))
+  })
+  it('New alert for this job opens New Alert with the focus', async () => {
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as unknown as AgentJobDocumentModel })
+    const host = await mount(fixture, JobDocument, fixture.jobDocuments.openJob('c1', 'Nightly')), focused: (string | undefined)[] = []
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-inspector-tab="notifications"]')!.click(); await settled() })
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === agentJobText.alertsNew)!.click(); await settled() })
+    expect(focused).toEqual(['agentAlert'])
   })
   it('a job with a warning still says in Vitals that its new schedule needs a name, once, and on the schedule\'s row', async () => {
     // The last step goes to a next one that is not there: a warning, which does not stop Save.

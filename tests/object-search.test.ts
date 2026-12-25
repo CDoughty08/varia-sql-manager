@@ -2413,7 +2413,8 @@ describe('Agent and SSISDB search behavior', () => {
     const explorer = { objectNode: vi.fn((connectionId: string, object: unknown, label: string, subtype?: string) => ({ connectionId, ref: { type: 'object', object }, kind: (object as { kind: string }).kind, label, subtype, linux: false, lost: false })) }
     const commands = { execute: vi.fn(), reportError: vi.fn() }
     const objectSearch = { reveal: vi.fn(async () => ({ ok: true as const, nodeId: 1 })) }
-    const wb = { commands, objectSearch, explorer, jobDocuments, schedules, alertDocuments, operatorDocuments, proxyDocuments, ssisProperties } as never
+    const documents = { focusActive: vi.fn() }
+    const wb = { commands, documents, objectSearch, explorer, jobDocuments, schedules, alertDocuments, operatorDocuments, proxyDocuments, ssisProperties } as never
 
     const stepHit: ObjectSearchHit = { object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 2' }, folder: 'agentJobs', label: 'Nightly.Step 2' }
     openHit(wb, 'c1', stepHit, false)
@@ -2423,6 +2424,10 @@ describe('Agent and SSISDB search behavior', () => {
     const schedHit: ObjectSearchHit = { object: { kind: 'agentSchedule', name: 'Daily 2 AM' }, folder: '', label: 'Daily 2 AM' }
     openHit(wb, 'c1', schedHit, false)
     expect(schedules.open).toHaveBeenCalledWith('c1', false, 'Daily 2 AM')
+    // The job took the focus as it opened; Schedules places it itself, on the schedule.
+    expect(documents.focusActive).toHaveBeenCalledTimes(1)
+    openHit(wb, 'c1', { object: { kind: 'agentJob', name: 'Nightly' }, folder: 'agentJobs', label: 'Nightly' }, false)
+    expect(documents.focusActive).toHaveBeenCalledTimes(2)
 
     const alertHit: ObjectSearchHit = { object: { kind: 'agentAlert', name: 'Sev 17' }, folder: 'agentAlerts', label: 'Sev 17' }
     openHit(wb, 'c1', alertHit, false)
@@ -2438,6 +2443,12 @@ describe('Agent and SSISDB search behavior', () => {
 
     const paramHit: ObjectSearchHit = { object: { kind: 'ssisParameter', ssisFolder: 'Finance', ssisProject: 'BillingETL', schema: 'Load.dtsx', name: 'Days' }, folder: 'ssisProjects', label: 'Load.dtsx.Days' }
     openHit(wb, 'c1', paramHit, false)
+    // So did each of the others, but not one that could not open.
+    expect(documents.focusActive).toHaveBeenCalledTimes(6)
+    proxyDocuments.openProxy.mockImplementationOnce(() => { throw new Error('Connect to the server first.') })
+    openHit(wb, 'c1', proxyHit, false)
+    expect(documents.focusActive).toHaveBeenCalledTimes(6)
+    expect(commands.reportError).toHaveBeenCalledWith('Connect to the server first.')
     expect(ssisProperties.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ssisPackage', ref: { type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'Load.dtsx' } } }))
   })
 

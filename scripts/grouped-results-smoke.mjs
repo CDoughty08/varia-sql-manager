@@ -553,7 +553,7 @@ try {
   await popout.keyboard.press('Escape')
   await expect(pivotPanel(popout)).toHaveCount(0)
   await gridCell(result, 0, 0).click({ button: 'right' })
-  await popout.getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
+  await popout.getByRole('menuitem', { name: 'Pivot…', exact: true }).click()
   await expect(pivotPanel(popout)).toBeVisible()
   await popout.keyboard.press('Escape')
   await expect(pivotPanel(popout)).toHaveCount(0)

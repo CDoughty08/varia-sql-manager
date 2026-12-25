@@ -211,6 +211,10 @@ export function returnFocusBeside(element: HTMLElement | null | undefined, closi
   else if (top?.querySelector('[aria-modal="true"]')) afterModalUninerts(top, null, otherwise)
   else otherwise()
 }
+/** What takes the keyboard in a document that is a list: the list, or the header's first button while there is none (no access, a failed read, nothing
+ *  to list), or else any button. */
+export const listFocus = (root: ParentNode | null | undefined): HTMLElement | null | undefined =>
+  root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('.document-actions button:not(:disabled)') ?? root?.querySelector<HTMLElement>('button:not(:disabled)')
 /** The first element matching `selector` in any of the workbench's windows: Object Explorer's tree may be in a popout. */
 export function findInWindows(selector: string): HTMLElement | null {
   for (const target of windows.all()) {

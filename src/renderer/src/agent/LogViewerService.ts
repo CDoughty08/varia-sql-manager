@@ -24,6 +24,8 @@ import { liveProbes } from '../../../shared/live/catalog'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
+import { findInWindows, listFocus } from '../core/focus'
+import { windows } from '../core/windows'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
@@ -118,9 +120,11 @@ export interface ErrorLogEntry { readonly key: string; readonly date: string; re
 export interface ServerLogEntry { readonly key: string; readonly date: string; readonly source: string; readonly processInfo: string; readonly message: string }
 export interface LogViewerSnapshot { readonly documents: Readonly<Record<string, LogViewerState>> }
 
+export function focusLogViewer(id: string): void { listFocus(findInWindows(`[data-lfv="${CSS.escape(id)}"]`))?.focus() }
+
 export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'executeObjectAction' | 'agentProfile' | 'agentHistoryMessage' | 'agentErrorLogs'>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'focusActive' | 'focusAfterRead'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
@@ -252,6 +256,23 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   activeFilters(id: string): number { const state = this.get(id); return state ? historyActiveFilters(state) : 0 }
 
   // --- Opening ---------------------------------------------------------------------------------------------------------
+
+  /** Opens as `open` does, for a command or a button: the viewer takes the focus, unless a Recycle's confirmation has it. */
+  show(connectionId: string, where: LogViewerOpen = {}): string {
+    const id = this.open(connectionId, where), state = this.get(id)
+    if (state?.recycle || state?.serverRecycle) return id
+    this.options.documents.focusActive()
+    // A job known by its name has no list until the jobs are read: the focus moves there then, unless the user has pressed something meanwhile.
+    if (state?.pendingJob === undefined) return id
+    const input = windows.inputRevision
+    const stop = this.subscribe(() => {
+      const now = this.get(id)
+      if (now?.pendingJob !== undefined && input === windows.inputRevision) return
+      stop()
+      if (now && input === windows.inputRevision) this.options.documents.focusAfterRead(id)
+    })
+    return id
+  }
 
   open(connectionId: string, where: LogViewerOpen = {}): string {
     if (this.disposed) throw new Error('The Log File Viewer is not available.')

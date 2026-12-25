@@ -8,6 +8,7 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusWhenRead } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PasswordField from '../kit/PasswordField'
@@ -113,9 +114,10 @@ function UsedBySection({ state, model, draft }: Pick<SectionProps, 'state' | 'mo
 
 /** The Credential document: header (where it is, Reload and Save), Credential and Used by, and the Script drawer. */
 export default function CredentialDocument({ documentId }: { documentId: string }) {
-  const { credentialDocuments } = useWorkbench()
+  const { credentialDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(credentialDocuments)
   const state = documents[documentId]
+  useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="credential-document" />
   const { model, draft } = state
   const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.shownProblems(state.id)

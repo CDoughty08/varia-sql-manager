@@ -53,7 +53,9 @@ where a `SELECT *` stood stops naming for the rest of the batch.
 
 Right-click a header or cell, or press Shift+F10 in the grid. The grid menu and **More results tools** keep the
 query and result you chose when you opened the menu. If you rerun the query or replace the result, reopen the menu
-on the new result. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
+on the new result. A header's menu is shorter than a cell's: it leaves out **Preview Cell**, and **Compare…**, **Pin as
+Baseline…**, **Pivot…**, the display switches other than **Column Profile**, **Export All Results to Excel…** and
+**Close Results**, which **More results tools** also has. Reopen the grid menu after a sort or filter changes which rows it shows, too. Assign shortcuts
 to column commands in Tools > Options > Environment > Shortcuts.
 
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
@@ -198,7 +200,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   comes before the grids in Tab order too. Pivot stays on the right. Column Profile keeps the same width on either
   side (`queryResults.grid.columnProfileWidth`, 200 to 800 px). With the divider focused, the arrow keys adjust
   the width in steps of 16 px (48 with Shift).
-- **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview** or **Preview Cell** on the grid menu, clicking a
+- **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview Panel** or **Preview Cell** on the grid menu, clicking a
   JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel in that query tab with a read-only
   Monaco editor for inspecting full cell contents without leaving the grid. Execution-plan links still open directly in a
   plan tab, and the header's **Open Value in New Tab** button promotes JSON, XML or plan values to a full tab on demand.
@@ -306,7 +308,7 @@ are not rebuilt.
   256 column groups (fewer with many values), 100,000 row groups or 4,000,000 figures is refused with a message saying which.
 - BigQuery NUMERIC sums use the column's declared scale, or nine fractional places for an unparameterized column. Averages keep at least six fractional places. BIGNUMERIC sums and averages keep all 38 fractional places. An aggregate outside its output range shows a cell error.
 - The builder belongs to the grid you last used (for a comparison or plan set, the first pivotable result) and names it.
-  Each result keeps its draft, inherited by a re-run's result of the same number. **Pivot Results…** on a Pivot opens
+  Each result keeps its draft, inherited by a re-run's result of the same number. **Pivot…** on a Pivot opens
   the builder with what that Pivot was built with.
 - **Build Pivot** on a result with a Pivot replaces it once built; the old stays readable. A build that fails, is
   cancelled or does not fit leaves it and says why (the old is never freed to make room; the builder suggests closing it).
@@ -327,7 +329,7 @@ When its result's filters change (added, removed, replaced, Keep Selected Rows),
 shows "Out of date" with **Update** (in Tabs, on the row above its grid, plus a dot on its tab) and its strip says so.
 Sorting, or re-applying the same values, does not mark it.
 
-**Update** (also **Update Pivot** under Pivot Results… in the grid menu, and in the palette) rebuilds from the Pivot's own
+**Update** (also **Update Pivot** under Pivot… in the grid menu, and in the palette) rebuilds from the Pivot's own
 build settings (not unbuilt builder edits) over the result as now filtered, replacing it as Build Pivot does; **Cancel**
 shows on the caption meanwhile, and a failure leaves the old Pivot with the reason in the toolbar. It waits for the query
 and the result's sort or filter, and is not offered once the backend has stopped.
@@ -345,7 +347,7 @@ and the result's sort or filter, and is not offered once the backend has stopped
   filters, selection and scroll, and the toolbar says so.
 - Never stops a rebuild you started; a running Copy of the Pivot holds it back.
 
-Update Pivot takes access key **U**; Pivot Results… has none (arrows and type-ahead reach it).
+Update Pivot takes access key **U**; Pivot… has none (arrows and type-ahead reach it).
 
 ## Comparisons
 

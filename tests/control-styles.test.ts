@@ -20,7 +20,7 @@ describe('shared control styles', () => {
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
     expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
     // Prose for reading is a step larger than the controls.
-    expect(value('.help-home, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
+    expect(value('.help-home, .help-intro, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
     // Activity Monitor's filter keeps its width, whatever the text size.
     expect(['flex', 'min-width', 'max-width'].map(property => value('.activity-filter-box', property))).toEqual(['1 1 160px', '160px', '320px'])
     expect(value('button, input, select, textarea', 'font')).toBe('inherit')
@@ -287,7 +287,7 @@ describe('shared control styles', () => {
     const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
     expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
     expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.agent-step-edit', '.property-value',
-      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.qh-item-select', '.agent-job-history-canvas'])
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.agent-job-history-canvas'])
     // An offset on the control itself would move the ring without naming it.
     const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
     expect(unnamed.map(({ selector }) => selector).filter(selector => !selector.endsWith('[data-menu-target]'))).toEqual([])
@@ -296,6 +296,47 @@ describe('shared control styles', () => {
     expect(thin.map(({ selector }) => selector)).toEqual([])
     // The breadcrumb cuts long names off, but not the ring outside its links.
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
+  })
+
+  it('draws a Query History entry\'s ring once, around its whole card', () => {
+    expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
+    const card = '.qh-item:has(> .qh-item-select:focus-visible)'
+    expect([value(card, 'outline'), value(card, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+    // In a contrast theme the ring has the text's color, which a page can have too: the card's fill shows on both sides of it.
+    const contrast = allRules.filter(({ at, selector }) => at.some(rule => rule.includes('forced-colors: active')) && selector === '.qh-item.is-selected:has(> .qh-item-select:focus-visible)').flatMap(({ declarations }) => declarations)
+    expect(contrast.map(({ property, value }) => [property, value])).toEqual([['outline-color', 'HighlightText'], ['outline-offset', '-4px']])
+  })
+
+  it('spaces a guide\'s button from the text below it, and draws Read guide as a link', () => {
+    expect(value('.help-prose > .document-verb', 'margin-bottom')).toBe('var(--varia-space-3)')
+    expect(value('.help-card-open', 'color')).toBe(value('.link-button', 'color'))
+  })
+
+  it('keeps every variant of a guide\'s sample in one place, unseen but measured', () => {
+    expect(value('.help-variants > *', 'grid-area')).toBe('1 / 1')
+    expect(value('.help-variants > [aria-hidden="true"]', 'visibility')).toBe('hidden')
+    // A shorter pill in the room of the longest still ends at the card's edge.
+    expect(value('.help-ssis-card-head > .help-variants', 'justify-items')).toBe('end')
+    // So does whatever follows a title or a row's label, beside it or on a line below, in every row that wraps.
+    const wrapping = base.filter(({ selector, declarations }) => selector.startsWith('.help-') && ['flex-wrap: wrap', 'justify-content: space-between'].every(wanted => declarations.some(({ property, value }) => `${property}: ${value}` === wanted)))
+    expect(wrapping.length).toBeGreaterThan(5)
+    const atEdge = base.find(({ selector }) => /^:is\(\.help-ssis-.*\) > :not\(:first-child\)$/.test(selector))!
+    expect(atEdge.declarations).toEqual([{ property: 'margin-inline-start', value: 'auto' }])
+    expect(/^:is\((.*?)\)/.exec(atEdge.selector)![1].split(', ').sort()).toEqual(wrapping.map(({ selector }) => selector).sort())
+    expect(value('.help-ssis-card-head > .help-ssis-legend', 'justify-content')).toBe('flex-end')
+    // In a step, which stacks its parts, a pill is as wide as its text.
+    expect(value('.help-ssis-step-box > .help-ssis-pill', 'align-self')).toBe('flex-start')
+    expect(value('.help-ssis-branch > .help-ssis-pill', 'align-self')).toBe('center')
+  })
+
+  it('gives the guides\' home page the header of the guides it opens', () => {
+    expect(value('[data-help-document] .document-title', 'font-size')).toBe('var(--varia-size-xl)')
+    expect(value('[data-help-document] .document-header', 'min-height')).toBe('calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2))')
+    // One row in a narrow tab too, where other documents put their buttons on a line below the title.
+    expect(value('[data-help-document] .document-header, [data-help-document] .document-heading', 'flex-wrap')).toBe('nowrap')
+    expect(value('[data-help-document] .document-actions', 'flex')).toBe('none')
+    const narrow = allRules.filter(({ at, selector }) => at.some(rule => rule.includes('max-width: 500px')) && selector === '[data-help-document] .document-title, .help-intro h2').flatMap(({ declarations }) => declarations)
+    expect(narrow.find(({ property }) => property === 'font-size')?.value).toBe('var(--varia-size-lg)')
   })
 
   it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {

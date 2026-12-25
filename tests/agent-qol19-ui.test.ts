@@ -12,7 +12,8 @@ import { liveProbes } from '../src/shared/live/catalog'
 import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { jobDocumentText } from '../src/renderer/src/agent/JobDocumentService'
-import { SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
+import WatchingStatus from '../src/renderer/src/kit/WatchingStatus'
+import { FleetSuspendSnapshotsChip, SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { StartJobPage } from '../src/renderer/src/dialogs/pages/AgentPages'
@@ -111,10 +112,38 @@ describe('Agent current run navigation', () => {
     await act(async () => { fleetJobActivity.setSelection([second]) })
     const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View run')!
     expect(button.disabled).toBe(false)
+    const focus = vi.spyOn(documents, 'focusActive')
     await act(async () => { button.click() })
+    expect(focus).toHaveBeenCalledOnce()
     expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'second' })
     expect(jobActivity.get(documents.active!.id)).toMatchObject({ connectionId: 'second', expanded: { id: jobId, name, current: true } })
     expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+
+  it('gives the focus to the job a Fleet row opens, and to its own header once its last server is gone', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, documents, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('srv'), engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open(), handle = live.handles[0]!
+    handle.set({ status: 'live' })
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([[name, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', jobId, '2025-01-01', '']]) as never)
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const grid = host.querySelector<HTMLElement>('[role="grid"]')!, press = (key: string) => act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await settled() })
+    await act(async () => { documents.focusActive() })
+    expect(document.activeElement).toBe(grid)
+    const focused: (string | undefined)[] = [], focus = vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.kind) })
+    await press('ArrowDown')
+    await press('Enter')
+    expect(focused).toEqual(['agentJob'])
+    focus.mockRestore()
+    await act(async () => { documents.activate(documentId); connections.disconnected('srv'); await settled() })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(document.activeElement?.closest('.document-actions')).not.toBeNull()
+    expect(host.contains(document.activeElement)).toBe(true)
   })
 
   it("greys View History in the Fleet monitor's More actions with the command's own reason, so a click never does nothing", async () => {
@@ -579,6 +608,28 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(dialog.isConnected).toBe(false)
     expect(focus).toHaveBeenCalledWith(documentId)
     expect(api.executeObjectAction).toHaveBeenCalledTimes(action === 'run' ? 1 : 0)
+  })
+
+  it('gives the focus to the Job Activity Monitor that the Suspended and Watching lists open', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connections.add({ ...connectionInfo('srv'), server: 'srv', displayName: 'SRV', engineEdition: 3 }, connectionOptions)
+    const connection = fixture.connections.get('srv')!
+    await fixture.suspendSnapshots.save(buildSuspendSnapshot({
+      id: crypto.randomUUID(), serverTargetId: connection.targetId ?? 'sqlserver:srv', serverLabel: 'srv', createdAt: '2026-12-13T01:00:00.000Z', label: 'Patch',
+      disabledJobs: [{ id: '11111111-1111-1111-1111-111111111111', name: 'Nightly' }], alreadyDisabledJobs: []
+    }))
+    fixture.agentJobs.watch('srv', { id: '11111111-1111-1111-1111-111111111111', name: 'Nightly', lastRun: '' })
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    for (const [chip, trigger, open] of [[FleetSuspendSnapshotsChip, 'Suspended', 'Open Monitor'], [WatchingStatus, 'Watching', 'Job Activity Monitor']] as const) {
+      fixture.documents.newQuery()
+      const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(chip))
+      await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label*="${trigger}"]`)!.click(); await settled() })
+      await act(async () => { [...document.querySelectorAll('button')].find(button => button.textContent === open)!.click(); await settled() })
+    }
+    expect(focused).toEqual(['agentJobActivity', 'agentJobActivity'])
   })
 
   it('FleetJobActivity renders explicit >10,000 rows truncation chip + popover AND global Suspended (N) chip for orphaned snapshots', async () => {

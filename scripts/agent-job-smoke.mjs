@@ -607,6 +607,7 @@ try {
   for (const [item, title] of [['Alert…', 'New Alert'], ['Operator…', 'New Operator']]) {
     await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], ['New', item])
     await expect(documentTab(page, title)).toHaveAttribute('aria-selected', 'true')
+    await expect(documentFrame(page, title).getByLabel('Name', { exact: true })).toBeFocused()
     await closeDocumentButton(page, title).click()
     await expect(documentTab(page, title)).toHaveCount(0)
   }
