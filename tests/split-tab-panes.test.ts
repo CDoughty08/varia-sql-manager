@@ -238,6 +238,8 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     const chip = () => host.querySelector<HTMLButtonElement>('[data-estimated-plan-mode]')!
     const btn = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Estimate in query session')!
     expect(chip().textContent).toBe('Estimated · Isolated')
+    // A narrow pane cuts the chip's text off: its tooltip names the mode and the state whole.
+    expect(chip().title).toBe('How this plan was estimated: Isolated')
     expect(btn()).toBeUndefined()
     await act(async () => { chip().click() })
     expect(document.body.textContent).toContain('Submitted SQL is compiled without execution')

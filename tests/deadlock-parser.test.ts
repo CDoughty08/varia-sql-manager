@@ -911,13 +911,13 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
 })
 
 describe('deadlock graph colors', () => {
-  it('draws the victim badge\'s icon on the victim\'s card and on no survivor\'s', () => {
+  it('draws the victim badge\'s icon on the victim\'s card alone, and the outline of a survivor\'s badge on the others', () => {
     const parsed = parseDeadlockXml(sampleDeadlockXml)
     if (!parsed.ok) throw new Error('The sample did not parse.')
     const spies = [vi.spyOn(Application.prototype, 'init').mockImplementation(() => new Promise(() => {})),
       vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7 }) as CanvasTextMetrics)]
     const stage = new Container(), app = { stage, renderer: { resolution: 1, render() {} } } as unknown as Application
-    const root = document.createElement('div'), colors = { ...deadlockCanvasColors(resolveBuiltin('dark').colors), victimPillFg: '#123456' }
+    const root = document.createElement('div'), colors = { ...deadlockCanvasColors(resolveBuiltin('dark').colors), victimPillFg: '#123456', survivorBorder: '#654321' }
     Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
     const strokes = vi.spyOn(GraphicsContext.prototype, 'stroke')
     const drawn = (graph: typeof parsed.graph) => {
@@ -929,13 +929,13 @@ describe('deadlock graph colors', () => {
         canvas.setCamera({ x: 0, y: 0, scale: 1 })
         strokes.mockClear()
         draw.call(canvas)
-        return strokes.mock.calls.filter(([style]) => (style as { color?: string } | undefined)?.color === '#123456').length
+        return ['#123456', '#654321'].map(color => strokes.mock.calls.filter(([style]) => (style as { color?: string } | undefined)?.color === color).length)
       } finally { ready.mockRestore(); canvas.dispose() }
     }
     try {
       expect(parsed.graph.processes.map(process => process.isVictim)).toEqual([true, false])
-      expect(drawn(parsed.graph)).toBe(1)
-      expect(drawn({ ...parsed.graph, processes: parsed.graph.processes.map(process => ({ ...process, isVictim: false })) })).toBe(0)
+      expect(drawn(parsed.graph)).toEqual([1, 1])
+      expect(drawn({ ...parsed.graph, processes: parsed.graph.processes.map(process => ({ ...process, isVictim: false })) })).toEqual([0, 2])
     } finally { strokes.mockRestore(); for (const spy of spies) spy.mockRestore() }
   })
   it.each(['dark', 'light'] as const)('keeps red for the victim, and its badge readable on its header, in the %s theme', type => {

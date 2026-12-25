@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
-import { dismissOutput, focusQuery } from '../contributions/output-focus'
+import { dismissOutput, focusedOutputOwner, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
 import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
 export { hasResultsView, outputViewOf } from './output-view'
@@ -303,12 +303,16 @@ export function useLayoutFocus(tabs: boolean, focused: () => string | undefined)
 
 /**
  * A new run, or the view it opens, replaces what had the focus (F5 in a grid, in Messages or on a plan), which would leave
- * the focus on the page and the next F5 to nobody. The shown view's tab takes it, unless something else has by then.
+ * the focus on the page and the next F5 to nobody. So does a popover of the output (a column's filter, Compare), which is
+ * drawn outside the pane and closes with the old run. The shown view's tab takes the focus, unless something else has by then.
  * Read while rendering, before the commit removes the focused element.
  */
 export function useRunFocus(root: RefObject<HTMLElement | null>, shown: string) {
   const drawn = useRef(shown), held = useRef(false)
-  if (drawn.current !== shown) held.current ||= !!root.current?.contains(root.current.ownerDocument.activeElement)
+  if (drawn.current !== shown && root.current) {
+    const active = root.current.ownerDocument.activeElement, owner = root.current.getAttribute('data-output-owner')
+    held.current ||= root.current.contains(active) || !!owner && focusedOutputOwner(active) === owner
+  }
   useLayoutEffect(() => {
     const had = held.current, element = root.current
     drawn.current = shown

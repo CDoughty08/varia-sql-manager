@@ -31,7 +31,8 @@ function useCanEstimate(tabId: string): boolean {
 
 /**
  * How the plan was estimated, in the output's header: the chip names the mode and state, and its popover says what the mode
- * means and compiles again in the other one. It is there whatever the estimate's state, so the graph keeps the whole pane.
+ * means and compiles again in the other one. A narrow pane cuts the chip off, so its tooltip names both
+ * too. It is there whatever the estimate's state, so the graph keeps the whole pane.
  */
 export function EstimatedPlanChip({ state, tabId }: { readonly state: EstimatedPlanState; readonly tabId: string }) {
   const { queries } = useWorkbench()
@@ -42,7 +43,7 @@ export function EstimatedPlanChip({ state, tabId }: { readonly state: EstimatedP
   const status = state.loading ? ' · Compiling…' : state.released ? ' · Released' : state.error ? ' · Unavailable' : ''
   return <span className="output-status estimated-plan-status">
     <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below" align="end" autoFocusOnKeyboard
-      triggerTitle="How this plan was estimated" triggerDataAttributes={{ 'data-estimated-plan-mode': state.mode }}
+      triggerTitle={`How this plan was estimated: ${mode}${status}`} triggerDataAttributes={{ 'data-estimated-plan-mode': state.mode }}
       triggerContent={<><Icon name="info" /><span className="estimated-plan-status-text">Estimated · {mode}{status}</span></>}
       popoverClassName="estimated-plan-popover" popoverAriaLabel="How this plan was estimated">
       {dismiss => <>

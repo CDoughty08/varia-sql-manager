@@ -623,5 +623,7 @@ describe('forced colors', () => {
     expect([...new Set(Object.values(colors))].sort()).toEqual(['rgb(1, 1, 1)', 'rgb(2, 2, 2)', 'rgb(3, 3, 3)', 'rgb(4, 4, 4)'])
     for (const [text, fill] of [[colors.text, colors.card], [colors.victimFg, colors.victimBg], [colors.victimPillFg, colors.victimPillBg], [colors.ownerBadgeFg, colors.ownerBadgeBg], [colors.waiterBadgeFg, colors.waiterBadgeBg]]) expect(text).not.toBe(fill)
     expect(colors.accent).not.toBe(colors.border)
+    // The survivor's badge has the fill of its card, so only its outline shows it.
+    expect(colors.survivorBorder).not.toBe(colors.survivorBg)
   })
 })
