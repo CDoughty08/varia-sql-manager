@@ -672,6 +672,11 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect([legend(), chart().inert, said().includes(unread), said().includes(loading)]).toEqual([2, false, true, false])
     await act(async () => { service.seedDocument({ ...first, rows, planXml: undefined, overviewError: failed, loadingPlanXml: true }) })
     expect([said().includes(unread), said().includes(loading)]).toEqual([false, true])
+    // What was read is not called unread: a query without plans, and a plan stored without its XML.
+    await act(async () => { service.seedDocument({ ...planless, rows, overviewError: failed }) })
+    expect([said().includes('not loaded'), said().includes(none)]).toEqual([false, true])
+    await act(async () => { service.seedDocument({ ...first, rows, planXml: '', planXmlQueryId: 42, planXmlPlanId: 107, overviewError: failed }) })
+    expect([legend(), said().includes('not loaded'), said().includes(none)]).toEqual([2, false, true])
 
     // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
     // the focus to its View.
@@ -1296,6 +1301,49 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     expect(service.gridState(docId).topRow).toBe(0)
 
     service.dispose()
+  })
+
+  it('leaves nothing on its way when a reconnect fails before the plans were read, and reads the next query', async () => {
+    class Store<T> extends SnapshotStore<T> { set(next: T): void { this.publish(next) } }
+    const live = (lost = false) => ({ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1', ...lost ? { lost: true } : {} }) as never
+    for (const held of ['detail', 'planXml']) {
+      const connections = new Store([live()])
+      let failing = false, holding = true
+      const api = {
+        queryStoreQuery: vi.fn(async (request: { operation: string; queryId?: number; planId?: number }) => {
+          if (request.operation === held && holding) return new Promise(() => {})
+          if (request.operation === 'overview') return failing ? { ok: false, error: 'The server is starting.' } : { ok: true, value: { operation: 'overview', options: { actualState: 2 }, capabilities: { canRead: true, canWrite: true } } }
+          if (request.operation === 'detail') return { ok: true, value: { operation: 'detail', detail: { queryId: request.queryId, sqlText: 'SELECT 1', plans: [{ planId: 1, isForcedPlan: false, executions: 1, avgDurationMs: 1 }], intervals: [] } } }
+          if (request.operation === 'planXml') return { ok: true, value: { operation: 'planXml', plan: { queryId: request.queryId, planId: request.planId, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } }
+          return { ok: true, value: { operation: 'ranked', rows: [{ queryId: 7 }, { queryId: 8 }] } }
+        }),
+        cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 0 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
+      } as unknown as QueryStoreBackendApi
+      const service = new QueryStoreService({
+        targetIdOf: () => undefined,
+        documents: { openCustom: () => ({ id: 'doc-stranded' }) as never, activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(), registerProvider: () => ({ dispose: () => {} }) },
+        connections, api
+      })
+      const page = () => service.getSnapshot().documents[docId], docId = service.open(connId, 'SalesDb', 'regressed')
+      await vi.waitFor(() => expect(page().rows).toHaveLength(2))
+      service.selectQuery(docId, 7)
+      await vi.waitFor(() => expect(held === 'detail' ? page().loadingDetail : page().loadingPlanXml, held).toBe(true))
+
+      connections.set([live(true)])
+      failing = true
+      connections.set([live()])
+      await vi.waitFor(() => expect(page().overviewError, held).toBeDefined())
+      expect(page(), held).toMatchObject({ disconnected: false, selectedQueryId: 7, loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false })
+      expect([page().rows.length, !!page().detail, page().planXml], held).toEqual([2, held === 'planXml', undefined])
+
+      // The error stays, and another query is on its way from the moment it is chosen until its plan is there.
+      holding = false
+      service.selectQuery(docId, 8)
+      expect([page().selectedQueryId, page().loadingDetail], held).toEqual([8, true])
+      await vi.waitFor(() => expect(page().planXmlQueryId, held).toBe(8))
+      expect([page().detail?.queryId, !!page().overviewError], held).toEqual([8, true])
+      service.dispose()
+    }
   })
 
   it('follows its server to a new connection, with the comparisons opened from it, but never to another server', async () => {
