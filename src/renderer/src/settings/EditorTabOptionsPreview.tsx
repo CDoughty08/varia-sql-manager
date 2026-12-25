@@ -427,6 +427,8 @@ export default function EditorTabOptionsPreview({
         label="Active tab emphasis style"
         className="tab-style-gallery"
         value={presentation.styleId}
+        // A style brings its own opacities, so the arrow keys must not choose one on the way past.
+        manual
         onChange={applyStylePreset}
         {...rowHover('textEditor.editorTab.activeTabEmphasis')}
         cards={styleOrder.map(styleId => {

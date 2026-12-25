@@ -1,4 +1,5 @@
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { flushSync } from 'react-dom'
 import type { ApiResult } from '../../../../shared/contracts'
 import type { CommandId } from '../../../../shared/commands/catalog'
 import { effectiveRules } from '../../../../shared/commands/effective'
@@ -129,7 +130,17 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     if (next === 'mouse') { setRecording(false); setRecord([]) }
   }
 
-  const clearFilters = () => { setQuery(''); setRecord([]); setRecording(false) }
+  const searchInput = useRef<HTMLInputElement>(null), viewGroup = useRef<HTMLDivElement>(null)
+  /** The link goes with the empty table, so the search box, which recording keys had replaced, has the focus. */
+  const clearFilters = () => {
+    flushSync(() => { setQuery(''); setRecord([]); setRecording(false) })
+    searchInput.current?.focus()
+  }
+  /** A gesture's row goes with the table: the view it opened has the focus. */
+  const showMouse = () => {
+    flushSync(() => changeView('mouse'))
+    viewGroup.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus()
+  }
   const searchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // As in Options' own search box, Enter or Down goes to the results.
     if (event.key === 'Enter' || event.key === 'ArrowDown') {
@@ -180,7 +191,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
 
   return <div className="shortcuts-page">
     <div className="shortcuts-head">
-      <div className="shortcuts-head-main">
+      <div ref={viewGroup} className="shortcuts-head-main">
         <h4 className="shortcuts-title">Keyboard and mouse shortcuts</h4>
         <span id="shortcuts-view-label" className="visually-hidden">Show</span>
         <Segmented id="shortcuts-view" labelledBy="shortcuts-view-label" value={view} onChange={value => changeView(value as ShortcutsView)}
@@ -219,7 +230,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
           <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record keys" autoFocus className="shortcuts-search-input"
             placeholder="Press a shortcut… (Escape and Enter are recorded too; Tab leaves)" />
         </div>
-        : <SearchField className="shortcuts-search" label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
+        : <SearchField inputRef={searchInput} className="shortcuts-search" label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
           placeholder={view === 'mouse' ? 'Search mouse gestures' : 'Search shortcuts: try @modified, @scope:editor, @source:user'} onChange={setQuery} onKeyDown={searchKeyDown} />}
       {view !== 'mouse' && <>
         <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={recording} title="Record Keys: filter by the exact shortcut you press" onClick={() => { setRecording(!recording); setRecord([]) }}><Icon name="record-keys" />Record Keys</button>
@@ -233,7 +244,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     {view === 'mouse'
       ? <MouseView draft={draft} onChange={onChange} platform={platform} search={query} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} />
       : <>
-        <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={() => changeView('mouse')}
+        <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={showMouse}
           selected={current ? selectionOf(current) : undefined}
           onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => editCurrent(resetRow(draft, binding))}
           builtIn={filtering ? undefined : { open: builtInOpen, onToggle: () => setBuiltInOpen(!builtInOpen) }}

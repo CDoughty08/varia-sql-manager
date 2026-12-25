@@ -968,7 +968,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.page.id === hintAppearancePage ? <>
                   {groups([{ label: 'Label defaults', rows: visibleRows.filter(defaultHintText) }])}
                   <QueryHintAppearance id={appearanceId} hints={hints} draft={draft} errors={errors} onChange={change}
-                    onFocus={focusRow} onHover={hoverRow} onLeave={leaveRow}
+                    onFocus={focusRow} onBlur={checkRow} onHover={hoverRow} onLeave={leaveRow}
                     onSelect={selectAppearance}
                     onReset={() => changeHints(next => next.reset({ id: appearanceId, page: hintAppearancePage }))} />
                   {groups([{ label: 'Layout and visibility', rows: visibleRows.filter(otherHintLayout) }])}

@@ -366,6 +366,22 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(document.getElementById(color.getAttribute('aria-errormessage')!)?.textContent).toBe(panelProblem())
     await act(async () => { setInputValue(color, '#aabbcc') })
     expect([color.getAttribute('aria-invalid'), panelProblem()]).toEqual([null, undefined])
+
+    // So are the Query Hints colors, whose problem takes the contrast's place instead of a line of its own.
+    await act(async () => { treeItem('textEditor.queryHints').click() })
+    await act(async () => { treeItem('textEditor.queryHints.appearance').click() })
+    const card = host.querySelector<HTMLElement>('[role="group"][aria-label="Dark preview"]')!
+    const hint = card.querySelector<HTMLInputElement>('input[type="text"]')!, parts = card.childElementCount
+    await act(async () => { hint.focus(); setInputValue(hint, '#12') })
+    expect(panelProblem()).toBeUndefined()
+    await act(async () => { hint.blur() })
+    expect(panelProblem()).toBe('Must be empty or a six-digit hex color such as #336699.')
+    const reason = document.getElementById(hint.getAttribute('aria-errormessage')!)!
+    expect([reason.textContent, reason.title]).toEqual([panelProblem(), panelProblem()])
+    expect(reason.closest('.options-hint-theme-head')).not.toBeNull()
+    expect([card.childElementCount, card.querySelector('.options-hint-contrast')]).toEqual([parts, null])
+    await act(async () => { setInputValue(hint, '#aabbcc') })
+    expect([hint.getAttribute('aria-invalid'), panelProblem(), !!card.querySelector('.options-hint-contrast')]).toEqual([null, undefined, true])
   })
 
   it('keeps the mark of a wrong value when another page is reset or its hints change, until the value itself is reset', async () => {
@@ -458,25 +474,88 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(has('.ssis-rhost-path-input', 'min-width', '0')).toBe(true)
   })
 
-  it('moves through the color theme and tab style cards with the arrow keys, from one tab stop', async () => {
+  it('moves through the color theme cards with the arrow keys, from one tab stop', async () => {
     await mountOptions('environment.general')
-    for (const [page, name] of [['environment.general', 'Color theme mode'], ['textEditor.editorTabAndStatusBar', 'Active tab emphasis style']] as const) {
-      if (page !== 'environment.general') { await act(async () => { treeItem('textEditor').click() }); await act(async () => { treeItem(page).click() }) }
-      const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${name}"] [role="radio"]`)]
-      const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
-      const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
-      expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
-      cards()[0].focus()
-      await key('ArrowRight')
-      expect(at()).toEqual([1, 1, 1])
-      await key('ArrowUp')
-      await key('ArrowUp')
-      const last = cards().length - 1
-      expect(at()).toEqual([last, last, last])
-      await key('Home')
-      expect(at()).toEqual([0, 0, 0])
-      expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
-    }
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="Color theme mode"] [role="radio"]`)]
+    const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
+    expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
+    cards()[0].focus()
+    await key('ArrowRight')
+    expect(at()).toEqual([1, 1, 1])
+    await key('ArrowUp')
+    await key('ArrowUp')
+    const last = cards().length - 1
+    expect(at()).toEqual([last, last, last])
+    await key('Home')
+    expect(at()).toEqual([0, 0, 0])
+    expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
+  })
+
+  it('moves past the tab style cards without choosing one, so customized values stay until Enter, Space or a click', async () => {
+    await mountOptions('textEditor.editorTabAndStatusBar')
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Active tab emphasis style"] [role="radio"]')]
+    const wash = () => host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.activeWashOpacity"]')!
+    const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const chosen = () => cards().findIndex(card => card.getAttribute('aria-checked') === 'true')
+    const stops = () => cards().flatMap((card, index) => card.tabIndex === 0 ? [index] : [])
+    const first = chosen(), next = (first + 1) % cards().length
+    await act(async () => { setInputValue(wash(), '16') })
+    await act(async () => { cards()[first].focus() })
+    await key('ArrowDown')
+    expect([document.activeElement, chosen(), stops(), wash().value]).toEqual([cards()[next], first, [next], '16'])
+    await key('ArrowUp')
+    await key('End')
+    expect([document.activeElement, chosen(), wash().value]).toEqual([cards().at(-1), first, '16'])
+    // Leaving the group returns the tab stop to the chosen card.
+    await act(async () => { wash().focus() })
+    expect(stops()).toEqual([first])
+    await act(async () => { cards()[first].focus() })
+    await key('ArrowDown')
+    await act(async () => { cards()[next].click() })
+    expect([chosen(), stops()]).toEqual([next, [next]])
+  })
+
+  it('gives the focus to what is next when an action of the Remote Execution Host takes its button away or disables it', async () => {
+    const client = (letter: string) => ({ label: letter, thumbprintSha256: letter.repeat(64), expiresAtUtc: '2027-01-01T00:00:00Z' })
+    let pairedClients = [client('a'), client('b')]
+    const policy = { bindAddress: '127.0.0.1', port: 47921, mode: 'userSession', allowLanBind: false, allowRemoteWinForms: false, allowExecuteProcess: false, maxConcurrentRuns: 2, maxRunDurationSeconds: 1800, allowedRoots: ['C:/X', 'C:/Y'] }
+    const status = () => ({ ok: true, value: { supported: true, enabled: false, installed: true, running: false, pairingArmed: false, policy, pairedClients, revokedCount: 0 } })
+    const save = deferred<ReturnType<typeof status>>()
+    vi.stubGlobal('varia', { ssisStudio: {
+      getLocalRemoteHostStatus: async () => status(),
+      updateLocalRemoteHostPolicy: () => save.promise,
+      armLocalRemoteHostPairing: async () => ({ ok: true, value: { pairingUri: 'varia-pair://x', expiresAtUtc: '2027-01-01T00:00:00Z' } }),
+      revokeLocalRemoteHostClient: async (thumbprint: string) => { pairedClients = pairedClients.filter(item => item.thumbprintSha256 !== thumbprint); return status() }
+    } })
+    try {
+      await act(async () => { root.render(createElement(SsisRemoteHostSection, { platform: 'win32' })) })
+      const input = () => host.querySelector<HTMLInputElement>('#ssis-rhost-root-input')!
+      const named = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
+      // Chromium drops the focus from a control that is disabled, and the dialog takes it; happy-dom keeps it there.
+      host.tabIndex = -1
+      const settle = () => { if (document.activeElement!.matches(':disabled')) host.focus() }
+      const press = async (button: HTMLElement) => { await act(async () => { button.focus() }); await act(async () => { button.click(); await Promise.resolve(); settle() }); return document.activeElement }
+      await act(async () => { setInputValue(input(), 'C:/Z') })
+      expect(await press(named('Add Root'))).toBe(input())
+      expect(await press(named('Remove allowed root C:/X'))).toBe(named('Remove allowed root C:/Y'))
+      expect(await press(named('Remove allowed root C:/Z'))).toBe(named('Remove allowed root C:/Y'))
+      expect(await press(named('Remove allowed root C:/Y'))).toBe(input())
+
+      expect(await press(named('Save Policy'))).toBe(host)
+      await act(async () => { save.resolve(status()) })
+      expect(document.activeElement).toBe(named('Save Policy'))
+      expect(await press(named('Refresh Status'))).toBe(named('Refresh Status'))
+      expect(await press(named('Generate Pairing Code'))).toBe(named('Copy Pairing URI'))
+
+      const revoke = (letter: string) => host.querySelector<HTMLButtonElement>(`[data-testid="ssis-rhost-revoke-${letter.repeat(64)}"]`)!
+      expect(await press(revoke('a'))).toBe(named('Cancel'))
+      expect(await press(named('Cancel'))).toBe(revoke('a'))
+      await press(revoke('a'))
+      expect(await press(named('Confirm Revoke'))).toBe(revoke('b'))
+      await press(revoke('b'))
+      expect(await press(named('Confirm Revoke'))).toBe(named('Copy Pairing URI'))
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('chooses the run mode of the Remote Execution Host with the arrow keys, and asks for the account only a service has', async () => {

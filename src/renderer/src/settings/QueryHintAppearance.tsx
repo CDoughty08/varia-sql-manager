@@ -1,14 +1,14 @@
 import { queryHintCatalog } from '../../../shared/query-hints/catalog'
 import { settingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { hintAppearanceControls, sharedHintText } from '../../../shared/settings/query-hint-appearance'
-import { activeHintIds, activeHintSettings, hintAppearanceKey, hintAppearanceOptions, hintStyles, isHintColor, type ActiveHintId, type HintAppearanceId } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintAppearanceKey, hintAppearanceOptions, hintStyles, type ActiveHintId, type HintAppearanceId } from '../../../shared/settings/query-hints'
 import { alpha, canonical, composite, contrast, hexColor } from '../../../shared/theme/color'
 import { formatHint, resolveHintAppearance } from '../../../shared/theme/query-hints'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import type { ThemeType } from '../../../shared/theme/types'
 import Icon from '../Icon'
 import { controlId } from './PropertyGrid'
-import type { OptionsDraft, SettingRow } from './options-form'
+import { valueProblem, type OptionsDraft, type SettingRow } from './options-form'
 import type { QueryHintDraft } from './query-hint-draft'
 
 export const hintAppearancePage = 'textEditor.queryHints.appearance'
@@ -52,13 +52,15 @@ interface Props {
   onSelect(id: LabelId): void
   onChange(key: SettingKey, value: string): void
   onFocus(key: SettingKey): void
+  /** A typed color's field lost the focus: the dialog checks it, as it does its own rows. */
+  onBlur(key: SettingKey): void
   onHover(key: SettingKey): void
   onLeave(key: SettingKey): void
   onReset(): void
 }
 
 /** All fields use the same draft keys and focus targets as Search and Modified. Only the selected label mounts. */
-export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChange, onFocus, onHover, onLeave, onReset }: Props) {
+export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChange, onFocus, onBlur, onHover, onLeave, onReset }: Props) {
   const hint = queryHintCatalog[id]
   const values = hints.values
   const appearance = resolveHintAppearance(id, values)
@@ -88,7 +90,7 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
     const key = hintAppearanceKey(id, option), field = controlId(key)
     const control = hintAppearanceControls[option]
     const text = String(draft[key]), color = appearance[option]
-    const error = errors.get(key) ?? (text && !isHintColor(text) ? 'Enter #RRGGBB or clear the color.' : undefined)
+    const error = errors.get(key) ?? valueProblem(settingDef(key), text)
     const theme = themes[type]
     const foreground = hexColor(color), background = hexColor(theme.colors['editor.background'])
     const softFill = appearance.style === 'softFill'
@@ -99,18 +101,23 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
     return <div className="options-hint-theme" role="group" aria-label={name + ' preview'} {...events(key)}>
       <div className="options-hint-theme-head">
         <label htmlFor={field}>{control.label}</label>
-        <span className="options-hint-contrast" id={field + '-ratio'} data-low={low || undefined} aria-live="polite">
-          {low && <Icon name="warning" />}{low ? 'Low contrast' : 'Contrast'} {ratio.toFixed(2)}:1
+        {/* The problem takes the contrast's place, so a wrong color moves nothing below it. */}
+        <span className="options-hint-verdict" aria-live="polite">
+          {error
+            ? <span className="options-field-error" id={field + '-error'} title={error}>{error}</span>
+            : <span className="options-hint-contrast" id={field + '-ratio'} data-low={low || undefined}>
+              {low && <Icon name="warning" />}{low ? 'Low contrast' : 'Contrast'} {ratio.toFixed(2)}:1
+            </span>}
         </span>
       </div>
       <div className="options-hint-color">
         <input type="color" className="ui-field" value={color} aria-label={`Pick ${name} theme color`}
-          aria-describedby={field + '-ratio'} onFocus={() => onFocus(key)} onChange={event => onChange(key, event.target.value)}
+          aria-describedby={error ? undefined : field + '-ratio'} onFocus={() => onFocus(key)} onChange={event => onChange(key, event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation() }} />
         <input type="text" className="ui-field" id={field} data-setting={key} value={text} autoComplete="off" spellCheck={false}
           maxLength={control.maxLength} placeholder={color} aria-invalid={error ? true : undefined} aria-errormessage={error ? field + '-error' : undefined}
-          aria-describedby={field + '-ratio'} aria-description={settingDef(key).description}
-          onFocus={() => onFocus(key)} onChange={event => onChange(key, event.target.value)} />
+          aria-describedby={error ? undefined : field + '-ratio'} aria-description={settingDef(key).description}
+          onFocus={() => onFocus(key)} onBlur={() => onBlur(key)} onChange={event => onChange(key, event.target.value)} />
         <button type="button" className="ui-button icon-button options-row-reset" disabled={!text} title="Use theme color"
           aria-label={`Reset ${name} theme color`} onClick={event => { event.currentTarget.parentElement?.querySelector<HTMLElement>('[data-setting]')?.focus(); onChange(key, '') }}><Icon name="discard" /></button>
       </div>
@@ -121,7 +128,6 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
           {formatHint(hint.sample, appearance.style)}
         </span>
       </div>
-      {error && <span className="options-field-error" id={field + '-error'}>{error}</span>}
     </div>
   }
 

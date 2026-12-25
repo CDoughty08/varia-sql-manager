@@ -408,6 +408,19 @@ describe('Shortcuts page', () => {
       expect(document.activeElement).toBe(button(name))
     }
   })
+  it('gives the focus to the search box when Clear filters goes with the empty table', async () => {
+    await render()
+    const clear = async () => { await act(() => { button('Clear filters')!.focus() }); await click(button('Clear filters')); return document.activeElement }
+    const box = () => q<HTMLInputElement>('input[aria-label="Search shortcuts"]')
+    await search('no such command')
+    expect(await clear()).toBe(box())
+    expect(box()!.value).toBe('')
+    // Recording keys had taken the box's place.
+    await click(button('Record Keys'))
+    await press(q('#shortcuts-record')!, { key: 'F9', code: 'F9', ctrlKey: true, altKey: true, shiftKey: true })
+    expect(await clear()).toBe(box())
+    expect(box()).not.toBeNull()
+  })
   it('refuses a key Assign may not take, and opens the conflict sheet for one in use', async () => {
     await render()
     await search('file.saveAs')
@@ -603,6 +616,8 @@ describe('Shortcuts page', () => {
     await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { initial: emptyShortcutFile }) })))
     await press(host.querySelectorAll<HTMLElement>('tr.shortcuts-gesture')[1], { key: 'Enter', code: 'Enter' })
     expect(host.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Mouse')
+    // The row went with the table.
+    expect(document.activeElement).toBe(host.querySelector('[role="radio"][aria-checked="true"]'))
   })
   it('keeps one tab stop on a gesture row when a search names only a gesture', async () => {
     // #294
