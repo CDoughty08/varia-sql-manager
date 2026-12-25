@@ -115,6 +115,8 @@ describe('Job History rules', () => {
   })
   it('ask before cancelling, naming the job, its user and its age', () => {
     expect(cancelQuestion(row({ mine: false, user: 'ana@example.com' }), '12 minutes ago')).toBe('Cancel job job_1 started by ana@example.com 12 minutes ago?')
+    expect(cancelQuestion(row(), '7 minutes ago')).toBe('Cancel job job_1, started 7 minutes ago?')
+    expect(cancelQuestion(row())).toBe('Cancel job job_1?')
     expect(cancelQuestion(row({ mine: false }))).toBe('Cancel job job_1 started by another user?')
     expect(cancelQuestion(row({ jobId: 'x'.repeat(50) }))).toBe(`Cancel job ${'x'.repeat(39)}…?`)
     expect([agoText(0, 500), agoText(0, 30_000), agoText(0, 60_000), agoText(0, 720_000), agoText(0, 3_600_000), agoText(0, 3 * 86_400_000)])
@@ -128,7 +130,7 @@ describe('Job History rules', () => {
     expect(rerunQuestion(row({ statement: 'DROP_TABLE' }))).toBe('Re-run job job_1? Its DROP_TABLE may change tables or data again.')
     expect(rerunQuestion(row({ statement: undefined }))).toBe('Re-run job job_1? BigQuery did not say what kind of statement it is.')
     expect(rerunAsks(row({ statement: 'SELECT', mine: false }))).toBe(true)
-    expect(rerunQuestion(row({ statement: 'DELETE' }), '2 hours ago')).toBe('Re-run job job_1 2 hours ago? Its DELETE changes table data again.')
+    expect(rerunQuestion(row({ statement: 'DELETE' }), '2 hours ago')).toBe('Re-run job job_1, started 2 hours ago? Its DELETE changes table data again.')
     expect(rerunQuestion(row({ statement: 'SCRIPT', mine: false, user: 'ana@example.com' }))).toBe('Re-run job job_1 started by ana@example.com? It is a script, which may change table data. It runs as you.')
     const request = { prompt: { kind: 'threshold' as const, bytes: 2 ** 40 }, connection: 'acme', thresholdBytes: 2 ** 30, prices: true }
     expect(costPromptText({ ...request, rerunOf: 'job_1' })).toMatchObject({ title: 'Re-run this job?', sentence: expect.stringMatching(/^Re-running job job_1 will process 1\.00 TiB/) })
@@ -1097,7 +1099,7 @@ describe('Job History documents', () => {
     grid.select(cells({ statement: 'MERGE' }))
     await settled()
     await service.openSql(id, true)
-    expect(service.get(id)?.confirm).toMatchObject({ action: 'rerun', question: expect.stringMatching(/^Re-run job job_1 .+ ago\? Its MERGE changes table data again\.$/) })
+    expect(service.get(id)?.confirm).toMatchObject({ action: 'rerun', question: expect.stringMatching(/^Re-run job job_1, started .+ ago\? Its MERGE changes table data again\.$/) })
     expect(execute).toHaveBeenCalledTimes(1)
   })
   it('act on the pressed row when a menu opens on a row other than the active one', async () => {

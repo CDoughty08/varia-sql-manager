@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadingText, loadOffer, previewCapped, truncationText, windowedFullText, windowedText } from '../src/renderer/src/grid/ResultGrid'
+import { loadingText, loadOffer, plainNote, previewCapped, truncationText, windowedFullText, windowedNoRoomText, windowedText } from '../src/renderer/src/grid/ResultGrid'
 
 const GiB = 1024 ** 3
 const now = { usedBytes: 0, globalBytes: 1 * GiB, queryBytes: GiB / 2, generation: 1, seq: 4 }
@@ -15,6 +15,15 @@ describe('the truncation strip\'s budget figure', () => {
     expect(text).toContain('(8,192 MB)')
     expect(text).not.toContain('(1,024 MB)')
     expect(truncationText({ truncated: 'queryBudget', rowsStored: 10, rowsRead: 20, budget: { ...now, stoppedBytes: 4 * GiB } })).toContain('(4,096 MB)')
+  })
+
+  it('is a plain description for a windowed result and what is on its way, a warning only for missing rows', () => {
+    for (const text of [windowedText, windowedFullText, windowedNoRoomText]) expect(plainNote(text, undefined)).toBe(true)
+    const progress = loadingText('loading', { rowsAvailable: 1, rowsTotal: 9, residence: 'memory' })
+    expect(plainNote(progress, progress)).toBe(true)
+    expect(plainNote(truncationText({ truncated: 'rowLimit', rowsStored: 0, rowsRead: 500, residence: 'remote', rowsAvailable: 100 }), undefined)).toBe(false)
+    expect(plainNote('Showing the first 4,095 rows as columns. ' + windowedText, undefined)).toBe(false)
+    expect(plainNote(undefined, undefined)).toBe(false)
   })
 
   it('says a windowed BigQuery result is capped at the rows a grid reads or the rows-kept limit, never that 0 rows are shown', () => {

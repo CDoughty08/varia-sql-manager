@@ -74,6 +74,10 @@ export const windowedText = 'This result is windowed in BigQuery: rows are read 
 export const windowedFullText = 'This result is windowed in BigQuery: rows are read as you scroll. It is too large to load into the result memory free now; load a sample, or close other results to make room.'
 /** The same where no sample can be made (a Peek card, a grid of another window). */
 export const windowedNoRoomText = 'This result is windowed in BigQuery: rows are read as you scroll. It is too large to load into the result memory free now; close other results to make room.'
+/** The strip's normal states, drawn as a description: the result is windowed, or a load, sample or re-run is on its way
+ *  (`progress`). The warning color is left for rows that are missing. */
+export const plainNote = (note: string | undefined, progress: string | undefined): boolean =>
+  note !== undefined && (note === progress || note === windowedText || note === windowedFullText || note === windowedNoRoomText)
 /** What runs over a windowed result, as its strip shows it: a load into memory (`loading`), a sample (`sample`) or a re-run
  *  (`rerun`), each with its stopping state, or nothing (''). */
 export type LoadingState = '' | 'loading' | 'stopping' | 'sample' | 'sampleStopping' | 'rerun' | 'rerunStopping'
@@ -555,7 +559,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote
-  const plain = note !== undefined && note === truncation && previewCapped(truncated)
+  const plain = plainNote(note, loadNote) || note !== undefined && note === truncation && previewCapped(truncated)
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.
   return <GridShell whitespace={whitespace} mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}

@@ -2096,6 +2096,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .profile-card.current::after { opacity: 0.6; }
 .profile-card-title { display: flex; gap: 8px; justify-content: space-between; min-width: 0; }
 .profile-card-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }
+/* A long type (STRUCT<…>) is cut, with the whole of it in its tooltip, so the name always shows. */
+.profile-card-title > .profile-type { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .profile-card-title span, .profile-caption, .profile-pending { color: var(--varia-descriptionForeground); white-space: nowrap; }
 .profile-figures { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; margin: 3px 0 0; }
 .profile-figures > div { display: contents; }
@@ -15647,7 +15649,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-plan-child-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; flex: none; }
 
 .connection-modal.sub-dialog.bq-save-table-dialog, .connection-modal.sub-dialog.bq-time-travel-dialog { width: min(540px, calc(100vw - 48px)); }
-.bq-save-table-dialog .sub-dialog-body { min-height: 0; overflow: auto; }
+/* Held at its top rather than centered, where its tallest form (a clone at a custom time) about centers: what a choice adds comes in below. */
+.connection-modal.sub-dialog.bq-time-travel-dialog { --bq-tt-top: max(20px, calc(50vh - 260px)); align-self: start; margin-top: var(--bq-tt-top); max-height: calc(100vh - var(--bq-tt-top) - 20px); }
+:is(.bq-save-table-dialog, .bq-time-travel-dialog) .sub-dialog-body { min-height: 0; overflow: auto; }
 .bq-truncate-warning { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--varia-warningForeground); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); }
 .bq-truncate-warning .checkbox-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .bq-truncate-warning .checkbox-label > input[type="checkbox"] { margin: 0; flex: none; }
@@ -15661,7 +15665,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-tt-preset:hover { border-color: var(--varia-focusBorder); }
 .bq-tt-preset.active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .bq-tt-preview-wrap { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-.bq-tt-preview { margin: 0; padding: 8px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; }
+.bq-tt-preview { margin: 0; padding: 8px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; word-break: break-word; height: 112px; overflow: auto; }
+.bq-tt-error { min-height: calc(var(--varia-size-xs) * 1.6); }
 
 .bq-windowed-profile { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .bq-windowed-profile-banner { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); }

@@ -27,6 +27,8 @@ export interface DisconnectDocument {
   readonly running: boolean
   /** Its run is still in its checks or prompts: nothing of it was sent. */
   readonly unsent?: boolean
+  /** What runs is a BigQuery job, which the session prompt offers to leave running. */
+  readonly job?: boolean
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly DisconnectMultiTarget[]
   readonly runningConnectionIds?: readonly string[]
@@ -260,7 +262,7 @@ export class DisconnectCoordinator {
         const queries = idsOf(leaving.flatMap(item => item.queries))
         const multi = new Set(idsOf(leaving.flatMap(item => item.runningMulti)))
         const choice = queries.length ? await host.confirm({
-          servers: leaving.map(({ targetId, name, queries }) => ({ targetId, name, tabs: queries.map(({ id, name, dirty, running, unsent }) => ({ id, name, dirty, running: running && !unsent, ...unsent ? { unsent: true as const } : {} })) })),
+          servers: leaving.map(({ targetId, name, queries }) => ({ targetId, name, tabs: queries.map(({ id, name, dirty, running, unsent, job }) => ({ id, name, dirty, running: running && !unsent, ...unsent ? { unsent: true as const } : running && job ? { job: true as const } : {} })) })),
           ...folder !== undefined ? { folder } : {}
         }) : 'keep-tabs'
         if (choice === 'cancel') { all({ status: 'cancelled' }); return }

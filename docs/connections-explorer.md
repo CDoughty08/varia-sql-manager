@@ -247,8 +247,9 @@ When queries are attached, Disconnect asks to keep their tabs, close query tabs 
   edited by then, its server disconnects and that server's query tabs stay open.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay
   saved if a later choice is cancelled.
-- Running queries need an explicit cancellation choice (completed statements may already have taken effect). An active
-  restore or document Apply must finish or be stopped first.
+- Running queries need an explicit cancellation choice (completed statements may already have taken effect). A running
+  BigQuery job can be left running instead ([The prompt](bigquery.md#re-attaching-to-jobs)). An
+  active restore or document Apply must finish or be stopped first.
 - **Keep Tabs** retains text, dirty state, database, remembered target and available completed results. **Close Query
   Tabs** leaves custom-document drafts open.
 - A query disconnected through its own command keeps its target label but is not reattached by a later server reconnect.

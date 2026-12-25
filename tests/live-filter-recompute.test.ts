@@ -76,6 +76,10 @@ describe('Live filter recompute & UI interaction regressions', () => {
       await settled()
     })
 
+    // Until the first answer the page says it is reading, on the status line that keeps the grid in place and in the list.
+    expect(host.querySelector('.bq-jobs-status > p')?.textContent).toBe('Reading jobs…')
+    expect(host.querySelector('.agent-jobs-empty')?.textContent).toContain('Reading jobs…')
+
     const search = document.getElementById(`${id}-jobs-search`) as HTMLInputElement
     const statements = document.getElementById(`${id}-jobs-statements`) as HTMLInputElement
     const clearBtn = host.querySelector<HTMLButtonElement>('button.ssis-filter-clear')!

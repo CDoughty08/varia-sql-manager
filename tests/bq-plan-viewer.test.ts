@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1279,8 +1280,12 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     await flush()
 
     const saveDialog = document.body.querySelector('.bq-save-table-dialog')!
-    expect(saveDialog.textContent).toContain('copies full query destination table')
+    expect(saveDialog.textContent).toContain('copies the whole result')
     expect(saveDialog.textContent).toContain('grid shows 50 of 500 total rows')
+    // The footer says what it costs in words that fit, with its tooltip in case they do not.
+    const footer = saveDialog.querySelector('.sub-dialog-status')!
+    expect([footer.textContent, footer.getAttribute('title')]).toEqual(Array(2).fill('Free: BigQuery copies the result, no query runs.'))
+    expect(saveDialog.textContent).not.toMatch(/WRITE_|requery|destination table/)
 
     const projInput = saveDialog.querySelector<HTMLInputElement>('input[maxlength="128"]')!
     const dsInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="analytics"]')!
@@ -1674,6 +1679,29 @@ describe('QOL-24 Time Travel helper SQL generation, case sensitivity & live cloc
     expect(dialog.textContent).toContain('7-day')
   })
 
+  it('keeps the timestamp field and the preview in place while the time is typed', async () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
+    await mount(createElement(TimeTravelDialogContent, {
+      request: { connectionId: '00000000-0000-4000-8000-000000000001', project: 'varia-alpha', dataset: 'sales', table: 'orders', initialMode: 'clone', maxTimeTravelHours: 168 }, nowMs: now, onOpenSql: vi.fn(), onClose: vi.fn()
+    }))
+    const dialog = document.body.querySelector('.bq-time-travel-dialog')!
+    await act(async () => { [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Custom UTC…')!.click() })
+    const layout = () => [...dialog.querySelector('.property-grid')!.children].map(child => child.className)
+    const input = dialog.querySelector<HTMLInputElement>('input[placeholder="YYYY-MM-DD HH:MM:SS"]')!, valid = layout()
+    const error = document.getElementById(input.getAttribute('aria-describedby')!)!
+    expect(error.textContent).toBe('')
+    await act(async () => { setInputValue(input, '2026-12-1') })
+    expect(error.textContent).toContain('Enter a valid UTC date and time')
+    expect(layout()).toEqual(valid)
+    await act(async () => { setInputValue(input, '2026-12-14 11:00:00'); setInputValue([...dialog.querySelectorAll<HTMLInputElement>('input')].at(-1)!, '') })
+    expect(dialog.textContent).toContain('Enter a valid destination table name.')
+    expect(layout()).toEqual(valid)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.bq-tt-preview \{[^}]*[; ]height: \d+px;[^}]*overflow: auto;/m)
+    expect(css).toMatch(/^\.bq-tt-error \{ min-height: /m)
+    expect(css).toMatch(/\.bq-time-travel-dialog \{[^}]*align-self: start;/)
+  })
+
   it('enables BigQuery time-travel commands in explorerContribution without requiring queries', async () => {
     const expCmds = new CommandService()
     const openTt = vi.fn()
@@ -1787,10 +1815,10 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     await flush()
 
     expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }))
-    expect(host.textContent).toContain('Profiles all 5,000 destination rows (grid displays 100)')
+    expect(host.textContent).toContain('It covers all 5,000 rows (the grid shows 100)')
     expect(host.textContent).toContain('payload_json')
 
-    const runBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn.click() })
     await flush()
 
@@ -1801,6 +1829,9 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     }))
     expect(host.textContent).toContain('order_id')
     expect(host.textContent).toContain('Complex type (JSON): null count only')
+    // A STRUCT's type can be far longer than its card: it is cut there, with the whole of it in its tooltip.
+    expect([...host.querySelectorAll('.profile-type')].map(type => type.getAttribute('title'))).toEqual(['INT64', 'JSON'])
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.profile-card-title > \.profile-type \{[^}]*max-width: 60%; overflow: hidden; text-overflow: ellipsis;/m)
     expect(host.textContent).toContain('Scanned 19.07 MiB · Billed 20.00 MiB (')
     // Today's Spend incremented by billed profile job!
     expect(spend.getSnapshot().totalBytesBilled).toBe(20_971_520)
@@ -1865,14 +1896,14 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(profileRpc).toHaveBeenCalledTimes(1)
 
     // Execute, click Re-run, re-execute, then narrow to [1] -> MUST reuse paid cache with 0 extra calls!
-    const runBtn1 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn1 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn1.click() })
     expect(mounted.host.textContent).toContain('Scanned 4.00 KiB · 2 columns')
     expect(mounted.host.textContent).not.toContain('Billed')
     const rerunBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Re-run')!
     await act(async () => { rerunBtn.click() })
     await act(async () => { vi.advanceTimersByTime(360); await Promise.resolve() })
-    const runBtn2 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn2 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn2.click(); await Promise.resolve() })
     const callsAfterSecondRun = profileRpc.mock.calls.length
 
@@ -1915,7 +1946,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       resultId: 22, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(), api
     }), { bigQuerySpend: spend })
     await flush()
-    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn.click() })
 
     // Change selection to uncovered [0, 1] while billed run for [0] is in flight: Stop MUST stay visible & cancel!
@@ -2028,7 +2059,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       vi.useRealTimers()
       await flush()
 
-      const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement
+      const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement
       expect(runBtn).toBeTruthy()
       await act(async () => { runBtn.click() })
       expect(profileRpc.mock.calls.filter(c => c[0].dryRun === false)).toHaveLength(1)
@@ -2088,7 +2119,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      const run2 = [...view2.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement
+      const run2 = [...view2.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement
       await act(async () => { run2.click() })
       // Unmount mid-run (0 cancels), then settle with error while unmounted -> NotificationService fires!
       cleanups.pop()!()
@@ -2119,7 +2150,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }))
       await flush()
-      await act(async () => { ([...view3.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view3.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       // Unmount and remount STILL mid-run
       cleanups.pop()!()
       const view3Remounted = await mount(createElement(WindowedProfileView, {
@@ -2154,7 +2185,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }))
       await flush()
-      await act(async () => { ([...view4.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view4.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       cleanups.pop()!()
       expect(cancelSpy).toHaveBeenCalledTimes(0)
       releaseWindowedProfiles([{ generation: 1, resultId: 10 }])
@@ -2169,7 +2200,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }))
       await flush()
-      await act(async () => { ([...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       const stop5 = [...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Stop') as HTMLButtonElement
       await act(async () => { stop5.click() })
       expect(stop5.textContent).toBe('Stopping…')
@@ -2235,7 +2266,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       }))
       await flush()
       // 1. Run on [0] and let it fail
-      await act(async () => { ([...view6.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view6.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       await flush()
       expect(view6.host.querySelector('[role="alert"]')?.textContent).toContain('Query exceeded limit for bytes billed.')
       // 2. Widen to [0, 1] -> alert clears and [0, 1] estimate renders
@@ -2291,7 +2322,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: changedColsRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      await act(async () => { ([...view7.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view7.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       // Widen columns mid-run on the same mounted view, then fail the [0] run
       await act(async () => {
         view7.root.render(createElement(WorkbenchProvider, {
@@ -2331,7 +2362,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: remountDiffRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      await act(async () => { ([...view8.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view8.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       cleanups.pop()!()
       const view8Remounted = await mount(createElement(WindowedProfileView, {
         connectionId: '00000000-0000-4000-8000-000000000001',
@@ -2371,7 +2402,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: widenedSuccessRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      await act(async () => { ([...view9.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view9.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       // Widen columns mid-run to [0, 1] before the [0] billed run finishes
       await act(async () => {
         view9.root.render(createElement(WorkbenchProvider, {
@@ -2515,7 +2546,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       api: { bigQueryWindowedProfile: profileRpc }
     }))
     await flush()
-    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn.click() })
     await flush()
     expect(mounted.host.textContent).toContain('region')

@@ -847,7 +847,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisLongRuns = ssisStudio.useLongRuns(longRuns)
   const disconnectPrompts = new DisconnectPromptService()
   const disconnectCoordinator = createDisconnectCoordinator({
-    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts,
+    connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts, closeRunningJob: () => settings.get('queryExecution.bigQuery.closeRunningJob'),
     detached: (targetId, handle) => targets.detached(targetId, handle),
     closeQueries: plan => files.closeDisconnectedQueries(plan, approved => documents.closeDisconnectedQueries(approved))
   })

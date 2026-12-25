@@ -106,7 +106,7 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
     <div className="connection-heading"><h2 id={titleId}>{labelPrefix && <span className="visually-hidden">{labelPrefix}: </span>}{title}</h2></div>
     <div className="sub-dialog-body" role={scrollLabel ? 'region' : undefined} aria-label={scrollLabel} tabIndex={scrollLabel ? 0 : undefined}>{children}</div>
     <DialogFooter wrap={inline}
-      status={<span className="sub-dialog-status">{status}</span>}
+      status={<span className="sub-dialog-status" title={typeof status === 'string' ? status : undefined}>{status}</span>}
       trailing={<>
         <button className={destructive ? 'danger' : 'primary'} type="submit" disabled={okDisabled}>{okLabel}</button>
         {alternative && <button type="button" onClick={alternative.run}>{alternative.label}</button>}

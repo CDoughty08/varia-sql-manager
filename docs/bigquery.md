@@ -441,7 +441,8 @@ In the workbench:
   principal's job, one Stop cancelled or one whose results are gone is dropped. Each job is tried once per connection.
 - **The prompt.** Closing a tab, Change Connection, Disconnect, a location switch or quitting asks about a tab that
   holds a job it runs, follows or left running, naming how long it ran and its estimate (with dollars unless Show cost as
-  is Bytes only): Cancel the job, Leave it running, or Don't close (the default). It never
+  is Bytes only): Cancel the job, Leave it running, or Don't close (the default). Object Explorer's Disconnect asks about
+  its query tabs first, and says there that this choice comes next, or what a remembered one does. It never
   asks about that tab's transaction: Cancel the job rolls it back, and Leave it running keeps it open in the session.
   When the tab's jobs run outside its session (restored ones not re-attached) and the session itself may hold a
   transaction, Leave it running is followed by the transaction prompt for that session, with Commit available only on an unlocked tab.
@@ -550,7 +551,8 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   table into memory under the budget (REST, or Storage Read when it qualifies; a script statement's rows always through
   REST, which keeps their order), so the in-memory features work on it. Under Maximum rows on an unordered query, Storage
   Read may load a different N-row subset than the windowed grid's block cache showed (Messages notes when this happens);
-  add an `ORDER BY` to keep a fixed order. While it runs the strip counts the rows read and
+  add an `ORDER BY` to keep a fixed order. The strip's windowed and loading notes have the description color; the warning
+  color means rows are missing. While it runs the strip counts the rows read and
   offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading (a placeholder
   bar in each cell, after 300 ms). A refusal part
   way, a failure or Stop (a note in Messages, which stays closed) leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
@@ -749,7 +751,7 @@ Messages).
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
   Compare With… for tables and external tables, and Search Objects' details and billed index build (`BigQueryCostService.prompts`).
   The one exception is opt-in push-down column profiling ([Windowed Push-Down Quick Profiling](#windowed-push-down-quick-profiling)),
-  where the panel's free dry-run estimate and explicit **Run Push-Down Profile** button serve as the approval instead of
+  where the panel's free dry-run estimate and explicit **Run Profile** button serve as the approval instead of
   the connection's Prompt-above threshold.
 
   <a id="where-the-prompt-shows"></a>**Where the prompt shows.** A query tab's prompt (Execute, Job History's Re-run in the tab it opens, a
@@ -1130,7 +1132,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     or CREATE OR REPLACE TABLE, a script, or a statement BigQuery did not name) and when another user ran it (it runs as you); the cost prompts name the job too
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
-  - **Cancel Job…** on a running or pending job asks first ("Cancel job … started by … 12 minutes ago?"), beside its button, then calls
+  - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside its button, then calls
     `bigquery.jobs.cancel`; a notification says what came of it. Cancelling another user's job needs `bigquery.jobs.update`; a refusal greys it for the
     connection, with the reason.
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console
@@ -1171,7 +1173,7 @@ Moving the caret, switching tabs, closing the plan tab or disconnecting while th
 
 ## Time Travel Helper (`FOR SYSTEM_TIME AS OF`)
 
-- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, freezing each clicked preset timestamp to match the SQL preview verbatim while re-validating against the live clock on Open) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset.
+- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, freezing each clicked preset timestamp to match the SQL preview verbatim while re-validating against the live clock on Open) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset. The dialog keeps its top edge, a line for errors and a preview of fixed height that scrolls, so nothing moves while a time is typed.
 
 ## Windowed Push-Down Quick Profiling
 
@@ -1179,7 +1181,7 @@ The profile summary shows bytes scanned and, when reported, bytes billed for the
 
 - **`bigquery.windowedProfile` (query lane, cancellable via `varia:bigquery-profile-cancel`):** Opening **Column profile** on a windowed BigQuery result (`residence === 'remote'`) replaces the in-memory `results.profile` scan with a two-step opt-in push-down flow over the full unexpired query destination table (disclosed when `MaxRows < TotalRows`):
   1. **Free `dryRun` estimate (`dryRun: true`, 30 s deadline):** Debounced by 350 ms and skips `tables.get` (missing/expired tables still map to `REMOTE_EXPIRED`). Reports estimated bytes processed (and cost when pricing is enabled), the column count (strictly capped at `limits.profile.maxColumns = 32`), and any complex columns whose stats are skipped.
-  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Push-Down Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first, so the connection's Prompt-above threshold does not apply). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** (and cancels automatically on result release, re-execute, or tab close), and survives pane switches both while running and once finished (caching the paid result across pane switches and narrowing column selections, reporting failures or cancellations via notifications when the pane is hidden or showing different columns, and showing an info notice if a billed run finishes while the panel is visible on wider or different columns). If a billed run fails after `jobs.insert` or with `BigQueryJobMayExist`, the backend dispatches a best-effort `jobs.cancel`, includes `(BigQuery job <id>)` in the error, and still records billed bytes in **Today's Spend** via `JobSettled` (completed runs record directly in **Today's Spend**).
+  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first, so the connection's Prompt-above threshold does not apply). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** (and cancels automatically on result release, re-execute, or tab close), and survives pane switches both while running and once finished (caching the paid result across pane switches and narrowing column selections, reporting failures or cancellations via notifications when the pane is hidden or showing different columns, and showing an info notice if a billed run finishes while the panel is visible on wider or different columns). If a billed run fails after `jobs.insert` or with `BigQueryJobMayExist`, the backend dispatches a best-effort `jobs.cancel`, includes `(BigQuery job <id>)` in the error, and still records billed bytes in **Today's Spend** via `JobSettled` (completed runs record directly in **Today's Spend**).
 
 ## Errors
 

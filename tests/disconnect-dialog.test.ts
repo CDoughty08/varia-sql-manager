@@ -89,6 +89,26 @@ describe('disconnect dialog', () => {
     expect(text).toContain('nothing of them runs')
     expect(text).not.toContain('running')
   })
+  it('says what becomes of a running BigQuery job: asked next, or as remembered, never that it is canceled when it may be left running', async () => {
+    const jobs: DisconnectPromptServer = { targetId: 'target-q', name: 'varia-emulator', tabs: [{ id: 'query-q', name: 'Scan.sql', dirty: false, running: true, job: true }] }
+    const ask = 'You choose next whether to cancel a running BigQuery job or leave it running.', canceled = 'Running queries are canceled once you confirm.'
+    const view = await mount({ servers: [jobs] }), text = () => view.dialog().textContent!
+    expect(text()).toContain('Scan.sql — running')
+    expect(text()).toContain(ask)
+    expect(text()).not.toContain(canceled)
+    // Its transaction goes with the job, so nothing else is asked.
+    expect(text()).not.toContain('open transactions')
+    const next = async (asked: DisconnectPromptRequest) => act(async () => { void view.service.request(asked); view.button('Cancel').click() })
+    await next({ servers: [jobs], jobs: 'leave' })
+    expect(text()).toContain('Running BigQuery jobs are left running, as you chose before.')
+    await next({ servers: [jobs], jobs: 'cancel' })
+    expect(text()).toContain('Running BigQuery jobs are canceled, as you chose before.')
+    // Beside another running query the next box asks whatever was remembered.
+    await next({ servers: [production, jobs], jobs: 'leave' })
+    expect(text()).toContain(canceled)
+    expect(text()).toContain(ask)
+    expect(text()).toContain('open transactions')
+  })
   it.each(['Escape', 'Enter'])('focuses Cancel, cancels safely on %s and restores origin focus', async key => {
     const view = await mount()
     expect(document.activeElement).toBe(view.button('Cancel'))

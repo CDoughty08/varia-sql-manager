@@ -155,6 +155,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   }
 
   const sameAsDefaultProject = trimmedProject === request.defaultProject
+  const source = `${request.sourceLabel} — copies the whole result${request.fullTableNote ? ` (${request.fullTableNote})` : ''}`
   const displayDest = `${trimmedProject || '<project>'}.${trimmedDataset || '<dataset>'}.${trimmedTable || '<table>'}`
 
   return <SubDialog
@@ -165,15 +166,11 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
     onOk={() => void submit()}
     onCancel={onClose}
     className="bq-save-table-dialog"
-    status={submitting ? 'Running free BigQuery copy job… (closing reports completion in notifications)' : 'Zero-requery copy job over the full query destination table (no query bytes billed)'}>
+    status={submitting ? 'You can close this: a notification says how it went.' : 'Free: BigQuery copies the result, no query runs.'}>
     <div className="property-grid">
       <div className="property-row">
         <span className="load-sample-label">Source</span>
-        <span className="load-sample-source">
-          {request.sourceLabel}
-          {' — copies full query destination table'}
-          {request.fullTableNote ? ` (${request.fullTableNote})` : ''}
-        </span>
+        <span className="load-sample-source" title={source}>{source}</span>
       </div>
       <div className="property-row">
         <label htmlFor={projectId}>Project</label>
@@ -204,7 +201,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
         <div className={'bq-truncate-warning' + (isProd ? ' bq-truncate-prod' : '')} role="alert">
           <div className="bq-truncate-warning-head">
             <Icon name="warning" />
-            <strong>{isProd ? `Production connection (${request.environment}): Destructive overwrite` : 'Destructive overwrite (WRITE_TRUNCATE)'}</strong>
+            <strong>{isProd ? `Production connection (${request.environment}): Destructive overwrite` : 'Destructive overwrite'}</strong>
           </div>
           <p>
             {isProd

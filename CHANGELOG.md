@@ -333,6 +333,12 @@
 - **Steady BigQuery Properties:** The tabs and the figures' row are in place from the start, so Preview Rows no longer moves as the properties arrive. Labels is now the last tab.
 - **A first query that runs on BigQuery:** Connecting the untouched first-launch query to BigQuery gives you a GoogleSQL sample instead of a warning about Transact-SQL.
 - **Tidier job details:** A job's error in Job History is the size of the text around it, and a one-line query no longer gets a scrollbar.
+- **Column names stay in the profile:** A column with a long STRUCT or ARRAY type keeps its name in Column Profile, and the cards no longer scroll sideways. Point at the type to read all of it.
+- **A steady Time Travel dialog:** The time you type stays in place when it is wrong or corrected, and choosing another action no longer moves the dialog.
+- **Plain words about cost:** Saving results to a BigQuery table, loading a sample and profiling a windowed result say in short, whole sentences what they do and what is free.
+- **Clearer job questions:** The questions about your own jobs say when they started, such as "Cancel job …, started 7 minutes ago?"
+- **Amber means rows are missing:** The notes that a result is windowed in BigQuery, or loading into memory, are now in the normal text color.
+- **Honest disconnect question:** Disconnecting while a BigQuery job runs says that you choose next whether to cancel it or leave it running, instead of saying it will be canceled.
 
 #### Options, palette and help
 

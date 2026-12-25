@@ -718,6 +718,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const failed = [...review.cancel.uncancellable, ...review.cancel.jobs.filter(job => !job.cancelled).map(job => job.jobId)]
     if (failed.length) this.notifyJobs?.(`${failed.length === 1 ? `BigQuery job ${failed[0]} could not be canceled` : `BigQuery jobs ${failed.join(', ')} could not be canceled`}. Cancel ${failed.length === 1 ? 'it' : 'them'} in BigQuery's job history.`, failed)
   }
+  /** Whether the run a tab shows is a BigQuery job, which the session prompt offers to leave running. A run still in its
+   *  estimate or cost prompt sent nothing, and Preview Rows reads a table without a job: both are stopped like any query. */
+  runsJob(id: string): boolean {
+    const document = this.documents.get(id), connection = document?.connectionId ? this.getConnection(document.connectionId) : undefined, running = this.getSnapshot()[id]?.running
+    if (!running || !isQueryDocument(document) || document?.multiMode || (connection ? connection.providerId !== 'bigquery' : document?.provider !== 'bigquery')) return false
+    return running.kind !== 'estimate' && running.kind !== 'parse' && running.kind !== 'preview' && !running.finished && !this.isGated(id)
+  }
   /**
    * Whether the tab holds a BigQuery job (docs/bigquery.md, The prompt): its query or re-attach runs, it holds job references
    * not yet attached, or a detached job the backend still sees running (`query.session.state`'s `job`, read now). A read that
@@ -728,9 +735,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // Multi-server and cross-engine runs never detach or hold persistent BigQuery jobs: Close/Disconnect/Quit always cancel via query.cancel.
     if (!isQueryDocument(document) || document?.multiMode || (connection ? connection.providerId !== 'bigquery' : document?.provider !== 'bigquery')) return false
     const state = this.getSnapshot()[id]
-    // A run still in its estimate or cost prompt sent nothing: the prompt stops it like any query.
-    // Preview Rows reads a table without a job: it is stopped like any query.
-    if (state?.running && state.running.kind !== 'estimate' && state.running.kind !== 'parse' && state.running.kind !== 'preview' && !state.running.finished && !this.isGated(id)) return true
+    if (this.runsJob(id)) return true
     // A finished job's reference waits only for its results: nothing to cancel or leave running.
     const jobs = (state?.jobs ?? []).filter(job => job.state === 'running')
     if (!jobs.length) return false

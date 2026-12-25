@@ -656,7 +656,7 @@ try {
   await resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Column Profile', exact: true }).click()
   const profilePanel = columnProfile(page)
   await expect(profilePanel).toBeVisible({ timeout: 15000 })
-  const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Push-Down Profile', exact: true })
+  const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Profile', exact: true })
   await expect(runProfileBtn).toBeEnabled({ timeout: 20000 })
   await runProfileBtn.click()
   const profileJobId = await profileStarted.promise
