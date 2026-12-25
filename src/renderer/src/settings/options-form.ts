@@ -44,6 +44,12 @@ export interface SettingRow {
   readonly changed: boolean
   readonly disabled: boolean
 }
+/** A label that repeats its group's name ("Output type · Visibility"), split so a row under that heading can leave the repeat out. */
+export function labelParts(def: SettingDef): { readonly prefix: string; readonly own: string } {
+  const prefix = def.group ? `${def.group} · ` : ''
+  return prefix && def.label.startsWith(prefix) ? { prefix, own: def.label.slice(prefix.length) } : { prefix: '', own: def.label }
+}
+
 export interface RowGroup { readonly label?: string; readonly description?: string; readonly rows: readonly SettingRow[] }
 /** A page as it shows: the provider's rows first (Environment › General's theme note), then its settings by group. */
 export interface PageForm { readonly page: SettingPage; readonly provider?: 'theme'; readonly groups: readonly RowGroup[] }

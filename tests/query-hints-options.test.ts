@@ -181,6 +181,34 @@ describe('Query Hints in Tools › Options', () => {
     return { settings, update, push }
   }
 
+  it('names a row under its hint only by what differs, and narrows a long page to one hint', async () => {
+    await mount('inline')
+    const filter = () => host.querySelector<HTMLInputElement>('#options-hint-filter')
+    const headings = () => [...host.querySelectorAll('.options-group .options-category')].map(item => item.textContent)
+    const label = () => host.querySelector('label[for="setting-' + output.replaceAll('.', '-') + '"]')!
+    const all = headings()
+    expect(all.length).toBeGreaterThan(5)
+    // The hidden part keeps the whole name for screen readers.
+    expect(label().textContent).toBe('Output type · Visibility')
+    expect(label().querySelector('.visually-hidden')?.textContent).toBe('Output type · ')
+    await enter(filter()!, 'Nullability')
+    expect(headings()).toEqual(['Nullability'])
+    expect(host.querySelector('.options-description strong')?.textContent).toBe('Nullability · Visibility')
+    await enter(filter()!, 'all')
+    expect(headings()).toEqual(all)
+    // Another page starts with all its hints, and search results name the hint in full.
+    await enter(filter()!, 'Nullability')
+    await page('statement')
+    expect(filter()!.value).toBe('all')
+    expect(headings().length).toBeGreaterThan(5)
+    await search('Output type')
+    expect(label().querySelector('.visually-hidden')).toBeNull()
+    expect(label().textContent).toBe('Output type · Visibility')
+    await search('')
+    await page('trace')
+    expect(filter()).toBeNull()
+  })
+
   it('previews effective overrides, excludes customizations, stages and undoes a preset and saves once', async () => {
     const { update } = await mount('general', { [engine]: 'always', [ordinal]: 'off' })
     const preview = () => host.querySelector('[aria-label="Preset preview"]')

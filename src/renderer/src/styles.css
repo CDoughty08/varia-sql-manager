@@ -745,6 +745,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-note[data-tone="warning"] { display: flex; align-items: baseline; gap: var(--varia-space-2); color: var(--varia-foreground); }
 .options-note[data-tone="warning"] > [data-icon] { flex: none; color: var(--varia-warningForeground); }
 .options-form { padding: 0 var(--varia-space-4) 18px; }
+.options-form .options-note { margin-inline: 0; }
 .options-search-results { display: flex; flex-direction: column; gap: var(--varia-space-4); }
 .options-search-group { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .options-search-crumb { align-self: flex-start; padding: 2px 0 4px; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-list-highlightForeground); }
@@ -761,7 +762,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-form-row[data-disabled] { color: var(--varia-disabledForeground); }
 .options-row-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .options-row-title { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.options-row-dot { flex: none; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); }
+.options-row-dot { flex: none; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); }
+/* Every dot in Options that marks a change. */
+.options-row-dot, .shortcuts-dot, .mouse-dot[data-on] { background: var(--varia-button-background); }
 .options-row-title > .options-row-dot { position: absolute; inset-inline-start: -10px; }
 .options-label { font-weight: 500; overflow-wrap: anywhere; }
 .options-form-row[data-changed] .options-label { font-weight: 600; }
@@ -809,7 +812,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-sql-preview { margin-top: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-editor-background); }
 .options-sql-preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 6px 12px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .options-sql-preview-code { margin: 0; padding: 12px 14px; overflow-x: auto; font-family: var(--varia-font-mono); line-height: 1.5; color: var(--varia-foreground); }
-.options-sql-preview-code .sql-ln { display: inline-block; width: 22px; color: var(--varia-descriptionForeground); user-select: none; }
+.options-sql-preview-code .sql-ln { display: inline-block; width: 3ch; color: var(--varia-descriptionForeground); user-select: none; }
 .options-sql-preview-code .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); }
 .options-sql-preview-code .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-weight: 600; }
 .options-sql-preview-code .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); }
@@ -940,7 +943,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .options-dialog mark { color: Highlight; }
 }
 /* Tools › Options › Environment › Shortcuts: a table of the shortcuts of every command above SSMS's inspector. */
-.shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px 10px; }
+.shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px var(--varia-space-4) 10px; }
 .shortcuts-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 /* The basis leaves room for the notice chip, which shrinks rather than wrapping the row when it appears. */
 .shortcuts-head-main { flex: 1 1 540px; display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -979,7 +982,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-command { display: flex; align-items: center; gap: 6px; }
 .shortcuts-command-title { overflow: hidden; text-overflow: ellipsis; }
 .shortcuts-dot, .shortcuts-nodot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); }
-.shortcuts-dot { display: inline-block; background: var(--varia-documentTabs-modifiedIndicator); }
+.shortcuts-dot { display: inline-block; }
 .shortcuts-keys { display: inline-flex; gap: 3px; margin-right: 4px; }
 .shortcuts-keys[data-source="user"] kbd { border-color: var(--varia-chip-activeBorder); color: var(--varia-chip-activeForeground); background: var(--varia-chip-activeBackground); }
 .shortcuts-keys[data-source="removed"] kbd { text-decoration: line-through; color: var(--varia-disabledForeground); }
@@ -1053,6 +1056,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* Tools › Options › Shortcuts, Mouse view: one row per gesture, a modifier dropdown for those that can be remapped. */
 .mouse-view th, .mouse-view td { padding: 3px 8px; text-align: left; vertical-align: top; font-weight: normal; overflow-wrap: anywhere; }
+/* The first lines of a row share a baseline, whatever the height of the list or button beside them. */
+.mouse-view tbody > [data-gesture] > * { vertical-align: baseline; }
 .mouse-view thead th { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .mouse-col-gesture { width: 26%; }
 .mouse-col-binding { width: 46%; }
@@ -1061,8 +1066,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .mouse-group th { padding-top: 8px; font-weight: 600; color: var(--varia-settings-headerForeground); }
 /* Inside the row header, not on it: a flex th leaves table layout. */
 .mouse-gesture { display: inline-flex; align-items: baseline; gap: 6px; }
-.mouse-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; align-self: center; }
-.mouse-dot[data-on] { background: var(--varia-focusBorder); }
+.mouse-dot { flex: none; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); align-self: center; }
 .mouse-details { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
 .mouse-about, .mouse-reason, .mouse-keyboard { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .mouse-problems { display: flex; flex-direction: column; gap: 2px; }
@@ -1071,14 +1075,15 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .mouse-problem[data-severity="warning"] { color: var(--varia-warningForeground); }
 .mouse-binding { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .mouse-action { color: var(--varia-descriptionForeground); }
-.mouse-source { display: inline-flex; align-items: center; gap: 4px; }
+.mouse-source { display: inline-flex; align-items: baseline; gap: 4px; }
+.mouse-source > [data-icon] { align-self: center; }
 .mouse-source[data-source="user"] { font-weight: 600; }
 .mouse-source[data-source="builtin"], .mouse-source[data-source="setting"] { color: var(--varia-descriptionForeground); }
-.mouse-reset { margin-inline-start: var(--varia-space-1); }
+.mouse-reset { margin-inline-start: var(--varia-space-1); vertical-align: middle; }
 .mouse-link { padding: 0; border: 0; color: var(--varia-list-highlightForeground); text-decoration: underline; }
 .mouse-empty { margin: 8px 10px; color: var(--varia-descriptionForeground); }
 @media (forced-colors: active) {
-  .mouse-dot[data-on] { background: Highlight; }
+  .mouse-dot[data-on] { background: CanvasText; forced-color-adjust: none; }
   .mouse-problem[data-severity] { color: CanvasText; }
   .mouse-link { color: LinkText; }
 }

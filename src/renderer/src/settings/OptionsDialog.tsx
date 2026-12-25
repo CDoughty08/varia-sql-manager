@@ -17,12 +17,12 @@ import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 import {
-  ancestorIds, commitOptions, firstPage, loadOptionsRailWidth,
+  ancestorIds, commitOptions, firstPage, labelParts, loadOptionsRailWidth,
   optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
   ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
-import { effectiveModeSummary, HintActions, HintPresets, OptionsConflict } from './QueryHintOptions'
+import { effectiveModeSummary, HintActions, HintPicker, HintPresets, OptionsConflict } from './QueryHintOptions'
 import { appearanceHint, appearanceResults, defaultHintText, hintAppearancePage, MatchingHints, otherHintLayout, QueryHintAppearance, type AppearanceMatches, type LabelId } from './QueryHintAppearance'
 import type { QueryHintDraft } from './query-hint-draft'
 import { controlId } from './PropertyGrid'
@@ -54,6 +54,8 @@ const pagePrompts: Readonly<Record<string, string | undefined>> = {
   [formattingPage]: 'Point at a rule or a setting, or move the focus to it, to see what it does.',
   [editorTabPage]: 'Point at a setting, or move the focus to it, to see what it does.'
 }
+/** Pages with one group per hint. */
+const isHintPage = (id: string) => ['inline', 'statement', 'trace'].some(name => id === `textEditor.queryHints.${name}`)
 const noopSubscribe = () => () => {}
 const darkSwatchTheme = resolveBuiltin('dark')
 const lightSwatchTheme = resolveBuiltin('light')
@@ -107,6 +109,8 @@ interface RowProps {
   appliesOnPage?: boolean
   /** In the Modified view every unsaved row's button puts back the saved value, not the default. */
   canRevert?: boolean
+  /** The row stands under its group's heading, so its label shows only what differs. */
+  grouped?: boolean
   onFocusKey(key: SettingKey): void
   onHoverKey(key: SettingKey): void
   onLeaveKey(key: SettingKey): void
@@ -128,12 +132,14 @@ const focusRowControl = (button: HTMLElement) =>
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
  * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
  */
-const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, appliesOnPage, canRevert, onFocusKey, onHoverKey, onLeaveKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
+const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, appliesOnPage, canRevert, grouped, onFocusKey, onHoverKey, onLeaveKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
   const { def, key } = row, id = controlId(key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
   const onFocus = () => onFocusKey(key)
   const onBlur = () => onBlurKey(key)
   const onChange = (text: string) => onChangeKey(key, text)
-  const label = highlightText(def.label, searchQuery)
+  const { prefix, own } = labelParts(def)
+  // Screen readers still hear the whole name.
+  const label = grouped && prefix ? <><span className="visually-hidden">{prefix}</span>{highlightText(own, searchQuery)}</> : highlightText(def.label, searchQuery)
   const descriptionSnippet = showDescriptionSnippet ? descriptionSnippetFor(def, searchQuery) : undefined
   const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint, effective].filter(Boolean).join(' ') || undefined, onFocus }
   // A number's problem takes its hint's place and a text's sits beside its label, so the row keeps its height.
@@ -194,6 +200,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   && prev.showDescriptionSnippet === next.showDescriptionSnippet
   && prev.appliesOnPage === next.appliesOnPage
   && prev.canRevert === next.canRevert
+  && prev.grouped === next.grouped
   && prev.onFocusKey === next.onFocusKey
   && prev.onHoverKey === next.onHoverKey
   && prev.onLeaveKey === next.onLeaveKey
@@ -397,7 +404,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [query, setQuery] = useState('')
   const [modifiedOnly, setModifiedOnly] = useState(false)
   const [browseScope, setBrowseScope] = useState<'all' | 'page'>('page')
-  const [monacoSection, setMonacoSection] = useState<string>('all')
+  /** The one group a long page is narrowed to. */
+  const [section, setSection] = useState<string>('all')
   const [showMonacoPreview, setShowMonacoPreview] = useState(true)
   const [appearanceId, setAppearanceId] = useState<LabelId>(() => appearanceHint(setting) ?? 'outputType')
   const [focused, setFocused] = useState<string>()
@@ -409,7 +417,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [error, setError] = useState('')
   const [conflicts, setConflicts] = useState<readonly SettingKey[]>([])
   const [saving, setSaving] = useState(false)
-  /** What last succeeded here (Apply, an export), in the footer until the next edit. */
+  /** What last succeeded here (Apply, an export), in the footer until the next edit or another view. */
   const [notice, setNotice] = useState('')
   const [confirmClose, setConfirmClose] = useState(false)
   const [railWidth, setRailWidth] = useState(() => loadOptionsRailWidth(960))
@@ -477,10 +485,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const form = useMemo(() => pageForm(page, draft, platform, applicable), [page, draft, platform, applicable])
   const indexStorageText = indexStorageNote(indexStorage, draft['objectExplorer.search.saveIndex'] === true, draft['objectExplorer.search.saveUnencrypted'] === true)
   const shownRows = useMemo(() => form.groups.flatMap(group => group.rows), [form])
-  const visibleGroups = useMemo(
-    () => form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all' ? form.groups.filter(group => group.label === monacoSection) : form.groups,
-    [form, monacoSection]
-  )
+  const visibleGroups = useMemo(() => {
+    const chosen = form.groups.filter(group => group.label === section)
+    return chosen.length ? chosen : form.groups
+  }, [form, section])
   const pageApplies = useMemo(() => { const badge = shownRows.length ? appliesBadge(shownRows[0].def) : undefined; return shownRows.every(row => appliesBadge(row.def) === badge) ? badge : undefined }, [shownRows])
   const visibleRows = useMemo(() => visibleGroups.flatMap(group => group.rows), [visibleGroups])
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
@@ -542,7 +550,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (!target) return
     focusSetting.current = undefined
     target.focus()
-  }, [formElement, page, monacoSection, showingUnified, focusSeq])
+  }, [formElement, page, section, showingUnified, focusSeq])
 
   const clearPreview = () => {
     previewSeq.current++
@@ -563,7 +571,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (request === firstRequest.current || !request.open) return
     firstRequest.current = request
     if (request.page && pageById(request.page)) showPage(request.page)
-    if (request.setting) { setMonacoSection('all'); focusSetting.current = request.setting; setFocusSeq(seq => seq + 1); focusRow(request.setting) }
+    if (request.setting) { setSection('all'); focusSetting.current = request.setting; setFocusSeq(seq => seq + 1); focusRow(request.setting) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request])
 
@@ -594,7 +602,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setPage(target)
     setTreeFocus(node)
     setBrowseScope('page')
-    setMonacoSection('all')
+    setNotice('')
+    setSection('all')
     setFocused(undefined)
     hoverStore.set(undefined)
     setExpanded(current => new Set([...current, ...ancestorIds(target), ...target === id ? [] : [id]]))
@@ -605,12 +614,13 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     focusFirst([formElement?.querySelector<HTMLElement>('.options-back-link'), tree.current?.querySelector<HTMLElement>(`[data-page="${firstPage(id)}"]`), search.current])
   }
   const backToResults = () => {
-    flushSync(() => setBrowseScope('all'))
+    flushSync(() => { setBrowseScope('all'); setNotice('') })
     focusFirst([formElement?.querySelector<HTMLElement>(`.options-search-crumb[data-page="${page}"]`), search.current])
   }
   const changeQuery = (text: string) => {
     setQuery(text)
     setBrowseScope(text.trim() || modifiedOnly ? 'all' : 'page')
+    setNotice('')
     hoverStore.set(undefined)
     setConfirmClose(false)
   }
@@ -618,6 +628,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     const next = !modifiedOnly
     setModifiedOnly(next)
     setBrowseScope(next || query.trim() ? 'all' : 'page')
+    setNotice('')
     setFocused(undefined)
     hoverStore.set(undefined)
     setConfirmClose(false)
@@ -695,7 +706,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (!result.ok) {
       const [first] = result.errors
       setErrors(new Map(result.errors.map(item => [item.key, item.message])))
-      setMonacoSection('all')
+      setSection('all')
       showPage(first.page)
       focusSetting.current = first.key
       setFocusSeq(seq => seq + 1)
@@ -816,10 +827,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     {group.label && <div className="options-section-head">
       <h4 className="options-category">{highlight(groupHeading(form.page.id, group.label))}</h4>
       {group.description && <p className="options-section-description">{group.description}</p>}
-      {(form.page.id === 'textEditor.queryHints.inline' || form.page.id === 'textEditor.queryHints.trace' || form.page.id === 'textEditor.queryHints.statement') && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
+      {isHintPage(form.page.id) && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
     </div>}
     <div className="options-grid">
-      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} appliesOnPage={!!pageApplies} effective={effectiveModeSummary(hints, row.key)}
+      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} grouped appliesOnPage={!!pageApplies} effective={effectiveModeSummary(hints, row.key)}
         onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
@@ -936,13 +947,14 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.page.id === 'textEditor.monacoAdvanced' && <div className="options-monaco-header">
                   <div className="options-monaco-toolbar">
                     <div className="chip-group dense options-monaco-sections" role="group" aria-label="Monaco Advanced sections">
-                      <button type="button" className="chip" aria-pressed={monacoSection === 'all'} onClick={() => setMonacoSection('all')}>All ({shownRows.length})</button>
-                      {form.groups.map(group => group.label && <button key={group.label} type="button" className="chip" aria-pressed={monacoSection === group.label} onClick={() => setMonacoSection(group.label!)}>{group.label} ({group.rows.length})</button>)}
+                      <button type="button" className="chip" aria-pressed={section === 'all'} onClick={() => setSection('all')}>All ({shownRows.length})</button>
+                      {form.groups.map(group => group.label && <button key={group.label} type="button" className="chip" aria-pressed={section === group.label} onClick={() => setSection(group.label!)}>{group.label} ({group.rows.length})</button>)}
                     </div>
                     <button type="button" className="chip options-monaco-preview-toggle" aria-expanded={showMonacoPreview} aria-controls={showMonacoPreview ? 'monaco-advanced-preview' : undefined} onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
                   </div>
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
+                {isHintPage(form.page.id) && form.groups.length > 1 && <HintPicker groups={form.groups} value={section} onChange={setSection} />}
                 {form.page.id === formattingPage && <SqlFormattingStudio draft={draft} theme={themeState?.active} onDescribeRule={describeRule} />}
                 {form.page.id === editorTabPage && <EditorTabOptionsPreview draft={draft} theme={themeState?.active} errors={errors} onChange={change} onReset={resetOneSetting} onFocusKey={setFocused} onHoverKey={hoverStudioRow} />}
                 {form.page.id === hintAppearancePage ? <>

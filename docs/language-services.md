@@ -244,6 +244,7 @@ the base source label stays hidden.
 ### Inspect schemas and references
 
 In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
+Pick one under **Hint to show**, there or on **Inline**, to see only its settings.
 Smart shows a row for the active statement. A temporary declaration can also show its row when you put
 the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. If analysis
 is incomplete, the list explains why some hints are missing. When space runs out, open the **+** menu

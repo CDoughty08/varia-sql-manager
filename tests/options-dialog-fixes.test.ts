@@ -471,6 +471,49 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(host.querySelector('.options-row-title .options-badge')?.textContent).toBe('Next execution')
   })
 
+  it('takes the applied message away with another page, a search, the Modified filter and an edit', async () => {
+    await mountOptions('environment.autoRecover')
+    const keep = () => host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    const search = (text: string) => setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, text)
+    const outcome = () => host.querySelector('.options-outcome')!.textContent
+    const leave: (() => void)[] = [
+      () => treeItem('environment.network').click(),
+      () => search('time-out'),
+      () => host.querySelector<HTMLElement>('.options-modified-pill')!.click(),
+      () => setInputValue(keep(), '3')
+    ]
+    for (const [index, act_] of leave.entries()) {
+      await act(async () => { search('') })
+      if (host.querySelector('.options-modified-pill[aria-pressed="true"]')) await act(async () => { host.querySelector<HTMLElement>('.options-modified-pill')!.click() })
+      await act(async () => { treeItem('environment.autoRecover').click() })
+      await act(async () => { setInputValue(keep(), String(20 + index)) })
+      await act(async () => { footerButton('Apply')!.click() })
+      expect(outcome(), String(index)).toBe('Changes applied')
+      await act(async () => { act_() })
+      expect(outcome(), String(index)).toBe('')
+    }
+  })
+
+  it('marks changes with one color, and keeps text on the page edge, on its line and clear of the line numbers', () => {
+    const rules = stylesheetRules()
+    const values = (selector: string, property: string) => rules.filter(rule => rule.selector.split(/,\s*/).includes(selector)).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
+    const accent = 'var(--varia-button-background)'
+    for (const dot of ['.options-row-dot', '.shortcuts-dot', '.mouse-dot[data-on]', '.options-pages [role="treeitem"][data-modified]::before']) {
+      expect(values(dot, 'background').filter(value => value !== 'CanvasText'), dot).toEqual([accent])
+    }
+    expect(values('.options-sql-preview-code .sql-ln', 'width')).toEqual(['3ch'])
+    expect(values('.options-form .options-note', 'margin-inline')).toEqual(['0'])
+    // The Shortcuts page starts where the page titles do.
+    expect(values('.shortcuts-page', 'padding')).toEqual(['4px var(--varia-space-4) 10px'])
+    expect(values('.options-heading', 'padding')).toEqual(['14px var(--varia-space-4) 8px'])
+    expect(values('.mouse-view tbody > [data-gesture] > *', 'vertical-align')).toEqual(['baseline'])
+    // A lock before the source must not set its line.
+    expect(values('.mouse-source', 'align-items')).toEqual(['baseline'])
+    // The global button hover is stronger than a plain class.
+    expect(rules.some(rule => /\.options-theme-card\[aria-checked="true"\].*:hover:not\(:disabled\)/.test(rule.selector) && ['.tab-style-card.is-active', '.ssis-rhost-mode-card.is-selected'].every(card => rule.selector.includes(card))
+      && rule.declarations.some(item => item.property === 'background' && item.value === 'var(--varia-chip-activeBackground)'))).toBe(true)
+  })
+
   it('memoizes pageForm and pendingSettingsCount so focus moves do not recompute the form (P13b)', async () => {
     await mountOptions('textEditor.monacoAdvanced')
     const rows = [...host.querySelectorAll<HTMLElement>('.options-form-row')]

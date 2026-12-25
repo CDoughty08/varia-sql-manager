@@ -60,7 +60,8 @@
 }
 .options-hint-selector { flex-wrap: wrap; }
 .options-hint-selector select { flex: 1 1 14em; }
-.options-hint-appearance label { font-weight: 500; overflow-wrap: anywhere; }
+.options-hint-filter { margin-bottom: var(--varia-space-3); }
+.options-hint-filter label, .options-hint-appearance label { font-weight: 500; overflow-wrap: anywhere; }
 .options-hint-choices,
 .options-hint-themes {
   display: grid;

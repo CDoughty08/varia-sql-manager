@@ -6,6 +6,7 @@ import { pageById, settingDef, type SettingKey } from '../../../shared/settings/
 import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, type HintMode } from '../../../shared/settings/query-hints'
 import { focusFirst } from '../core/focus'
 import Switch from '../kit/Switch'
+import type { RowGroup } from './options-form'
 import type { Preset, QueryHintDraft } from './query-hint-draft'
 import './query-hint-options.css'
 
@@ -47,6 +48,17 @@ export function HintActions({ first, onEdit }: { first: SettingKey, onEdit: Edit
       aria-label={`Reset ${hint.label} including provider overrides`} title="Reset this hint and its provider overrides"
       onClick={() => onEdit(next => next.reset({ id }))}>Reset hint</button>
   </>
+}
+
+/** Narrows a page with a group per hint to one of them. */
+export function HintPicker({ groups, value, onChange }: { groups: readonly RowGroup[], value: string, onChange: (label: string) => void }) {
+  return <div className="options-hint-selector options-hint-filter">
+    <label htmlFor="options-hint-filter">Hint to show</label>
+    <select className="ui-field" id="options-hint-filter" value={value} onChange={event => onChange(event.target.value)}>
+      <option value="all">All hints ({groups.length})</option>
+      {groups.map(group => <option key={group.label} value={group.label}>{group.label}</option>)}
+    </select>
+  </div>
 }
 
 export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: Edit }) {
