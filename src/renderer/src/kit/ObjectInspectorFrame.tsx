@@ -510,7 +510,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       rail={<>
         <div className="inspector-vitals-head">
           <span className="inspector-vitals-title">{vitalsTitle}</span>
-          {onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
+          {/* Peek's own Close is right above it, and the header's toggle hides the rail there. */}
+          {surface === 'full' && onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
             aria-label={`Hide ${vitalsTitle} panel`} title={`Hide ${vitalsTitle}`}
             onClick={() => onVitalsOpenChange(false)}>
             <Icon name="close" />

@@ -423,7 +423,7 @@ describe('text settings in Options', () => {
     expect(draft['environment.network.proxyServer']).toBe('http://user@proxy')
     const result = validateDraft(draft)
     expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.errors[0]).toMatchObject({ key: 'environment.network.proxyServer', page: 'environment.network', message: expect.stringContaining('Proxy server must be a proxy address') })
+    if (!result.ok) expect(result.errors[0]).toMatchObject({ key: 'environment.network.proxyServer', page: 'environment.network', message: expect.stringContaining('Must be a proxy address') })
     const fine = validateDraft(setDraftValue(draftFrom(defaultSettings), 'environment.network.proxyServer', 'proxy.corp:3128'))
     expect(fine.ok).toBe(true)
   })

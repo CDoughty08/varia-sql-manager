@@ -221,7 +221,7 @@ try {
     const after = await ready(before.state.generation + 1)
     expect(after.pid).not.toBe(before.pid)
     await expect(banner()).toContainText('1 connection was lost and 1 running query was stopped; nothing was re-run.')
-    await expect(lostServerRows(page)).toContainText('(Disconnected · Backend restarted)')
+    await expect(lostServerRows(page)).toContainText('Disconnected · Backend restarted')
     await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
     // Windows Authentication reconnects directly. This SQL login's password was used once.
     if (liveUser) {

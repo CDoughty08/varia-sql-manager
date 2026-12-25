@@ -156,6 +156,24 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(frame().hasAttribute('data-mod-held')).toBe(true)
   })
 
+  it('gives the Vitals rail a close button of its own only where no other Close is beside it, in a full tab', () => {
+    const frame = (surface: 'full' | 'peek') => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', surface, tabs: makeTabs(2), activeTab: 'sec-1', onSelectTab: () => {}, vitals: 'Facts', vitalsOpen: true, onVitalsOpenChange: () => {}
+    })
+    const el = mount(frame('peek')), hides = () => [...el.querySelectorAll('[aria-label="Hide Vitals panel"]')].map(button => button.classList.contains('inspector-vitals-toggle') ? 'header' : 'rail')
+    expect([el.querySelector('.inspector-vitals-rail') !== null, hides()]).toEqual([true, ['header']])
+    act(() => { root!.render(frame('full')) })
+    expect(hides()).toEqual(['header', 'rail'])
+  })
+
+  it('keeps a tab\'s number and problem mark out of its label\'s centering, and lines up a fact with its label', () => {
+    const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    // They lie in the tab's trailing padding, which the leading one matches.
+    expect([declared('.inspector-tab-mark', 'position'), declared('.inspector-tab', 'position')]).toEqual(['absolute', 'relative'])
+    expect(declared('.inspector-tab', 'padding')).toBe('0 calc(var(--varia-space-4) + var(--varia-space-1))')
+    expect(declared('.fact-grid-row', 'align-items')).toBe('baseline')
+  })
+
   it('keeps the selected tab in view when the strip narrows, leaves a strip the user scrolled, and marks the button that holds it', () => {
     const observers: { cb: () => void; target?: Element }[] = []
     class StubResizeObserver {

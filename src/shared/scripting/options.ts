@@ -34,7 +34,7 @@ export interface EnumOptionDef extends OptionBase {
 }
 export type ScriptingOptionDef = BooleanOptionDef | EnumOptionDef
 
-const versionOptions = 'Used when Match script settings to source is False.'
+const versionOptions = 'Used when Match script settings to source is off.'
 /** The 36 options in the docs page's order. */
 export const scriptingOptionDefs = [
   {

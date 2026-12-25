@@ -6,6 +6,7 @@ import type { ActionDescribeResult, ActionExecuteResult, ActionRequest, ActionSc
 import type { Platform } from '../src/shared/commands/keybindings'
 import type { ApiResult } from '../src/shared/contracts'
 import type { ObjectRef } from '../src/shared/explorer/refs'
+import { GeneralSection } from '../src/renderer/src/properties/DatabaseProperties'
 import type { KeyDownEvent } from '../src/renderer/src/core/keybindings'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -680,5 +681,11 @@ describe('Object Explorer: Properties key', () => {
     keybindings.handleKeyDown({ ...press(platform), key: 'i', ctrlKey: false, metaKey: true })
     expect(documents.getSnapshot().documents.some(document => document.kind === 'databaseProperties')).toBe(false)
     expect(api.describeObject).not.toHaveBeenCalled()
+  })
+})
+
+describe('Database Properties General', () => {
+  it('names and writes the creation date as Peek does', () => {
+    expect(renderToStaticMarkup(createElement(GeneralSection, { model: databaseModel() })).replace(/<[^>]+>/g, '|')).toMatch(/\|Created\|+2026-01-02 03:04\|/)
   })
 })

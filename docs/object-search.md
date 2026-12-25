@@ -9,13 +9,19 @@ expressions).
 
 **Object Explorer's search box** (top of the pane). Search in Object Explorer (Ctrl+Shift+F, Cmd+Shift+F on macOS; Ctrl+F or
 Cmd+F while the Object Explorer pane has focus; or the palette) focuses it and selects its text. It searches the server of the tree's selection, or the first connected
-server. Hits show in a band above the tree; a hit reveals its object in the tree below.
+server; with more than one server connected, the line above the hits starts with the name of the one it searched (not when it
+reports a regular expression that is not valid). Hits show in a
+band above the tree; a hit reveals its object in the tree below. The band opens with the first answer, so the tree moves
+once; an answer that takes longer than a second opens it early, to say that it is searching. It then stays open until the box is
+empty: selecting another server in the tree keeps its height until that server answers.
 
 - In the box: Enter reveals the first hit and keeps focus; each further Enter reveals the next, wrapping (Shift+Enter goes
-  back); typed before the answer, it searches at once. ↓ moves into the hits. Escape clears the text, or in an empty box
+  back); typed before the answer, it searches at once. ↓ moves into the hits and selects the first. Escape clears the text, or in an empty box
   returns to the tree, where Left and Right collapse and expand.
 - In the hits (one tab stop): ↑ ↓, Page Up, Page Down, Home and End walk; a click or Enter reveals with focus kept; ↑ on
-  the first hit, or Escape, returns to the box.
+  the first hit, or Escape, returns to the box. A child shows its own name, with its table or module in the path below
+  (`Sales › dbo.Orders › Columns`), so columns of one table can be told apart in the narrow pane; a match that reaches into
+  the table's name shows the full label.
 - Scope (All, Names, Definitions) stays visible. Object types opens a checkbox popover (stacked below the scope in narrow
   sidebars, following the pane's width); chosen types show as a summary with Clear. Search options holds Match Case,
   Match Whole Word, Use Regular Expression, Fuzzy Match and Ignore object declaration (on by default when searching
@@ -28,7 +34,7 @@ appears when more than one server is connected and can also search *All servers*
 results are scoped to that database in a removable Database chip; clearing it, or choosing another server or All
 servers, searches every database (the index still covers the whole server). Hits are one tab stop: a click selects; ↑ ↓,
 Page Up, Page Down (to the last hit in view first, then a page on), Home and End move; double-click or Enter reveals the
-hit in Object Explorer without taking focus. ↑ on the first hit, and Escape, return to the box. Beside the hits, behind a
+hit in Object Explorer without taking focus. ↓ in the box selects the first hit, which shows its details. ↑ on the first hit, and Escape, return to the box. Beside the hits, behind a
 sash (below them when the tab is narrower than 760 px), is [the details pane](#the-details-pane).
 
 **The header's Search** (View › Search…, Ctrl+Q on Windows) lists objects below the queries and commands it matches: names
@@ -842,6 +848,7 @@ and BigQuery's background re-read is scheduled by the backend.
   search counts the schema-qualified name (`dbo.Orders` matches `dbo.Orders` exactly, `dbo.Orders.id` by prefix). Within
   a group, by database then name.
 - **Definition hits** show the line, a preview with the visible portion of the match marked, and how many more matches the definition has.
+  Where the line is too long, the text after the match gives way first, then the start of the text before it, so the match stays in view.
 - **During a build** a search answers from what the index holds so far and runs again when the build ends, keeping the
   selected hit (so Enter in Object Explorer's box continues from it) and the scroll position.
 
@@ -949,10 +956,11 @@ child's parent) show at once; reads start once the selection has rested 80 ms.
   server is asked again and merged in (its group keeps its previous answer meanwhile). A server that disconnects drops
   out, named in the summary.
 - **Results.** Each server's hits are a list "Results on *server*" under a collapsible header: colour, name,
-  environment tag (red PROD for Production) and its results or why it has none (indexing, an error, a problem with the
-  query), with "… *n* more" when the cap cut it short. Every hit starts with its kind's badge (T tables, V views,
+  environment tag (red PROD for Production) and its results or why it has none (indexing, an error, a regular
+  expression that took too long there), with "… *n* more" when the cap cut it short. Every hit starts with its kind's badge (T tables, V views,
   P procedures and triggers, F functions, C columns; `searchKind.*` theme keys; "?" for an unknown kind, shown as an
-  Object in details and not revealable) and ends with its path.
+  Object in details and not revealable) and ends with its path. A pattern that is not valid is the same on every server:
+  the summary says so once, the box is marked invalid, and no headers show.
 - **Keys.** The list is one tab stop, roving to a header while focused, walked as a tree grid: ↑ and ↓ move through
   headers and shown hits (↑ on a group's first hit reaches its header); ← on a hit goes to its header; ← and → on a
   header collapse and expand (→ on an expanded header goes to its first hit); Page keys, Home and End walk the hits. A
@@ -1132,7 +1140,8 @@ BigQuery's `phase` — `projects`, `names` or `details` — and, from a full bui
 the saved index are unchecked,
 relayed only to the requesting window, at most 4 a second) and `explorer.search` (15 s) run on the explorer lane and are
 cancelled with `explorerCancel` by `requestId`; docs/ipc.md has the details. Failures are values: an invalid pattern
-answers `problem`, and skipped databases are listed in the status. Both methods serve BigQuery connections too: `explorer.index`
+answers `problem`; a valid one that took too long on one definition answers `problem` with `timedOut`, which is that
+server's own and not the pattern's; and skipped databases are listed in the status. Both methods serve BigQuery connections too: `explorer.index`
 takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a project, or a project's dataset), `bulk` and `skipShortLived` (SQL Server refuses them), `stale`
 (a check) on either engine, and on SQL Server with `stale` either `database` (a database to check whatever its age, at most
 128 UTF-16 units) or `checkAll` (every database and the server; BigQuery refuses both), and

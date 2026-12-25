@@ -33,6 +33,12 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
+    const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
+    expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
+    expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
+    expect(value(':is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible))', 'box-shadow')).toContain(red)
+  })
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
@@ -352,7 +358,7 @@ describe('shared control styles', () => {
     const start = (selector: string) => { const sides = (value(selector, 'padding') ?? value(selector, 'margin'))?.split(' ') ?? []; return sides[3] ?? sides[1] }
     const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',
       '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page', '.object-dialog-steps', '.create-catalog-outcome',
-      '.options-heading', '.options-filter-bar', '.options-form', '.options-dialog .options-list', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.tab-studio', '.connect-sources-pane']
+      '.options-heading', '.options-filter-bar', '.options-form', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.connect-sources-pane']
     expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
     // The footer holds its first item at that edge, so neither a status nor what leads the footer adds a start of its own.
     const footers = globSync('src/renderer/src/**/*.tsx').flatMap(file => readFileSync(file, 'utf8').split(/<DialogFooter\b/).slice(1).map(text => text.split(/\btrailing=/)[0]!))

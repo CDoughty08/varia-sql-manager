@@ -148,7 +148,19 @@ export const part = {
   explorerEnd: '.oe-end',
   /** A row's live status chips (ExplorerStatusService), hidden from screen readers: the row's name says them. */
   explorerChips: '.oe-chips',
+  /** A one-line row with chips, and the room its name leaves the first one's glyph and count, which the row's end lies over when its word does not fit. */
+  explorerChipsRow: '.has-chips',
+  explorerChipsRoom: '.oe-chips-room',
+  /** An object under a server's Pinned folder, and a row whose chips come from its listing (a login's). */
+  explorerPinnedItem: '.oe-pinned-item',
+  explorerStaticChips: '.static-chips',
+  /** The Rename box, with the schema before its input. */
+  explorerRename: '.explorer-rename',
+  /** A name in two parts, of which the first gives way. */
+  middleEllipsis: '.middle-ellipsis',
   explorerCount: '.oe-count',
+  /** The buttons at a row's end (a pinned object's Unpin). */
+  explorerActions: '.oe-actions',
   /** A server's connection dot; data-state says online, error or lost (the row's name and tooltip say it in words). */
   explorerDot: '.oe-dot',
   /** The glyph that marks the active query's server. */
@@ -170,6 +182,8 @@ export const part = {
   explorerFreshness: '.explorer-freshness',
   explorerFreshnessScope: '.explorer-freshness-scope',
   explorerServers: '.explorer-servers',
+  /** The live status notice in the servers' place. */
+  explorerLive: '.explorer-live',
   /** The states kit's "Updated …" or, with data-stale, "Stale since …" (src/renderer/src/kit/LivePill.tsx). */
   staleBadge: '.stale-badge',
   // Menus and the quick input
@@ -194,6 +208,7 @@ export const part = {
   statusPill: '.status-pill',
   /** The states kit's live label (kit/LivePill.tsx): "Live · every 2 s", "Paused", "Stopped · backend unavailable". */
   livePill: '.live-pill',
+  liveDot: '.live-dot',
   statusPillLabel: '.status-pill-label',
   /** A pill's number (StatusPill `value`: a percentage, a count), which never gives way to the label beside it. */
   statusPillValue: '.status-pill-value',
@@ -240,7 +255,7 @@ export const part = {
   optionsDescription: '.options-description',
   optionsForm: '.options-form',
   optionsPage: '.options-page',
-  optionsRow: '.options-row',
+  optionsRow: '.options-form-row',
   recoveryGrid: '.recovery-grid',
   modalBackdrop: '.modal-backdrop',
   // Table designer and the editor
@@ -1352,10 +1367,12 @@ export const explorerDropLine = page => explorerTree(page).locator('[role="treei
 /** Offline roots may name a concise recovery reason and their environment after Disconnected. */
 export const lostServerRows = page => serverRows(page).and(explorerTree(page).getByRole('treeitem', { name: /\(Disconnected(?: · [^)\r\n]{1,80})?\)(?:, [^\r\n]{1,256})?$/ }))
 export const explorerLabel = row => row.locator(part.explorerLabel)
+/** A row's whole name, which a server's label may show without its domain. */
+export const explorerName = row => explorerLabel(row).evaluate(label => label.dataset.name ?? label.textContent)
 export const explorerSublabel = row => row.locator(part.explorerSublabel)
 export const itemCount = row => row.locator(part.explorerCount)
 export const connectionDot = row => row.locator(part.explorerDot)
-/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs running"). */
+/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs"). */
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })
@@ -1405,6 +1422,8 @@ export const waitingChips = row => row.locator(`${part.explorerChips}[data-waiti
 export const staleBadge = scope => scope.locator(part.staleBadge)
 /** The inline Rename box (F2) in a row. */
 export const renameBox = page => explorerTree(page).getByRole('textbox', { name: /^Rename / })
+/** Right-clicks the schema before the Rename box's input. */
+export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator(part.explorerRename).getByText(schema, { exact: true }).click({ button: 'right' })
 
 // Dialogs
 
@@ -1541,6 +1560,10 @@ export const formattingRule = (dialog, name) => dialog.locator(part.formattingRu
 export const formattingInfo = rule => rule.locator(part.formattingInfo)
 export const formattingControls = rule => rule.locator(part.formattingControls)
 export const optionsNotes = dialog => dialog.locator(part.optionsNote)
+/** The scrolling side of Options beside the page tree. */
+export const optionsPage = dialog => dialog.locator(part.optionsPage)
+/** The left edges a page's controls start on: one, unless a control is out of its column. */
+export const optionsControlStarts = dialog => optionsForm(dialog).locator('.options-row-controls > :first-child').evaluateAll(controls => [...new Set(controls.map(control => Math.round(control.getBoundingClientRect().left)))])
 export const optionsForm = dialog => dialog.locator(part.optionsForm)
 export const optionsDescription = dialog => dialog.locator(part.optionsDescription)
 /** Options › Environment › Shortcuts: the table of commands' shortcuts, a command's first row, its inspector, and the page's sheets. */
@@ -1816,7 +1839,7 @@ export const fieldRingAndNote = control => control.evaluate(element => {
 // Editor Tab Emphasis Studio (Options) and SQL editor tab groups.
 export const tabStudio = scope => scope.getByRole('region', { name: 'Editor Tab Emphasis Studio', exact: true })
 export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active tab emphasis style', exact: true }).getByRole('radio')
-export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-tstyle="${styleId}"]`))
+export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-value="${styleId}"]`))
 export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)

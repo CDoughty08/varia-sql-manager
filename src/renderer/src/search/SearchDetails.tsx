@@ -17,6 +17,7 @@ import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
 import Segmented from '../kit/Segmented'
 import { argsFor } from '../menus/targets'
 import { hitIcon, hitKindSpec, openHit, searchHitTarget } from './hit-actions'
@@ -464,6 +465,13 @@ function openActionLabel(kind: string): string | undefined {
   return undefined
 }
 
+/** Where a hit's name gives way in the pane's header: in its table's or job's name for a column or a step, so what was searched for stays. */
+export function hitNameEnds(hit: Pick<ObjectSearchHit, 'label' | 'object'>): { readonly start: string; readonly end: string } {
+  const { kind, name, parent, table } = hit.object
+  const label = displayText(hit.label), own = name && (parent || table || kind === 'agentJobStep') ? displayText(name) : ''
+  return own && own.length < label.length && label.endsWith('.' + own) ? { start: label.slice(0, -own.length), end: own } : { start: label, end: '' }
+}
+
 /**
  * A Search Objects tab's details pane: the selected hit's name, its properties (a strip above, Peek's facts for tables, views,
  * procedures and functions, or Agent/SSIS details), and its definition with the matched line marked and in view, or structured lists.
@@ -489,7 +497,7 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
     <div className="peek-head search-details-head">
       <div className="peek-title">
         <ExplorerIcon name={hitIcon(hit)} />
-        <bdi className="peek-name" title={name}>{name}</bdi>
+        <bdi className="peek-name" title={name}><MiddleEllipsis {...hitNameEnds(hit)} /></bdi>
         <span className="peek-kind">{spec.title}</span>
       </div>
       <div className="peek-actions">
