@@ -101,10 +101,16 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
   const { copiedId, announcement, copy } = useCopyFeedback()
   const detailsId = useId()
   const childrenId = useId()
+  const headRef = useRef<HTMLDivElement>(null)
   const detailsRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (expanded && revealDetails.current) detailsRef.current?.scrollIntoView?.({ block: 'nearest' })
+    const details = detailsRef.current
+    if (expanded && revealDetails.current && details) {
+      // The card's header stays over what scrolls, and wraps in a narrow pane: the details open below it, their borders joined.
+      details.style.scrollMarginTop = `${Math.max(0, (headRef.current?.offsetHeight ?? 0) - 1)}px`
+      details.scrollIntoView?.({ block: 'nearest' })
+    }
     revealDetails.current = false
   }, [expanded])
 
@@ -251,7 +257,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
   const hasBody = !!destination || childTables.length > 0 || expanded
 
   return <section className="bq-job-card" aria-label={`BigQuery job ${qualifiedId}`} data-bq-job-card="" data-has-body={hasBody || undefined}>
-    <div className="bq-job-card-head">
+    <div ref={headRef} className="bq-job-card-head">
       <div className="bq-job-card-identity">
         {targetLabel && <span className="message-target-tag">[{targetLabel}]</span>}
         <span className="bq-job-pill" data-tone={badge.tone}>

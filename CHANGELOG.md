@@ -313,7 +313,13 @@
 
 #### Google BigQuery
 
-<!-- ui-fixes:bigquery -->
+- **Job History keeps its place:** Questions about canceling or re-running a job, what came of them, failed refreshes, and the custom range's From and To now show over the page or in notifications, so the job list no longer jumps while you use it.
+- **No false "no jobs" message:** Job History says it is reading jobs until your scope, range, and filters have been read, and says so if you paused it before that.
+- **Full-width query plans:** A BigQuery plan opened from Job History fills its tab instead of leaving part of it empty.
+- **Job details open where you can read them:** Job details under a BigQuery query's messages open below the job's header instead of behind it.
+- **Run and Cancel stay in view:** The dialog for running a query on several servers or projects scrolls its choices in a small window and keeps its buttons on screen.
+- **Steady Cross-Engine typing:** The read-only guard and file warnings now show under the editor, so the line you are typing stays put.
+- **Stopping a load is not an error:** Stop during Load into memory leaves a note in Messages and keeps your results on screen.
 
 #### Options, palette and help
 

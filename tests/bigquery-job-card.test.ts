@@ -234,6 +234,11 @@ describe('BigQueryJobCard in MessagesView', () => {
     // Job details toggle expands Console-parity metadata grid + labels.
     expect(card.querySelector('.bq-job-details')).toBeNull()
     const detailsBtn = [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Job details'))!
+    // They open below the card's header, which stays over what scrolls and is as tall as its wrapped buttons make it.
+    Object.defineProperty(card.querySelector('.bq-job-card-head')!, 'offsetHeight', { configurable: true, value: 71 })
+    const margins: string[] = [], scrolled = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: HTMLElement) { margins.push(this.style.scrollMarginTop) }
+    cleanups.add(() => { Element.prototype.scrollIntoView = scrolled })
     act(() => { detailsBtn.click() })
     const details = card.querySelector('.bq-job-details')!
     expect(details).not.toBeNull()

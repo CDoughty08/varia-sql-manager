@@ -19,6 +19,28 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(between).not.toMatch(/<BackendBanner|<ThemeNotice|<GlobalErrorBanners|className="[^"]*global-error|role="alert"|role="status"/)
   })
 
+  it('mounts what a Cross-Engine editor says while typing under its editors, never above them', () => {
+    const editor = read('src', 'renderer', 'src', 'CrossEngineEditor.tsx')
+    const body = editor.slice(editor.indexOf('<div ref={barRef} className="cross-engine-bar"'))
+    const at = (text: string) => { const index = body.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index }
+    expect(at("{renderGuardStrip('sqlserver'")).toBeGreaterThan(at('<div ref={primaryHostRef}'))
+    expect(at("{renderGuardStrip('bigquery'")).toBeGreaterThan(at('ref={secondarySlotRef}'))
+    for (const strip of ["{renderGuardStrip('file'", '{guard.parseError &&', '{switchError &&']) expect(at(strip)).toBeGreaterThan(at('<div ref={fileHostRef}'))
+  })
+
+  it("mounts no question, notice or failure in flow above Job History's grid", () => {
+    const src = read('src', 'renderer', 'src', 'bigquery', 'JobHistory.tsx')
+    expect(src).not.toMatch(/className="[^"]*ssis-(?:confirm|notice)|state\.notice/)
+    expect(src).toMatch(/<StateChipPopover open anchor=\{anchor\}/)
+    const page = sliceBetween(src, '<div className="agent-jobs bq-jobs"', '<div className="bq-jobs-body">', 'JobHistory.tsx')
+    expect(page).not.toMatch(/InlineError|role="alert"|role="status"/)
+    // The status line keeps its height with nothing to say yet, and one line whatever it says.
+    expect(sliceBetween(src, 'function StatusLine(', '\n}\n', 'JobHistory.tsx')).not.toContain('return null')
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/^\.bq-jobs-status \{[^}]*\bmin-height: var\(--varia-line-sm\);/m)
+    expect(css).toMatch(/^\.bq-jobs-status > p \{[^}]*\bwhite-space: nowrap;/m)
+  })
+
   it('leaves an object dialog that waits for its server in front: it hears of a failed Reconnect and keeps the focus, under the dialogs Reconnect opens', () => {
     const app = read('src', 'renderer', 'src', 'App.tsx')
     expect(app).toContain('if (!workbench.dialogs.reconnectFailed(id, result.failure.error)) setExplorerError(result.failure.error)')
@@ -135,6 +157,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // It fits a narrow query without a scrollbar, and the query's popovers outside it are set aside, not drawn over it.
     expect(css).toMatch(/^\.document-prompt-layer \{[^}]*\bgrid-template-columns: minmax\(0, 1fr\);/m)
     expect(css).toMatch(/^\[data-prompt-aside\] \{[^}]*\bvisibility: hidden !important;/m)
+    // Run Mode is taller than a small query: its body scrolls, never its buttons out of view.
+    expect(css).toMatch(/^\.document-prompt-layer:has\(> \.multi-execute-dialog\) \{ grid-template-rows: minmax\(min\(100%, 280px\), 1fr\); \}/m)
+    expect(css).toMatch(/^\.document-prompt-layer > \.connection-modal\.multi-execute-dialog \{[^}]*\bmax-height: 100%;/m)
     // In a narrow query its footer wraps, Cost settings… on a line of its own rather than clipped to nothing.
     expect(dialog).toContain('<DialogFooter wrap={inline}')
     expect(css).toMatch(/^\.document-prompt-layer \.dialog-footer > \.sub-dialog-status \{[^}]*\bflex: 1 0 auto;/m)

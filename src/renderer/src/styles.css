@@ -1802,7 +1802,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .document-prompt-layer .dialog-footer > .sub-dialog-status { flex: 1 0 auto; max-width: 100%; }
 .document-prompt-layer > .connection-modal.sub-dialog.bigquery-cost-prompt-multi { width: min(500px, 100%); }
 .document-prompt-layer > .connection-modal.sub-dialog.safety-guard-dialog { width: min(560px, 100%); }
-.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, 100%); max-height: none; }
+/* Run Mode is long: its body scrolls inside the query, so the cost and Run stay in view; under 280 px the layer scrolls instead. */
+.document-prompt-layer:has(> .multi-execute-dialog) { grid-template-rows: minmax(min(100%, 280px), 1fr); }
+.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, 100%); max-height: 100%; }
 /* A popover the query's output opened outside it waits hidden while the query asks (useQueryPromptFocus). */
 [data-prompt-aside] { visibility: hidden !important; }
 .query-split { display: flex; flex-direction: column; height: 100%; width: 100%; --sash: 5px; --output-min: var(--varia-bar); }
@@ -4264,8 +4266,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .ssis-tile[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
 /* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
-.bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.bq-jobs-status > p { margin: 0; }
+.bq-jobs-status { display: flex; flex: none; align-items: center; min-height: var(--varia-line-sm); gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status > p { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bq-jobs-meter { flex: 0 0 96px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-list-hoverBackground); overflow: hidden; }
 .bq-jobs-meter > i { display: block; height: 100%; background: var(--varia-list-highlightForeground); }
 @media (forced-colors: active) { .bq-jobs-meter > i { background: Highlight; forced-color-adjust: none; } }
@@ -4291,7 +4293,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Started from Varia: the filter labels' size, colour and baseline beside them. */
 .bq-jobs .ssis-filter-fields > .checkbox-label { gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
-.bq-jobs .ssis-filter-field input[type="datetime-local"] { width: auto; }
+.bq-jobs-range input { width: auto; height: var(--varia-control); }
+.state-chip-popover.bq-jobs-range { display: flex; flex-direction: column; align-items: flex-end; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
 .message-job-line { display: flex; align-items: center; gap: var(--varia-space-2); }
@@ -6844,9 +6847,9 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-editor-slot { flex: 1 1 auto; min-width: 0; min-height: 0; height: auto; }
 .cross-engine-file-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .cross-engine-info-strip { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); }
-.cross-engine-info-strip.is-warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.cross-engine-info-strip.is-warning { border-top: 1px solid var(--varia-panel-border); border-bottom: 0; background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .cross-engine-switch-btn, .cross-engine-strip-dismiss { margin-left: auto; flex: none; }
-.cross-engine-guard-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-errorForeground); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); }
+.cross-engine-guard-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-errorForeground); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); }
 .cross-engine-guard-icon { flex: none; }
 .cross-engine-guard-text { flex: 1 1 200px; min-width: 0; }
 .cross-engine-guard-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: auto; flex: none; }
@@ -15540,7 +15543,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-spend-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-2); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
 /* ── QOL-24: BigQuery Query Plan Viewer, Save to Table, Time Travel, Windowed Profile ── */
-.bq-plan-viewer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-panel-background); color: var(--varia-foreground); overflow: hidden; }
+.bq-plan-viewer { display: flex; flex: 1 1 auto; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--varia-panel-background); color: var(--varia-foreground); overflow: hidden; }
 .bq-plan-toolbar { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); flex-wrap: wrap; min-height: 32px; }
 .bq-plan-summary { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; flex-wrap: wrap; font-size: var(--varia-size-xs); }
 .bq-plan-job-id { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--varia-foreground); }

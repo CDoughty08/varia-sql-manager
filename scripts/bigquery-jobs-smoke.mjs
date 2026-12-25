@@ -14,7 +14,7 @@ import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
   gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
-  queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
+  placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -368,6 +368,7 @@ try {
   // The menu greys what the selected row's cells rule out, read after the row is selected and weighed as the menu opens (until
   // then every item is offered): open it again until that read has landed.
   const menu = page.getByRole('menu', { name: 'Job History', exact: true })
+  const jobsGrid = () => frame().getByRole('grid', { name: /^Jobs/ })
   await jobCell('varia_running').click()
   await expect(async () => {
     if (await menu.isVisible()) await page.keyboard.press('Escape')
@@ -376,15 +377,19 @@ try {
     await expect(menu.getByRole('menuitem', { name: 'Open Results', exact: true })).toBeDisabled({ timeout: 1000 })
   }).toPass({ timeout: 15000 })
   await menu.getByRole('menuitem', { name: 'Cancel Job…', exact: true }).click()
-  const question = frame().getByRole('alertdialog', { name: 'Cancel Job', exact: true })
+  const question = page.getByRole('alertdialog', { name: 'Cancel Job', exact: true })
   await expect(question).toContainText(/^Cancel job varia_running .*ago\?/)
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
   expect(requests.filter(request => request.method === 'POST')).toEqual([])
-  await frame().getByRole('button', { name: 'Cancel Job', exact: true }).click()
-  await question.getByRole('button', { name: 'Cancel Job', exact: true }).click()
-  await expect(frame().getByRole('status').filter({ hasText: 'Cancel sent for job varia_running.' })).toBeVisible()
+  await expect(jobsGrid()).toBeFocused()
+  // Neither the question nor what came of it moves the jobs.
+  expect(await placesDuring(jobsGrid(), async () => {
+    await frame().getByRole('button', { name: 'Cancel Job', exact: true }).click()
+    await question.getByRole('button', { name: 'Cancel Job', exact: true }).click()
+    await seeToast(page, 'Cancel sent for job varia_running.')
+  })).toHaveLength(1)
   const cancels = requests.filter(request => request.method === 'POST')
   expect(cancels.map(request => [request.path, request.query.get('location')])).toEqual([[`/bigquery/v2/projects/${project}/jobs/varia_running/cancel`, 'US']])
   await expect.poll(async () => (await rows()).find(row => row.job === 'varia_running')).toMatchObject({ state: 'Canceled', tone: 'muted' })
@@ -414,8 +419,10 @@ try {
   await expect(frame().getByRole('radio', { name: 'All users', exact: true })).toBeFocused()
   await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
   expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(false)
-  await page.keyboard.press('Enter')
-  await expect(frame().getByRole('status').filter({ hasText: 'BigQuery refused listing every user\'s jobs' })).toBeVisible({ timeout: 20000 })
+  expect(await placesDuring(jobsGrid(), async () => {
+    await page.keyboard.press('Enter')
+    await seeToast(page, 'BigQuery refused listing every user\'s jobs', { timeout: 20000 })
+  })).toHaveLength(1)
   await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
   expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(true)
   // A change of scope folds the scripts again: My jobs lists its four top-level jobs anew.
@@ -430,7 +437,18 @@ try {
   await expect.poll(() => listings().slice(before).filter(request => request.query.has('maxCreationTime') && !request.query.has('pageToken')).length, { timeout: 20000 }).toBe(13)
   await expect(frame().getByRole('status').filter({ hasText: /^4 jobs/ })).toBeVisible({ timeout: 20000 })
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
-  console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held.')
+  // Custom… opens From and To over the page, so neither the filters nor the jobs move; the status line names the range.
+  const range = page.getByRole('dialog', { name: 'Custom range', exact: true })
+  expect(await placesDuring(jobsGrid(), async () => {
+    await frame().getByLabel('Range', { exact: true }).selectOption({ label: 'Custom…' })
+    await expect(range.getByLabel('From', { exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(range).toHaveCount(0)
+    await expect(frame().getByRole('status').filter({ hasText: /^\d{4}-\d\d-\d\d \d\d:\d\d to .* · 4 jobs/ })).toBeVisible({ timeout: 20000 })
+  })).toHaveLength(1)
+  await frame().getByLabel('Range', { exact: true }).selectOption({ label: 'Last 14 days' })
+  await expect.poll(async () => (await rows()).map(row => row.job), { timeout: 20000 }).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
+  console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held, and Custom… moves nothing.')
 
   step = 'view plan'
   // View Query Plan from the Job History context menu opens the standalone Query Plan tab (script_1 -> child statement script_1_b stage DAG & inspector)
@@ -447,6 +465,8 @@ try {
   await expect(documentTab(page, planTabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
   const planToolbar = page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })
   await expect(planToolbar).toBeVisible({ timeout: 15000 })
+  // The plan takes the tab's whole width.
+  await expect.poll(() => planToolbar.evaluate(bar => Math.round(bar.closest('[data-bq-plan-tab]').getBoundingClientRect().right - bar.getBoundingClientRect().right))).toBe(0)
   const firstChildBtn = page.getByRole('button', { name: /DECLARE\s+DECLARE x/ })
   await expect(firstChildBtn).toBeFocused({ timeout: 15000 })
   const childSelectBtn = page.getByRole('button', { name: /SELECT\s+SELECT x/ })

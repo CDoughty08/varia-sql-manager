@@ -551,7 +551,7 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   Read may load a different N-row subset than the windowed grid's block cache showed (Messages notes when this happens);
   add an `ORDER BY` to keep a fixed order. While it runs the strip counts the rows read and
   offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading. A refusal part
-  way, a failure or Stop leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
+  way, a failure or Stop (a note in Messages, which stays closed) leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
   (Messages says whether it did not fit or the computer was low on memory); a load after BigQuery's temporary
   result table expired fails with `REMOTE_EXPIRED`. A second load of a result already loading is refused, and so is a load while
   another result of the same query loads (they share its budget) or while its query still runs.
@@ -1048,7 +1048,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Scope.** My jobs (the default) lists the principal's jobs. All users lists the project's (`allUsers`): it needs
   `bigquery.jobs.list` (BigQuery User), and without `bigquery.jobs.listAll` BigQuery leaves out other users' configuration,
   so such a row says "Details hidden by BigQuery" in place of its SQL. A refused All users listing turns the toggle back
-  to My jobs, says why, and keeps it off for the connection; a VPC Service Controls refusal is no missing permission and
+  to My jobs, says why in a notification, and keeps it off for the connection; a VPC Service Controls refusal is no missing permission and
   fails the listing with its own error, as it fails a pinned job's or a script's children's read instead of leaving them
   out. In All users a second, minimal listing without `allUsers`
   marks the principal's own jobs (never an email comparison).
@@ -1080,8 +1080,10 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   pending and every 60 s otherwise (its `idleIntervalMs`, [docs/live.md](live.md)), and the load guard leaves it alone: its
   cost is network and quota waits, which a longer interval would not ease. Pinned jobs (a link, the dialog) are read by id
   and shown whatever the filters say (pinning clears the search); a hidden document pauses, and Refresh (F5) and
-  Pause are in its header. The status line counts the jobs and open jobs, says how far a loading range has come and when
-  the range holds more than the view keeps, and names locations BigQuery could not read.
+  Pause are in its header. The status line says "Reading jobs…" until a new scope or range has been read, and the list is
+  called empty only then; paused before that, it says so and offers Resume. After that the line counts the jobs and open jobs, says how far a loading range has come and when
+  the range holds more than the view keeps, and names locations BigQuery could not read. A failed refresh keeps the jobs
+  shown and adds a **Jobs not read** chip with Retry to the header; with no jobs yet, the list's own area says what failed.
 - **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and cancelled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
@@ -1091,7 +1093,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   matches the job reference. A script shows ▸; "Show statements in grid" in the details pane lists up to
   1,000 of its statements (the newest, when it has more) under it in statement order (at most 4 scripts at once), read again only while it runs.
 - **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 14 days, or Custom…
-  with From and To, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
+  with From and To in a popover, reopened with the pencil beside Range and shown in the status line, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
   moves the other with it), Statements (statement types such as
   `SELECT, MERGE`), Started from Varia, and Search over job id, user, destination and the SQL preview. Clear filters keeps
   the scope and the search. State, Type, Statements, Started from Varia and Search filter the jobs held, so a change is
@@ -1121,8 +1123,8 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     or CREATE OR REPLACE TABLE, a script, or a statement BigQuery did not name) and when another user ran it (it runs as you); the cost prompts name the job too
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
-  - **Cancel Job…** on a running or pending job asks first ("Cancel job … started by … 12 minutes ago?"), then calls
-    `bigquery.jobs.cancel`. Cancelling another user's job needs `bigquery.jobs.update`; a refusal greys it for the
+  - **Cancel Job…** on a running or pending job asks first ("Cancel job … started by … 12 minutes ago?"), beside its button, then calls
+    `bigquery.jobs.cancel`; a notification says what came of it. Cancelling another user's job needs `bigquery.jobs.update`; a refusal greys it for the
     connection, with the reason.
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console
     as text (Varia opens no browser; Google does not document the address, so a test pins the form the console uses).

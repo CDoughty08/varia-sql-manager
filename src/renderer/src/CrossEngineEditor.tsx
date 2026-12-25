@@ -533,14 +533,6 @@ function CrossEngineEditorBody({
       </span>
     </div>
 
-    {switchError && <div className="cross-engine-info-strip is-warning" role="alert">
-      <Icon name="warning" />
-      <span>{`Cannot switch to ${switchError.target === 'file' ? 'File' : 'Split'} view: ${switchError.reason}`}</span>
-      <button type="button" className="icon-button cross-engine-strip-dismiss" aria-label="Dismiss notice" onClick={() => setSwitchError(undefined)}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     {crossView === 'split' ? (
       <div className="cross-engine-panes" data-layout={stacked ? 'vertical' : 'horizontal'}>
         <div
@@ -552,8 +544,8 @@ function CrossEngineEditorBody({
             {renderTargetChips('sqlserver', enabledSql, '+ Pick SQL Server…')}
             <span className="cross-engine-dialect-tag">Transact-SQL</span>
           </div>
-          {renderGuardStrip('sqlserver', guard.sqlViolations, 'sqlserver')}
           <div ref={primaryHostRef} className="cross-engine-editor-host" />
+          {renderGuardStrip('sqlserver', guard.sqlViolations, 'sqlserver')}
         </div>
 
         <div
@@ -565,8 +557,8 @@ function CrossEngineEditorBody({
             {renderTargetChips('bigquery', enabledBq, '+ Pick BigQuery…')}
             <span className="cross-engine-dialect-tag">GoogleSQL</span>
           </div>
-          {renderGuardStrip('bigquery', guard.bqViolations, 'bigquery')}
           <div className="editor-container cross-engine-editor-slot" ref={secondarySlotRef} data-document-id={tabId} data-cross-dialect="bigquery" />
+          {renderGuardStrip('bigquery', guard.bqViolations, 'bigquery')}
         </div>
       </div>
     ) : (
@@ -576,13 +568,22 @@ function CrossEngineEditorBody({
           <span>Switch to Split view for per-dialect IntelliSense and syntax checking.</span>
           <button type="button" className="ui-button cross-engine-switch-btn" disabled={busy} onClick={() => switchView('split')}>Switch to Split view</button>
         </div>
+        <div ref={fileHostRef} className="cross-engine-editor-host" />
         {guard.parseError && <div className="cross-engine-info-strip is-warning" role="status">
           <Icon name="warning" />
           <span>{guard.parseError}</span>
         </div>}
         {renderGuardStrip('file', fileViolations, firstFileDialect)}
-        <div ref={fileHostRef} className="cross-engine-editor-host" />
       </div>
     )}
+
+    {/* What comes and goes while typing stands under the editors, which keep their first line where it is. */}
+    {switchError && <div className="cross-engine-info-strip is-warning" role="alert">
+      <Icon name="warning" />
+      <span>{`Cannot switch to ${switchError.target === 'file' ? 'File' : 'Split'} view: ${switchError.reason}`}</span>
+      <button type="button" className="icon-button cross-engine-strip-dismiss" aria-label="Dismiss notice" onClick={() => setSwitchError(undefined)}>
+        <Icon name="close" />
+      </button>
+    </div>}
   </>
 }

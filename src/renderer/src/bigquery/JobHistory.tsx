@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import {
   customRange, jobHistoryActiveFilters, jobHistoryStatusParts, moveCustomRange, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
   type JobHistoryAction, type JobHistoryDetails, type JobHistoryHours
 } from '../../../shared/bigquery/history'
 import { liveProbes } from '../../../shared/live/catalog'
+import { NoticeChip } from '../agent/DocumentState'
+import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { Chip, ChipGroup } from '../kit/Chip'
@@ -14,6 +16,7 @@ import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
 import SearchField from '../kit/SearchField'
+import StateChipPopover from '../kit/StateChipPopover'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -28,6 +31,7 @@ const noSubscribe = () => () => {}
 const noLive: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: '' }
 const noLiveSnapshot = () => noLive
 const scopes = [{ value: 'mine', label: 'My jobs' }, { value: 'all', label: 'All users' }] as const
+const readingText = 'Reading jobs…'
 const rangeFieldId = (documentId: string) => `${documentId}-jobs-range`
 /** The details pane's actions, in the grid menu's order. */
 const paneActions: readonly { readonly action: JobHistoryAction; readonly command: 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.viewJobPlan' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'; readonly label: string }[] = [
@@ -73,6 +77,24 @@ const pad = (value: number) => String(value).padStart(2, '0')
 const localText = (ms: number) => { const date = new Date(ms); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}` }
 const dayMs = 24 * 60 * 60 * 1000
 
+/** The Custom range's From and To, over the page from a button that is always there, so choosing Custom… moves no filter and no job. */
+function CustomRange({ state, service, clearSeq, open, onOpenChange }: {
+  readonly state: JobHistoryState; readonly service: JobHistoryService; readonly clearSeq: number; readonly open: boolean; readonly onOpenChange: (open: boolean) => void
+}) {
+  const { id, filters: { custom } } = state
+  const move = (edge: 'from' | 'to') => (text: string) => {
+    const next = custom && moveCustomRange(custom, edge, new Date(text).getTime(), Date.now())
+    if (next) service.update(id, current => ({ ...current, custom: next }))
+  }
+  return <StateChipPopover open={open && !!custom} onOpenChange={onOpenChange} tone="info" placement="below" autoFocusPopover tabCloses triggerButton={{ size: 'dense' }} triggerDisabled={!custom}
+    triggerAriaLabel="Custom range" triggerTitle={custom ? 'Change the custom range' : 'Choose Custom… to set a range'} triggerContent={<Icon name="edit" />} popoverClassName="bq-jobs-range" popoverAriaLabel="Custom range">
+    {custom && <>
+      <CommitField id={`${id}-jobs-from`} label="From" type="datetime-local" value={localText(custom.from)} clearSeq={clearSeq} onCommit={move('from')} />
+      <CommitField id={`${id}-jobs-to`} label="To" type="datetime-local" value={localText(custom.to)} clearSeq={clearSeq} onCommit={move('to')} />
+    </>}
+  </StateChipPopover>
+}
+
 /** The filter bar: states and types as chips, the range, Started from Varia, the filter box and Clear filters. */
 function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHistoryState; readonly service: JobHistoryService; readonly clearSeq: number; readonly onClear: () => void }) {
   const { filters, id } = state
@@ -81,6 +103,7 @@ function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHis
   const [searchDraft, setSearchDraft] = useState(state.text)
   useEffect(() => setStatementsDraft(committedStatements), [committedStatements, clearSeq])
   useEffect(() => setSearchDraft(state.text), [state.text, clearSeq])
+  const [rangeOpen, setRangeOpen] = useState(false)
   const hasDraft = statementsDraft !== committedStatements || searchDraft !== state.text
   const withDrafts = (current: JobHistoryState['filters']): JobHistoryState['filters'] =>
     statementsDraft !== committedStatements ? { ...current, statements: parseStatements(statementsDraft) } : current
@@ -113,6 +136,7 @@ function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHis
             // Custom starts as the last 24 hours, which the From and To fields then change.
             const now = Date.now(), custom = customRange(now - dayMs, now, now)!
             updateWithDrafts(({ hours: _hours, ...current }) => ({ ...current, custom }))
+            setRangeOpen(true)
             return
           }
           const hours = Number(event.target.value) as JobHistoryHours
@@ -121,17 +145,8 @@ function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHis
           {jobHistoryRanges.map(range => <option key={range.hours} value={range.hours}>{range.label}</option>)}
           <option value="custom">Custom…</option>
         </select>
+        <CustomRange state={state} service={service} clearSeq={clearSeq} open={rangeOpen} onOpenChange={setRangeOpen} />
       </span>
-      {filters.custom && <>
-        <CommitField id={`${id}-jobs-from`} label="From" type="datetime-local" value={localText(filters.custom.from)} clearSeq={clearSeq} onCommit={text => {
-          const custom = filters.custom && moveCustomRange(filters.custom, 'from', new Date(text).getTime(), Date.now())
-          if (custom) service.update(id, current => ({ ...current, custom }))
-        }} />
-        <CommitField id={`${id}-jobs-to`} label="To" type="datetime-local" value={localText(filters.custom.to)} clearSeq={clearSeq} onCommit={text => {
-          const custom = filters.custom && moveCustomRange(filters.custom, 'to', new Date(text).getTime(), Date.now())
-          if (custom) service.update(id, current => ({ ...current, custom }))
-        }} />
-      </>}
       <CommitField id={`${id}-jobs-statements`} label="Statements" value={committedStatements} draft={statementsDraft} onDraft={setStatementsDraft} placeholder="SELECT, MERGE" maxLength={2048} size="medium"
         onCommit={text => { const statements = parseStatements(text); service.update(id, current => ({ ...current, statements })) }} />
       <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; updateWithDrafts(current => ({ ...current, varia })) }} /><span>Started from Varia</span></label>
@@ -144,21 +159,44 @@ function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHis
   </div>
 }
 
-/** Cancel Job's or Re-run's question, in the document: Escape or the safe answer (Keep running, Don't Re-run) does
- *  nothing; the safe answer has focus. */
-function JobConfirm({ state, onAnswer }: { readonly state: JobHistoryState; readonly onAnswer: (proceed: boolean) => void }) {
-  const keep = useRef<HTMLButtonElement>(null)
-  useEffect(() => keep.current?.focus(), [state.confirm?.job.jobId, state.confirm?.action])
-  if (!state.confirm) return null
-  const cancel = state.confirm.action === 'cancel'
-  const textId = `${state.id}-${state.confirm.action}-question`
-  return <div className="ssis-confirm" role="alertdialog" aria-label={cancel ? 'Cancel Job' : 'Re-run Job'} aria-describedby={textId}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onAnswer(false) } }}>
-    <Icon name="warning" />
-    <p id={textId}>{state.confirm.question}</p>
-    <button type="button" {...cancel ? { className: 'danger' } : {}} onClick={() => onAnswer(true)}>{cancel ? 'Cancel Job' : 'Re-run'}</button>
-    <button type="button" ref={keep} onClick={() => onAnswer(false)}>{cancel ? 'Keep running' : "Don't Re-run"}</button>
-  </div>
+/** Cancel Job's or Re-run's question, over the page beside the button that asks it, so the jobs under it stay where they are:
+ *  Escape, the safe answer (Keep running, Don't Re-run, which has focus), a press elsewhere or another tab over the document do
+ *  nothing to the job. `root` is the document. */
+function JobConfirm({ state, service, root }: { readonly state: JobHistoryState; readonly service: JobHistoryService; readonly root: () => HTMLElement | null }) {
+  const { confirm, id } = state
+  // A hidden tab's document is unmounted, and the question with it: it does not stay pending where nobody can answer it.
+  useEffect(() => () => service.answerConfirm(id, false, false), [service, id])
+  return confirm ? <ConfirmPopover key={`${confirm.action}:${confirm.job.jobId}`} id={id} confirm={confirm} service={service} root={root} /> : null
+}
+const drawn = (element: Element | null | undefined): element is HTMLElement => !!element && element.getClientRects().length > 0
+function ConfirmPopover({ id, confirm, service, root }: {
+  readonly id: string; readonly confirm: NonNullable<JobHistoryState['confirm']>; readonly service: JobHistoryService; readonly root: () => HTMLElement | null
+}) {
+  const cancel = confirm.action === 'cancel', textId = `${id}-${confirm.action}-question`
+  // Withdrawn while it has the focus (its connection was lost): the focus goes to the jobs, not nowhere.
+  useLayoutEffect(() => () => { if (windows.activeElement()?.closest('.bq-jobs-confirm')) service.focus(id) }, [service, id])
+  // The button pressed (the header's or the details pane's); from the grid's menu the first one drawn, else the header.
+  const anchor = () => {
+    const page = root(), buttons = [...page?.querySelectorAll<HTMLElement>(`[data-command="${cancel ? 'bigquery.cancelJob' : 'bigquery.rerunJob'}"]`) ?? []].filter(drawn)
+    return buttons.find(button => button === button.ownerDocument.activeElement) ?? buttons[0] ?? [...page?.querySelectorAll<HTMLElement>('.document-header') ?? []].find(drawn) ?? page
+  }
+  return <StateChipPopover open anchor={anchor} tone="warning" placement="below" dismissOnModal={false} autoFocusPopover
+    popoverClassName="ssis-stop-popover bq-jobs-confirm" popoverRole="alertdialog" popoverAriaLabel={cancel ? 'Cancel Job' : 'Re-run Job'} popoverAriaDescribedBy={textId}
+    onOpenChange={(open, pressed) => {
+      if (open) return
+      // At once for a press elsewhere, so that what is pressed takes the focus next.
+      if (pressed) root()?.querySelector<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true })
+      service.answerConfirm(id, false, !pressed)
+    }}>
+    <div className="ssis-stop-question">
+      <Icon name="warning" className="state-chip-popover-icon" />
+      <p id={textId}>{confirm.question}</p>
+      <div className="ssis-stop-actions">
+        <button type="button" className={cancel ? 'danger' : undefined} onClick={() => service.answerConfirm(id, true)}>{cancel ? 'Cancel Job' : 'Re-run'}</button>
+        <button type="button" data-autofocus="" onClick={() => service.answerConfirm(id, false)}>{cancel ? 'Keep running' : "Don't Re-run"}</button>
+      </div>
+    </div>
+  </StateChipPopover>
 }
 
 /** The grid row under the element a menu was asked for, from the grid that drew it (undefined outside a row). */
@@ -173,21 +211,20 @@ function pressedRow(container: Element, from: Element): number | undefined {
 /** A local time as the grid's Created column shows it, to the minute: how far back a loading range has come. */
 const gridTime = (ms: number) => localText(ms).replace('T', ' ')
 
-/** The status line: how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
+/** The status line, at its height from the start: a custom range's ends, how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
  *  locations not read. */
-function StatusLine({ state }: { readonly state: JobHistoryState }) {
-  const status = state.status
-  if (!status) return null
-  const meter = status.loading && status.progress < 100
-  const text = jobHistoryStatusParts(status, gridTime).join(' · ')
+function StatusLine({ state, unread }: { readonly state: JobHistoryState; /** What it says before the range has a sample. */ readonly unread: string }) {
+  const { status, filters: { custom } } = state
+  const meter = !!status?.loading && status.progress < 100
+  const text = [...custom ? [`${gridTime(custom.from)} to ${gridTime(custom.to)}`] : [], ...status ? jobHistoryStatusParts(status, gridTime) : unread ? [unread] : []].join(' · ')
   return <div className="bq-jobs-status">
-    {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}
+    {status && meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}
       aria-valuetext={`${status.progress}% of the range`}><i style={{ width: `${status.progress}%` }} /></span>}
-    <p aria-hidden={!meter || undefined}>{text}</p>
+    <p title={text || undefined} aria-hidden={status && !meter || undefined}>{text}</p>
     {/* The line for screen readers (the visible one is hidden from them while this holds it): always live, so a change is heard,
         and empty while the range loads (its counts change every sample; the meter reports progress), so the line is heard once
         the range is whole. */}
-    <span className="visually-hidden" role="status">{meter ? '' : text}</span>
+    <span className="visually-hidden" role="status">{!status || meter ? '' : text}</span>
   </div>
 }
 
@@ -227,7 +264,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
     {selected && <div className="bq-jobs-actions" role="group" aria-label="Job actions">
       {paneActions.map(({ action, command, label }) => {
         const allowed = service.actionState(state.id, action)
-        return <button key={action} type="button" className={action === 'cancel' ? 'danger' : undefined} disabled={!allowed.enabled} title={allowed.reason}
+        return <button key={action} type="button" data-command={command} className={action === 'cancel' ? 'danger' : undefined} disabled={!allowed.enabled} title={allowed.reason}
           onClick={() => void commands.execute(command, { tabId: state.id }, 'toolbar')}>{label}</button>
       })}
       {service.canToggleStatements(state.id) && <button type="button" aria-pressed={service.expanded(state.id, selected.jobId)}
@@ -274,6 +311,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   const state = documents[documentId]
   const handle = service.handle(documentId)
   const [clearSeq, setClearSeq] = useState(0)
+  const page = useRef<HTMLDivElement>(null)
   const clearAll = () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const menuTarget = useMenuTarget<HTMLDivElement>((element, from) => service.gridMenuTarget(documentId, pressedRow(element, from)))
@@ -282,6 +320,11 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   const rows = handle.table(jobHistoryProbe, 0)?.descriptor.rowsAvailable
   const end = service.ended(documentId)
   const failure = !end && probe?.state === 'failing' ? probe.error : undefined
+  // An empty list is only called empty once the range and filters it shows have been read.
+  const complete = service.complete(documentId), reading = !complete && (live.status === 'connecting' || live.status === 'live')
+  const held = !complete && live.pausedBy === 'user'
+  // With no job to keep in place a failed read is what the list's area says; after that it is a chip in the header.
+  const listError = failure && !rows && !complete ? failure : undefined, failureChip = listError ? undefined : failure
   const refusedAll = service.refused(documentId).all
   const prices = values['queryExecution.bigQuery.showCost'] !== 'bytes'
   const verbs = [
@@ -295,7 +338,11 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   const scopeLabel = `${documentId}-jobs-scope`
   return <DocumentFrame id={`bq-jobs-${documentId}`} title={jobHistoryTitle} subtitle={state.filters.scope === 'all' ? 'All users' : 'My jobs'}
     crumbs={[{ label: state.label }, { label: state.project, title: `${state.project}, the billing project` }]}
-    state={<LivePill {...probePillStatus(live, jobHistoryProbe, probeSpec.intervalMs.default)} />}
+    state={<>
+      <LivePill {...probePillStatus(live, jobHistoryProbe, probeSpec.intervalMs.default)} />
+      {failureChip && <NoticeChip label="Jobs not read" about="Jobs" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
+      <span className="visually-hidden" role="status">{failureChip?.message}</span>
+    </>}
     tools={<>
       <span id={scopeLabel} className="visually-hidden">Scope</span>
       <Segmented id={`${documentId}-jobs-scope-group`} labelledBy={scopeLabel} manual segments={scopes} value={state.filters.scope} onChange={value => service.setScope(documentId, value as 'mine' | 'all')}
@@ -303,24 +350,23 @@ export default function JobHistory({ documentId }: { readonly documentId: string
       {refusedAll && <span id={`${documentId}-jobs-refused`} className="visually-hidden">{refusedAll}</span>}
       {stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />}
     </>} verbs={verbs} attributes={{ 'data-bq-jobs': documentId }}>
-    <div className="agent-jobs bq-jobs">
-      <JobConfirm state={state} onAnswer={proceed => service.answerConfirm(documentId, proceed)} />
-      {state.notice && (state.notice.tone === 'error'
-        ? <InlineError message={state.notice.text} code={state.notice.code} actions={[{ label: 'Dismiss', run: () => service.dismissNotice(documentId) }]} />
-        : <div className="ssis-notice" role="status"><Icon name="info" /><span className="ssis-notice-text">{state.notice.text}</span><button type="button" aria-label="Dismiss notice" onClick={() => service.dismissNotice(documentId)}><Icon name="close" /></button></div>)}
+    <div className="agent-jobs bq-jobs" ref={page}>
+      <JobConfirm state={state} service={service} root={() => page.current?.closest<HTMLElement>('[data-bq-jobs]') ?? null} />
       {end ? <Ended end={end} onRetry={() => service.refresh(documentId)} /> : <>
-        {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
         <Filters state={state} service={service} clearSeq={clearSeq} onClear={clearAll} />
-        <StatusLine state={state} />
+        <StatusLine state={state} unread={failure ? 'Jobs not read' : reading ? readingText : ''} />
         <div className="bq-jobs-body">
           <div className="agent-jobs-grid" ref={menuTarget}>
             <LiveGridPane live={handle} probe={jobHistoryProbe} label="Jobs" contextMenu={false} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
               toneLabel={tone => tone === 'running' ? 'running' : tone === 'error' ? 'failed' : tone === 'muted' ? 'canceled' : undefined} />
-            {rows === 0 && <EmptyState className="agent-jobs-empty" icon="history"
-              title={filtered ? 'No jobs match the filters' : state.filters.scope === 'all' ? 'No jobs in this range' : 'You ran no jobs in this range'}
-              detail="Job History lists the billing project's jobs from BigQuery's own job history, which keeps 180 days."
-              actions={filtered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
-                : [{ label: 'Choose range', run: () => document.getElementById(rangeFieldId(documentId))?.focus() }]} />}
+            {listError ? <div className="empty-state agent-jobs-empty"><InlineError role="status" message={listError.message} code={listError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} /></div>
+              : !rows && reading ? <EmptyState className="agent-jobs-empty" icon="history" title={readingText} />
+              : !rows && held ? <EmptyState className="agent-jobs-empty" icon="debug-pause" title="Paused before the jobs were read" actions={[{ label: 'Resume', run: () => service.togglePause(documentId) }]} />
+              : rows === 0 && complete && <EmptyState className="agent-jobs-empty" icon="history"
+                title={filtered ? 'No jobs match the filters' : state.filters.scope === 'all' ? 'No jobs in this range' : 'You ran no jobs in this range'}
+                detail="Job History lists the billing project's jobs from BigQuery's own job history, which keeps 180 days."
+                actions={filtered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
+                  : [{ label: 'Choose range', run: () => document.getElementById(rangeFieldId(documentId))?.focus() }]} />}
           </div>
           {state.detailsOpen && <Details state={state} service={service} prices={prices} />}
         </div>

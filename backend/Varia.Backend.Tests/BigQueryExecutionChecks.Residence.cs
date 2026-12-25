@@ -1634,6 +1634,8 @@ internal static partial class BigQueryExecutionChecks
             var set = result?.ResultSets.Single();
             check(held && cancel == "ok" && code == "ok" && result?.Status == "cancelled" && set is { Residence: "remote", Revision: 2 } && harness.Service.Results.Find(id)?.IsRemote == true,
                 $"Stop during a load leaves the result windowed: {held} {cancel} {code} {message} {result?.Status} {set?.Residence} {set?.Revision}");
+            check(result?.Messages is [.., { Kind: QueryMessages.Info, Text: "Loading into memory was canceled. The result stays windowed in BigQuery." }] && result.Messages.All(entry => entry.Kind != QueryMessages.Error),
+                $"Stop during a load is a note, never an error: {string.Join(" | ", result?.Messages.Select(entry => entry.Kind + " " + entry.Text) ?? [])}");
         }
     }
 

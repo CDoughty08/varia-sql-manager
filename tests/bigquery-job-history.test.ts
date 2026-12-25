@@ -11,7 +11,7 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { documentProvider } from '../src/renderer/src/documents'
-import { actionKeys, cancelNotice, jobHistoryPendingMs, jobHistoryText } from '../src/renderer/src/bigquery/JobHistoryService'
+import { actionKeys, cancelNotice, jobHistoryPendingMs, jobHistoryText, noticeKey } from '../src/renderer/src/bigquery/JobHistoryService'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
@@ -216,8 +216,16 @@ const details = (patch: Partial<JobHistoryDetails['job']> = {}): JobHistoryDetai
   job: { jobId: 'job_1', project: 'varia-alpha', location: 'US', state: 'done', type: 'query', sql: 'SELECT 42', labels: [], varia: false, hidden: false, ...patch }, children: []
 })
 
+/** The notifications of the last `history()`, and what one of its documents last said there. */
+let shown: ReturnType<typeof workbenchFixture>['notifications']
+const notice = (id: string) => {
+  const toast = shown.getSnapshot().visible.find(item => item.key === noticeKey(id))
+  return toast && { tone: toast.severity, text: toast.message, ...toast.report?.code ? { code: toast.report.code } : {} }
+}
+
 function history(settings: Record<string, unknown> = {}) {
   const fixture = workbenchFixture({ settings })
+  shown = fixture.notifications
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
   fixture.connections.add(bigQueryInfo('bq1'), options())
@@ -482,7 +490,7 @@ describe('Job History documents', () => {
     await service.openSql(id, true)
     await service.attach(id, 'openResults')
     expect(api.bigQueryJob).toHaveBeenCalledTimes(4)
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
+    expect(notice(id)?.text).toContain('no longer match')
     expect(documents.active?.id).toBe(id)
     expect(execute).not.toHaveBeenCalled()
     expect(restore).not.toHaveBeenCalled()
@@ -490,7 +498,7 @@ describe('Job History documents', () => {
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT' }) })
     expect(await service.openOwnJob(own, () => true)).toBe(true)
     expect(service.get(id)?.details?.value?.job.jobId).toBe(own.jobId)
-    expect(service.get(id)?.notice).toBeUndefined()
+    expect(notice(id)).toBeUndefined()
   })
 
   it('verifies the first job lookup against the executed statement before enabling Re-run', async () => {
@@ -656,11 +664,11 @@ describe('Job History documents', () => {
     }
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: script })
     await service.openSql(id, false)
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
-    service.dismissNotice(id)
+    expect(notice(id)?.text).toContain('no longer match')
+    shown.dismissByKey(noticeKey(id))
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ ...child, jobId: 'sibling' }) })
     await service.attach(id, 'openResults')
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
+    expect(notice(id)?.text).toContain('no longer match')
     expect(restore).not.toHaveBeenCalled()
     expect(documents.active?.id).toBe(id)
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details(child) })
@@ -687,7 +695,7 @@ describe('Job History documents', () => {
     expect(api.bigQueryJob).toHaveBeenLastCalledWith({ connectionId: 'bq1', jobId: 'child', location: own.location })
     answer({ ok: true, value: details({ referenceVerified: true, jobId: 'sibling', parentJobId: script.jobId, statement: 'SELECT' }) })
     await pending
-    expect(service.get(id)?.notice?.text).toContain('no longer match')
+    expect(notice(id)?.text).toContain('no longer match')
     expect(service.get(id)?.selected?.jobId).toBe(script.jobId)
     expect(documents.active?.id).toBe(id)
   })
@@ -766,12 +774,35 @@ describe('Job History documents', () => {
     expect(handle().args.at(-1)).toMatchObject({ scope: 'all' })
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: [{ id: 'held', value: 0 }, { id: 'allUsersDenied', value: 1 }] }] })
     expect(service.get(id)?.filters.scope).toBe('mine')
-    expect(service.get(id)?.notice).toMatchObject({ code: 'PERMISSION_DENIED', text: jobHistoryText.allUsersDenied() })
+    expect(notice(id)).toEqual({ tone: 'info', text: jobHistoryText.allUsersDenied() })
     expect(handle().args.at(-1)).toMatchObject({ scope: 'mine' })
     const sent = handle().args.length
     service.setScope(id, 'all')
     expect(handle().args).toHaveLength(sent)
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.allUsersRefused)
+    expect(notice(id)?.text).toBe(jobHistoryText.allUsersRefused)
+  })
+  it('call an empty list empty only once its own scope, range and filters have been read to the end', () => {
+    const { service, handle } = history()
+    const id = service.open('bq1')
+    const sample = (values: Record<string, number>) => handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: Object.entries({ held: 0, loading: 0, ...values }).map(([key, value]) => ({ id: key, value })) }] })
+    expect(service.complete(id)).toBe(false)
+    sample({ loading: 1, progress: 1 })
+    expect(service.complete(id)).toBe(false)
+    sample({ progress: 100 })
+    expect(service.complete(id)).toBe(true)
+    // The refused listing's own sample says nothing about My jobs, which the document goes back to.
+    service.setScope(id, 'all')
+    expect(service.get(id)?.status).toBeUndefined()
+    sample({ allUsersDenied: 1 })
+    expect(service.get(id)).toMatchObject({ filters: { scope: 'mine' } })
+    expect(service.get(id)?.status).toBeUndefined()
+    expect(service.complete(id)).toBe(false)
+    sample({ held: 71 })
+    expect(service.complete(id)).toBe(true)
+    // A filter keeps the counts on screen but not the claim that nothing matches.
+    service.update(id, filters => ({ ...filters, states: ['failed'] }))
+    expect(service.get(id)?.status).toMatchObject({ held: 71 })
+    expect(service.complete(id)).toBe(false)
   })
   it('keep the status line\'s counts, search the text columns, and leave the Cost column empty with Show cost as Bytes', async () => {
     const { service, handle, settings } = history()
@@ -956,7 +987,7 @@ describe('Job History documents', () => {
     expect(documents.getModel(documents.active!.id)?.getValue()).toBe('SELECT amount FROM invoices')
     expect(execute).not.toHaveBeenCalled()
     expect(output.get(documents.active!.id)).toMatchObject({ shown: true, view: 'messages' })
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: jobHistoryText.externalDataset('external-prod.finance_archive') })
+    expect(notice(id)).toEqual({ tone: 'info', text: jobHistoryText.externalDataset('external-prod.finance_archive') })
     expect(results.getSnapshot()[documents.active!.id]?.messages.map(message => message.text)).toContain(jobHistoryText.externalDataset('external-prod.finance_archive'))
     // Re-run of another user's job asks first, naming the job and its user; the tab opens and runs only on Re-run.
     documents.activate(id)
@@ -978,19 +1009,19 @@ describe('Job History documents', () => {
     service.answerConfirm(id, true)
     await settled()
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.sqlTruncated)
+    expect(notice(id)?.text).toBe(jobHistoryText.sqlTruncated)
     // VPC Service Controls refusing the read is no refused permission: its text stands, and nothing is remembered.
     documents.activate(id)
     const fenced = `${perimeterOpening}: the organization's service perimeter does not allow it from this network or account.`
     api.bigQueryJob.mockResolvedValue({ ok: false, error: fenced, code: 'PERMISSION_DENIED' })
     await service.openSql(id, false)
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: fenced })
+    expect(notice(id)).toMatchObject({ tone: 'error', text: fenced })
     expect(service.actionState(id, 'openSql').enabled).toBe(true)
     // A refused read of another user's job is remembered: Open SQL is then greyed with the reason.
     documents.activate(id)
     api.bigQueryJob.mockResolvedValue({ ok: false, error: 'Access Denied.', code: 'PERMISSION_DENIED' })
     await service.openSql(id, false)
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: jobHistoryText.getDenied('Access Denied.') })
+    expect(notice(id)).toMatchObject({ tone: 'error', text: jobHistoryText.getDenied('Access Denied.') })
     expect(service.actionState(id, 'openSql')).toEqual({ enabled: false, reason: jobHistoryText.getDenied('Access Denied.') })
   })
   it('keep the details pane answer when an Open SQL starts before it arrives, and the other way round', async () => {
@@ -1039,13 +1070,13 @@ describe('Job History documents', () => {
     service.answerConfirm(id, true)
     await settled()
     expect(api.bigQueryCancelJob).toHaveBeenCalledWith({ connectionId: 'bq1', jobId: 'job_1', location: 'US' })
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: jobHistoryText.cancelSent('job_1') })
+    expect(notice(id)).toEqual({ tone: 'info', text: jobHistoryText.cancelSent('job_1') })
     expect(handle().refreshes).toBe(1)
     api.bigQueryCancelJob.mockResolvedValueOnce({ ok: false, error: 'No.', code: 'PERMISSION_DENIED' })
     await service.requestCancel(id)
     service.answerConfirm(id, true)
     await settled()
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: jobHistoryText.cancelDenied('No.') })
+    expect(notice(id)).toMatchObject({ tone: 'error', text: jobHistoryText.cancelDenied('No.') })
     expect(context.getState().jobHistoryCanCancel).toBe(false)
     expect(service.actionState(id, 'cancel').reason).toBe(jobHistoryText.cancelDenied('No.'))
   })
@@ -1087,7 +1118,7 @@ describe('Job History documents', () => {
     expect(api.bigQueryCancelJob).toHaveBeenCalledWith({ connectionId: 'bq1', jobId: 'job_3', location: 'EU' })
     // An action that does not apply to the pressed job says why, whatever the active row allows.
     await commands.execute('bigquery.openJobResults', argsFor(target), 'menu')
-    expect(service.get(id)?.notice?.text).toBe('Only the job\'s creator can read its result table.')
+    expect(notice(id)?.text).toBe('Only the job\'s creator can read its result table.')
     // The active row's own row is the selected job.
     await commands.execute('bigquery.copyJobId', argsFor({ ...target, row: 0 }), 'menu')
     expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:US.job_1')
@@ -1109,7 +1140,7 @@ describe('Job History documents', () => {
     api.writeClipboardText.mockClear()
     await commands.execute('bigquery.copyJobId', argsFor({ ...target, row: 7 }), 'menu')
     expect(api.writeClipboardText).not.toHaveBeenCalled()
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.rowUnread)
+    expect(notice(id)?.text).toBe(jobHistoryText.rowUnread)
   })
   it('copy the qualified job id and the console link as text', async () => {
     const { service, grid, api } = history()
@@ -1121,7 +1152,7 @@ describe('Job History documents', () => {
     expect(api.writeClipboardText).toHaveBeenLastCalledWith('varia-alpha:EU.job_1')
     await service.copy(id, 'link')
     expect(api.writeClipboardText).toHaveBeenLastCalledWith(consoleJobLink('varia-alpha', 'job_1', 'EU'))
-    expect(service.get(id)?.notice?.text).toBe(jobHistoryText.copied('the console link'))
+    expect(notice(id)?.text).toBe(jobHistoryText.copied('the console link'))
   })
   it('keep filters changed while the connection is lost for the next subscription, and give the document no dataset', () => {
     const { service, handle, connections, documents } = history()
@@ -1275,7 +1306,7 @@ describe('Job History documents', () => {
     grid.select(cells({ state: 'Running', jobId: 'job_running', job: 'job_running' }))
     await settled()
     await service.openPlan(id)
-    expect(service.get(id)?.notice?.text).toContain('Wait')
+    expect(notice(id)?.text).toContain('Wait')
 
     grid.select(cells({ state: 'Done', jobId: 'job_done_plan', job: 'job_done_plan', location: 'EU', mine: '0' }))
     await settled()
