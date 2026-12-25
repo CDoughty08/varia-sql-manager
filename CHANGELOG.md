@@ -188,7 +188,7 @@
 - **Deadlocks at a glance:** red now marks only the victim, with the same badge everywhere, and waiting locks are amber. In a narrow window the inspector moves below the graph sooner, so the graph keeps its width.
 - **Tidier Plan History and plan panels:** the **Snapshot** list and the plan lists of a comparison match the text size and height of the buttons beside them, with space for the focus ring. Sections that open and close use the same chevron as the rest of the app, and the state of a running query is spaced evenly in a live plan.
 - **Clearer Query Store questions:** Remove Plan, and plan changes in a Production database, ask in a popover at the button you pressed instead of adding a button to the row. The question says which plan is affected, Remove Plan's confirming button is red, Cancel has the focus, and tooltips use plain words.
-- **F5 from the output:** F5 runs the query again while its results, messages or plan have the focus, as in SSMS.
+- **F5 from the output:** F5 runs the query again while its results, messages or plan, or a popover opened from them, have the focus, as in SSMS.
 
 #### Object Explorer
 

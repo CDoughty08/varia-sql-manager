@@ -2,6 +2,8 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { focusedOutputOwner } from '../src/renderer/src/contributions/output-focus'
+import { focusFacts } from '../src/renderer/src/core/contextkeys'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { outputTarget } from '../src/renderer/src/menus/targets'
@@ -231,7 +233,7 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: fixture as unknown as Workbench,
-        children: createElement(EstimatedPlanChip, { state, tabId: tabA.id })
+        children: createElement('section', { 'data-output-owner': tabA.id }, createElement(EstimatedPlanChip, { state, tabId: tabA.id }))
       }))
     })
 
@@ -243,6 +245,11 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(btn()).toBeUndefined()
     await act(async () => { chip().click() })
     expect(document.body.textContent).toContain('Submitted SQL is compiled without execution')
+    // Drawn outside the output, the popover is still Tab A's: F5 in it runs that query.
+    btn().focus()
+    expect(host.contains(btn())).toBe(false)
+    expect(focusFacts(document.activeElement, undefined).activePanel).toBe('output')
+    expect(focusedOutputOwner(document.activeElement)).toBe(tabA.id)
     expect(btn().disabled).toBe(false)
 
     // Clicking Estimate in Tab A's pane must estimate tabA, NOT active tabB.
