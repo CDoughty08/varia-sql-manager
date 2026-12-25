@@ -37,6 +37,20 @@ describe('shared control styles', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
   })
+  it('writes the plan lists of Plan History and a comparison like the buttons beside them, clear of their labels', () => {
+    const inFile = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    for (const [row, size] of [['.retained-plan-controls', '.retained-plan-controls'], ['.comparison-controls', '.plan-comparison']]) {
+      expect(inFile(size, 'font-size'), row).toBe('var(--varia-size-xs)')
+      for (const part of ['select', 'button']) expect(inFile(`${row} ${part}`, 'font-size'), `${row} ${part}`).toBe('inherit')
+      expect(inFile(`${row} label`, 'font-size'), row).toBeUndefined()
+      expect(inFile(`${row} label`, 'gap'), row).toBe('var(--varia-space-2)')
+    }
+    // The shared field is as tall as a button, and its ring stays inside it.
+    for (const file of ['RetainedPlans', 'PlanComparison']) for (const [tag] of readFileSync(`src/renderer/src/plans/${file}.tsx`, 'utf8').matchAll(/<select\b[^>]*/g)) expect(tag, file).toContain('className="ui-field"')
+    // Only the counts at the end of the plan toolbar are pushed away; the state of a running query keeps the row's gap.
+    expect(inFile('.plan-tools-fact', 'margin-left')).toBeUndefined()
+    expect(inFile('.plan-tools-fact[data-last]', 'margin-left')).toBe('auto')
+  })
   it('shows what the person stopped in the warning color, and information in the color of information', () => {
     for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
       expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')

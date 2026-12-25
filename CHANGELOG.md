@@ -186,6 +186,7 @@
 - **Find the operator you want:** the outline starts each second line with the table and index instead of the database name, and operators with warnings have a warning icon there and on the graph. Pointing at an operator no longer looks the same as selecting it.
 - **A minimap you can read:** operators are drawn as solid blocks, and the frame appears only when part of the plan is out of view.
 - **Deadlocks at a glance:** red now marks only the victim, with the same badge everywhere, and waiting locks are amber. In a narrow window the inspector moves below the graph sooner, so the graph keeps its width.
+- **Tidier Plan History and plan panels:** the **Snapshot** list and the plan lists of a comparison match the text size and height of the buttons beside them, with space for the focus ring. Sections that open and close use the same chevron as the rest of the app, and the state of a running query is spaced evenly in a live plan.
 - **Clearer Query Store questions:** Remove Plan, and plan changes in a Production database, ask in a popover at the button you pressed instead of adding a button to the row. The question says which plan is affected, and tooltips use plain words.
 - **F5 from the output:** F5 runs the query again while its results, messages or plan have the focus, as in SSMS.
 

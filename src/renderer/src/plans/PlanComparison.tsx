@@ -260,7 +260,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   }, [comparison])
   return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
-      {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
+      {sideNames.map((side, index) => <label key={side}>{side} plan <select className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
         if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
@@ -321,7 +321,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {run && !paused && !comparison && !error && <p className="comparison-note" role="status">Preparing comparison…</p>}
     {comparison && run && <>
       <div className="comparison-controls"><span role="status">{counts}</span>
-        <label>Statement pair <select aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
+        <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
           {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pair.status} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
         </select></label>
       </div>

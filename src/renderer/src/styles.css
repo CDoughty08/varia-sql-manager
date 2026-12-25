@@ -2717,10 +2717,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .estimated-plans { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .estimated-plans > .plan-viewer { flex: 1; min-height: 0; }
 .retained-plans { display: flex; flex: 1; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
-.retained-plan-controls { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
-.retained-plan-controls label { display: flex; align-items: center; gap: 4px; flex: 1 1 260px; min-width: 0; }
-.retained-plan-controls select { flex: 1; min-width: 0; width: 100%; }
-.retained-plan-controls button { padding: 4px 8px; font-size: var(--varia-size-xs); }
+.retained-plan-controls { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; font-size: var(--varia-size-xs); }
+.retained-plan-controls label { display: flex; align-items: center; gap: var(--varia-space-2); flex: 1 1 260px; min-width: 0; }
+.retained-plan-controls select { flex: 1; min-width: 0; width: 100%; font-size: inherit; }
+.retained-plan-controls button { padding: 4px 8px; font-size: inherit; }
 .retained-plan-budget, .retained-plan-notice { flex: 0 0 auto; padding: 4px 8px; font-size: var(--varia-size-xs); }
 .retained-plan-notice { color: var(--varia-warningForeground); }
 .retained-plan-metadata { flex: 0 0 auto; max-height: 40%; overflow: auto; padding: 4px 8px; border-block: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }

@@ -55,7 +55,7 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
   if (picks) return <PlanComparison active={active} close={() => planHistory.endComparison()} />
   return <section className="retained-plans" aria-label="Retained plans" data-retained-plans="">
     <div className="retained-plan-controls">
-      <label>Snapshot <select aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
+      <label>Snapshot <select className="ui-field" aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
         {!entry && <option value="">No retained plans</option>}
         {history.entries.map(item => <option key={item.id} value={item.id}>{description(item)}</option>)}
       </select></label>
