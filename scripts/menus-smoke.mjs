@@ -435,7 +435,7 @@ try {
     const items = await Promise.all([memoryIndicator(page), statusBell(page)].map(item => item.boundingBox()))
     return items.map(item => Math.max(0, Math.round(item.x + item.width - bar.x - bar.width)))
   }
-  for (const level of [2.5, 3, 3.5, 4]) {
+  for (const level of [2.5, 3, 3.5, 4, 4.5, 5]) {
     await rezoom('View', 'Zoom In')
     await expect.poll(zoomLevel).toBe(level)
     await expect.poll(covered).toEqual([])

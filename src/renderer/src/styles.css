@@ -7853,6 +7853,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 @container title-bar (max-width: 479px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions > .header-toolbar { display: none; } }
 /* The workspaces' own marks stay: they say that a query or a package runs. */
 @container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] :is(.title-bar-brand, .workspace-switch-count) { display: none; } }
+/* At the largest zoom the menus sit closer together, or Search would lie under the window's own buttons. */
+@container title-bar (max-width: 389px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] .title-bar-menus button { padding: 0 var(--varia-space-0); } }
 /* Without the switcher (SSIS Studio turned off) there is room for the same toolbar in a narrower title bar. */
 @container title-bar (max-width: 509px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="1"] { display: none; } }
 @container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="2"] { display: none; } }
