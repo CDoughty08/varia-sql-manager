@@ -79,9 +79,10 @@ export function focusQuery(host: FocusHost, tabId: string): void {
   })
 }
 
-export function focusOutput(host: FocusHost, tabId: string, target: Destination = 'content'): void {
+/** `wanted` can call the focus off while the output takes its frames to show what gets it. */
+export function focusOutput(host: FocusHost, tabId: string, target: Destination = 'content', wanted: () => boolean = () => true): void {
   const { results, output } = host, view = output.get(tabId).view
-  const current = focusGuard(host, tabId)
+  const guard = focusGuard(host, tabId), current = () => guard() && wanted()
   const tab = results.getSnapshot()[tabId]
   const key = typeof target === 'object' ? target.entry : !tab || view !== 'results' || target === 'tab' || target === 'fallback'
     ? undefined : isSummaryActive(tab) ? summaryEntryKey : selectedEntry(tab)?.key

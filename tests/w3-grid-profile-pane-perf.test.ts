@@ -729,7 +729,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
   })
 
   it('gives the grid the focus when the side panel that has it closes, and leaves a focus chosen since', async () => {
-    const { host, command } = outputFixture(1600)
+    const { host, command, f, tab } = outputFixture(1600)
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
     HTMLElement.prototype.checkVisibility ??= () => true
@@ -747,6 +747,25 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     const messages = host.querySelector<HTMLElement>('[data-output-tab="messages"]')!
     await close('Pivot', () => messages.focus())
     expect(document.activeElement).toBe(messages)
+    // Stacked grids get it a frame later, when they have been scrolled to: an editor focused before then keeps it.
+    act(() => { f.output.setGridSetting(tab.id, 'layout', 'stacked') })
+    const frames: FrameRequestCallback[] = []
+    const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    const run = () => act(async () => { for (let i = 0; i < 30 && frames.length; i++) for (const callback of frames.splice(0)) callback(0) })
+    try {
+      await command('output.pivot')
+      await close('Pivot')
+      const editor = document.body.appendChild(document.createElement('textarea'))
+      cleanups.push(() => editor.remove())
+      editor.focus()
+      await run()
+      expect(document.activeElement).toBe(editor)
+      await command('output.pivot')
+      await close('Pivot')
+      await run()
+      // Without a layout the stack draws no grid, so the view's tab stands in for it.
+      expect(document.activeElement).toBe(host.querySelector('[data-output-tab="results"]'))
+    } finally { request.mockRestore() }
   })
 
   it('OutputPane applies quick toggles locally and lets a later Pivot take the folded panel', async () => {

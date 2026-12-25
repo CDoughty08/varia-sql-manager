@@ -358,7 +358,7 @@ export function useRunFocus(root: RefObject<HTMLElement | null>, shown: string) 
  * A side panel that closes, folds away or docks again takes the focus in it off the page. The grid it was about gets the
  * focus, unless a button of the rail or another control has it by then. Read while rendering, as useRunFocus does.
  */
-function usePanelFocus(root: RefObject<HTMLElement | null>, panels: string, focus: () => void) {
+function usePanelFocus(root: RefObject<HTMLElement | null>, panels: string, focus: (unclaimed: () => boolean) => void) {
   const drawn = useRef(panels), held = useRef(false)
   if (drawn.current !== panels && root.current) {
     const active = root.current.ownerDocument.activeElement
@@ -369,10 +369,11 @@ function usePanelFocus(root: RefObject<HTMLElement | null>, panels: string, focu
     drawn.current = panels
     held.current = false
     if (!had || !element) return
-    queueMicrotask(() => {
+    const unclaimed = () => {
       const active = element.ownerDocument.activeElement
-      if (element.isConnected && (!active || active === element.ownerDocument.body)) focus()
-    })
+      return element.isConnected && (!active || active === element.ownerDocument.body)
+    }
+    queueMicrotask(() => { if (unclaimed()) focus(unclaimed) })
   }, [root, panels])
 }
 
@@ -582,7 +583,7 @@ function OutputPane(props: Props) {
   const panelWidth = (profileOpen ? profileWidthBounds.minWidth : 0) + (previewOpen ? cellPreviewWidthBounds.minWidth : 0)
     + (pivotOpen ? pivotPanelWidth : 0)
   const { viewRef, viewHeight, folded } = useOutputSize(drawersAllowed && panelWidth ? panelWidth + profileWidthBounds.minOtherWidth : 0)
-  usePanelFocus(root, drawersAllowed ? `${folded}|${profileOpen}|${previewOpen}|${pivotOpen}` : '', () => { if (output.onScreen(tabId, 'results')) focusOutput(workbench, tabId) })
+  usePanelFocus(root, drawersAllowed ? `${folded}|${profileOpen}|${previewOpen}|${pivotOpen}` : '', unclaimed => { if (output.onScreen(tabId, 'results')) focusOutput(workbench, tabId, 'content', unclaimed) })
   const onFold = useCallback((open: PanelRequest['panel'] | undefined) => output.foldPanels(tabId, open), [output, tabId])
   // Listen before the first fold. A command can both create the rail and open a panel on it.
   const [request, setRequest] = useState<PanelRequest>()
