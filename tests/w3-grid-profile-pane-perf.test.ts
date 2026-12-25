@@ -146,7 +146,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     roCallback?.()
     expect(scrollReads).toBeLessThanOrEqual(2)
     expect(foldWrites).toBeLessThanOrEqual(2)
-    expect(toolbar.dataset.fold).toBe('layout tight view sort space show')
+    expect(toolbar.dataset.fold).toBe('export layout tight view sort space show')
 
     // Subsequent container resizes reuse cached fold thresholds (0 scrollWidth reads), and widening head where flex:1
     // .output-status absorbs the new space while toolbar.clientWidth stays pinned at 220px still unfolds cleanly to fold 0.
@@ -171,7 +171,8 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'flex')).toBe(220 + (500 - 96))
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'grid')).toBe(220)
     // The run summary asks for its room even when, with every group folded, it has less: a group unfolds only when both fit.
-    const roomView = { getComputedStyle: () => ({ display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: '150px' }) } as unknown as Window
+    // Its room is the unseen outcome and rows before and after it.
+    const roomView = { getComputedStyle: (_: Element, part?: string) => part ? { width: part === '::before' ? '100px' : '50px' } : { display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: 'max-content' } } as unknown as Window
     expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (500 - 150))
     ;(foreignStatus as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({ width: 40 } as DOMRect)
     expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 - 150))

@@ -396,7 +396,7 @@ try {
   console.log('Grouped results checks: Stacked again from the palette, with every grid drawn.')
 
   // 9. Narrow and short panes and popouts (grouped results PR 15), with a name of the longest a marker gives (128
-  // characters). A pane too narrow for every tool folds the results toolbar by its own width: Tabs goes first, and the
+  // characters). A pane too narrow for every tool folds the results toolbar by its own width: Export goes first, then Tabs, and the
   // search field keeps its whole placeholder until every group has folded; ⋯ (More results tools) holds every tool, Results as Tabs among
   // them.
   const name128 = 'Open orders awaiting approval by the regional finance team before the end of the quarter, by region, by month and '.padEnd(128, 'z')
@@ -404,7 +404,7 @@ try {
   await resizeContent(application, page, 900, 900)
   await expect.poll(async () => (await resultsToolbarFit(page)).fits).toBe(true)
   const narrow = await resultsToolbarFit(page)
-  expect(narrow.fold, JSON.stringify(narrow)).toMatch(/^layout\b/)
+  expect(narrow.fold, JSON.stringify(narrow)).toMatch(/^export layout\b/)
   expect(await searchPlaceholderFit(page)).toMatchObject({ fits: true })
   await expect(show('Results as Tabs')).toBeHidden()
   await moreResultsTools(page).click()
@@ -510,9 +510,9 @@ try {
   await popoutWidth(wideWindow)
   await expect.poll(available).toBe(1000)
   await checkWidth(600)
-  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^layout/)
-  // The run summary shows the outcome and its rows whole beside the tools that fold.
-  expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed( with errors)?( · [\d,]+ rows?)?/)
+  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^export layout/)
+  // The outcome outlasts every tool that folds.
+  expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
   // The summary keeps its room, so the Show group is whole only in a wider pane, and
@@ -521,12 +521,14 @@ try {
   await expect.poll(available).toBe(1300)
   await checkWidth(860)
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).not.toMatch(/\bshow\b/)
+  // While a group is left to fold, the rows show whole beside it too.
+  expect((await runSummaryShown(popout)).join(' ')).toMatch(/^Completed · [\d,]+ rows?/)
   // A group growing from inside a toolbar already as wide as its pane (Headers appearing, a pressed choice turning bold;
   // here the Show group, which folds last, by 400 px, past what the search box can give) folds it again rather than push ⋯
   // past its clipped edge, and unfolds it when the group shrinks back.
   const grown = resultsToolbar(popout).getByRole('group', { name: 'Show', exact: true }), before = (await resultsToolbarFit(popout)).fold
   await grown.evaluate(group => { const wide = group.ownerDocument.createElement('span'); wide.dataset.smokeGrowth = ''; wide.style.cssText = 'display: inline-block; width: 400px'; group.append(wide) })
-  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toBe('layout tight view sort space show')
+  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toBe('export layout tight view sort space show')
   // Compact mode hides the magnifier even after Monaco loads its more specific codicon display rule.
   await expect(resultsToolbar(popout).locator(part.resultsSearchIcon)).toBeHidden()
   expect((await resultsToolbarFit(popout)).fits).toBe(true)

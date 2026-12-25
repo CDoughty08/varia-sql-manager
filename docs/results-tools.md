@@ -6,7 +6,7 @@ Open two queries in separate [editor groups](editor-groups.md) and execute both.
 messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
 to another group or window takes its output with it.
 
-Each query tab remembers its **Tabs** or **Stacked** layout, **White space**, **Sort text by** and **Row size**
+Each query tab remembers its **Tabs** or **Stacked** layout, **White space**, **Sort text by** and **Row Size**
 choices. It also remembers whether **Column Profile** and **Cell Preview** are open, their widths, the
 profile's **Selected Columns Only** choice and the height of the [Messages strip](#reading-messages). These
 choices last across reruns until you close the query tab or Varia. Set defaults for the grid's choices in
@@ -161,7 +161,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
-  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Counts of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), and while a new text is searched the last count stays, dimmed.
+  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Counts of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), a text of up to eight letters shows whole before its count, and while a new text is searched the last count stays, dimmed.
 - When several grids are loading, they take turns reading rows. Visible rows take priority over reading
   ahead, so you can start reviewing one grid while the others are still loading. If the visible grids
   repeatedly fill the shared cache before all their rows appear, the affected grid pauses those reads.
@@ -479,9 +479,9 @@ buttons are unavailable and say why.
 
 Above each comparison's grid: its title, its sides (each a link to that result, − old then + new) with **⇄ Swap sides**
 between them, **Match**, **Rows**, **Layout** (One row, Two rows), **Exact text**, the chips, **Previous difference**
-and **Next difference** with the position ([Moving between differences](#moving-between-differences)), **Profile** (the
-Column Profile of the comparison) and **Save Results As**. In a narrow pane the chips first shrink to their sign and count
-and the position hides; then Exact text, Layout, Rows, Match, the sides, Profile and Save fold away in that order into
+and **Next difference** with the position ([Moving between differences](#moving-between-differences)), **Column
+Profile** (of the comparison) and **Save Results As**. In a narrow pane the chips first shrink to their sign and count
+and the position hides; then Exact text, Layout, Rows, Match, the sides, Column Profile and Save fold away in that order into
 More results tools (the title, chips and arrows stay), which holds Match Rows By…, Changes Only, One Row per Entry,
 Exact Text, Swap Sides, Go to Old Result, Go to New Result, Save Results As and Go to Next and Previous Difference while
 a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each change that comparison in place: the same result
@@ -637,15 +637,15 @@ The same name is used when suggesting a file name.
 The results toolbar uses borderless icon groups separated by hairline dividers, and collapses **White space** and **Sort
 text by** to compact 1-button popover menus when at their defaults (`Off` / `Value`), expanding into tinted state chips
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active. The run summary keeps the outcome and the row
-count while a tool group is left to fold, and drops whole facts as its room shrinks: the time it ended (`at 22:44:51`), then the
-duration, then the rows. Once every group has folded it may shrink to the outcome's icon.
+count while a tool group is left to fold, a run that ended with errors too, and drops whole facts as its room shrinks: the
+time it ended (`at 22:44:51`), then the duration, then the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
 result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last
 run's rows needed when the columns are the same, and fit themselves to the new rows; widths you set are not carried over.
 
-Each toolbar folds to fit its own editor group. **Export All Results to Excel** and **Results as Tabs** move to
-**⋯** (More results tools) first. The search box then loses its magnifier, Previous and Next buttons.
+Each toolbar folds to fit its own editor group. **Export All Results to Excel** moves to **⋯** (More results
+tools) first, already in a window of the default size, then **Results as Tabs**. The search box then loses its magnifier, Previous and Next buttons.
 Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Choose Columns**,
 **Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
 finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second

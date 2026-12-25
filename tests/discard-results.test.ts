@@ -9,6 +9,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
 import DiscardStatus from '../src/renderer/src/results/DiscardStatus'
 import OutputPane, { DiscardNotice, discardNotice, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
+import { ResultOperations } from '../src/renderer/src/results/operations'
 import { ResultsService, type PanelRequest } from '../src/renderer/src/results/ResultsService'
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -287,13 +288,13 @@ describe('discard results after execution', () => {
 
   it('pulses Output progress, whose popover is closed, each time a held control is clicked, and points Hide output where the pane goes', () => {
     const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
-    const item = { id: 1, tabId: 't1', kind: 'sort', target: 'Result 1', shown: true, pulse: 0 }
-    let operations: unknown = { t1: { notice: '', items: [item] } }
-    const heard = new Set<() => void>()
+    const operations = new ResultOperations({ timers: manualTimers().timers })
+    // Two results sorting: Sort text by waits for both, and one click on it is one pulse.
+    const [first] = ['Result 1', 'Result 2'].map((target, at) => operations.begin('t1', { kind: 'sort', target, entry: `e${at}`, cancel: () => {} }))
     const state = { shown: true, available: [], visible: true, position: 'below' }
     const workbench = {
       settings: settingsStore({}), panes: {}, queries: Object.assign(store({}), { statistics: store({}) }), output: Object.assign(store(0), { get: () => state, register: () => () => {} }), connections: store([]), resultVisibility: { outputChanged: vi.fn() },
-      results: Object.assign(store({}), { operations: { subscribe: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener) }, getSnapshot: () => operations }, panelRequests: new Emitter<PanelRequest>() }),
+      results: Object.assign(store({}), { operations, panelRequests: new Emitter<PanelRequest>() }),
       queryPlans: store({}), retainedPlans: store({ entries: [] }), pivot: store({ tabs: {} }),
       compare: Object.assign(store({ pickers: {}, actionable: {} }), { actionableReason: () => undefined }),
       menus: { openContext: vi.fn(), menuFor: store(null) }, menuTargets: { register: () => {} },
@@ -301,20 +302,50 @@ describe('discard results after execution', () => {
       documents: Object.assign(store({ documents: [] }), { focusActive: vi.fn() })
     } as unknown as Workbench
     const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
-    onTestFinished(() => { act(() => root.unmount()); host.remove() })
+    onTestFinished(() => { act(() => root.unmount()); host.remove(); operations.dispose() })
     const draw = (axis: 'below' | 'right') => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis, cross: false, activate: () => {} }) })) })
-    const click = (pulse: number) => act(() => { operations = { t1: { notice: '', items: [{ ...item, pulse }] } }; for (const listener of heard) listener() })
-    const pulse = () => host.querySelector<HTMLElement>('button[aria-label="Output progress"]')!.dataset.pulse
+    const click = () => act(() => { operations.refused('t1') })
+    const pulse = () => host.querySelector<HTMLElement>('button[aria-label="Output progress"]')?.dataset.pulse
     draw('below')
     expect(pulse()).toBeUndefined()
-    click(1)
+    const pulses = [1, 2, 3].map(() => { click(); return pulse() })
+    expect(pulses).toEqual(['a', 'b', 'a'])
+    // One of them ending is no click.
+    act(() => { first.end('dropped') })
     expect(pulse()).toBe('a')
-    click(2)
-    expect(pulse()).toBe('b')
     const hide = () => host.querySelector('[data-output-hide] .codicon')!.className
     expect(hide()).toContain('codicon-chevron-down')
     draw('right')
     expect(hide()).toContain('codicon-chevron-right')
+  })
+
+  it("keeps the Execution plan tab's place while a query that had a plan runs again, and asks the same room for every usual outcome", async () => {
+    const f = workbenchFixture(), tab = f.documents.create('query.sql', 'SELECT 1', 'master')
+    const workbench = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => noPlans } } as unknown as Workbench
+    const noPlans = { entries: [] }
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host), release = f.output.mount(tab.id, document)
+    onTestFinished(() => { act(() => root.unmount()); host.remove(); release(); f.dispose() })
+    const planSets = [descriptor(7, { index: 0, columns: [plan], kind: 'executionPlan' })]
+    f.results.begin(tab.id, 'q1')
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([descriptor(1)], { planSets }) })
+    f.output.show(tab.id, 'results')
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: tab.id, name: tab.name, axis: 'below', cross: false, activate: () => {} }) })) })
+    const planTab = () => !!host.querySelector('[data-output-tab="plan"]'), place = () => host.querySelector('.output-tab-room')
+    const room = () => { const { room, roomRows } = host.querySelector<HTMLElement>('.output-status')!.dataset; return [room, roomRows] }
+    expect([planTab(), place()]).toEqual([true, null])
+    const usual = room()
+    // A narrow pane drops the end time first; the tooltip keeps it.
+    expect(host.querySelector<HTMLElement>('.output-status')!.title).toMatch(/^Query executed successfully\. .* · ended at \d\d:\d\d:\d\d$/)
+    expect(usual).toEqual(['Completed with errors', ' · 999,999 rows'])
+    act(() => { f.results.begin(tab.id, 'q2') })
+    expect(planTab()).toBe(false)
+    // As wide as the tab it stands for: its name and its count.
+    expect([place()?.textContent, place()?.querySelector('.badge') === null, place()?.getAttribute('aria-hidden')]).toEqual(['Execution plan', false, 'true'])
+    expect(room()).toEqual(usual)
+    await act(async () => { await f.results.finish(tab.id, 'q2', { summary: summaryOf([descriptor(2, { rowsRead: 12_345_678, rowsStored: 1, rowsAvailable: 1 })], { status: 'completedWithErrors' }) }) })
+    expect([planTab(), place()]).toEqual([false, null])
+    // More than the usual room holds: the run asks for its own.
+    expect(room()).toEqual(['Completed with errors', ' · 12,345,678 rows'])
   })
 
   it('omits the .output-views tablist box before a query has any output views', () => {

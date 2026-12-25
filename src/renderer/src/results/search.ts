@@ -765,10 +765,11 @@ function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status'
   return base
 }
 
-/** The search box's count: "3 of 1,204" (values or both), "2 of 40 columns" (columns), "No matches", or nothing before a search. */
+/** The search box's count: "3 of 1,204" (values or both), "2 of 40" (columns, which its
+ *  pressed button and the tooltip say), "No matches", or nothing before a search. */
 export function searchCount(search: TabSearch, format: (n: number) => string): string {
   if (!search.text) return ''
-  if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
+  if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)}`
   if (search.status === 'failed') return 'Search failed'
   // A windowed result left unsearched may hold matches: "No matches+" says the count is not the whole story.
   if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped || !!search.error ? 'No matches+' : 'No matches'
@@ -791,6 +792,6 @@ export function searchCountTitle(search: TabSearch, count: string, format: (n: n
       : search.error
         ? `${count} (cell search failed: ${search.error.replace(/\.$/, '')})`
         : count
-    : count
+    : search.mode === 'columns' ? `${count} columns` : count
   return search.skipped ? `${base}. ${skippedText}` : base
 }

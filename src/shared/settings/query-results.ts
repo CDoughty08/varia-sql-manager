@@ -28,7 +28,7 @@ export const queryResultsSettings = [
   {
     key: 'queryResults.grid.rowSize', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show row size behind row numbers', type: 'boolean', default: true,
     keywords: ['row size', 'bytes', 'datalength', 'bar', 'gutter', 'row number'],
-    description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows). Large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. Each query tab follows this default until you toggle Row size in that tab.'
+    description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows). Large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. Each query tab follows this default until you toggle Row Size in that tab.'
   },
   {
     key: 'queryResults.grid.cellPreview', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show the cell preview panel', type: 'boolean', default: false,

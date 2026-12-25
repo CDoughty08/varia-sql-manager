@@ -116,8 +116,8 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
 }
 
 /**
- * How the results toolbar gives way in a narrow pane, in order: Export All Results to Excel and Tabs go (both are in the
- * ⋯ menu, and Tabs is also in the Window menu), the
+ * How the results toolbar gives way in a narrow pane, in order: Export All Results to Excel goes, then Tabs (both are in
+ * the ⋯ menu, and Tabs is also in the Window menu), the
  * groups tighten (no icons beside them, the search box's magnifier and Previous and Next go: Enter, Shift+Enter and F3 still
  * step), then Transposed, Headers and Compare, then Sort text by, White space, and the Show group. The search field never
  * narrows past its placeholder until every group has folded, and the run summary keeps its outcome and rows until then; only
@@ -125,14 +125,15 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
  * and ⋯ (which holds every tool) stay. The toolbar measures its own width, not the window's, so a pane docked beside the
  * editor or popped out into a window of its own folds as a narrow window does, whatever the fonts.
  */
-export const toolbarFolds = ['layout', 'tight', 'view', 'sort', 'space', 'show'] as const
+export const toolbarFolds = ['export', 'layout', 'tight', 'view', 'sort', 'space', 'show'] as const
+const tightFold = toolbarFolds.indexOf('tight') + 1
 /** The least folding at which nothing overflows: `overflows` lays the toolbar out folded that far and says whether its
  *  groups still run past its edge. All of it, when even that does not fit. */
 export function fitFold(overflows: (fold: number) => boolean, most: number = toolbarFolds.length): number {
   for (let fold = 0; fold < most; fold++) if (!overflows(fold)) return fold
   return most
 }
-/** The `data-fold` words for folding that far ('layout tight view'), which styles.css hides and tightens by. */
+/** The `data-fold` words for folding that far ('export layout tight'), which styles.css hides and tightens by. */
 export const foldWords = (fold: number): string => toolbarFolds.slice(0, fold).join(' ')
 /** Whether ⋯ is the toolbar's Tab stop: once folding that far hides White space, whose chosen button is the stop. */
 export const moreIsTabStop = (fold: number): boolean => fold > toolbarFolds.indexOf('space')
@@ -164,6 +165,8 @@ function widthWithGap(element: HTMLElement, view: Window | null, selector: strin
   return sum
 }
 
+const unseenWidth = (element: Element, view: Window | null, part: '::before' | '::after'): number => parseFloat(view?.getComputedStyle(element, part).width ?? '') || 0
+
 /**
  * Horizontal space `.results-toolbar` can occupy in `head`. Because `.results-toolbar` has `flex-grow: 0` while
  * `.output-status` / `.output-spacer` has `flex: 1`, widening a folded toolbar sends the new space into those siblings;
@@ -179,9 +182,9 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
     if (!style || style.display === 'none') continue
     if ((parseFloat(style.flexGrow) || 0) <= 0) continue
     const width = child.getBoundingClientRect().width || child.clientWidth
-    // The run summary asks for its room even where it already has less, once every group has folded: counted as room, the
-    // difference would unfold a group and fold it again.
-    const room = style.flexBasis?.endsWith('px') ? parseFloat(style.flexBasis) : 0
+    // The run summary asks for its room (the text drawn unseen before and after it) even where it already has less, once
+    // every group has folded: counted as room, the difference would unfold a group and fold it again.
+    const room = style.flexBasis === 'max-content' ? unseenWidth(child, view, '::before') + unseenWidth(child, view, '::after') : 0
     if (room > 0) { avail += width - room; continue }
     const minWidth = parseFloat(style.minWidth) || 0
     if (width > minWidth) avail += width - minWidth
@@ -191,8 +194,8 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
 
 /**
  * Folds the toolbar to its width (`fitFold`) whenever its container or toolbar content changes: the pane resized,
- * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (`fold < 2`)
- * and tight (`fold >= 2`) regimes are measured once per content change and cached across container resizes, observing
+ * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (before
+ * `tight`) and tight regimes are measured once per content change and cached across container resizes, observing
  * only the container (`head` and its direct children) to avoid `ResizeObserver` feedback loops and `aria-pressed` churn.
  */
 function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) => void {
@@ -202,7 +205,7 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     const element = toolbar.current, head = element?.parentElement
     if (!element || !head) return
     const view = head.ownerDocument.defaultView
-    let normalNeeds: readonly [number, number] | undefined
+    let normalNeeds: readonly [number, number, number] | undefined
     let normalOverflowing = false
     let tightNeeds: readonly [number, number, number, number] | undefined
     let tightOverflowing = false
@@ -236,38 +239,35 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
         tightGain = 0
       }
       let avail = availableWidth(head, element, view, headDisplay)
-      let availNormal = lastFold >= 2 ? avail - tightGain : avail
+      let availNormal = lastFold >= tightFold ? avail - tightGain : avail
       if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeeds[0] - 0.5)) {
         if (element.dataset.fold) element.dataset.fold = ''
         availNormal = availableWidth(head, element, view, headDisplay)
         const need0 = element.scrollWidth
-        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-layout, .results-export'))
-        normalNeeds = [need0, need1]
+        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-export'))
+        const need2 = Math.max(0, need1 - widthWithGap(element, view, '.results-layout'))
+        normalNeeds = [need0, need1, need2]
         normalOverflowing = need0 > availNormal + 0.5
         avail = availNormal
         lastFold = 0
       }
-      let fold: number
-      if (normalNeeds[0] <= availNormal + 0.5) {
-        fold = 0
-      } else if (normalNeeds[1] <= availNormal + 0.5) {
-        fold = 1
-      } else {
-        let availTight = lastFold >= 2 ? avail : availNormal + tightGain
+      let fold = fitFold(index => normalNeeds![index] > availNormal + 0.5, tightFold)
+      if (fold === tightFold) {
+        let availTight = lastFold >= tightFold ? avail : availNormal + tightGain
         if (!tightNeeds || (!tightOverflowing && availTight < tightNeeds[0] - 0.5)) {
-          const tightWords = foldWords(2)
+          const tightWords = foldWords(tightFold)
           if (element.dataset.fold !== tightWords) element.dataset.fold = tightWords
           availTight = availableWidth(head, element, view, headDisplay)
           tightGain = Math.max(0, availTight - availNormal)
-          const need2 = element.scrollWidth
-          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-pin-baseline, .results-columns'))
-          const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-sort'))
-          const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-space'))
-          tightNeeds = [need2, need3, need4, need5]
-          tightOverflowing = need2 > availTight + 0.5
-          lastFold = 2
+          const need3 = element.scrollWidth
+          const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-pin-baseline, .results-columns'))
+          const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-sort'))
+          const need6 = Math.max(0, need5 - widthWithGap(element, view, '.results-space'))
+          tightNeeds = [need3, need4, need5, need6]
+          tightOverflowing = need3 > availTight + 0.5
+          lastFold = tightFold
         }
-        fold = fitFold(index => tightNeeds![index] > availTight + 0.5, tightNeeds.length) + 2
+        fold = fitFold(index => tightNeeds![index] > availTight + 0.5, tightNeeds.length) + tightFold
       }
       const words = foldWords(fold)
       if (element.dataset.fold !== words) element.dataset.fold = words
@@ -301,6 +301,9 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
     watch()
     const headObserver = view ? new view.MutationObserver(() => { watch(); scheduleFit(true) }) : undefined
     headObserver?.observe(head, { childList: true })
+    // The run summary's room changes with a long outcome or row count, whatever width it already has.
+    const roomObserver = view ? new view.MutationObserver(() => scheduleFit(false)) : undefined
+    roomObserver?.observe(head, { subtree: true, attributeFilter: ['data-room', 'data-room-rows'] })
     // Ignore high-frequency text ticks (search match counts, polite live-region announcements) and aria-pressed toggles;
     // coalesce structural/width-changing mutations (Headers appearing, choice chips activating) onto one rAF.
     const isIgnoredTarget = (target: Node): boolean => {
@@ -323,6 +326,7 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
       cancelPending()
       fonts?.removeEventListener?.('loadingdone', onFonts)
       headObserver?.disconnect()
+      roomObserver?.disconnect()
       toolbarObserver?.disconnect()
       watched?.dispose()
     }
@@ -563,7 +567,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
 
 /**
  * The results toolbar, in the Results panel's head beside its views: what it changes applies to every grid in the run. It
- * holds search, progressive-disclosure White space and Sort text by popovers, and the Profile, Row size, Pivot, Compare,
+ * holds search, progressive-disclosure White space and Sort text by popovers, and the Column Profile, Row Size, Pivot, Compare,
  * Transposed, Tabs, Close Results and ⋯ tools. The controls follow the ARIA toolbar pattern: one Tab stop, Left and Right
  * (Home, End) move between them; the search box is a Tab stop of its own.
  */

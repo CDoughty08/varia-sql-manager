@@ -13,7 +13,7 @@ import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
-  jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
+  jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
@@ -599,7 +599,7 @@ try {
   // SQL types; the Messages strip opens for PRINT and errors; the Execution plan view lists a run's plans.
   await run('-- varia-fake: sets=N1*3,W1*2000 messages=2')
   await expect(status()).toHaveText(/^Completed · 2,003 rows · \d+\.\d{3} s · at \d\d:\d\d:\d\d$/)
-  await expect(status()).toHaveAttribute('title', 'Query executed successfully. · 00:00:00 · 2,003 rows')
+  await expect(status()).toHaveAttribute('title', /^Query executed successfully\. · 00:00:00 · 2,003 rows · ended at \d\d:\d\d:\d\d$/)
   await expect(status().locator('[data-icon="pass"]')).toHaveCount(1)
   // PRINT-like messages opened the strip under the grids, with its one line.
   await expect(messagesStrip(page)).toHaveText('Messages · 2 · no errors')
@@ -3254,7 +3254,7 @@ try {
   await expect(searchMode('Columns')).toHaveAttribute('aria-pressed', 'true')
   const columnBox = resultsToolbar(page).getByRole('textbox', { name: 'Search column names', exact: true })
   await columnBox.fill('I')
-  await expect(searchCount).toHaveText('4 of 7 columns')
+  await expect(searchCount).toHaveText('4 of 7')
   expect(await clear()).toBe(true)
   await expect(marked(gridPart.searchColumn)).toHaveCount(4)
   await expect(marked(gridPart.searchDimmedHeader)).toHaveCount(3)
@@ -3355,7 +3355,27 @@ try {
       await expect(trigger).toBeFocused()
     }
   }
-  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again and while a search counts, and its White space and Sort text by menus work from the keyboard.')
+  // While a tool group is left to fold, the run's rows stay beside its outcome, "Completed with errors" too, and in a
+  // window of the default size so does the time it takes. A text of eight letters shows whole in the tightened search box.
+  const summaryRoom = async () => ({ fold: (await resultsToolbarFit(page)).fold, shown: (await runSummaryShown(page)).join(' ') })
+  await resize(1440, 900)
+  await writeFile(holdExecute, '')
+  await run('-- varia-fake: sets=W1*60000@20000 hold', { running: true })
+  await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Executing · 60,000 rows · \d\d:\d\d:\d\d/) })
+  await rm(holdExecute)
+  await expect.poll(summaryRoom).toMatchObject({ shown: expect.stringMatching(/^Completed · 60,000 rows · [\d.]+ s/) })
+  await run('-- varia-fake: sets=W1*103299 messages=3 errors=2')
+  for (const width of [1440, 1200]) {
+    await resize(width, 900)
+    await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors · 103,299 rows/) })
+  }
+  expect((await resultsToolbarFit(page)).fold).toContain('tight')
+  await searchBox.fill('customer')
+  await expect(searchCount).toHaveText(/^1 of /)
+  expect(await searchTextFit(page)).toBe(true)
+  await searchBox.press('Escape')
+  await resize(...fullSize)
+  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again and while a search counts, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
 
   // 14f. Compare with Previous Result: the second result against the first, aligned by ItemId in the backend, adds their
   // diff as a third result, one row per entry by default: the changed price drawn as its old value struck through, an arrow

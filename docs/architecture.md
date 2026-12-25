@@ -1394,7 +1394,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored
     job stays passive through completion. Job History identifies a requested attachment by project, job
     and tab, then follows the matching execution ID. Closing a query disposes its slot.
-  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row size,
+  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row Size,
     Column Profile, Selected Columns Only, Cell Preview and both panel widths. Untouched choices follow
     Options. Resetting a panel width removes that override. Dock sides stay shared. It also keeps the height given to the
     open Messages strip (`stripHeight`), which has no default in Options. Clamp it only when drawing (`stripRoom`), so a

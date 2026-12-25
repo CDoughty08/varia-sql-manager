@@ -195,7 +195,9 @@ describe('ResultsSearchService', () => {
     expect(search().revealEntry).toBe('e2')
     service.setText('t1', 'cree', true)
     expect([...search().marks.get('e1')!.columns!]).toEqual([0, 1, 0])
-    expect(searchCount(search(), String)).toBe('1 of 5 columns')
+    // The pressed Columns button says what is counted, so the box keeps its room for the text; the tooltip has it whole.
+    expect(searchCount(search(), String)).toBe('1 of 5')
+    expect(searchCountTitle(search(), '1 of 5', String)).toBe('1 of 5 columns')
   })
 
   it('searches again when a grid shows other rows, keeping its place; a newer text stops the running search', async () => {
@@ -639,7 +641,7 @@ describe('ResultsSearchService', () => {
     expect([...search().marks.get('e1')!.columns!]).toEqual([0, 1, 0, 0, 0, 0])
     for (const text of ['tone', 'row', 'change']) {
       service.setText('t1', text, true)
-      expect(searchCount(search(), String), text).toBe('0 of 2 columns')
+      expect(searchCount(search(), String), text).toBe('0 of 2')
     }
   })
 })

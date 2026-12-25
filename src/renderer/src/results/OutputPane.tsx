@@ -6,6 +6,7 @@ export { hasResultsView, outputViewOf } from './output-view'
 import BigQueryPlanViewer from '../bigquery/BigQueryPlanViewer'
 import { useQueryCommands } from '../QueryBar'
 import Icon from '../Icon'
+import type { IconId } from '../../../shared/icons'
 import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
@@ -48,7 +49,20 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
   return { what: job.kind === 'save' ? `Saving${job.fileName ? ' ' + job.fileName : ''}…` : `Copying ${job.label}…`, done }
 }
 
-/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence is its tooltip.
+const usualOutcome = 'Completed with errors', usualRows = ' · 999,999 rows'
+/** The run summary in its room. Beside the results tools the room is that of the longest usual outcome and its rows, drawn
+ *  unseen (styles.css), so no tool moves as a run counts its rows or ends with errors; a longer one asks for its own. */
+function RunStatus({ status, tone, sentence, icon, outcome, facts, rowsAt }: { status: string; tone: string; sentence: string; icon: IconId; outcome: string; facts: readonly string[]; rowsAt: number }) {
+  const needed = facts.slice(0, rowsAt + 1).map(fact => ' · ' + fact).join('')
+  const longer = needed !== '' && outcome.length + needed.length > usualOutcome.length + usualRows.length
+  return <span className="output-status run-status" data-status={status} data-tone={tone} title={sentence} data-room={longer ? outcome : usualOutcome} data-room-rows={longer ? needed : usualRows}>
+    <span className="run-summary">
+      <span className="run-outcome"><Icon name={icon} spin={icon === 'loading'} /><strong>{outcome}</strong></span>{facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
+    </span>
+  </span>
+}
+
+/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence, with when the run ended, is its tooltip.
  *  A run that ended without a summary took until it ended, not until now. */
 function RunSummaryView({ tab }: { tab: TabResults }) {
   const { settings } = useWorkbench()
@@ -67,17 +81,16 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
     const time = tab.status === 'running' ? '' : endedAt(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
     const sentence = [outcome.label, ...facts].join(' · ')
-    return <span className="output-status run-summary" data-status={tab.status} data-tone={tone} title={sentence}>
-      <span className="run-outcome"><Icon name={outcome.icon} spin={outcome.icon === 'loading'} /><strong>{outcome.label}</strong></span>{facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
-    </span>
+    return <RunStatus status={tab.status} tone={tone} sentence={sentence} icon={outcome.icon} outcome={outcome.label} facts={facts} rowsAt={1} />
   }
+  const completedAt = tab.summary?.completedAt ?? tab.parseSummary?.completedAt
   const summary = runSummary({
-    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
+    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt,
     bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
   })
-  return <span className="output-status run-summary" data-status={tab.status} data-tone={summary.tone} title={summary.sentence}>
-    <span className="run-outcome"><Icon name={summary.icon} spin={summary.icon === 'loading'} /><strong>{summary.outcome}</strong></span>{summary.facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
-  </span>
+  // The time it ended is the first fact a narrow pane drops, so the tooltip has it too.
+  const ended = tab.status === 'running' ? '' : endedAt(completedAt)
+  return <RunStatus status={tab.status} tone={summary.tone} sentence={ended && summary.facts.includes(ended) ? `${summary.sentence} · ended ${ended}` : summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} rowsAt={0} />
 }
 
 /** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
@@ -355,7 +368,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   const jobs = tab?.jobs.filter(job => job.visible) ?? []
   const busy = jobs.length || operation?.items.some(item => item.shown)
   // A click on a control an operation holds off pulses the progress button: the operation's own strip is in its popover.
-  const refused = operation?.items.reduce((sum, item) => sum + (item.shown ? item.pulse : 0), 0) ?? 0
+  const refused = operation?.refused ?? 0
   const trigger = useRef<HTMLButtonElement>(null)
   const tools = useRef<HTMLDivElement>(null)
   // Only move feedback into the popover when the toolbar's container query hides its inline slot.

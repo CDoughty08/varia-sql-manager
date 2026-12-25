@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { stylesheetRules } from './fixtures/css-rules'
+import { motion, reducedMotion, reducedMotionRoot } from '../src/shared/theme/metrics'
 import { buildMenuModel, contextMenuIds } from '../src/shared/commands/menus'
 import { fitFold, foldWords, moreIsTabStop, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
 import { jobText, progressPosition } from '../src/renderer/src/results/OutputPane'
@@ -11,12 +12,12 @@ describe('results toolbar in a narrow pane', () => {
     expect(fitFold(fold => fold < 3)).toBe(3)
     expect(fitFold(() => false)).toBe(0)
     expect(fitFold(() => true)).toBe(toolbarFolds.length)
-    // Tabs gives way first, being also in the ⋯ and Window menus; the Show group last.
-    expect(toolbarFolds).toEqual(['layout', 'tight', 'view', 'sort', 'space', 'show'])
+    // Export gives way first, then Tabs, both being in the ⋯ menu; the Show group last.
+    expect(toolbarFolds).toEqual(['export', 'layout', 'tight', 'view', 'sort', 'space', 'show'])
     expect(foldWords(0)).toBe('')
-    expect(foldWords(3)).toBe('layout tight view')
+    expect(foldWords(3)).toBe('export layout tight')
     // White space holds the toolbar's Tab stop; once it folds away, ⋯ takes the stop, so the toolbar stays reachable.
-    expect(toolbarFolds.map((_, fold) => moreIsTabStop(fold + 1))).toEqual([false, false, false, false, true, true])
+    expect(toolbarFolds.map((_, fold) => moreIsTabStop(fold + 1))).toEqual([false, false, false, false, false, true, true])
     expect(moreIsTabStop(0)).toBe(false)
   })
   it('keeps every tool in reach from the ⋯ menu, Results as Tabs first, acting on the toolbar\'s query', () => {
@@ -37,9 +38,10 @@ describe('results toolbar in a narrow pane', () => {
     const rules = stylesheetRules().filter(rule => rule.at.length === 0)
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     const beside = '.output-toolbar:has(.results-toolbar) > .output-status', folded = '.output-toolbar:has(> .results-toolbar[data-fold~="show"]) > .output-status'
-    // In characters, so a wider font keeps "Completed · 999,999 rows" too.
-    expect(value(beside, '--run-room')).toMatch(/^2[4-9]ch$/)
-    expect([value(beside, 'flex-basis'), value(beside, 'min-width')]).toEqual(['var(--run-room)', 'var(--run-room)'])
+    // The text it needs, drawn unseen, sizes it in any font; what is shown lies over that without a width of its own.
+    expect([value(beside, 'flex-basis'), value(beside, 'min-width')]).toEqual(['max-content', 'max-content'])
+    expect([value('.run-status::before', 'content'), value('.run-status::after', 'content'), value('.run-status::before, .run-status::after', 'visibility')]).toEqual(['attr(data-room)', 'attr(data-room-rows)', 'hidden'])
+    expect([value('.run-summary', 'position'), value('.run-summary', 'container')]).toEqual(['absolute', 'output-summary / inline-size'])
     // Only once the last group has folded may the summary shrink to its icon.
     expect(toolbarFolds.at(-1)).toBe('show')
     expect(value(folded, 'min-width')).toBe('var(--varia-glyph-sm)')
@@ -70,6 +72,16 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
     expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
   })
+  it('colors a refused click for a moment under reduced motion too, which zeroes the durations it is otherwise timed by', () => {
+    const rules = stylesheetRules()
+    const reduced = rules.find(rule => rule.selector === `${reducedMotionRoot} .output-tools > button[data-pulse]`)?.declarations
+    const duration = reduced?.find(item => item.property === 'animation-duration')?.value ?? ''
+    const tokens = [...duration.matchAll(/--varia-motion-(\w+)/g)].map(match => match[1])
+    expect(tokens).toHaveLength(1)
+    expect(Object.keys(motion)).toContain(tokens[0])
+    expect(reducedMotion).not.toContain(tokens[0])
+    expect(reduced?.find(item => item.property === 'animation-timing-function')?.value).toBe('step-end')
+  })
   it('keeps the progress popover by the trigger and inside its own window in a narrow split', () => {
     const progress = stylesheetRules().find(rule => rule.selector === '.output-progress')
     expect(progress?.declarations).toEqual(expect.arrayContaining([
@@ -86,6 +98,9 @@ describe('results toolbar in a narrow pane', () => {
     // Only the unseen placeholder sizes the box: what is shown lies over it.
     expect(value('.results-search-entry', 'position')).toBe('absolute')
     expect(value('.results-search-field::after', 'min-width')).toMatch(/px$/)
+    // The text keeps eight characters before the count, which gives way after it.
+    expect(value('.results-search input', 'min-width')).toBe('calc-size(min-content, clamp(24px, size, 8ch))')
+    expect(value('.results-search input', 'field-sizing')).toBe('content')
     expect(value('.output-views .badge', 'min-width')).toContain('2ch')
     for (const selector of ['.output-views .badge[data-empty], .output-views .output-tab-room']) expect(value(selector, 'visibility')).toBe('hidden')
     // The column filter's list has one height, and its messages take none.

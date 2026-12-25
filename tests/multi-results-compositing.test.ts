@@ -382,6 +382,13 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     expect(paneHost.querySelector('[data-multi-summary]')).not.toBeNull()
     expect(paneHost.querySelector('.column-profile')).toBeNull()
     expect(paneHost.querySelector('.results-folded')).toBeNull()
+    // The run summary says when it ended as a time of day, and asks for the room of its servers and rows.
+    const status = paneHost.querySelector<HTMLElement>('.output-status')!
+    expect(status.textContent).toMatch(/ · at 18:30:00$/)
+    const outcome = status.querySelector('.run-outcome')!.textContent!, facts = [...status.querySelectorAll('.run-fact')].map(fact => fact.textContent)
+    const room = status.dataset.room! + status.dataset.roomRows!, needed = outcome + facts[0] + facts[1]
+    expect(facts[1]).toMatch(/rows?$/)
+    expect(room.length).toBeGreaterThanOrEqual(needed.length)
   })
 })
 

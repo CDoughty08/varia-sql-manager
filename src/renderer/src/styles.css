@@ -1866,16 +1866,22 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-views button.active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 /* Two digits wide at least, so the first counts of a run do not move what stands after it. */
 .output-views .badge { min-width: calc(2ch + 10px); box-sizing: border-box; height: 16px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font: 600 var(--varia-size-xs)/16px var(--varia-font-ui); font-variant-numeric: tabular-nums; text-align: center; }
-/* One run summary: how it went, rows, time and when it ended; the icon carries the outcome's colour. */
 .output-views .badge[data-empty], .output-views .output-tab-room { visibility: hidden; }
 /* Held back as a placeholder is, so a quick re-run never flashes it. */
 .output-waiting { animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }
+/* One run summary: how it went, rows, time and when it ended; the icon carries the outcome's colour. */
 .output-status { flex: 1; min-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .output-status strong { font-weight: 600; color: var(--varia-foreground); }
 .output-status .codicon { margin-right: 5px; vertical-align: -2px; font-size: var(--varia-glyph-sm); }
 /* The run summary drops whole facts, the last first, as its room shrinks: each fact that does not fit wraps below the one
    line drawn. The outcome goes last, cut in an ellipsis. */
-.run-summary { display: flex; flex-wrap: wrap; justify-content: flex-end; height: var(--varia-line-xs); line-height: var(--varia-line-xs); white-space: pre; }
+.run-status { position: relative; display: flex; height: var(--varia-line-xs); line-height: var(--varia-line-xs); white-space: pre; }
+/* An outcome and its rows (OutputPane's RunStatus), drawn unseen: the room the summary asks for beside the results tools, in
+   whatever font. The summary lies over them without a width of its own, so its container query cannot feed back. */
+.run-status::before, .run-status::after { flex: none; visibility: hidden; }
+.run-status::before { content: attr(data-room); padding-left: calc(var(--varia-glyph-sm) + 5px); font-weight: 600; box-sizing: border-box; }
+.run-status::after { content: attr(data-room-rows); }
+.run-summary { position: absolute; inset: 0; container: output-summary / inline-size; display: flex; flex-wrap: wrap; justify-content: flex-end; height: var(--varia-line-xs); overflow: hidden; line-height: var(--varia-line-xs); white-space: pre; }
 .run-outcome { display: inline-flex; align-items: center; max-width: 100%; }
 .run-outcome > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .output-status[data-tone="success"] .codicon { color: var(--varia-successForeground); }
@@ -1928,7 +1934,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Search in results: the box, its count, clear button, Previous and Next, and Cells, Columns or Both. Its field gives way
    first in a narrow pane, down to the width of its whole placeholder and no further while a group is left to fold; then
    the toolbar folds (ResultsToolbar's toolbarFolds, by the toolbar's own width, so a narrow docked or popped-out pane folds
-   as a narrow window does): Tabs goes, the groups tighten (the box's magnifier and its Previous and Next go while Clear
+   as a narrow window does): Export goes, then Tabs, the groups tighten (the box's magnifier and its Previous and Next go while Clear
    stays; Enter, Shift+Enter, F3 and Shift+F3 still step), then Transposed, Headers and Compare, Sort text by, White space
    and the Show group go. The ⋯ menu holds them all. */
 /* The shared search box (.search-field) with a count, steps and what to search; never narrower than its placeholder until all is folded. */
@@ -1943,7 +1949,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-search-field::after { content: attr(data-placeholder); width: max-content; min-width: 132px; height: 0; visibility: hidden; white-space: pre; font-size: var(--varia-size-sm); }
 .results-toolbar[data-fold~="tight"] .results-search-field::after { min-width: 112px; }
 .results-search-entry { position: absolute; inset: 0; display: flex; align-items: center; gap: 3px; min-width: 0; }
-.results-search input { flex: 1 1 0; width: 0; min-width: 24px; padding: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; }
+/* The text's own width, up to eight characters, before the count's: past that the count is whole first, its tooltip saying it
+   all where even so it is cut. */
+.results-search input { flex: 1 1 0; width: 0; field-sizing: content; min-width: calc-size(min-content, clamp(24px, size, 8ch)); padding: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; }
 .results-search-count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .results-search-count[data-pending] { color: var(--varia-disabledForeground); }
 .results-search-count:empty { display: none; }
@@ -1958,14 +1966,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .results-search-sep { background: CanvasText; forced-color-adjust: none; }
   .results-search > button:disabled { color: GrayText; opacity: 1; }
 }
-.results-toolbar[data-fold~="layout"] .results-layout, .results-toolbar[data-fold~="layout"] .results-export { display: none; }
+.results-toolbar[data-fold~="export"] .results-export, .results-toolbar[data-fold~="layout"] .results-layout { display: none; }
 .output-toolbar:has(> .results-toolbar[data-fold~="tight"]) { gap: 4px; }
 .output-toolbar:has(> :where(.results-toolbar[data-fold~="tight"])) .output-views button { padding: 0 6px; }
-.results-toolbar[data-fold~="tight"] { gap: 1px; padding-left: 6px; }
+.results-toolbar[data-fold~="tight"] { gap: 1px; padding-left: 4px; }
 .results-toolbar[data-fold~="tight"] .results-search > .results-search-icon, .results-toolbar[data-fold~="tight"] .results-search > .results-search-nav { display: none; }
 .results-toolbar[data-fold~="tight"] > .results-segments button, .results-toolbar[data-fold~="tight"] > .results-segments button.results-icon-toggle, .results-toolbar[data-fold~="tight"] .results-choice-trigger { padding: 0 3px; }
 .results-toolbar[data-fold~="tight"] .results-divider { margin: 0 1px; }
-.results-toolbar[data-fold~="tight"] .results-search { padding-left: 4px; }
+.results-toolbar[data-fold~="tight"] .results-search { gap: 1px; padding-left: 4px; }
+/* The search box gives up what is only spacing there, so its text and count keep their room. */
+.results-toolbar[data-fold~="tight"] .results-search-sep { display: none; }
+.results-toolbar[data-fold~="tight"] .results-search .results-segments { gap: 0; }
+.results-toolbar[data-fold~="tight"] .results-search .results-segments button { width: 20px; }
+.results-toolbar[data-fold~="tight"] .results-search-entry { gap: 2px; }
 .results-toolbar[data-fold~="view"] .results-transpose, .results-toolbar[data-fold~="view"] .results-compare, .results-toolbar[data-fold~="view"] .results-pin-baseline, .results-toolbar[data-fold~="view"] .results-columns,
 .results-toolbar[data-fold~="sort"] .results-sort, .results-toolbar[data-fold~="space"] .results-space, .results-toolbar[data-fold~="show"] .results-show { display: none; }
 .job-strip, .op-strip { display: flex; min-width: 0; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
@@ -1990,9 +2003,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-progress .job-strip, .output-progress .op-strip { flex-wrap: wrap; }
 .output-progress .job-strip:not(:has(.job-done)), .output-progress .op-notice { white-space: normal; overflow-wrap: anywhere; }
 .output-panel .output-status { min-width: 0; }
-/* The outcome and its rows keep their room while a tool group is left to fold (availableWidth reads the flex basis). Once all
+/* The outcome and its rows keep their room while a tool group is left to fold (availableWidth reads the room .run-status asks for). Once all
    have folded, the summary gives way first, down to the outcome's icon, then the search box, so the output's buttons stay in view. */
-.output-toolbar:has(.results-toolbar) > .output-status { --run-room: 26ch; flex-basis: var(--run-room); min-width: var(--run-room); container: output-summary / inline-size; }
+.output-toolbar:has(.results-toolbar) > .output-status { flex-basis: max-content; min-width: max-content; }
 .output-toolbar:has(> .results-toolbar[data-fold~="show"]) > .output-status { flex-shrink: 1e6; min-width: var(--varia-glyph-sm); }
 .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
 .results-toolbar[data-fold~="show"] .results-search-field { min-width: var(--varia-control); overflow: clip; }
@@ -2015,7 +2028,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
   .output-toolbar > .output-tools { grid-area: 1 / 3; }
   /* The status keeps one place, between the views and the output's buttons, whichever view shows. */
-  .output-panel > .output-toolbar > .output-status { --run-room: 0; grid-area: 1 / 2; container: output-summary / inline-size; }
+  .output-panel > .output-toolbar > .output-status { min-width: 0; grid-area: 1 / 2; }
   .output-toolbar > .output-spacer { display: none; }
   /* Plan history, the one button of the Execution plan view. */
   .output-toolbar > button { grid-area: 2 / 1 / auto / -1; justify-self: start; }
@@ -2037,7 +2050,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-tools > button[data-pulse] { --op-refused: var(--varia-chip-activeBackground); --op-refused-text: var(--varia-chip-activeForeground); border-radius: var(--varia-radius-sm); }
 .output-tools > button[data-pulse="a"] { animation: op-refused-a calc(var(--varia-motion-base) * 5) var(--varia-motion-ease); }
 .output-tools > button[data-pulse="b"] { animation: op-refused-b calc(var(--varia-motion-base) * 5) var(--varia-motion-ease); }
-:root.varia-reduced-motion .output-tools > button[data-pulse] { animation-timing-function: step-end; }
+:root.varia-reduced-motion .output-tools > button[data-pulse] { animation-duration: calc(var(--varia-motion-delay) * 2); animation-timing-function: step-end; }
 @media (forced-colors: active) { .output-tools > button[data-pulse] { --op-refused: Highlight; --op-refused-text: HighlightText; forced-color-adjust: none; color: ButtonText; } }
 @keyframes op-refused-a { 30% { color: var(--op-refused-text); background: var(--op-refused); } }
 @keyframes op-refused-b { 30% { color: var(--op-refused-text); background: var(--op-refused); } }

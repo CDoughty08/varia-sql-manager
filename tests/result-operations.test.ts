@@ -71,6 +71,23 @@ describe('result operations', () => {
     expect(tab('t1')).toBe(other)
   })
 
+  it('counts each refused click once, however many operations hold the control, and starts again once none is shown', () => {
+    const { operations, tick, tab } = fixture()
+    const sort = operations.begin('t1', { kind: 'sort', target: 'Result 1', entry: e1, cancel: () => {} })
+    const filter = operations.begin('t1', { kind: 'filter', target: 'Result 2', entry: e2, cancel: () => {} })
+    expect(tab('t1')?.refused).toBe(0)
+    operations.refused('t1')
+    operations.refused('t1')
+    expect(tab('t1')?.refused).toBe(2)
+    sort.end('dropped')
+    expect(tab('t1')?.refused).toBe(2)
+    // Work not on screen yet must not pulse when it shows, for a click made before it began.
+    operations.begin('t1', { kind: 'pivot', target: 'Result 2', cancel: () => {} })
+    filter.end('dropped')
+    tick(g.operationShowDelayMs)
+    expect([tab('t1')?.items.map(item => item.shown), tab('t1')?.refused]).toEqual([[true], 0])
+  })
+
   it('cancels one operation or every one of a tab, leaves a notice that goes after a while, and forgets a closed tab', () => {
     const { operations, tick, tab } = fixture()
     const first = vi.fn(), second = vi.fn()

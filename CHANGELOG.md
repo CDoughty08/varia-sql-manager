@@ -181,7 +181,8 @@
 
 - **A results toolbar that holds still:** Running a query again keeps **Results** and its toolbar in place, disabled until
   the first rows arrive, instead of taking them away and bringing them back. Typing in the results search no longer
-  pushes the other tools sideways; long match counts are shortened (`1 of 103K`), with the whole number in the tooltip.
+  pushes the other tools sideways. A short search text stays whole beside its count, and long counts are shortened
+  (`1 of 103K`, `1 of 8` for columns), with the whole count in the tooltip.
 - **Steadier columns on a re-run:** When a query returns the same columns again, its grid opens at the widths the last
   run needed, so the headers no longer jump when the first rows arrive.
 - **Cut numbers say so:** A number too long for a narrowed column now ends in an ellipsis, so it cannot be mistaken for a
@@ -193,9 +194,11 @@
 - **A steady column filter:** The filter popover keeps its size while its values load and as you type, and actions that
   would touch no value are off.
 - **A waiting click gets an answer:** While a sort or filter is being built, clicking another sort or filter button pulses
-  **Output progress**, and those buttons say in their tooltips what they wait for.
+  **Output progress** once, with reduced motion as a brief color, and those buttons say in their tooltips what they wait for.
 - **The run summary stays readable:** The outcome and row count now stay beside the results toolbar while its tools fold,
-  instead of shrinking to an icon. The end time goes first, then the duration, then the rows. In a pane too narrow for one
+  a run that ended with errors included, instead of shrinking to an icon. The end time goes first (the tooltip keeps it),
+  then the duration, then the rows. To make that room **Export All Results to Excel** is the first tool to move into
+  **More**. In a pane too narrow for one
   row it stays beside the view tabs. The time a run ended reads **at 22:44:51**, so it no longer looks like a duration.
 - **Headers and result tabs keep what matters:** A pinned or sorting column ends its type in an ellipsis instead of cutting
   it mid-word, and with many results the tabs scroll sooner so the selected result's row and column counts stay whole.

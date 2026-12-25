@@ -29,7 +29,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function fixture(o: { owner?: HTMLElement; hold?: boolean; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
+function fixture(o: { owner?: HTMLElement; hold?: boolean; fails?: Error; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
   const ticks = new Array<boolean>(distinct).fill(true)
   const reads: Read[] = [], tickRequests: Tick[] = []
   let hold = o.hold ?? false
@@ -49,7 +49,7 @@ function fixture(o: { owner?: HTMLElement; hold?: boolean; anchor?: DOMRect; siz
     tick: vi.fn(() => new Promise<ResultsDistinctTickResult>((resolve, reject) => { tickRequests.push({ resolve, reject }) })),
     close: vi.fn(async () => undefined)
   }
-  const results = { columnValues: vi.fn(async () => list), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
+  const results = { columnValues: vi.fn(async () => { if (o.fails) throw o.fails; return list }), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
   const workbench = { results, gestures: gesturesFor('win32') } as unknown as Workbench
   const grid = document.createElement('div')
   const parent = o.owner ?? document.body
@@ -430,6 +430,15 @@ describe('column filter popover', () => {
       expect(view.tickRequests).toHaveLength(0)
       view.unmount()
     } finally { vi.useRealTimers() }
+  })
+
+  it('says inside the list that its values could not be read', async () => {
+    const view = fixture({ fails: new Error('The result was closed.') })
+    await view.settle()
+    const alert = view.dialog().querySelector('.column-filter-values [role="alert"]')
+    expect(alert?.textContent).toBe('The result was closed.')
+    expect(view.dialog().querySelector('.column-filter-values [role="status"]')).toBeNull()
+    view.unmount()
   })
 
   it('lists actions beside the values by context, each saying how many values it touches, and runs them', async () => {

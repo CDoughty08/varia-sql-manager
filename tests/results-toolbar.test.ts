@@ -336,4 +336,19 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(names()).toEqual(before)
     expect([document.activeElement === input, input.readOnly]).toEqual([true, false])
   })
+
+  it('keeps Save Results to BigQuery Table in its place, disabled, while the query runs again, and only then', async () => {
+    const f = await setupToolbar()
+    const save = () => f.container.querySelector<HTMLButtonElement>('button[aria-label="Save Results to BigQuery Table"]')
+    let savable = true
+    const isEnabled = f.commands.isEnabled.bind(f.commands)
+    vi.spyOn(f.commands, 'isEnabled').mockImplementation((id, args) => id === 'bigquery.saveResultsToTable' ? savable : isEnabled(id, args))
+    await act(async () => { f.results.setView(f.tab.id, 'messages'); f.results.setView(f.tab.id, 'results') })
+    expect(save()?.disabled).toBe(false)
+    savable = false
+    await act(async () => { f.results.begin(f.tab.id, 'q2') })
+    expect(save()?.disabled).toBe(true)
+    await act(async () => { await f.results.finish(f.tab.id, 'q2', { summary: summaryOf([descriptor(2)]) }) })
+    expect(save()).toBeNull()
+  })
 })

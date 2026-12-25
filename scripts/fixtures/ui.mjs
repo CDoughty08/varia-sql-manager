@@ -1182,6 +1182,12 @@ export const searchPlaceholderFit = page => resultsToolbar(page).locator(`${part
   const text = context.measureText(input.placeholder).width, room = input.clientWidth
   return { fits: text <= room + 0.5, text, room, placeholder: input.placeholder }
 })
+/** Whether the text typed in the results search shows whole beside its count and Clear. */
+export const searchTextFit = page => resultsToolbar(page).locator(`${part.resultsSearch} input`).evaluate(input => {
+  const context = input.ownerDocument.createElement('canvas').getContext('2d')
+  context.font = getComputedStyle(input).font
+  return context.measureText(input.value).width <= input.clientWidth + 1
+})
 /** Whether an element's contents fit it across, nothing pushed past its right edge (a row of tabs, a caption, a picker row). */
 export const fitsAcross = locator => locator.evaluate(element => element.scrollWidth <= element.clientWidth + 1)
 export const resultsSearchAnnouncer = page => resultsToolbar(page).getByRole('status')
@@ -1189,7 +1195,7 @@ export const outputStatus = page => outputPane(page).locator(part.outputStatus)
 /** The parts of the run summary drawn whole on its one line: the outcome, then its facts. */
 export const runSummaryShown = page => outputStatus(page).evaluate(status => {
   const box = status.getBoundingClientRect()
-  return [...status.children].filter(child => { const drawn = child.getBoundingClientRect(); return drawn.bottom <= box.bottom + 1 && drawn.width > 1 && drawn.left >= box.left - 0.5 }).map(child => child.textContent.trim())
+  return [...status.firstElementChild.children].filter(child => { const drawn = child.getBoundingClientRect(); return drawn.bottom <= box.bottom + 1 && drawn.width > 1 && drawn.left >= box.left - 0.5 }).map(child => child.textContent.trim())
 })
 /** The column profile panel beside a run's grids, and one column's card in it. */
 export const columnProfile = page => outputPane(page).getByRole('complementary', { name: 'Column profile', exact: true })

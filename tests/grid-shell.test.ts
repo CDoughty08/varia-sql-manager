@@ -7,6 +7,7 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { heldReason } from '../src/renderer/src/results/operations'
 import type { ColumnFilterSource } from '../src/renderer/src/results/ColumnFilterPopover'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -108,6 +109,19 @@ describe('GridShell', () => {
     expect(views[0].options.whitespace).toBe('all')
     show(createElement(GridShell, props('none')))
     expect(views[0].updates.at(-1)).toMatchObject({ whitespace: 'none' })
+  })
+
+  it('tells the view why its sort buttons and funnels wait once the sort or filter holding them shows', () => {
+    const props = (busy?: ShellProps['busy']): ShellProps => ({ rootProps: {}, mountKey: 'k', ...busy ? { busy } : {}, mount: create => { create(spec); return () => {} } })
+    const { show } = render(createElement(GridShell, props()))
+    const held = () => (views[0].updates.at(-1) as { held: string | null }).held
+    expect(held()).toBeNull()
+    show(createElement(GridShell, props({ held: true, shown: false } as ShellProps['busy'])))
+    expect(held()).toBeNull()
+    show(createElement(GridShell, props({ held: true, shown: true } as ShellProps['busy'])))
+    expect(held()).toBe(heldReason)
+    show(createElement(GridShell, props()))
+    expect(held()).toBeNull()
   })
 
   it('gives a table that does not sort no header sort buttons', () => {
