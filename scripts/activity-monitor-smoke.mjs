@@ -923,6 +923,7 @@ try {
   await app.evaluate(() => globalThis.__variaTest.kill())
   await expect.poll(async () => (await viewOf(id)).status, { timeout: 30000 }).toBe('lost')
   await expect(livePill(monitor())).toHaveText('Stopped · backend unavailable')
+  await monitor().getByRole('tablist', { name: 'First pane', exact: true }).getByRole('tab', { name: 'Sessions', exact: true }).click()
   // What needs a running monitor is off, with the reason, and no count is left of the rows that went.
   for (const name of ['Pause', 'Refresh Now', 'Live Plan', 'Cached Plan']) {
     const control = monitor().getByRole('button', { name, exact: true })

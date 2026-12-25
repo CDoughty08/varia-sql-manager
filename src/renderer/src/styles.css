@@ -14812,7 +14812,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .qs-plan-stage { position: relative; flex: 1; min-height: 0; }
 .qs-plan-layer { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); }
 .qs-plan-layer[data-previous] { z-index: 1; }
-.qs-plan-layer[data-previous] > .plan-viewer { opacity: .5; transition: opacity 120ms 150ms; }
+.qs-plan-layer[data-previous] > .plan-viewer { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-delay); }
 .qs-status-popover, .qs-confirm-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 320px; font-size: var(--varia-size-xs); }
 .qs-status-popover p, .qs-confirm-popover p { margin: 0; color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
 .qs-confirm-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); justify-content: flex-end; }
