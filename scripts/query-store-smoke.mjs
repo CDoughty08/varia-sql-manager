@@ -45,6 +45,8 @@ try {
   page.on('pageerror', error => failures.push(error.message))
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
 
+  // On a small screen the window opens too low for the plan to be in view, and no graph is drawn out of view.
+  await resizeContent(app, page, 1600, 960)
   await connect()
   await expandExplorerPath(page, server, 'Databases', 'AppData', 'Query Store')
   await expect(explorerTree(page)).toHaveAttribute('aria-busy', 'false')
