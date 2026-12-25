@@ -831,6 +831,7 @@ try {
   step = 'pane rows'
   // Side by side, too narrow for every tab: arrows instead of a scroll bar, the chosen tab whole, and both panes' rows level.
   await fit(1920, 1080)
+  await first.getByRole('tab', { name: 'Sessions', exact: true }).click()
   const secondPicked = await secondTabs.getByRole('tab', { selected: true }).textContent()
   await secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
   await expect(secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true })).toBeInViewport({ ratio: 1 })
@@ -838,6 +839,7 @@ try {
   const level = await Promise.all([monitor().getByRole('toolbar', { name: 'Sessions filters', exact: true }), tempdbMemoryTools(monitor())].map(box))
   expect([level[1].y, level[1].height]).toEqual([level[0].y, level[0].height])
   await secondTabs.getByRole('tab', { name: secondPicked, exact: true }).click()
+  await first.getByRole('tab', { name: /^Blocking/ }).click()
   await size(1500, 960)
   console.log('Pane rows passed: the tabs scroll behind arrows, the chosen one stays whole, and both toolbars are level side by side.')
 
