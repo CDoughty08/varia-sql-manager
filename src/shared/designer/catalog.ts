@@ -187,9 +187,11 @@ export const defaultTableName = (n: number): string => `Table_${n}`
 export const designerCaption = (server: string, database: string, schema: string, table: string): string =>
   clipUnits(`${server}.${database} - ${schema}.${table}`, designerLimits.captionChars)
 
-/** How a message names a design's table. Properties can empty its name or schema, which must not leave a bare "dbo.". */
+/** What was typed as a name or type, in a message: whole when a name SQL Server takes, else cut to that length, so the reason after it still fits a notification. */
+export const shownName = (name: string): string => name.length > 128 ? clipUnits(name, 127) + '…' : name
+/** How a message names a design's table. Properties can empty its name or schema, which must not leave a bare "dbo.", or hold a pasted script. */
 export const designerTableLabel = (schema: string, table: string, unnamed = 'an unnamed table'): string =>
-  table.trim() === '' ? schema.trim() === '' ? unnamed : `${unnamed} in ${schema}` : schema.trim() === '' ? table : `${schema}.${table}`
+  table.trim() === '' ? schema.trim() === '' ? unnamed : `${unnamed} in ${shownName(schema)}` : schema.trim() === '' ? shownName(table) : `${shownName(schema)}.${shownName(table)}`
 
 // --- Strings -------------------------------------------------------------------------------------------------------------
 

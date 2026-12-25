@@ -366,8 +366,13 @@ describe('table designer', () => {
   it.each([
     ['dbo', '', 'Unnamed table in dbo: The table name cannot be empty.', 'an unnamed table in dbo'],
     ['', 'Orders', 'Orders: The schema name cannot be empty.', 'Orders'],
-    ['', '', 'Unnamed table: The table name cannot be empty.', 'an unnamed table']
-  ])('names a table readably when Properties emptied its schema or name (%j, %j)', async (schema, name, message, label) => {
+    ['', '', 'Unnamed table: The table name cannot be empty.', 'an unnamed table'],
+    // A pasted script must not push the reason past what a notification shows; the longest name SQL Server takes stays whole.
+    ['dbo', 'x'.repeat(600), `dbo.${'x'.repeat(127)}…: The table name is longer than 128 characters.`, `dbo.${'x'.repeat(127)}…`],
+    ['s'.repeat(600), 'x'.repeat(600), `${'s'.repeat(127)}….${'x'.repeat(127)}…: The table name is longer than 128 characters.`, `${'s'.repeat(127)}….${'x'.repeat(127)}…`],
+    ['s'.repeat(600), 'x'.repeat(128), `${'s'.repeat(127)}….${'x'.repeat(128)}: The schema name is longer than 128 characters.`, `${'s'.repeat(127)}….${'x'.repeat(128)}`],
+    ['s'.repeat(600), '', `Unnamed table in ${'s'.repeat(127)}…: The table name cannot be empty.`, `an unnamed table in ${'s'.repeat(127)}…`]
+  ])('names a table readably when Properties emptied or overfilled its schema or name (%j, %j)', async (schema, name, message, label) => {
     const { designers, notifications, id } = designer()
     await settled()
     designers.setCell(id, 0, 'name', 'Id')
@@ -376,6 +381,19 @@ describe('table designer', () => {
     expect(await designers.save(id)).toBe(false)
     expect(notifications.getSnapshot().visible.map(toast => toast.message)).toEqual([message])
     expect(designerTableLabel(schema, name)).toBe(label)
+  })
+  it.each([
+    ['SELECT 1; '.repeat(80), `"${'SELECT 1; '.repeat(13).slice(0, 127)}…" is not a data type.`],
+    ['y'.repeat(600), `${'y'.repeat(127)}… is not a data type the table designer offers.`]
+  ])('says why a pasted Data Type is refused, however long it is (%#)', async (typed, reason) => {
+    const { designers, notifications, id } = designer()
+    await settled()
+    designers.setCell(id, 0, 'name', 'Id')
+    designers.setCell(id, 0, 'type', typed)
+    designers.setTableProperty(id, 'schema', 's'.repeat(128))
+    designers.setTableProperty(id, 'tableName', 'x'.repeat(128))
+    expect(await designers.save(id)).toBe(false)
+    expect(notifications.getSnapshot().visible.map(toast => toast.message)).toEqual([`${'s'.repeat(128)}.${'x'.repeat(128)}: ${reason}`])
   })
   it('shows an error again after it was dismissed, and forgets one that was', async () => {
     const { designers, notifications, id, state } = designer()
