@@ -53,7 +53,7 @@ const closed = () => dialogClosed(options, 'Options')
 const option = label => dialog().getByLabel(label, { exact: true })
 const stored = () => readFile(settingsFile, 'utf8').then(JSON.parse, () => null)
 const scriptingKey = key => 'objectExplorer.scripting.' + key
-const weight = label => option(label).evaluate(element => getComputedStyle(element.getAttribute('role') === 'switch' ? element.nextElementSibling : element).fontWeight)
+const weight = label => option(label).evaluate(element => getComputedStyle(element.labels[0]).fontWeight)
 const disabledRows = () => dialog().locator(part.optionsRow + ' select:disabled, ' + part.optionsRow + ' input:disabled').evaluateAll(controls => controls.map(control => control.labels[0]?.textContent))
 /**
  * Opens Tools › Options… on its Scripting page: Alt+T, O on Windows and Linux (⌘, on macOS is a manual check), or the
@@ -166,7 +166,7 @@ try {
   // The version rows are greyed while Match script settings to source is True.
   expect(await disabledRows()).toEqual(['Script for database engine edition', 'Script for database engine type', 'Script for server version'])
   await expect(option('Script for server version')).toHaveValue('160')
-  expect(await weight('Script USE <database>')).toBe('400')
+  expect(await weight('Script USE <database>')).toBe('500')
   // A greyed row cannot take focus; pressing its label still shows its description (Playwright counts a disabled
   // control's label as disabled, so the press is forced).
   await dialog().locator('label', { hasText: 'Script for server version' }).click({ force: true })
@@ -183,7 +183,7 @@ try {
   await expect(option('Delimit individual statements')).toBeFocused()
   console.log('Scripting checks: Alt+T, O opens Tools › Options on the Scripting page, with the version rows greyed and their descriptions a click away that keeps Escape working.')
 
-  // 2. A changed value is bold and its description shows; Reset Page restores the draft only, and Escape discards it.
+  // 2. A changed row's name is bold and its description shows; Reset Page restores the draft only, and Escape discards it.
   await option('Script USE <database>').uncheck()
   await option('Script USE <database>').focus()
   await expect(optionsDescription(dialog())).toContainText('Starts the script with a USE statement')
@@ -194,7 +194,7 @@ try {
   await dialog().getByRole('button', { name: 'Reset Page', exact: true }).click()
   await expect(option('Script USE <database>')).toBeChecked()
   await expect(option('Script for server version')).toHaveValue('160')
-  expect(await weight('Script USE <database>')).toBe('400')
+  expect(await weight('Script USE <database>')).toBe('500')
   expect(await disabledRows()).toHaveLength(3)
   await option('Script owner').check()
   await option('Script owner').focus()
@@ -203,7 +203,7 @@ try {
   await closed()
   await expect(textbox()).toBeFocused()
   expect(await stored()).toBeNull()
-  console.log('Scripting checks: bold changed values, the description pane, Reset Page, and Escape discarding the draft.')
+  console.log('Scripting checks: bold names of changed rows, the description pane, Reset Page, and Escape discarding the draft.')
 
   // 3. Tab stays in the dialog; Enter on a select does not submit, and OK stores the options in the user data folder.
   await openOptions({ keyboard: false })

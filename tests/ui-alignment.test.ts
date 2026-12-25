@@ -133,12 +133,6 @@ describe('UI alignment', () => {
     expect(rule('.ssis-port-target-menu')).toContain('overflow-x: hidden;')
   })
 
-  it('lays property-grid Options pages out like the form pages', () => {
-    expect(rule('.options-dialog .options-list')).toContain('padding: 0 var(--varia-space-4) 18px;')
-    expect(rule('.options-dialog .options-list .options-category')).toContain('border-bottom: 1px solid var(--varia-dialog-separatorBackground);')
-    expect(rule('.options-dialog .options-list .options-row')).toContain('min(268px, 44%)')
-  })
-
   // A title that wrapped pushed its tile's value, or its card's description, below its neighbours'.
   it('reserves two lines for tile captions and lines up the parts of start cards', () => {
     expect(rule('.activity-tile .tile-caption-text')).toContain('min-height: calc(2 * var(--varia-line-xs));')

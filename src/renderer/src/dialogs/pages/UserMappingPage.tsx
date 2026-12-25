@@ -159,7 +159,7 @@ function UserMappingGrid({ model, draft, editable, onSchema, locked, notRead }: 
   const { first, last } = mappingRange(top, height, count)
   const cellId = (index: number, of: UserMappingColumn) => `user-mapping-${index}-${of}`
 
-  return <div onCopy={copyRow} ref={root} className="user-mapping-grid" role="grid" aria-labelledby="user-mapping-label" aria-rowcount={count + 1} aria-colcount={userMappingColumns.length} tabIndex={0}
+  return <div onCopy={copyRow} ref={root} className="user-mapping-grid" data-scrolls={count > shownRows || undefined} role="grid" aria-labelledby="user-mapping-label" aria-rowcount={count + 1} aria-colcount={userMappingColumns.length} tabIndex={0}
     aria-activedescendant={editing || row < 0 ? undefined : cellId(row, column)} onKeyDown={keyDown}>
     <div className="user-mapping-head" role="row" aria-rowindex={1}>
       {userMappingColumns.map(of => <span key={of} className="user-mapping-cell" role="columnheader">{headers[of]}</span>)}

@@ -2,7 +2,7 @@ import { defaultInactiveTabOpacity } from '../theme/tab-emphasis'
 import type { SettingDef } from './types'
 
 /**
- * Text Editor › Editor Tab and Status Bar: SSMS 22's property grid, in its categories and its alphabetical order, with
+ * Text Editor › Editor Tab and Status Bar: SSMS 22's settings, in its categories and its alphabetical order, with
  * its wording. SSMS's status bar colours, Include selected row and column, and Tab Text are not here yet. The server, login
  * and database settings apply wherever the query's facts show: the window's status bar, or the query window status bar when
  * it is on. Execution time and row count belong to the query window status bar: without it the results head shows them.

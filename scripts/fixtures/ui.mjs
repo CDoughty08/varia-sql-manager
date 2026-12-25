@@ -242,7 +242,7 @@ export const part = {
   optionsDescription: '.options-description',
   optionsForm: '.options-form',
   optionsPage: '.options-page',
-  optionsRow: '.options-row',
+  optionsRow: '.options-form-row',
   recoveryGrid: '.recovery-grid',
   modalBackdrop: '.modal-backdrop',
   // Table designer and the editor
@@ -258,7 +258,7 @@ export const part = {
   documentBanner: '.document-banner',
   // Property sheets in documents (src/renderer/src/kit/PropertyField.tsx & FactGrid.tsx)
   propertyField: '.property-field',
-  propertyFact: '.property-fact, .fact-grid-row',
+  propertyFact: '.fact-grid-row',
   inspectorTabLabel: '.inspector-tab-label',
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */
@@ -1478,6 +1478,9 @@ export const objectDialogSessionsToggle = dialog => dialog.getByRole('button', {
 /** An object dialog's page tabs, where the dialog is narrow ("Select a page" is then a tablist), and the page it shows. */
 export const objectDialogTabs = dialog => dialog.getByRole('tablist', { name: 'Select a page', exact: true }).getByRole('tab')
 export const objectDialogPage = dialog => dialog.locator(part.objectDialogPage)
+/** Where a one-page object dialog's parts are, top and height: its page's captions, notes and table cells, then the Connection and Progress line, its texts, and the footer. */
+export const objectDialogPlaces = dialog => dialog.evaluate(form => [form, ...form.querySelectorAll(':is(.object-dialog-page, .object-dialog-side) :is(.object-dialog-caption, .object-dialog-note, th, td, dt, dd), .object-dialog-side, .dialog-footer')]
+  .map(element => { const { top, height } = element.getBoundingClientRect(); return [/^T[DH]$/.test(element.tagName) ? element.tagName : element.className || element.textContent, Math.round(top * 10) / 10, Math.round(height * 10) / 10].join(' ') }))
 /** A masked password input by its label (New Login's Password and Confirm password): password inputs have no textbox role. */
 export const passwordField = (scope, label) => scope.locator('input[type="password"]').and(scope.getByLabel(label, { exact: true }))
 
@@ -1501,8 +1504,8 @@ export async function expectChoiceAlignment(choice) {
   expect(offset, 'control and capital letters share a vertical center').toBeLessThanOrEqual(0.5)
 }
 /**
- * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, above the dialog's page
- * (no modal dialog has steps yet), and returns a function that removes it. Remove it before the dialog renders again.
+ * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, in the dialog's column
+ * as a long run lists them, and returns a function that removes it. Remove it before the dialog renders again.
  */
 export async function addObjectDialogSteps(dialog, count) {
   await dialog.evaluate((form, [steps, selectors]) => {
@@ -1579,6 +1582,10 @@ export const formattingRule = (dialog, name) => dialog.locator(part.formattingRu
 export const formattingInfo = rule => rule.locator(part.formattingInfo)
 export const formattingControls = rule => rule.locator(part.formattingControls)
 export const optionsNotes = dialog => dialog.locator(part.optionsNote)
+/** The scrolling side of Options beside the page tree. */
+export const optionsPage = dialog => dialog.locator(part.optionsPage)
+/** The left edges a page's controls start on: one, unless a control is out of its column. */
+export const optionsControlStarts = dialog => optionsForm(dialog).locator('.options-row-controls > :first-child').evaluateAll(controls => [...new Set(controls.map(control => Math.round(control.getBoundingClientRect().left)))])
 export const optionsForm = dialog => dialog.locator(part.optionsForm)
 export const optionsDescription = dialog => dialog.locator(part.optionsDescription)
 /** Options › Environment › Shortcuts: the table of commands' shortcuts, a command's first row, its inspector, and the page's sheets. */
@@ -1859,7 +1866,7 @@ export const fieldRingAndNote = control => control.evaluate(element => {
 // Editor Tab Emphasis Studio (Options) and SQL editor tab groups.
 export const tabStudio = scope => scope.getByRole('region', { name: 'Editor Tab Emphasis Studio', exact: true })
 export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active tab emphasis style', exact: true }).getByRole('radio')
-export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-tstyle="${styleId}"]`))
+export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-value="${styleId}"]`))
 export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectRequest, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
+import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectFollowUp, planConnectRequest, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
 import EnvironmentTag from '../src/renderer/src/EnvironmentTag'
 import { advancedDefaults, advancedToStore, connectionDefaults } from '../src/shared/connections'
 import { connectionPresets } from '../src/shared/theme/connection-colors'
@@ -278,6 +278,19 @@ describe('Connect dialog v2 form', () => {
     expect(busyRequestNotice('execute')).toContain('run the query again')
     expect(busyRequestNotice('monitor')).toContain('open Activity Monitor again')
     expect(busyRequestNotice('reconnect')).toContain('select Reconnect again')
+  })
+  it('opens the SQL SSIS Studio handed over whatever dialog is open, and leaves a dialog that waited for the server to go on', () => {
+    const connection = { id: 'new', targetId: 'target-a' }, plan = (changes: Partial<Parameters<typeof planConnectFollowUp>[0]> = {}) => planConnectFollowUp({ workspace: 'sql', bridge: false, reused: false, connection, ...changes })
+    const elsewhere = { connectionId: 'other', targetId: 'target-b' }, resumed = { connectionId: 'new', targetId: 'target-a' }, waiting = { connectionId: 'lost', targetId: 'target-a' }
+    expect(plan()).toEqual({ focusExplorer: true, document: 'query' })
+    expect(plan({ reused: true })).toEqual({ focusExplorer: true })
+    // A dialog on another server only keeps the focus.
+    expect(plan({ dialog: elsewhere })).toEqual({ focusExplorer: false, document: 'query' })
+    expect(plan({ dialog: { connectionId: 'other' }, connection: { id: 'new' } })).toEqual({ focusExplorer: false, document: 'query' })
+    for (const dialog of [resumed, waiting]) expect(plan({ dialog })).toEqual({ focusExplorer: false })
+    for (const dialog of [elsewhere, resumed, waiting]) for (const workspace of ['sql', 'ssis'] as const) expect(plan({ bridge: true, workspace, dialog })).toEqual({ focusExplorer: false, document: 'bridge' })
+    expect(plan({ bridge: true, reused: true })).toEqual({ focusExplorer: true, document: 'bridge' })
+    expect(plan({ workspace: 'ssis' })).toEqual({ focusExplorer: false })
   })
   it('validates SQL Server Advanced numeric fields before they can enter options', () => {
     expect(validateSqlAdvancedNumber('commandTimeout', '')).toEqual({ ok: true, value: undefined })

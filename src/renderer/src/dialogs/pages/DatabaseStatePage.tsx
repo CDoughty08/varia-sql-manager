@@ -3,7 +3,6 @@ import { actionLimits } from '../../../../shared/actions/catalog.ts'
 import { promptTabFacts } from '../../../../shared/actions/prompts.ts'
 import type { DatabaseStateModel } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
-import type { StatusTone } from '../../../../shared/theme/tones'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
@@ -11,6 +10,7 @@ import Summary from '../../kit/Summary'
 import type { TakeOfflineDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
 import type { OpenObjectDialog } from '../ObjectDialogService'
+import { runStatusChips, type RunStatusChip } from './RunStatus'
 
 /** The row's Message after Stop on Take Offline, whose describe from before OK no longer says who is connected. */
 export const stoppedMessage = 'Stopped. Check Again to see who is connected now.'
@@ -19,13 +19,13 @@ export const count = (value: number, one: string, many: string) => `${value.toLo
 const ownTabReads = 16
 
 /** The row's Status chip: SSMS's Ready and Not ready before OK, then the run's outcome. */
-export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): { readonly tone: StatusTone; readonly label: string } {
+export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): RunStatusChip {
   switch (open.phase) {
-    case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : { tone: 'running', label: 'Loading' }
-    case 'executing': return { tone: 'running', label: 'In progress' }
-    case 'succeeded': return { tone: 'success', label: 'Success' }
-    case 'failed': case 'loadFailed': case 'disconnected': return { tone: 'critical', label: 'Error' }
-    case 'stopped': return { tone: 'neutral', label: 'Stopped' }
+    case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : runStatusChips.Loading
+    case 'executing': return runStatusChips['In progress']
+    case 'succeeded': return runStatusChips.Success
+    case 'failed': case 'loadFailed': case 'disconnected': return runStatusChips.Error
+    case 'stopped': return runStatusChips.Stopped
     default: return blocked ? { tone: 'warning', label: 'Not ready' } : { tone: 'neutral', label: 'Ready' }
   }
 }
@@ -117,7 +117,7 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
   const failed = open.steps?.find(step => step.status === 'failed')
   const message = open.phase === 'executing'
     ? offline
-      ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for other connections to leave the database. Stop to give up.' : 'Taking the database offline…'
+      ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for connections to close. Stop to give up.' : 'Taking the database offline…'
       : 'Bringing the database online…'
     : open.phase === 'succeeded' ? offline ? 'The database is offline.' : 'The database is online.'
     : open.phase === 'failed' ? failed?.message ?? open.error?.message ?? ''
@@ -138,7 +138,7 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
         <td><bdi>{name}</bdi></td>
         {offline && <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop All Active Connections" checked={draft.dropConnections}
           disabled={!editable || !model || model.sessions === 0} onChange={event => dialogs.updateDraft({ dropConnections: event.target.checked })} />}</td>}
-        <td><StatusPill tone={status.tone} label={status.label} size="small" /></td>
+        <td><StatusPill tone={status.tone} icon={status.icon} label={status.label} size="small" /></td>
         <td className="object-dialog-cell-message"><span aria-live="polite">{message}</span></td>
       </tr></tbody>
     </table>

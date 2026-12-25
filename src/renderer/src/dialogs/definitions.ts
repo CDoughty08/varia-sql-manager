@@ -20,7 +20,7 @@ import { displayText, type ExplorerNodeRef, type ObjectRef } from '../../../shar
 import type { LongRunKind } from '../../../shared/long-runs.ts'
 import { clipUnits } from '../actions/ObjectActionService'
 import type { ExplorerMenuNode } from '../menus/targets'
-import { attachBlocked, attachRequest, initialAttachDraft, type AttachDraft } from './attach-database'
+import { attachBlocked, attachRequest, initialAttachDraft, resumeAttach, type AttachDraft } from './attach-database'
 import { afterDatabaseFailure, databaseConfirm, databaseRequest, initialDatabaseDraft, type DatabaseDraft, type DatabaseRequest } from './database-properties'
 import {
   initialLoginPropertiesDraft, loginPropertiesFocus, loginPropertiesModelOf, loginPropertiesReadAgain, loginPropertiesRequest, withDatabaseRoles, type LoginPropertiesDraft, type LoginPropertiesModel
@@ -28,12 +28,15 @@ import {
 import { initialNewLoginDraft, newLoginRequest, newLoginTarget, type NewLoginDraft, type SecretState } from './new-login'
 import { restartAgentDefinition, startAgentDefinition, startJobAtStepDefinition, stopAgentDefinition, type AgentServiceDraft, type StartJobDraft } from './agent-dialogs'
 import { agentPropertiesDefinition } from './agent-properties'
+import { deleteSteps, detachSteps, loginPropertiesSteps, newLoginSteps, unlockSteps, type PlannedStep } from './planned-steps'
 import type { AgentPropertiesDraft, AgentPropertiesModel } from '../../../shared/actions/agent-properties.ts'
 
 /** A request without its ids. */
 export type BuiltRequest = Omit<ActionRequest, 'connectionId' | 'requestId'>
 /** What a definition builds: the request, nothing to do, or a problem the dialog shows. */
-export type DialogRequest = BuiltRequest | undefined | { readonly problem: string }
+export type DialogRequest = BuiltRequest | undefined | DialogProblem
+/** Why the draft cannot be sent, and where to correct it: the page that has the field, and the field's element id. */
+export interface DialogProblem { readonly problem: string; readonly page?: PageId; readonly field?: string }
 /** What a dialog's success may do to the rest of the workbench. */
 export interface DialogEffects {
   /** Reloads the folder the object is listed in, or the folder the dialog opened on (a Databases folder also refreshes the
@@ -92,6 +95,8 @@ export interface ObjectDialogDefinition<Model, Draft> {
   readonly longRun?: LongRunKind
   /** The name Script Action to File suggests, when the target has none. */
   readonly fileName?: (draft: Draft) => string
+  /** The steps `request` runs, listed as the run starts; the reply's take their place (planned-steps.ts). Absent for a run that is always one step. */
+  readonly plannedSteps?: (request: BuiltRequest, model: Model) => readonly PlannedStep[]
   /** A question to ask before OK sends `request` (never before Script). */
   readonly confirm?: (model: Model, request: BuiltRequest, context: DialogContext) => DialogConfirmation | undefined
   /** The request once the user answered Yes. */
@@ -129,6 +134,11 @@ export interface ObjectDialogDefinition<Model, Draft> {
   readonly changedFolders?: (model: Model, steps: readonly ActionStep[]) => ChangedFolders | undefined
   /** Whether the dialog reads its model again after steps completed before a failure or Stop (ObjectDialogService.reload). */
   readonly reloadsAfterPartial?: (target: ObjectRef) => boolean
+  /**
+   * The dialog holds typed work on the server itself, so it survives a lost connection: it offers Reconnect, and once its server is back it
+   * reads the server again and goes on with the draft this returns. A dialog without it, whose object may have changed meanwhile, offers Close.
+   */
+  readonly resume?: (draft: Draft) => Draft
   /** Why nothing in the dialog may change (SQL Server Agent Properties on Managed Instance), or undefined: every field is disabled, the reason
    *  is in the message bar, and Close (primary, focused) replaces OK and Cancel; the pages stay navigable and Script has nothing to script. */
   readonly readOnly?: (model: Model) => string | undefined
@@ -214,6 +224,7 @@ export const deleteObjectDefinition: ObjectDialogDefinition<DeleteTarget, Delete
       return { ...request, dropMappedUsers: canDropMappedUsers(model) && draft.dropMappedUsers, loginIdentity: { sid: model.login.sid, created: model.login.created } }
     return database && model.identity ? { ...request, identity: model.identity } : request
   },
+  plannedSteps: (request, model) => deleteSteps(request as Partial<DeleteDraft>, model, request.target.kind, droppableUsers(model)),
   removesDatabase: (target, steps, succeeded) => target.kind === 'database' && (succeeded || steps.some(step => step.status === 'done' && !step.compensates && step.title === dropDatabaseStepTitle)),
   afterSuccess: effects => effects.refreshListing(),
   blocked: model => loginDeleteRefusal(model),
@@ -252,6 +263,7 @@ const revealLogin = (effects: DialogEffects, request: BuiltRequest) => {
   for (const mapping of mappings ?? []) effects.reload({ kind: 'database', name: mapping.database }, 'users')
 }
 export const newLoginDefinition: ObjectDialogDefinition<NewLoginModel, NewLoginDraft> = {
+  initialFocus: () => 'new-login-name',
   dialog: 'newLogin',
   targetOf: newLoginTarget,
   modelOf: result => result.newLogin,
@@ -259,6 +271,8 @@ export const newLoginDefinition: ObjectDialogDefinition<NewLoginModel, NewLoginD
   request: newLoginRequest,
   secrets: draft => draft.auth === 'sql',
   longRun: 'newLogin',
+  plannedSteps: request => newLoginSteps(request as unknown as CreateLoginRequest),
+  resume: draft => draft,
   fileName: draft => (draft.name || 'Login') + '.sql',
   afterSuccess: revealLogin,
   afterPartial: revealLogin
@@ -274,6 +288,7 @@ export const attachDatabaseDefinition: ObjectDialogDefinition<AttachServerFacts,
   request: (_target, _model, draft) => attachRequest(draft),
   blocked: (_model, draft) => attachBlocked(draft),
   longRun: 'attach',
+  resume: resumeAttach,
   // The Databases folder lists the attached databases; the first is selected, as a new database is.
   afterSuccess: (effects, request) => {
     const first = isAttach(request) ? request.databases[0]?.name : undefined
@@ -357,6 +372,7 @@ export const detachDatabaseDefinition: ObjectDialogDefinition<DatabaseStateModel
   }),
   blocked: detachBlocked,
   keepOpen: true,
+  plannedSteps: request => detachSteps((request as { readonly dropConnections?: boolean }).dropConnections === true),
   removesDatabase: (target, steps, succeeded) => target.kind === 'database' && (succeeded || steps.some(step => step.status === 'done' && !step.compensates && step.title === detachDatabaseStepTitle)),
   // The Databases listing loses the database; its Properties documents are orphaned (removesDatabase).
   afterSuccess: effects => effects.refreshListing()
@@ -390,6 +406,7 @@ export const unlockLoginDefinition: ObjectDialogDefinition<UnlockModel, UnlockDr
   request: (target, model, draft) => draft.mode === 'setPassword' ? undefined
     : { action: 'unlock', target, mode: 'keepPassword', ...(model.login.sid && model.login.created ? { loginIdentity: { sid: model.login.sid, created: model.login.created } } : {}) },
   blocked: unlockBlocked,
+  plannedSteps: (_request, model) => unlockSteps(model.login.expirationChecked === true),
   okLabel: draft => draft.mode === 'setPassword' ? unlockHandOffLabel : undefined,
   // Login Properties opens on General with Login is locked out cleared, so a new password is all it asks for.
   handOff: (_model, draft) => draft.mode === 'setPassword' ? { dialog: 'loginProperties', patch: { locked: false } } : undefined,
@@ -434,6 +451,7 @@ export const loginPropertiesDefinition: ObjectDialogDefinition<LoginPropertiesMo
   secrets: (_draft, request) => !!(request && loginChangesOf(request)?.password),
   oldPassword: request => !!loginChangesOf(request)?.password?.oldPassword,
   longRun: 'loginProperties',
+  plannedSteps: request => loginPropertiesSteps(loginChangesOf(request) ?? {}),
   fileName: draft => (draft.name || 'Login') + '.sql',
   // SQL Server's own logins open, as in SSMS, but never change; every page says why.
   blocked: model => model.login.subtype === 'system' ? loginMessages.system : undefined,

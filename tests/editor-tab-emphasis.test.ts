@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultSettings, settingDef, settingDefs, settingKeys } from '../src/shared/settings/catalog'
+import type { EnumSettingDef } from '../src/shared/settings/types'
 import { valueSchema } from '../src/shared/settings/schema'
 import { connectionAccent, connectionPresets } from '../src/shared/theme/connection-colors'
 import { alpha, composite, contrast, hexColor } from '../src/shared/theme/color'
@@ -391,7 +392,28 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
 
       const cards = host.querySelectorAll('.tab-style-card')
       expect(cards.length).toBe(activeTabEmphasisValues.length)
-      expect(host.querySelector('.tab-style-card[data-tstyle="abCombined"]')?.classList.contains('is-active')).toBe(true)
+      expect(host.querySelector('.tab-style-card[data-value="abCombined"]')?.classList.contains('is-active')).toBe(true)
+
+      const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+      // One plain name per style, on its card, in the preview and in the heading of its controls; no codes or raw values.
+      const names = (settingDef('textEditor.editorTab.activeTabEmphasis') as EnumSettingDef).values.map(choice => choice.label)
+      expect([...host.querySelectorAll('.tab-style-card-title')].map(title => title.textContent)).toEqual(names)
+      expect(host.querySelector('.tab-studio-preview-title')?.textContent).toBe('Live Preview — Bottom Bar + Accent Wash · Default')
+      expect(host.textContent).toContain('Customize Bottom Bar + Accent Wash')
+      expect(host.textContent).not.toMatch(/themeAccent|wash: |\([A-E0]\)/)
+      // The focus badges are in the heading, so they take no room from the tabs, which share the strip's width.
+      const badges = () => [...host.querySelectorAll('.tab-studio-split-hdr .status-pill')].map(pill => pill.textContent)
+      expect(badges()).toEqual(['Focused', 'Unfocused'])
+      expect(host.querySelector('.tab-studio-split-grid')!.textContent).not.toMatch(/focused/i)
+      act(() => { host.querySelectorAll<HTMLElement>('.tab-studio-split-group')[1].click() })
+      expect(badges()).toEqual(['Unfocused', 'Focused'])
+      expect(css).toMatch(/\.tab-studio-tabs-row \.dv-tab \{ flex: 1 1 0; min-width: 88px;/)
+      expect(css).toMatch(/\.tab-studio-pinned \{ position: sticky; top: 0;/)
+      // Its rows are the form's rows, so their controls start in the form's column; a short choice is not stretched.
+      for (const key of ['indicatorThicknessPx', 'showDialectIcons', 'dialectIconColoring', 'unfocusedSplitEmphasis']) {
+        expect(host.querySelector(`[data-setting="textEditor.editorTab.${key}"]`)?.closest('.options-form-row > .options-row-controls'), key).not.toBeNull()
+      }
+      expect(css).toContain('.tab-studio-ctrl-row > .segmented { align-self: flex-start; }')
 
       // abCombined exposes indicatorColorMode, whereas baseline does not
       expect(host.querySelector('[data-setting="textEditor.editorTab.indicatorColorMode"]')).not.toBeNull()
@@ -484,7 +506,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(tabStyleSpecs.baseline.controls).toEqual(['inactiveOp', 'stripePct'])
     })
 
-    it('renders EditorTabOptionsPreview AND preserves the Status Bar PropertyGrid rows on textEditor.editorTabAndStatusBar in OptionsDialog', () => {
+    it('renders EditorTabOptionsPreview AND keeps the Status Bar rows below it, each setting once, on textEditor.editorTabAndStatusBar in OptionsDialog', () => {
       const fx = workbenchFixture({ platform: 'win32' })
       const workbench = testWorkbench(fx)
       const shortcuts = createFakeShortcutsService()
@@ -500,6 +522,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(host.querySelectorAll('.tab-style-card').length).toBe(7)
       expect(host.textContent).toContain('Include database name')
       expect(host.querySelector('[data-setting="textEditor.statusBar.showDatabase"]')).not.toBeNull()
+      expect(host.querySelectorAll('input[data-setting="textEditor.editorTab.showDialectIcons"]')).toHaveLength(1)
     })
   })
 })

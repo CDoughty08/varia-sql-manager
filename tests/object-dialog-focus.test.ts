@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { guardModals } from '../src/renderer/src/core/modal-guard'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import ObjectDialog from '../src/renderer/src/dialogs/ObjectDialog'
-import type { ObjectDialogSnapshot, OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
+import ObjectDialog, { StepsPanel } from '../src/renderer/src/dialogs/ObjectDialog'
+import { initialNewLoginDraft } from '../src/renderer/src/dialogs/new-login'
+import { dialogMessages, type ObjectDialogSnapshot, type OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
+import type { NewLoginModel } from '../src/shared/actions/logins'
+import { securablesModel } from './fixtures/securables'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -20,6 +24,9 @@ class FakeDialogService extends SnapshotStore<ObjectDialogSnapshot> {
   setPage = vi.fn()
   script = vi.fn(async () => {})
   blockedReason = vi.fn(() => undefined)
+  canResume = false
+  passwordLost = false
+  reconnectFailed = vi.fn(() => true)
   openDialog(dialog: OpenObjectDialog) { this.publish({ open: dialog }) }
   finishOk() { this.publish({}) }
 }
@@ -52,13 +59,16 @@ async function mountDialog() {
   const dialogs = new FakeDialogService({})
   const documents = new SnapshotStore({ documents: [], activeId: '', busy: false })
   const explorer = { menuNode: vi.fn((id: number) => (id === 12 ? { id } : undefined)), select: vi.fn() }
-  const workbench = { dialogs, documents, explorer } as unknown as Workbench
+  const backend = new SnapshotStore({ state: { status: 'ready' } })
+  const commands = Object.assign(new SnapshotStore({ error: '' }), { isEnabled: vi.fn(() => true), execute: vi.fn(async () => true), onDidChangeHandlers: () => ({ dispose: () => {} }) })
+  const workbench = { backend, commands, context: Object.assign(new SnapshotStore({}), { subscribeKeys: () => () => {} }), dialogs, documents, explorer } as unknown as Workbench
   const root = createRoot(host)
   await act(async () => {
     root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ObjectDialog) }))
   })
   cleanups.push(() => { act(() => { root.unmount() }); tree.remove(); outsideButton.remove(); host.remove() })
-  return { host, tree, outsideButton, dialogs, explorer }
+  const setBackend = (status: string) => (backend as unknown as { publish(value: object): void }).publish({ state: { status } })
+  return { host, tree, outsideButton, commands, dialogs, explorer, setBackend }
 }
 
 describe('ObjectDialog focus restoration and Explorer selection preservation', () => {
@@ -122,5 +132,190 @@ describe('ObjectDialog focus restoration and Explorer selection preservation', (
 
     expect(explorer.select).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(tree)
+  })
+})
+
+const loginModel = {
+  server: { level: 17, linux: false, windowsOnly: false, canCreate: true, engine: 'box' }, databases: [{ name: 'master', state: 0, accessible: true, readOnly: false }], databasesTruncated: false, languages: [],
+  serverRoles: [], serverRolesTruncated: false, securables: securablesModel(), certificates: [], certificatesTruncated: false, asymmetricKeys: [], asymmetricKeysTruncated: false, credentials: [], credentialsTruncated: false
+} as NewLoginModel
+const loginDialog: OpenObjectDialog = {
+  ...sampleDialog, id: 7, dialog: 'newLogin', title: 'Login - New', target: { kind: 'server' }, label: '', model: loginModel as never,
+  draft: { ...initialNewLoginDraft(loginModel), auth: 'sql', name: 'app' } as never, secretState: { password: 'set', matches: false, wellFormed: true, tooLong: false }
+}
+
+describe('ObjectDialog problems and lost servers', () => {
+  it('opens New Login ready for its name, unless the user moved on while it was reading', async () => {
+    const { host, dialogs } = await mountDialog()
+    const loading = { ...loginDialog, phase: 'loading' as const, model: undefined, draft: undefined }
+    await act(async () => { dialogs.openDialog(loading) })
+    expect(document.activeElement).toBe(host.querySelector('form'))
+    await act(async () => { dialogs.openDialog(loginDialog) })
+    expect(document.activeElement?.id).toBe('new-login-name')
+    await act(async () => { dialogs.openDialog({ ...loading, id: 8 }) })
+    const cancel = [...host.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!
+    cancel.focus()
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 8 }) })
+    expect(document.activeElement).toBe(cancel)
+  })
+  it('lists pages only in a dialog with more than one, and otherwise puts Connection and Progress under the page', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog(sampleDialog) })
+    const parts = () => ({ list: !!host.querySelector('nav'), regions: [...host.querySelectorAll('.object-dialog-side > section')].map(box => document.getElementById(box.getAttribute('aria-labelledby')!)?.textContent) })
+    const pageFirst = () => !!(host.querySelector('.object-dialog-page')!.compareDocumentPosition(host.querySelector('.object-dialog-side')!) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect([parts(), pageFirst()]).toEqual([{ list: false, regions: ['Connection', 'Progress'] }, true])
+    expect(host.querySelector('.object-dialog-side [role="status"]')?.textContent).toBe('Ready')
+    await act(async () => { dialogs.openDialog(loginDialog) })
+    expect([parts(), pageFirst()]).toEqual([{ list: true, regions: ['Connection', 'Progress'] }, false])
+  })
+  it('draws Delete Object\'s OK as danger, and its Status as the chip of the other dialogs', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog({ ...sampleDialog, phase: 'failed', error: { code: 'IN_USE', message: 'In use.', retryable: true } }) })
+    expect(host.querySelector('button[type="submit"]')?.className).toBe('danger')
+    expect(host.querySelector('.object-dialog-delete-object .status-pill')?.getAttribute('data-tone')).toBe('critical')
+  })
+  it('puts focus on the field a problem names, marked, from another page', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog({ ...loginDialog, page: 'status' }) })
+    expect(host.querySelector('[aria-invalid]')).toBeNull()
+    const problem = { ...loginDialog, page: 'general' as const, problemField: 'new-login-confirm', error: { code: 'NOT_SUPPORTED' as const, message: 'Password and confirm password do not match.', retryable: false } }
+    await act(async () => { dialogs.openDialog(problem) })
+    expect(document.activeElement?.id).toBe('new-login-confirm')
+    expect([...host.querySelectorAll('[aria-invalid="true"]')].map(field => field.id)).toEqual(['new-login-confirm'])
+    expect(document.getElementById(document.activeElement!.getAttribute('aria-errormessage')!)?.textContent).toBe(problem.error.message)
+    // The same problem again takes focus back to its field.
+    host.querySelector<HTMLElement>('button[type="submit"]')!.focus()
+    await act(async () => { dialogs.openDialog({ ...problem, error: { ...problem.error } }) })
+    expect(document.activeElement?.id).toBe('new-login-confirm')
+  })
+  it('takes focus back when a problem without a field opens another page than the one that had it', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog(loginDialog) })
+    expect(document.activeElement?.id).toBe('new-login-name')
+    await act(async () => { dialogs.openDialog({ ...loginDialog, page: 'userMapping', error: { code: 'NOT_SUPPORTED', message: 'Read AppData again.', retryable: false } }) })
+    expect(document.getElementById('new-login-name')?.closest('[hidden]')).not.toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('form'))
+  })
+  it('marks the Mapped Credentials grid when a problem is about it', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog({ ...loginDialog, problemField: 'new-login-credentials', error: { code: 'NOT_SUPPORTED', message: 'Not listed.', retryable: false } }) })
+    const grid = host.querySelector('[role="grid"]')!
+    expect(document.activeElement).toBe(grid)
+    expect([grid.getAttribute('aria-invalid'), document.getElementById(grid.getAttribute('aria-errormessage')!)?.textContent]).toEqual(['true', 'Not listed.'])
+  })
+  it('shows a run the user stopped with the stop icon in the warning colour, never as an alarm', async () => {
+    const { host, dialogs } = await mountDialog()
+    const model = { name: 'AppData', state: 0, sessions: 0, sessionList: [], files: [], warnings: [] } as never
+    for (const [index, dialog] of (['detachDatabase', 'takeOffline'] as const).entries()) {
+      await act(async () => { dialogs.openDialog({ ...sampleDialog, id: 30 + index, dialog, phase: 'stopped', model, draft: { dropConnections: false } as never, error: { code: 'CANCELLED', message: 'The action was stopped.', retryable: true } }) })
+      const message = host.querySelector('.object-dialog-message')!, pill = host.querySelector('.status-pill')!
+      expect([message.className, message.getAttribute('role'), message.textContent, !!message.querySelector('.codicon-stop-circle')], dialog).toEqual(['object-dialog-message stopped', 'status', 'The action was stopped.', true])
+      expect([pill.getAttribute('data-tone'), pill.textContent, !!pill.querySelector('.codicon-stop-circle')], dialog).toEqual(['warning', 'Stopped', true])
+      expect(host.querySelector('[role="alert"]')).toBeNull()
+    }
+  })
+  it('scrolls a long run\'s steps to the one that failed or was stopped', async () => {
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const index = this.matches('li') ? [...this.parentElement!.children].indexOf(this) : -1
+      return { bottom: index < 0 ? 100 : (index + 1) * 20 } as DOMRect
+    })
+    const steps = (ended: 'failed' | 'cancelled' | 'done') => Array.from({ length: 20 }, (_, index) => ({ title: `Step ${index}`, status: index < 11 ? 'done' as const : index === 11 ? ended : 'skipped' as const }))
+    const panel = () => host.querySelector('section')!
+    for (const ended of ['failed', 'cancelled'] as const) {
+      await act(async () => { root.render(createElement(StepsPanel, { steps: steps('done') })) })
+      expect(panel().scrollTop).toBe(0)
+      await act(async () => { root.render(createElement(StepsPanel, { steps: steps(ended) })) })
+      expect(panel().scrollTop, ended).toBe(140)
+    }
+  })
+  it('shows its messages under the page, so none moves the fields', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog({ ...loginDialog, error: { code: 'CONNECTION_LOST', message: 'Lost.', retryable: true } }) })
+    const page = host.querySelector('.object-dialog-page')!, message = host.querySelector('[role="alert"]')!
+    expect(page.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+  it('offers Reconnect, focused, while it waits for its server, and only Close where it cannot go on', async () => {
+    const { host, commands, dialogs, setBackend } = await mountDialog()
+    const buttons = () => [...host.querySelectorAll('.dialog-footer button')].map(button => button.textContent)
+    dialogs.canResume = true
+    await act(async () => { dialogs.openDialog({ ...loginDialog, phase: 'disconnected' }) })
+    expect(buttons()).toEqual(['Reconnect', 'Close'])
+    expect(document.activeElement?.textContent).toBe('Reconnect')
+    await act(async () => { (document.activeElement as HTMLElement).click() })
+    expect(commands.execute).toHaveBeenCalledWith('connection.reconnect', { target: { kind: 'explorer', node: expect.objectContaining({ kind: 'server', connectionId: 'c1', lost: true }) } }, 'api')
+    // Until a lost backend is back there is nothing to reconnect to: the button waits and says why.
+    commands.execute.mockClear()
+    commands.isEnabled.mockReturnValue(false)
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 8, phase: 'disconnected' }) })
+    const waiting = document.activeElement as HTMLElement
+    expect([waiting.textContent, waiting.getAttribute('aria-disabled')]).toEqual(['Reconnect', 'true'])
+    await act(async () => { waiting.click() })
+    expect(commands.execute).not.toHaveBeenCalled()
+    // Its words say which: the backend is still down, the server connects already (begun elsewhere), or it is not listed any more.
+    const words = () => [host.querySelector('.dialog-footer button')?.textContent, host.querySelector('#object-dialog-blocked')?.textContent]
+    await act(async () => { setBackend('restarting') })
+    expect(words()).toEqual(['Reconnect', dialogMessages.waitingForBackend])
+    await act(async () => { setBackend('ready') })
+    expect(words()).toEqual(['Reconnect', ''])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 8, phase: 'disconnected', reconnection: 'connecting' }) })
+    expect(words()).toEqual(['Reconnecting…', dialogMessages.reconnecting])
+    expect([...host.querySelectorAll('[role="alert"]')]).toEqual([])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 8, phase: 'disconnected', reconnection: 'gone', reconnectError: 'Login failed.' }) })
+    expect(words()).toEqual(['Reconnect', dialogMessages.cannotReconnect])
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Login failed.')
+    dialogs.canResume = false
+    await act(async () => { dialogs.openDialog({ ...sampleDialog, id: 9, phase: 'disconnected' }) })
+    expect(buttons()).toEqual(['OK', 'Close'])
+    expect(document.activeElement?.textContent).toBe('Close')
+  })
+  it('shows that a cut-short run may have completed beside a newer message, and once when that is the message', async () => {
+    const unknown = { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } as const
+    const { host, dialogs } = await mountDialog()
+    const alerts = () => [...host.querySelectorAll('.object-dialog-message')].map(message => message.textContent)
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: unknown, error: { code: 'SQL_ERROR', message: 'The lists could not be read.', retryable: false } }) })
+    expect(alerts()).toEqual([unknownOutcomeMessage, 'The lists could not be read.'])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, unknownOutcome: unknown }) })
+    expect(alerts()).toEqual([unknownOutcomeMessage])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 30, phase: 'failed', unknownOutcome: unknown, error: unknown }) })
+    expect(alerts()).toEqual([unknownOutcomeMessage])
+  })
+  it('shows a Stop as stopped and a problem as an error, whichever the dialog said last', async () => {
+    const { host, dialogs } = await mountDialog()
+    const looks = () => [...host.querySelectorAll('.object-dialog-message')].map(message => [message.textContent, message.classList.contains('stopped'), message.getAttribute('role'), message.querySelector('.codicon')?.className.match(/codicon-[a-z-]+/)?.[0]])
+    const stop = { code: 'CANCELLED', message: dialogMessages.stopped, retryable: true } as const
+    const stopped = [dialogMessages.stopped, true, 'status', 'codicon-stop-circle']
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 31, phase: 'stopped', unknownOutcome: stop, error: stop }) })
+    expect(looks()).toEqual([stopped])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 31, phase: 'stopped', unknownOutcome: stop, error: { code: 'NOT_SUPPORTED', message: 'Password and confirm password do not match.', retryable: true } }) })
+    expect(looks()).toEqual([stopped, ['Password and confirm password do not match.', false, 'alert', 'codicon-error']])
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 31, phase: 'stopped', unknownOutcome: stop }) })
+    expect(looks()).toEqual([stopped])
+  })
+  it('puts focus back once reconnected: on the password it asks for again, else on the field the user was in, else on the first', async () => {
+    const { host, dialogs } = await mountDialog()
+    const resume = async (id: number, page: OpenObjectDialog['page'] = 'general', before?: () => void) => {
+      const dialog = { ...loginDialog, id, page }
+      dialogs.canResume = false
+      await act(async () => { dialogs.openDialog(dialog) })
+      before?.()
+      dialogs.canResume = true
+      await act(async () => { dialogs.openDialog({ ...dialog, phase: 'disconnected' }) })
+      expect(document.activeElement?.textContent).toBe('Reconnect')
+      dialogs.canResume = false
+      await act(async () => { dialogs.openDialog({ ...dialog, phase: 'loading' }) })
+      // In the app the modal guard gives the dialog itself the focus that Reconnect's going left on nothing.
+      if (id % 2) await act(async () => { host.querySelector<HTMLElement>('.object-dialog')!.focus() })
+      await act(async () => { dialogs.openDialog(dialog) })
+      return document.activeElement
+    }
+    const language = () => host.querySelector<HTMLElement>('#new-login-language')!
+    expect((await resume(20))?.id).toBe('new-login-name')
+    expect((await resume(21, 'general', () => language().focus()))?.id).toBe('new-login-language')
+    dialogs.passwordLost = true
+    for (const id of [22, 25]) expect((await resume(id, 'general', () => language().focus()))?.id).toBe('new-login-password')
+    // From another page the user stays there: nothing on it is the password.
+    expect((await resume(23, 'status', () => host.querySelector<HTMLElement>('.object-dialog-page:not([hidden]) input')!.focus()))?.getAttribute('type')).toBe('radio')
   })
 })

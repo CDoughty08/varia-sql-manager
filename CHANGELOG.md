@@ -195,7 +195,14 @@
 
 #### Object dialogs and designers
 
-<!-- ui-fixes:dialogs -->
+- **New Login guides you:** it opens with the caret in Login name. In New Login and Login Properties, when OK finds something to correct, that page opens with the field focused and marked; SQL Server Agent Properties opens the page too. New Login's buttons are framed, and the names of lists you cannot use are dimmed.
+- **Dialogs stay still:** choosing an authentication, matching the passwords, a message, a notice or pressing OK no longer moves the fields. Messages show under the page, and a notice goes with your next edit.
+- **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on where you were with what you entered, except passwords. If the connection went while OK ran, or SQL Server did not confirm Stop in time, the dialog keeps saying that the outcome is unknown until OK runs again, and a retry that cannot reach the server does not hide it. Every object dialog also says how to continue.
+- **Runs are easier to follow:** a dialog with several steps lists them as it begins, then shows how each ended. Status words show in full, error messages have more room, and what you stopped has a stop icon in the warning color instead of looking like an error.
+- **One look for object dialogs and property pages:** Status is the same colored label in every dialog, OK in Delete Object is red, and a dialog with one page has its connection and progress on one line. Database Properties, Table Properties, New Database and Restore share their headings, columns and labels, and show values you cannot edit in one way. Database Properties, Table Properties and New Database say True or False beside every switch, and the two Properties pages count your changes on **Apply**.
+- **Clearer Attach Databases and server file picker:** Attach shows where a long path ends, and says "Reading the file…" only once you have chosen one. In the picker, an empty folder points to All Files when none of the chosen type is there, a folder you type the path of moves up to show what is in it, and the footer counts the folder you are in.
+- **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it, and after a run it goes back to the section you were in. Restore Files and Filegroups asks you to check a file in a neutral line instead of an error, and checking one no longer moves the list.
+- **Tidier grids:** New Database shows File Type and Filegroup in full for the files you add and lists its steps in the size of the text around them. Table Designer's column grid no longer shows part of a second outline, and rows fill User Mapping and Securables to the edge.
 
 <!-- ui-fixes:diffs -->
 
@@ -302,7 +309,18 @@
 
 #### Options, palette and help
 
-<!-- ui-fixes:options -->
+- **Options pages open at their top:** Selecting another page, or typing a search, always starts at the title instead of where the last page was scrolled.
+- **Wrong numbers show at once:** A number or text that cannot be saved is marked as soon as you leave its field, with a short reason beside it and without moving the rows. The panel at the bottom says which numbers are allowed, such as **Allowed: 1 to 90 days**.
+- **A steady Shortcuts page:** Selecting a locked command or recording a key no longer resizes the table or hides the row you clicked, and the table's header keeps its line while you scroll. The result of **Export…** appears at the bottom of Options, a failed export says why in a message of its own, and shortcuts that no longer apply or could not be read are behind a small warning beside the heading.
+- **The keyboard keeps its place in Options:** The color theme, tab style and run mode cards are one stop for Tab, and the arrow keys move between them. A tab style is chosen with Enter or Space, so looking along the cards keeps your own opacities. After **Apply**, **Assign**, **Revert**, **Reset**, **Use preset** and similar buttons, or after Escape in a question on the Shortcuts page, the keyboard stays beside what you used instead of jumping to the top of the window.
+- **Clearer SQL formatting profiles:** Profiles you make by editing a built-in one, duplicating, importing, creating or renaming always get names of their own, such as **Varia Calm Pro (Custom 2)**, and a profile no default uses says **Not in use**. The button at the bottom of that page is now **Reset Engine Settings**, because it does not touch the rules.
+- **Roomier SQL formatting page:** The rules and their preview grow with the window. The switches for whole rule classes are with the profile they belong to, apart from the filters, and the panel at the bottom describes the rule you point at. A number a rule cannot take, such as 9999 for **Max line width**, now says what it was changed to, and an emptied field says which number it keeps. The **Report** button counts only the issues to look at, such as **Report · 2 issues**, and **Detect Style** and the report use the rule names shown on the page.
+- **A clearer Editor Tab and Status Bar page:** Every sample tab is visible, each tab style has one name, and the split editor sample stays in view while you change the settings below it.
+- **Options pages look alike:** **Commands**, **Scripting** and **Editor Tab and Status Bar** use the same switches and columns as the other pages, and the index limits show their unit, MiB. Enter saves and closes on them too. Controls no longer shift sideways between short and long pages, and a page title with a highlighted search word is no longer split apart. The theme list starts in line with the controls below it. When every setting on a page waits for the next execution, a badge beside the title says so once, and on **Monaco Advanced** the match mode reads **Ignore case**, **Match case** or **Like Find** and the current line highlight **Line**, **Gutter**, **Both** or **None**, so no choice is cut off in a small window.
+- **Shorter names on Safety & Guardrails:** The long list of statement kinds is now called **Recommended**, or **Recommended for Production** in the other environments' lists, and the description spells it out. **Confirm risky statements before executing** and **Require typing the name to drop a database or truncate on Production** are the same settings under shorter names.
+- **Shorter Query Hints pages:** On **Inline** and **Statements**, choose a hint under **Hint to show** to see only its settings. Rows no longer repeat the name of the hint they stand under.
+- **Clearer marks in Options:** Every dot that marks a change has the accent color, also in the Shortcuts tables and beside the pending changes. **Changes applied** goes away when you open another page or search. Rows in the **Mouse** view line up on their first line, and the line numbers in the font preview no longer run into the SQL at large sizes.
+- **Remote Execution Host fits its page:** The descriptions wrap inside their cards, the page no longer scrolls sideways, and the program's path has a row of its own.
 
 <!-- ui-fixes:help -->
 
