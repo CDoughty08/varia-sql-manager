@@ -174,7 +174,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   // the right, and after the segment's, which start beside the connection's dot. A long server name gives way to it.
   const transactionChip = !isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement={bar && top ? 'below' : 'above'} variant="status" />
 
-  return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} {...connectionEdge(bar ? accent : undefined)} title={[model.place, versions].filter(Boolean).join('\n')}>
+  return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} {...connectionEdge(bar ? accent : undefined)} title={[!bar && !quietReady && model.text, model.place, versions].filter(Boolean).join('\n')}>
     <span className={quietReady ? 'query-status-state visually-hidden' : 'query-status-state'}>{!quietReady && <Icon name={model.icon} spin={model.icon === 'loading'} />}<span className="query-status-text">{model.text}</span></span>
     <Segments facts={visibleSegments.map(segment => `${segment.key} ${segment.text}`).join('\n')}>
       {bar && transactionChip}

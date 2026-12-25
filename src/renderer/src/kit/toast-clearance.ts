@@ -8,6 +8,7 @@ const GAP = 8
 /**
  * How far to move the toast stack from its place so it covers no popover: up over each one in its way or, where one as
  * tall as the window leaves no room above, to the left of it. In a window with room for neither it goes up as far as it can.
+ * With none in its way it keeps its place, also a stack taller than the window.
  */
 export function toastOffset(stack: ToastBox, popovers: readonly ToastBox[]): { readonly up: number; readonly left: number } {
   const height = stack.bottom - stack.top
@@ -16,7 +17,9 @@ export function toastOffset(stack: ToastBox, popovers: readonly ToastBox[]): { r
     if (popover.left < stack.right && popover.right > stack.left && popover.top < bottom && popover.bottom > bottom - height) bottom = popover.top - GAP
   }
   if (bottom - height >= GAP) return { up: stack.bottom - bottom, left: 0 }
-  const beside = Math.min(...popovers.filter(popover => popover.left < stack.right && popover.right > stack.left).map(popover => popover.left)) - GAP
+  const inColumn = popovers.filter(popover => popover.left < stack.right && popover.right > stack.left)
+  if (!inColumn.length) return { up: 0, left: 0 }
+  const beside = Math.min(...inColumn.map(popover => popover.left)) - GAP
   if (beside - (stack.right - stack.left) >= GAP) return { up: 0, left: stack.right - beside }
   return { up: Math.max(0, stack.top - GAP), left: 0 }
 }

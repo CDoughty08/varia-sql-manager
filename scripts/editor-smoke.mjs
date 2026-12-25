@@ -1289,7 +1289,10 @@ try {
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(application)
   await connectDialog.getByLabel('Server Name', { exact: true }).fill('narrow-tab-server')
-  await connectDialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
+  // A login as long as a domain account's, which the status bar's checks below need.
+  await connectDialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
+  await connectDialog.getByLabel('Login', { exact: true }).fill('CONTOSO\\reporting.analyst')
+  await connectDialog.getByLabel('Password', { exact: true }).fill('fixture-only')
   await connectDialog.getByLabel('Environment', { exact: true }).selectOption('Production')
   await submitConnect(connectWin, connectDialog)
   const narrowName = await activeDocumentName(page), narrowTab = documentTab(page, narrowName)
@@ -1372,13 +1375,13 @@ try {
   await page.mouse.click(blank.x, blank.y)
   await expect(tabNameBox(page)).toHaveCount(0)
   await expect(textbox()).toBeFocused()
-  // Zoomed in, the status bar keeps the server and the database of a Production query to read; beside an open transaction's
-  // chip, the server until the very narrowest.
+  // Zoomed in, the status bar keeps the server and the database of a Production query with a long login to read; beside an
+  // open transaction's chip, the server until the very narrowest.
   const zoomTo = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
   const pageWidth = () => page.evaluate(() => innerWidth)
   const factsReadZoomed = async chip => {
     const fullWidth = await pageWidth()
-    for (const level of [3, 3.5, 4, 5]) {
+    for (const level of [1.5, 2.5, 3, 3.5, 4, 5]) {
       await zoomTo(level)
       await expect.poll(async () => Math.abs(await pageWidth() - fullWidth / 1.2 ** level), { message: `zoom level ${level}` }).toBeLessThan(3)
       await expect.poll(() => statusFactsRead(page), { message: `status bar at zoom level ${level}` }).toEqual({ server: !chip || level < 5, database: true, chip })

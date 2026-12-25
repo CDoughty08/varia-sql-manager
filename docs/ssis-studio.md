@@ -13,7 +13,7 @@ Enable or hide the workspace switcher in **Tools › Options › SQL Server Inte
 
 The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS Studio** (shortcut **Ctrl+Shift+W**, **⌘⇧W** on macOS; command **Switch Workspace**).
 The left and right arrow keys move between its two tabs and stay on them. The title bar keeps its layout in both workspaces:
-in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed. While SSIS Studio is shown and any query runs, also one in its own window, the dot on the
+in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed on Windows and Linux; the macOS menu bar leaves it out. While SSIS Studio is shown and any query runs, also one in its own window, the dot on the
 **SQL Workbench** tab is a spinning ring; once a query in SQL Workbench itself has finished, it takes the accent color until you open SQL Workbench.
 On Windows and Linux, a title bar too narrow for everything, as in a small window zoomed in, first drops the toolbar buttons Activity Monitor and
 Save All, then Save and Open, and then shortens the tabs to **SQL** and **SSIS**. In the narrowest title bar the rest of the toolbar

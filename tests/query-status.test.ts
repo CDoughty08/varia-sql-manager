@@ -44,7 +44,7 @@ describe('the query status bar', () => {
     // The room is no part of the login, and gives way before any fact does.
     const value = (name: string, property: string) => stylesheetRules().find(({ selector }) => selector === name)?.declarations.find(declaration => declaration.property === property)?.value
     expect(value('.status-spid-room::before', 'content')).toBe("attr(data-room) '·'")
-    for (const fact of ['.query-status-server', '.query-status-login', '.query-popout-footer .query-status-login']) expect(Number(value('.status-spid-room', 'flex-shrink')), fact).toBeGreaterThan(100 * Number(value(fact, 'flex-shrink')))
+    for (const fact of ['.query-status-server', '.query-status-login']) expect(Number(value('.status-spid-room', 'flex-shrink')), fact).toBeGreaterThan(100 * Number(value(fact, 'flex-shrink')))
   })
   it('says what the query is doing, in SSMS\'s words, with its colours', () => {
     const lead = (patch: Partial<QueryStatusInput>) => { const model = queryStatusModel(input(patch)); return [model.tone, model.icon, model.text] }
@@ -216,7 +216,7 @@ describe('the query status facts\' environment tag', () => {
     expect(barChip).toBeGreaterThan(-1)
     expect(barChip).toBeLessThan(barServer)
     // Outside the facts, which give way to it, it is never cut off by a long server name.
-    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.query-status \.query-status-segments \{ margin-left: 0; overflow: hidden; \}$/m)
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.query-status \.query-status-segments \{ flex-shrink: 1000000; margin-left: 0; overflow: hidden; \}$/m)
   })
 
   it('collapses the redundant plug icon and Connected label when compact is enabled for a ready connection, while keeping non-ready states prominent', () => {
@@ -248,6 +248,9 @@ describe('the query status facts\' environment tag', () => {
     expect(disconnected).not.toContain('query-status-state visually-hidden')
     expect(disconnected).toContain('Disconnected.')
     expect(disconnected).toContain('data-icon="debug-disconnect"')
+    // A state shown in words can be cut short, so the tooltip has it too.
+    expect(disconnected).toContain('title="Disconnected.')
+    expect(compactReady).not.toContain('title="Connected.')
 
     // Classic SSMS bar ignores compact.
     const classic = renderStatus(live, 'bar', true)
@@ -617,10 +620,21 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     for (const item of ['.agent-job-status', '.agent-stopped-status']) expect([value(item, 'margin-left'), value(item, 'gap'), value(`${item}::before`, 'margin-right')], item).toEqual([wide, step, step])
   })
 
-  it('keeps the server\'s name beside the dot in a narrow query window, ahead of the login, line endings and encoding', () => {
+  it('keeps the server\'s name beside the dot in a narrow window, ahead of the login, line endings and encoding', () => {
     const rules = stylesheetRules()
     const value = (selector: string, property: string) => rules.find(rule => rule.selector === selector)?.declarations.find(d => d.property === property)?.value
-    expect(Number(value('.query-popout-footer .query-status-login', 'flex-shrink'))).toBeGreaterThan(Number(value('.query-popout-footer .query-status-server', 'flex-shrink')))
+    const shrink = (selector: string) => Number(value(selector, 'flex-shrink'))
+    // One order in every bar: no window weighs the names its own way.
+    expect(rules.filter(rule => /\.query-status-(server|login|database)$/.test(rule.selector) && rule.declarations.some(d => d.property === 'flex-shrink')).map(rule => rule.selector)).toEqual(['.query-status-server', '.query-status-login', '.query-status-database'])
+    // A name that lost the fraction of a pixel to the one before it would end in an ellipsis with room to spare.
+    expect(shrink('.query-status-login')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-server'))
+    expect(shrink('.query-status-server')).toBeGreaterThanOrEqual(1e6 * shrink('.query-status-database'))
+    // The run's state gives way after them, with an ellipsis.
+    expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
+    expect(value('.query-status .query-status-state', 'min-width')).toBe('0')
+    expect(value('.query-status .query-status-text', 'text-overflow')).toBe('ellipsis')
+    // In the narrowest bar an idle script item leaves its room to them, without leaving the page: it is a live region.
+    expect(rules.find(rule => rule.at.includes('@media (max-width: 460px)') && rule.selector.endsWith('> .status-scripting:empty'))?.declarations).toEqual([{ property: 'margin', value: '0' }, { property: 'padding', value: '0' }])
     // The footer spreads its parts out; the connection stays at the dot.
     expect(value('.status-bar.query-popout-footer > .query-status', 'margin-right')).toBe('auto')
     const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@media (max-width')) && rule.selector.includes('.query-popout-footer .editor-status-file'))

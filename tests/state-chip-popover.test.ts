@@ -377,6 +377,9 @@ describe('toasts beside an open popover', () => {
     expect(toastOffset(stack, [box(900, 520, 200, 80), box(958, 627, 416, 251)])).toEqual({ up: 864 - 512, left: 0 })
     expect(toastOffset(stack, [box(958, 10, 416, 868)])).toEqual({ up: 0, left: 1428 - 950 })
     expect(toastOffset(box(248, 620, 380, 44), [box(200, 10, 416, 668)])).toEqual({ up: 612, left: 0 })
+    // Taller than the window, it stays where it is unless a popover is in its column.
+    for (const tall of [box(20, 4, 380, 300), box(20, -60, 380, 300)]) for (const popovers of [[], [box(410, 10, 200, 260)]]) expect(toastOffset(tall, popovers)).toEqual({ up: 0, left: 0 })
+    expect(toastOffset(box(20, -60, 380, 300), [box(100, 10, 200, 200)])).toEqual({ up: 0, left: 0 })
   })
   it('move when it opens or closes', () => {
     const place = (element: HTMLElement, { left, top, right, bottom }: ReturnType<typeof box>) => {
