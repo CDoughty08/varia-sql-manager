@@ -1374,16 +1374,16 @@ try {
   await expect(textbox()).toBeFocused()
   // Zoomed in, the status bar keeps the server and the database of a Production query to read; beside an open transaction's
   // chip, the server until the very narrowest.
-  const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const zoomTo = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
   const pageWidth = () => page.evaluate(() => innerWidth)
   const factsReadZoomed = async chip => {
     const fullWidth = await pageWidth()
     for (const level of [3, 3.5, 4, 5]) {
-      await zoom(level)
+      await zoomTo(level)
       await expect.poll(async () => Math.abs(await pageWidth() - fullWidth / 1.2 ** level), { message: `zoom level ${level}` }).toBeLessThan(3)
       await expect.poll(() => statusFactsRead(page), { message: `status bar at zoom level ${level}` }).toEqual({ server: !chip || level < 5, database: true, chip })
     }
-    await zoom(0)
+    await zoomTo(0)
     await expect.poll(pageWidth).toBe(fullWidth)
   }
   await factsReadZoomed(false)
