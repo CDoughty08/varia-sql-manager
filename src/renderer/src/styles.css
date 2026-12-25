@@ -1973,7 +1973,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .results-search > button:disabled { color: GrayText; opacity: 1; }
 }
 .results-toolbar[data-fold~="export"] .results-export, .results-toolbar[data-fold~="layout"] .results-layout { display: none; }
-.output-toolbar:has(> .results-toolbar[data-fold~="tight"]) { gap: 4px; }
+.output-toolbar:has(> .results-toolbar[data-fold~="tight"]) { column-gap: 4px; }
 .output-toolbar:has(> :where(.results-toolbar[data-fold~="tight"])) .output-views button { padding: 0 6px; }
 .results-toolbar[data-fold~="tight"] { gap: 1px; padding-left: 4px; }
 .results-toolbar[data-fold~="tight"] .results-search > .results-search-icon, .results-toolbar[data-fold~="tight"] .results-search > .results-search-nav { display: none; }
@@ -2034,7 +2034,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 @container results-panel (width < 400px) {
   .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0 var(--varia-space-1); }
-  .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
+  /* The names have the status's place too while it is in the second row, so they stay whole and in place from view to view. */
+  .output-toolbar > .output-views { grid-area: 1 / 1 / auto / span 2; max-width: none; }
+  .output-toolbar:has(> .results-toolbar) > .output-views { grid-area: 1 / 1; }
+  /* Beside the status the other names are cut first, not the chosen one. */
+  .output-toolbar:has(> .results-toolbar) > .output-views > [aria-selected="true"] { flex-shrink: 0; }
   .output-toolbar > .output-tools { grid-area: 1 / 3; }
   /* The status goes between the views and the output's buttons while the results tools have the second row; in the other
      views it has that row, beside Plan history, and so room for every fact. */
@@ -2044,7 +2048,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-toolbar > .output-spacer { display: none; }
   /* Plan history, the one button of the Execution plan view: its column is as wide as it, under the views. */
   .output-panel > .output-toolbar:has(> button) { grid-template-columns: max-content minmax(0, 1fr) auto; }
-  .output-toolbar:has(> button) > .output-views { grid-area: 1 / 1 / auto / span 2; }
   .output-toolbar > button { grid-area: 2 / 1; justify-self: start; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
 }
