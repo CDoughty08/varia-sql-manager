@@ -4,6 +4,7 @@
 // zero navigator.clipboard calls (uses window.varia.writeClipboardText via preload, tests/keyboard-lint.test.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
+  ssisExecutionLimits,
   ssisRunStatusLabels,
   type SsisExecutionLogEntry,
   type SsisExecutionLogLevel,
@@ -71,6 +72,7 @@ export interface ExecutionOutputLogProps {
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
+  readonly trimmedCount?: number
   readonly summary?: string
   readonly nodeStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   readonly perfSnapshot?: SsisPerfSnapshot | null
@@ -643,6 +645,7 @@ export default function ExecutionOutputLog({
   errorCount,
   warningCount,
   droppedCount,
+  trimmedCount = 0,
   summary,
   nodeStatuses,
   perfSnapshot = null,
@@ -671,6 +674,7 @@ export default function ExecutionOutputLog({
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef(true)
   const lastScrollTopRef = useRef(0)
+  const lastScrollHeightRef = useRef(0)
   const programmaticScrollRef = useRef(false)
   const scrollRafRef = useRef<number | null>(null)
   const scrollRafViewRef = useRef<(Window & typeof globalThis) | null>(null)
@@ -735,12 +739,14 @@ export default function ExecutionOutputLog({
     return { errors, warnings, info, rows }
   }, [entries])
   const more = (shown: number, total: number, noun: string) => total > shown ? `${shown.toLocaleString()} buffered ${noun} (${total.toLocaleString()} total observed)` : undefined
-  const filters: readonly { readonly value: OutputFilter; readonly label: string; readonly title?: string }[] = [
-    { value: 'all', label: `All (${entries.length})` },
-    { value: 'error', label: `Errors (${bufferedCounts.errors})`, title: more(bufferedCounts.errors, errorCount, 'errors') },
-    { value: 'warning', label: `Warnings (${bufferedCounts.warnings})`, title: more(bufferedCounts.warnings, warningCount, 'warnings') },
-    { value: 'info', label: `Info (${bufferedCounts.info})` },
-    { value: 'rows', label: `Row Counts (${bufferedCounts.rows})` }
+  // Each has room for the count of a full log, so the bar and what folds in it stay the same while the log fills.
+  const counted = (value: OutputFilter, name: string, count: number, title?: string) => ({ value, title, label: `${name} (${count})`, widest: `${name} (${ssisExecutionLimits.maxLogEntries})` })
+  const filters = [
+    counted('all', 'All', entries.length),
+    counted('error', 'Errors', bufferedCounts.errors, more(bufferedCounts.errors, errorCount, 'errors')),
+    counted('warning', 'Warnings', bufferedCounts.warnings, more(bufferedCounts.warnings, warningCount, 'warnings')),
+    counted('info', 'Info', bufferedCounts.info),
+    counted('rows', 'Row Counts', bufferedCounts.rows)
   ]
 
   // Stage 1: O(entries) grouping decoupled from live perfSnapshot & nodeStatuses ticks.
@@ -815,6 +821,7 @@ export default function ExecutionOutputLog({
     programmaticScrollRef.current = true
     el.scrollTop = el.scrollHeight
     lastScrollTopRef.current = el.scrollTop
+    lastScrollHeightRef.current = el.scrollHeight
     if (el.clientHeight > 0) {
       setScrollState(prev => (prev.top === el.scrollTop && prev.height === el.clientHeight
         ? prev
@@ -873,7 +880,11 @@ export default function ExecutionOutputLog({
     const scrolledDown = el.scrollTop > lastScrollTopRef.current
     const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1
     lastScrollTopRef.current = el.scrollTop
-    if (follow && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
+    // A group that opens or closes as its task starts and ends moves the view too; that is not the user scrolling away,
+    // who is noticed by the wheel or the press on the scroll bar.
+    const resized = lastScrollHeightRef.current > 0 && el.scrollHeight !== lastScrollHeightRef.current
+    lastScrollHeightRef.current = el.scrollHeight
+    if (follow && !resized && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
       setFollow(false)
     } else if (!follow && scrolledDown && distanceFromBottom <= SCROLL_RESUME_THRESHOLD_PX && el.scrollHeight > el.clientHeight) {
       setFollow(true)
@@ -947,7 +958,7 @@ export default function ExecutionOutputLog({
 
       <BarChoice label="Output event filters" value={filter} options={filters} onChange={next => setFilter(next as OutputFilter)}>
         <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
-          {filters.map(({ value, label, title }) => <button
+          {filters.map(({ value, label, widest, title }) => <button
             key={value}
             type="button"
             role="tab"
@@ -956,7 +967,7 @@ export default function ExecutionOutputLog({
             title={title}
             onClick={() => setFilter(value)}
           >
-            {label}
+            <ReservedLabel text={label} options={[widest]} />
           </button>)}
         </div>
       </BarChoice>
@@ -1012,12 +1023,20 @@ export default function ExecutionOutputLog({
       role="log"
       aria-live="polite"
       onScroll={handleBodyScroll}
+      onWheel={ev => { if (ev.deltaY < 0 && ev.currentTarget.scrollTop > 0) setFollow(false) }}
+      onPointerDown={ev => { if (ev.target === ev.currentTarget && ev.nativeEvent.offsetX >= ev.currentTarget.clientWidth) setFollow(false) }}
     >
       {droppedCount > 0 && <div className="ssis-exec-log-row is-warning">
         <span className="ssis-exec-log-ts">--:--:--</span>
         <span className="ssis-exec-log-lvl">WARN</span>
         <span className="ssis-exec-log-src">Varia</span>
         <span className="ssis-exec-log-msg">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</span>
+      </div>}
+      {trimmedCount > 0 && <div className="ssis-exec-log-row" aria-live="off">
+        <span className="ssis-exec-log-ts">--:--:--</span>
+        <span className="ssis-exec-log-lvl">INFO</span>
+        <span className="ssis-exec-log-src">Varia</span>
+        <span className="ssis-exec-log-msg">{trimmedCount.toLocaleString()} older {trimmedCount === 1 ? 'message' : 'messages'} left out.</span>
       </div>}
 
       {visibleEntries.length === 0 ? entries.length > 0

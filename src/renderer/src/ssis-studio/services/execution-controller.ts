@@ -342,7 +342,7 @@ export class SsisExecutionController {
     this.host.patch({
       executionsByPackage: {
         ...this.host.getSnapshot().executionsByPackage,
-        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0 }
+        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, trimmedCount: 0 }
       }
     })
   }

@@ -13,7 +13,7 @@ import {
 } from '../../../shared/ssis-studio/perf'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
-import ToolbarOverflow, { overflowItem, overflowText } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem } from './ToolbarOverflow'
 
 export interface ExecutionTimelineDockProps {
   readonly snapshot: SsisPerfSnapshot | null
@@ -334,7 +334,7 @@ export default function ExecutionTimelineDock({
     effectiveTotalDurationMs,
     ...rowComputed.map(r => r.maxEndMs)
   )
-  const ticks = [0, 0.25, 0.5, 0.75, 1]
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(frac => ({ frac, label: formatPerfTick(axisMaxMs * frac, axisMaxMs) }))
   const critPercent = effectiveTotalDurationMs > 0
     ? Math.min(100, Math.round((effectiveCriticalPathMs / effectiveTotalDurationMs) * 100))
     : 0
@@ -384,22 +384,22 @@ export default function ExecutionTimelineDock({
         {snapshot.statusLabel}
       </span>
 
-      <span {...overflowText} className="ssis-gantt-kpi" title="Total execution wall time">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Total execution wall time">
         <Icon name="watch" />
         <span>Total: <strong>{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
       </span>
 
-      <span {...overflowText} className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
+      <span {...overflowFigure} className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
         <Icon name="pulse" />
         <span>Critical Path: <strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span>
       </span>
 
-      <span {...overflowText} className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
         <Icon name="layers" />
         <span>Peak Parallelism: <strong>{snapshot.peakParallelism}x</strong></span>
       </span>
 
-      {snapshot.totalRowsProcessed > 0 && <span {...overflowText} className="ssis-gantt-kpi" title="Total Data Flow rows processed">
+      {snapshot.totalRowsProcessed > 0 && <span {...overflowFigure} className="ssis-gantt-kpi" title="Total Data Flow rows processed">
         <Icon name="ssis-dataflow" />
         <span><strong>{snapshot.totalRowsProcessed.toLocaleString()}</strong> rows</span>
       </span>}
@@ -471,13 +471,13 @@ export default function ExecutionTimelineDock({
 
     <div className="ssis-gantt-ruler-row">
       <div className="ssis-gantt-label-col ssis-gantt-ruler-title">Executable / Container</div>
-      <div className="ssis-gantt-track-col ssis-gantt-ruler-track" aria-hidden="true">
-        {ticks.map((frac, idx) => <span
+      <div className={`ssis-gantt-track-col ssis-gantt-ruler-track${ticks.some(({ label }) => label.length > 6) ? ' has-long-ticks' : ''}`} aria-hidden="true">
+        {ticks.map(({ frac, label }, idx) => <span
           key={idx}
           className={`ssis-gantt-tick${idx === ticks.length - 1 ? ' is-end' : ''}`}
           style={{ left: `${frac * 100}%` }}
         >
-          {formatPerfTick(axisMaxMs * frac, axisMaxMs)}
+          {label}
         </span>)}
       </div>
       <div className="ssis-gantt-meta-col ssis-gantt-ruler-title">Duration / Delta</div>

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fitToolbar, overflowMenuItem } from '../src/renderer/src/ssis-studio/ToolbarOverflow'
+import { fitToolbar, overflowFigure, overflowMenuItem } from '../src/renderer/src/ssis-studio/ToolbarOverflow'
 
 /** A toolbar `width` wide (its data-width) whose children are each `itemWidth` wide unless styled narrower; a folded child takes no width. */
 function toolbar(width: number, html: string, itemWidth = 100): HTMLElement {
@@ -88,6 +88,24 @@ describe('SSIS toolbar overflow', () => {
     expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
   })
 
+  it('shows a figure whole or not at all, the last one going first', () => {
+    const bar = toolbar(300, ['Total: 22ms', 'Critical Path: 22ms (96%)', 'Peak Parallelism: 2x'].map(text => `<span>${text}</span>`).join(''))
+    const figures = [...bar.querySelectorAll<HTMLElement>('span')]
+    for (const figure of figures) for (const [name, value] of Object.entries(overflowFigure)) figure.setAttribute(name, value)
+    // Every figure that goes gives its room to the ones left, which share it.
+    let room = 330
+    const shown = () => figures.filter(figure => !figure.hasAttribute('data-overflowed'))
+    for (const figure of figures) Object.defineProperties(figure, { clientWidth: { get: () => Math.min(120, Math.floor(room / shown().length)) }, scrollWidth: { get: () => 120 } })
+    fitToolbar(bar)
+    expect(shown().map(figure => figure.textContent)).toEqual(['Total: 22ms', 'Critical Path: 22ms (96%)'])
+    room = 200
+    fitToolbar(bar)
+    expect(shown().map(figure => figure.textContent)).toEqual(['Total: 22ms'])
+    room = 360
+    fitToolbar(bar)
+    expect(shown()).toHaveLength(3)
+  })
+
   it('takes labels away a step at a time before it folds a button', () => {
     const bar = toolbar(500, '<b data-overflow-label="2">Stop</b><button data-overflow-item>A</button><b data-overflow-label="1">Output</b><b data-overflow-label="1">Problems</b><button data-overflow-item>B</button>')
     const gone = () => [...bar.querySelectorAll('[data-overflowed]')].map(item => item.textContent)
@@ -162,7 +180,7 @@ describe('SSIS toolbar overflow menu', () => {
     Object.defineProperty(proto, 'scrollWidth', { configurable: true, get(this: HTMLElement) {
       if (!isBar(this)) return 0
       const small = (child: HTMLElement) => child.matches('.ssis-toolbar-overflow > *')
-      const shown = [...this.querySelectorAll<HTMLElement>(':scope > button, :scope > label, .ssis-toolbar-overflow > *')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
+      const shown = [...this.querySelectorAll<HTMLElement>(':scope > button, :scope > label, :scope > [data-overflow-choice], .ssis-toolbar-overflow > *')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
       return Math.max(barWidth, shown.reduce((sum, child) => sum + (small(child) ? 30 : 100), 0))
     } })
   })
@@ -277,6 +295,22 @@ describe('SSIS toolbar overflow menu', () => {
     await act(async () => { document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click() })
     expect(more()).toBeNull()
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Toggle Properties')
+    await unmount()
+  })
+
+  it('moves focus from the chosen tab to the list that stands in for the row, and back', async () => {
+    const { createElement } = await import('react')
+    const { default: BarChoice } = await import('../src/renderer/src/ssis-studio/BarChoice')
+    barWidth = 400
+    const { act, host, unmount } = await mount(() => createElement(BarChoice, { label: 'Output event filters', value: 'errors', options: [{ value: 'all', label: 'All' }, { value: 'errors', label: 'Errors' }], onChange: () => {} } as never,
+      createElement('button', { type: 'button', role: 'tab', 'aria-selected': false }, 'All'), createElement('button', { type: 'button', role: 'tab', 'aria-selected': true }, 'Errors')))
+    const tab = host.querySelector<HTMLButtonElement>('[aria-selected="true"]')!, list = host.querySelector('select')!
+    const resize = (width: number) => act(async () => { barWidth = width; host.querySelector('button')!.title = String(width) })
+    tab.focus()
+    await resize(150)
+    expect(document.activeElement).toBe(list)
+    await resize(400)
+    expect(document.activeElement).toBe(tab)
     await unmount()
   })
 

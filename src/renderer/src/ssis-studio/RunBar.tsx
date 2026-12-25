@@ -96,6 +96,7 @@ export interface ExecutionOutputDockProps {
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
+  readonly trimmedCount?: number
   readonly summary?: string
   readonly linterDiagnostics?: readonly SsisDiagnosticItem[]
   readonly validationDiagnostics?: readonly SsisDiagnosticItem[]
@@ -708,6 +709,7 @@ export function ExecutionOutputDock({
   errorCount,
   warningCount,
   droppedCount,
+  trimmedCount,
   summary,
   linterDiagnostics = [],
   validationDiagnostics = [],
@@ -885,6 +887,7 @@ export function ExecutionOutputDock({
       errorCount={errorCount}
       warningCount={warningCount}
       droppedCount={droppedCount}
+      trimmedCount={trimmedCount}
       summary={summary}
       nodeStatuses={nodeStatuses}
       perfSnapshot={perfSnapshot}

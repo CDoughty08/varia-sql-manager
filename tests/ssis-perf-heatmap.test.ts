@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import {
@@ -633,6 +634,19 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(partial(false, 12)).toEqual([expect.stringMatching(/partial/)])
     expect(partial(false, 1)).toEqual([])
 
+    // The spans kept of a stopped long run are the first tasks of its loop; the containers around them ended after those.
+    const task = (index: number) => ({ spanId: `t#${index}`, nodeId: 'T', parentNodeId: 'LOOP', executableName: 'Init', kind: 'ExpressionTask', status: 'succeeded' as const, startedAtMs: index, endedAtMs: index + 1, durationMs: 1, iterationIndex: index + 1 })
+    const stat = (nodeId: string, kind: string, maxEndMs: number, executionCount: number, parentNodeId?: string) => ({ nodeId, ...(parentNodeId ? { parentNodeId } : {}), executableName: nodeId, kind, status: 'cancelled' as const, minStartMs: 0, maxEndMs, totalDurationMs: maxEndMs, executionCount })
+    const longRun = buildLocalPerfSnapshot({
+      packageId: 'pkg-1', packageName: 'LongLoop.dtsx', runId: 'run-3', status: 'cancelled', elapsedMs: 4_410,
+      spans: Array.from({ length: 18 }, (_, index) => task(index)),
+      nodeStats: [stat('PKG', 'Package', 4_410, 1), stat('LOOP', 'ForLoop', 4_400, 1, 'PKG'), stat('T', 'ExpressionTask', 4_399, 4_000, 'LOOP')],
+      spansTruncated: true, totalSpanCount: 4_002
+    })
+    expect(longRun.criticalPathMs).toBeGreaterThanOrEqual(4_399)
+    expect(longRun.nodeMetrics.filter(node => node.isCriticalPath).map(node => node.nodeId)).toContain('LOOP')
+    expect(longRun.peakParallelism).toBe(1)
+
     // Root Package wrapper span delegates criticalPathMs to child blocking chain (never inflated to 100% wall time)
     const pkgCrit = computeCriticalPath([
       { spanId: 'pkg', nodeId: '{PKG}', parentNodeId: null, startedAtMs: 0, endedAtMs: 1000, durationMs: 1000, isContainer: true, isPackageRoot: true },
@@ -707,6 +721,41 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(rowsBefore.length).toBe(5)
     const rowsCollapsed = buildTimelineRows(snap, false, new Set(['seq-main']))
     expect(rowsCollapsed.length).toBe(1)
+  })
+
+  it('labels each mark of a very short run differently', () => {
+    const host = mount(createElement(ExecutionTimelineDock, {
+      snapshot: buildLocalPerfSnapshot({
+        packageId: 'p', packageName: 'P', runId: 'r', status: 'succeeded', elapsedMs: 1, spansTruncated: false, totalSpanCount: 1,
+        spans: [{ spanId: 'a#1', nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }],
+        nodeStats: [{ nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', minStartMs: 0, maxEndMs: 1, totalDurationMs: 1, executionCount: 1 }]
+      }),
+      heatMapEnabled: true
+    }))
+    expect([...host.querySelectorAll('.ssis-gantt-tick')].map(tick => tick.textContent)).toEqual(['0ms', '0.25ms', '0.5ms', '0.75ms', '1ms'])
+  })
+
+  it('says that the figures of a stopped long run are partial when its totals never arrived', () => {
+    const service = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    const run = { runId: 'run-1', packageId: 'pkg-1' }
+    service.applyExecutionEvent({ type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    const step = (index: number, status: 'running' | 'succeeded') => ({ executableId: '{T}', refId: 'Package\\Init', name: 'Init', status, startedAtMs: index, ...(status === 'succeeded' ? { elapsedMs: 1 } : {}) })
+    service.applyExecutionEvent({ type: 'nodeStatus', ...run, updates: Array.from({ length: ssisPerfLimits.maxSpans + 5 }, (_, index) => [step(index, 'running'), step(index, 'succeeded')]).flat() })
+    expect(service.getSnapshot().perfByPackage['pkg-1']?.spansTruncated).toBe(true)
+    service.applyExecutionEvent({ type: 'completed', ...run, status: 'cancelled', elapsedMs: 5_000, errorCount: 0, warningCount: 0, droppedEvents: 0, message: '' })
+    const { warnings } = service.getSnapshot().perfByPackage['pkg-1']!
+    service.dispose()
+    expect(warnings.join(' ')).toMatch(/partial/)
+    expect(warnings.join(' ')).not.toMatch(/exact/)
+  })
+
+  it('outlines a slow bar in the color the canvas gives it, and only a failed one in red', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    for (const bar of ['.ssis-gantt-bar:is(.tier-hot, .tier-critical)', '.help-ssis-gantt-bar.is-hot']) {
+      const from = css.indexOf(`\n${bar} {`)
+      expect(from, bar).toBeGreaterThan(0)
+      expect(css.slice(from, css.indexOf('}', from)), bar).toMatch(/(border-color|background): var\(--varia-warningForeground\)/)
+    }
   })
 
   it('lists tasks that started in the same millisecond in run order', () => {

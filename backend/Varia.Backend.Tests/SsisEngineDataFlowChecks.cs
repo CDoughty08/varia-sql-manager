@@ -1864,6 +1864,26 @@ internal static class SsisEngineDataFlowChecks
             check(stopReached && stopStates.Count(s => s == "released") == 1 && stopStates[^1] == "released" && !stopStates.Contains("detached"),
                 "Stopping a run releases its Data Viewers with their final counts instead of reporting them as detached");
 
+            // A component that fails after a viewer's path ended releases every viewer; the finished one has nothing to add.
+            List<string> StatesOf(Action<NativeDataViewerSession> act)
+            {
+                var states = new List<string>();
+                var stateSchema = new PipelineSchema([new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.Wstr(10))]);
+                using var session = new NativeDataViewerSession("run-states", new DataViewerTapSpec("v-states", "t1", "p1", "Path"), new DataViewerBudgetTracker(), CancellationToken.None,
+                    env => { if (Equals(env.Payload["type"], "execution.viewerStatus")) states.Add($"{env.Payload["state"]}"); });
+                session.OnPreExecute(stateSchema);
+                act(session);
+                session.Release();
+                session.ReportRelease();
+                session.ReportRelease();
+                return states;
+            }
+            check(StatesOf(_ => { }).SequenceEqual(["released"])
+                && StatesOf(session => session.OnPostExecute()).SequenceEqual(["completed"])
+                && StatesOf(session => session.ApplyControl("detach")).SequenceEqual(["detached"])
+                && StatesOf(session => { session.OnPostExecute(); session.OnPreExecute(new PipelineSchema([])); }).SequenceEqual(["completed", "released"]),
+                "A Data Viewer whose path ended stays completed when another component fails later, until its next iteration");
+
             // Also verify wide-row chunking + 512-column cap directly on NativeDataViewerSession!
             var wideCols = Enumerable.Range(0, 600)
                 .Select(i => new PipelineColumnDef(i, $"C{i}", (i + 1).ToString(), i + 1, SsisDataType.Wstr(5000)))

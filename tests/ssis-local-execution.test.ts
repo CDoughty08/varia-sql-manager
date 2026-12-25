@@ -1283,6 +1283,36 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(body.scrollTop).toBe(900)
   })
 
+  it('goes on following while groups open and close, until the user scrolls up', () => {
+    const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: sampleEntries(), errorCount: 1, warningCount: 1, droppedCount: 0, perfSnapshot: samplePerfSnapshot(), onClear: vi.fn() }))
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const followBtn = () => host.querySelector('button.ssis-exec-follow-btn') as HTMLButtonElement
+    let height = 24_000
+    Object.defineProperty(body, 'scrollHeight', { get: () => height, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+    act(() => { followBtn().click() })
+    act(() => { followBtn().click() })
+    // The running task's group closed, and the browser moved the view up to what is left.
+    height = 900
+    body.scrollTop = 59
+    act(() => { body.dispatchEvent(new Event('scroll')) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+    act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true })) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+    act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true })) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('keeps the Output bar the same while the log fills, and says how much of a long run was left out', () => {
+    const render = (props: object) => mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn(), ...props }))
+    const reserved = (host: HTMLElement) => [...host.querySelectorAll('.ssis-exec-filter-btn [data-reserve]')].map(item => item.getAttribute('data-reserve'))
+    const empty = render({}), full = render({ entries: sampleEntries(), errorCount: 1, warningCount: 1, trimmedCount: 1_234 })
+    expect(reserved(empty)).toContain('Errors (2000)')
+    expect(reserved(full)).toEqual(reserved(empty))
+    expect(empty.textContent).not.toContain('left out')
+    expect(full.textContent).toContain('1,234 older messages left out.')
+  })
+
   it('preserves manual collapse when perfSnapshot arrives mid-run and prevents Control Flow name collisions from shadowing Data Flow jump targets', () => {
     const nodeStatuses: Record<string, SsisNodeExecutionStatus> = {
       'node-df': 'running',

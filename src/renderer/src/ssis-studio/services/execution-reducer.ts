@@ -37,14 +37,22 @@ export interface ExecutionReducerCallbacks {
 const isProblem = (entry: SsisExecutionLogEntry) => entry.level === 'error' || entry.level === 'warning'
 
 /**
- * The log within its limit. The newest quarter always stays; before it, errors and warnings outlast everything else, so
- * the start and finish lines of a long loop do not push out the reason a task failed.
+ * The log within its limit. The newest quarter always stays; before it, each task's and container's latest line outlasts
+ * the errors and warnings, and those outlast everything else, so the lines of a long loop push out neither the group of a
+ * container that is still running nor the reason a task failed.
  */
 export function boundedLog(entries: readonly SsisExecutionLogEntry[], limit: number = ssisExecutionLimits.maxLogEntries): readonly SsisExecutionLogEntry[] {
   let excess = entries.length - limit
   if (excess <= 0) return entries
   const older = entries.slice(0, entries.length - Math.ceil(limit / 4)), newest = entries.slice(older.length)
-  const kept = older.filter(entry => isProblem(entry) || excess-- <= 0)
+  const latest = new Set<SsisExecutionLogEntry>(), seen = new Set<string>()
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!, source = `${entry.hostOrigin ?? ''}\0${entry.source.toLowerCase()}`
+    if (!seen.has(source)) latest.add(entry)
+    seen.add(source)
+  }
+  const drop = (from: readonly SsisExecutionLogEntry[], stays: (entry: SsisExecutionLogEntry) => boolean) => from.filter(entry => stays(entry) || excess-- <= 0)
+  const kept = drop(drop(older, entry => isProblem(entry) || latest.has(entry)), entry => latest.has(entry))
   return [...kept.slice(Math.max(0, excess)), ...newest]
 }
 
@@ -169,6 +177,13 @@ export class SsisExecutionEventReducer {
     let perfMap: Record<string, SsisPerfSnapshot> | null = null
     let liveViewersMap: Record<string, Readonly<Record<string, SsisLiveDataViewerState>>> | null = null
     const dirtyPerfPackages = new Set<string>()
+    // A long loop sends thousands of small log events in one batch: they are collected in one array and cut to the limit
+    // once, not once per event.
+    const batchLogs = new Map<string, SsisExecutionLogEntry[]>()
+    const withinLimit = (state: SsisPackageExecutionState): SsisPackageExecutionState => {
+      const logs = boundedLog(state.logs)
+      return logs === state.logs ? state : { ...state, logs, trimmedCount: (state.trimmedCount ?? 0) + state.logs.length - logs.length }
+    }
     const getExecMap = () => execMap ?? (execMap = { ...initialSnap.executionsByPackage })
     const getPerfMap = () => perfMap ?? (perfMap = { ...initialSnap.perfByPackage })
     const getLiveViewersMap = () => liveViewersMap ?? (liveViewersMap = { ...initialSnap.liveViewersByPackage })
@@ -264,13 +279,17 @@ export class SsisExecutionEventReducer {
             if (e.level === 'error') addedErrors++
             else if (e.level === 'warning') addedWarnings++
           }
+          let logs = batchLogs.get(event.packageId)
+          if (!logs || logs !== base.logs) batchLogs.set(event.packageId, logs = [...base.logs])
+          for (const e of event.entries) logs.push(e)
           next = {
             ...base,
-            logs: boundedLog([...base.logs, ...event.entries]),
+            logs,
             errorCount: base.errorCount + addedErrors,
             warningCount: base.warningCount + addedWarnings,
             droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
           }
+          if (logs.length > ssisExecutionLimits.maxLogEntries * 4) next = withinLimit(next)
           break
         }
         case 'completed': {
@@ -322,6 +341,8 @@ export class SsisExecutionEventReducer {
       }
       curMap[event.packageId] = next
     }
+
+    for (const packageId of batchLogs.keys()) getExecMap()[packageId] = withinLimit(getExecMap()[packageId]!)
 
     if (dirtyPerfPackages.size > 0) {
       const nowMs = Date.now()

@@ -14,10 +14,10 @@ import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMetho
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
-import { buildDataViewerId, ssisDataViewerLimits, type SsisDataViewerColumn, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
+import { buildDataViewerId, ssisDataViewerLimits, ssisExecutionLimits, type SsisDataViewerColumn, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
 import { sqlTypeLabel } from '../src/renderer/src/grid/measure'
 import { selectAll } from '../src/renderer/src/grid/selection'
-import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, dataViewerWidest, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
 import { boundedLog } from '../src/renderer/src/ssis-studio/services/execution-reducer'
@@ -104,6 +104,8 @@ describe('Data Viewer sorting and output', () => {
     const descriptor = dataViewerDescriptor(sent.map(([column], i) => ({ name: `C${i}`, lineageId: String(i), ...column })), 0)
     expect(descriptor.columns.map(sqlTypeLabel)).toEqual(sent.map(([, label]) => label))
     expect(descriptor.columns.map(column => column.dataType)).toEqual(sent.map(([, , type]) => type))
+    // The grid's first widths come from the types, as the first rows of a flow are often its shortest.
+    expect(dataViewerWidest(descriptor.columns).map(text => text?.length)).toEqual([12, 30, 30, 20, undefined, 20, 20, undefined, undefined, undefined])
     const amount = { name: 'Amount', dataType: 'DT_NUMERIC(18, 2)', lineageId: '3' }
     expect(computeViewerDisplayOrder([amount], [['10.50'], ['9.75'], ['100.00']], new Map(), [{ column: 0, descending: false }])).toEqual([1, 0, 2])
   })
@@ -682,7 +684,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     const cols = Array.from({ length: 80 }, (_, i) => ({
       name: i === 0 ? 'Key' : i === 1 ? 'Amount' : `Col_${i}`,
       lineageId: String(i + 1),
-      dataType: i === 1 ? 'DT_NUMERIC' : 'DT_WSTR'
+      dataType: i === 1 ? 'DT_NUMERIC' : i === 3 ? 'DT_NUMERIC(18, 2)' : 'DT_WSTR'
     }))
     service.recordExecutionEvent({
       type: 'viewerMeta',
@@ -708,7 +710,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       bufferIndex: 1,
       rows: [
         Array.from({ length: 80 }, (_, i) => (i === 0 ? 'RowA' : i === 1 ? '42.50' : `A_${i}`)),
-        Array.from({ length: 80 }, (_, i) => (i === 0 ? 'RowB' : i === 1 ? '99.25' : i === 2 ? null : `B_${i}`))
+        Array.from({ length: 80 }, (_, i) => (i === 0 ? 'RowB' : i === 1 ? '99.25' : i === 2 ? null : i === 3 ? '10.50' : `B_${i}`))
       ],
       totalRowsSeen: 2,
       rowsSampled: 2,
@@ -746,6 +748,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(parsedJson[0]!.Key).toBe('RowB')
     expect(parsedJson[0]!.Amount).toBe(99.25)
     expect(parsedJson[0]!.Col_2).toBeNull()
+    expect(parsedJson[0]!.Col_3).toBe(10.5)
     expect(parsedJson[0]!.Col_79).toBe('B_79')
 
     // 2. Transposed CSV export with headerColumn: 0 ("RowA", "RowB").
@@ -1122,7 +1125,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
   })
 
   it('keeps errors and warnings in a full log before the lines of a long loop', () => {
-    const entry = (level: 'info' | 'error' | 'warning', sequence: number) => ({ level, message: String(sequence), timestampMs: sequence }) as unknown as SsisExecutionLogEntry
+    const entry = (level: 'info' | 'error' | 'warning', sequence: number, source = 'Loop') => ({ level, source, message: String(sequence), timestampMs: sequence }) as unknown as SsisExecutionLogEntry
     const messages = (entries: readonly SsisExecutionLogEntry[]) => entries.map(item => Number(item.message))
     const log = [entry('error', 0), entry('warning', 1), ...Array.from({ length: 200 }, (_, i) => entry('info', i + 2))]
     expect(boundedLog(log, 202)).toBe(log)
@@ -1133,6 +1136,43 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     // Only problems left to drop: the oldest go, and the newest lines stay whatever they are.
     const failing = [...Array.from({ length: 200 }, (_, i) => entry('error', i)), entry('info', 200)]
     expect(messages(boundedLog(failing, 100))).toEqual(Array.from({ length: 100 }, (_, i) => i + 101))
+    // The one line of a container that is still running stays, whatever the tasks in it write.
+    for (const level of ['info', 'error'] as const) {
+      const started = [entry('info', 0, 'Package'), entry('info', 1, 'Outer Loop'), ...Array.from({ length: 200 }, (_, i) => entry(level, i + 2))]
+      const shown = messages(boundedLog(started, 100))
+      expect(shown).toHaveLength(100)
+      expect(shown.slice(0, 3)).toEqual([0, 1, 104])
+    }
+  })
+
+  it('keeps the first error and the running containers of a run whose log is full, and counts what it left out', () => {
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    const run = { runId: 'r', packageId: 'pkg' }, limit = ssisExecutionLimits.maxLogEntries
+    const log = (from: number, count: number, level: 'info' | 'error', source: string) => studio.applyExecutionEvent({ type: 'log', ...run, entries: Array.from({ length: count }, (_, i) => ({ seq: from + i, timestamp: '2026-12-06T03:00:01.000Z', level, source, message: `${source} ${from + i}` })) })
+    studio.applyExecutionEvent({ type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    log(1, 1, 'info', 'Outer Loop')
+    log(2, 1, 'error', 'Task')
+    for (let sent = 0; sent < limit * 2; sent += 500) log(3 + sent, 500, 'info', 'Task')
+    const state = studio.getSnapshot().executionsByPackage['pkg']!
+    studio.dispose()
+    expect(state.logs).toHaveLength(limit)
+    expect(state.logs.slice(0, 2).map(entry => entry.message)).toEqual(['Outer Loop 1', 'Task 2'])
+    expect(state.logs.at(-1)!.message).toBe(`Task ${limit * 2 + 2}`)
+    expect(state.trimmedCount).toBe(limit + 2)
+    expect(state.errorCount).toBe(1)
+  })
+
+  it('shows a viewer the run let go of as ended even when its last batch arrives after that', () => {
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    const batch = (seq: number) => studio.applyExecutionEvent({ ...viewer, type: 'viewerBatch', seq, iterationIndex: 1, bufferIndex: seq, rows: [[String(seq)]], totalRowsSeen: seq, rowsSampled: seq, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false })
+    studio.applyExecutionEvent({ ...viewer, type: 'viewerMeta', taskId: 'task', pathId: 'path', pathName: 'path', iterationIndex: 1, columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }], optimizedOutCount: 0, columnsTruncated: false, paused: false })
+    batch(1)
+    studio.applyExecutionEvent({ ...viewer, type: 'viewerStatus', state: 'released', iterationIndex: 1, totalRowsSeen: 1, rowsSampled: 1 })
+    batch(2)
+    const live = studio.getSnapshot().liveViewersByPackage[viewer.packageId]![viewer.viewerId]!
+    studio.dispose()
+    expect(live.rows).toEqual([['1'], ['2']])
+    expect(live.state).toBe('released')
   })
 
   it('names a viewer\'s state as the Run Bar names the run once the run is over', () => {

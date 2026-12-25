@@ -679,8 +679,23 @@ export function buildLocalPerfSnapshot(input: {
     isPackageRoot: s.kind === 'Package'
   }))
 
-  const critical = computeCriticalPath(rawIntervals)
-  const peakParallelism = computePeakParallelism(rawIntervals)
+  // The spans kept of a long run are the first that ended, so its containers, which end last, are not among them. Each node
+  // without a span stands in with its exact start and end, or the path would be the longest chain of the first few tasks.
+  const keptNodes = new Set(rawIntervals.map(s => s.nodeId.toLowerCase()))
+  const unkept = input.spansTruncated ? input.nodeStats.filter(n => !keptNodes.has(n.nodeId.toLowerCase())) : []
+  const standIns = (nodes: readonly SsisNodePerfStat[]): RawPerfInterval[] => nodes.map(n => ({
+    spanId: `${n.nodeId}#all`,
+    nodeId: n.nodeId,
+    parentNodeId: resolveParentId(n.parentNodeId, n.nodeId),
+    startedAtMs: n.minStartMs,
+    endedAtMs: n.maxEndMs,
+    durationMs: n.maxEndMs - n.minStartMs,
+    isContainer: isContainerKind(n.kind),
+    isPackageRoot: n.kind === 'Package'
+  }))
+  const critical = computeCriticalPath([...rawIntervals, ...standIns(unkept)])
+  // Between the first start and the last end of a node that ran many times it did not run all along.
+  const peakParallelism = computePeakParallelism([...rawIntervals, ...standIns(unkept.filter(n => n.executionCount === 1))])
 
   const maxSpanEnd = rawIntervals.reduce((acc, s) => Math.max(acc, s.endedAtMs), 0)
   const totalDurationMs = Math.max(input.elapsedMs, maxSpanEnd)
@@ -861,7 +876,7 @@ export function buildLocalPerfSnapshot(input: {
       warnings.push(`This run ended before its totals arrived. Counts and durations are partial: they cover only the first ${input.spans.length.toLocaleString()} task runs seen live.`)
     }
   } else if (input.spansTruncated) {
-    warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown while per-node aggregates remain exact.`)
+    warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed). The first ${ssisPerfLimits.maxSpans.toLocaleString()} are shown; the counts and durations of each task remain exact, but Peak Parallelism covers only the spans shown.`)
   }
 
   return {

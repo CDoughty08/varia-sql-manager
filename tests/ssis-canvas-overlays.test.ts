@@ -349,7 +349,9 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
     expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
     // The end label is right-aligned at 100%, so the label at 75% must not reach it: two labels in a quarter of the axis.
-    expect(inContainer('ssis-gantt-ruler (max-width: 519px)')).toContain('.ssis-gantt-tick:nth-child(4) { display: none; }')
+    // Labels of up to six characters ("0.75ms", "461ms") have that room sooner than longer ones ("12m 30s").
+    expect(inContainer('ssis-gantt-ruler (max-width: 359px)')).toContain('.ssis-gantt-tick:nth-child(4) { display: none; }')
+    expect(inContainer('ssis-gantt-ruler (max-width: 439px)')).toContain('.has-long-ticks > .ssis-gantt-tick:nth-child(4) { display: none; }')
     expect(inContainer('ssis-gantt-ruler (max-width: 259px)')).toContain('.ssis-gantt-tick:nth-child(2) { display: none; }')
   })
 

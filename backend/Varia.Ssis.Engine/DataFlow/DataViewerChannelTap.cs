@@ -83,6 +83,8 @@ public sealed class NativeDataViewerSession : IDisposable
     private int _stepPending;
     private bool _detached;
     private bool _releasePending;
+    /// <summary>The path ended normally: a component that fails later has nothing to add.</summary>
+    private bool _settled;
     private bool _disposed;
     private bool _pausedAnnounced;
     private int _iterationIndex;
@@ -244,7 +246,7 @@ public sealed class NativeDataViewerSession : IDisposable
         TaskCompletionSource<bool>? waiterToSignal;
         lock (_stateGate)
         {
-            if (_disposed || _detached) return;
+            if (_disposed || _detached || _settled) return;
             _detached = true;
             _releasePending = true;
             _paused = false;
@@ -269,6 +271,7 @@ public sealed class NativeDataViewerSession : IDisposable
     public void OnPreExecute(PipelineSchema schema)
     {
         var iter = Interlocked.Increment(ref _iterationIndex);
+        lock (_stateGate) _settled = false;
         var cappedCols = Math.Min(schema.Count, MaxColumns);
         var truncated = schema.Count > MaxColumns;
 
@@ -559,7 +562,12 @@ public sealed class NativeDataViewerSession : IDisposable
 
     public void OnPostExecute()
     {
-        if (IsDetached || IsRunCancelled(CancellationToken.None)) return;
+        if (IsRunCancelled(CancellationToken.None)) return;
+        lock (_stateGate)
+        {
+            if (_detached || _disposed) return;
+            _settled = true;
+        }
         EmitStatus("completed");
     }
 

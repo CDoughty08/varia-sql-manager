@@ -10,7 +10,10 @@ const perfHooks = vi.hoisted(() => ({
   circleCalls: 0,
   layerClears: 0,
   textResChanges: 0,
-  destroyedLayers: 0
+  destroyedLayers: 0,
+  /** Each rounded box drawn, with the colors that painted it, and each text item. */
+  boxes: [] as { x: number; y: number; width: number; height: number; colors: string[] }[],
+  texts: [] as { text: string; visible: boolean; position: { x: number; y: number }; style: { fill: unknown } }[]
 }))
 
 vi.mock('pixi.js/unsafe-eval', () => ({}))
@@ -27,12 +30,14 @@ vi.mock('pixi.js', () => {
     context = this
     clear() { perfHooks.layerClears++; return this }
     rect() { return this }
-    roundRect() { return this }
-    circle() { perfHooks.circleCalls++; return this }
-    poly() { return this }
-    fill() { return this }
-    stroke() { return this }
-    moveTo() { return this }
+    private box: typeof perfHooks.boxes[number] | undefined
+    private paint(style: unknown) { this.box?.colors.push(typeof style === 'string' ? style : (style as { color: string }).color); return this }
+    roundRect(x: number, y: number, width: number, height: number) { perfHooks.boxes.push(this.box = { x, y, width, height, colors: [] }); return this }
+    circle() { this.box = undefined; perfHooks.circleCalls++; return this }
+    poly() { this.box = undefined; return this }
+    fill(style?: unknown) { return this.paint(style) }
+    stroke(style?: unknown) { return this.paint(style) }
+    moveTo() { this.box = undefined; return this }
     lineTo() { return this }
     bezierCurveTo() { return this }
     closePath() { return this }
@@ -88,6 +93,7 @@ vi.mock('pixi.js', () => {
       this.text = options.text ?? ''
       this.style = options.style
       this.roundPixels = options.roundPixels
+      perfHooks.texts.push(this)
     }
   }
   class Application {
@@ -155,7 +161,7 @@ import Toolbox from '../src/renderer/src/ssis-studio/canvas/Toolbox'
 import DataFlowToolbox from '../src/renderer/src/ssis-studio/canvas/DataFlowToolbox'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
 import SchemaPropagationDrawer from '../src/renderer/src/ssis-studio/SchemaPropagationDrawer'
-import { computeHeatScore } from '../src/shared/ssis-studio/perf'
+import { computeHeatScore, type SsisNodeHeatMetric } from '../src/shared/ssis-studio/perf'
 import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import type {
   SsisColumnTraceDto,
@@ -952,6 +958,135 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     const faded = (calls: readonly Parameters<Draw>[]) => Object.fromEntries(calls.map(([item, , , dimmed]) => [item.id, dimmed]))
     expect(faded(cards.mock.calls)).toEqual({ 1: false, 2: false, 3: true })
     expect(faded(lines.mock.calls)).toEqual({ p1: true, p2: false })
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  /** Two components with a path between them, `gap` apart, and what the engine drew of it. */
+  const dataFlowCanvas = async (gap: number, size: { width: number; height: number }, camera?: { x: number; y: number; scale: number }) => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { get: () => size.width })
+    Object.defineProperty(root, 'clientHeight', { get: () => size.height })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: size.width, bottom: size.height, ...size, x: 0, y: 0, toJSON() {} })
+    const parts = [makeDfComp('1', 'Src', 'Source', 'OleDbSource'), makeDfComp('2', 'Dst', 'Destination', 'OleDbDestination')] as const
+    const path = { id: 'p1', refId: 'p1', name: 'p1', sourceComponentId: '1', targetComponentId: '2', isErrorOutput: false, carriedLineageIds: [] } as unknown as SsisDataFlowPathDto
+    const sceneAt = (y: number) => buildDataFlowScene(parts, [path], { nodes: { [parts[0].refId]: { x: 100, y, width: 228, height: 90 }, [parts[1].refId]: { x: 328 + gap, y, width: 228, height: 90 } }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene: buildControlFlowScene([], [], { nodes: {}, annotations: [] }), colors, selectedNodes: new Set(), selectedConstraints: new Set(), ...(camera ? { camera } : {}), interactionMode: 'select',
+      overlays: () => ({ top: 48, bar: 40 }),
+      dataFlow: { scene: sceneAt(100), selectedComponents: new Set(), selectedPaths: new Set(), onSelectComponents() {}, onSelectPath() {} } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>,
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    return {
+      engine, sceneAt,
+      resized: (height: number) => { size.height = height; (engine as unknown as { host: { resize(): void } }).host.resize() },
+      draw: () => { perfHooks.boxes.length = 0; (engine as unknown as { draw(): void }).draw(); return { boxes: [...perfHooks.boxes], texts: perfHooks.texts.filter(text => text.visible) } },
+      dispose: () => { engine.dispose(); raf.mockRestore() }
+    }
+  }
+
+  it.each([['60,000 rows', { p1: { rows: 60_000, active: false } }], ['Data Viewer', {}]])('draws the "%s" label of a short path clear of both components, where a click selects the path', async (label, rowCounts) => {
+    perfHooks.texts.length = 0
+    const { engine, sceneAt, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 })
+    const scene = sceneAt(200)
+    engine.updateDataFlow(scene, new Set(), new Set(), null, null, 'select', rowCounts as never, undefined, new Set(['p1']))
+    const { boxes, texts } = draw()
+    const text = texts.find(item => item.text === label)!
+    expect(text, texts.map(item => item.text).join(', ')).toBeDefined()
+    const pill = boxes.find(box => box.height === 18 && text.position.x >= box.x && text.position.x <= box.x + box.width && text.position.y >= box.y && text.position.y <= box.y + box.height)!
+    expect(pill.width).toBeGreaterThan(scene.components[1]!.x - scene.components[0]!.x - scene.components[0]!.width)
+    for (const component of scene.components) {
+      expect(pill.x + pill.width <= component.x || pill.x >= component.x + component.width || pill.y + pill.height <= component.y || pill.y >= component.y + component.height, component.id).toBe(true)
+    }
+    // Over the end of a component, which is under or above the label and not behind it.
+    expect(engine.hitTestDataFlowClient(10 + pill.x + 4, 20 + pill.y + 9)).toEqual({ kind: 'path', pathId: 'p1' })
+    dispose()
+  })
+
+  it('keeps the selection of a Data Flow, or else the components of its Data Viewer, in view when a pane opens', async () => {
+    const start = { x: 0, y: 0, scale: 1 }
+    const { engine, sceneAt, resized, dispose } = await dataFlowCanvas(200, { width: 1000, height: 800 }, start)
+    const opens = (selected: string[], viewers: string[]) => {
+      engine.updateDataFlow(sceneAt(600), new Set(selected), new Set(), null, null, 'select', undefined, undefined, new Set(viewers))
+      engine.setCamera(start, true)
+      resized(800)
+      resized(400)
+      const camera = engine.getCamera()
+      return camera.y + 600 >= 0 && camera.y + 600 + 90 <= 400
+    }
+    resized(800)
+    expect(opens([], [])).toBe(false)
+    expect(engine.getCamera()).toEqual(start)
+    expect(opens(['2'], [])).toBe(true)
+    expect(opens([], ['p1'])).toBe(true)
+    dispose()
+  })
+
+  it('fits a Data Flow in a low canvas around its items, clear of the selection bar', async () => {
+    const { engine, sceneAt, resized, dispose } = await dataFlowCanvas(200, { width: 1000, height: 126 })
+    const scene = sceneAt(100)
+    engine.updateDataFlow(scene, new Set(), new Set(), null, null, 'select')
+    resized(126)
+    engine.zoomToFit()
+    const camera = engine.getCamera(), top = Math.min(...scene.components.map(item => item.y)), bottom = Math.max(...scene.components.map(item => item.y + item.height))
+    expect(camera.y + top * camera.scale).toBeGreaterThanOrEqual(40)
+    expect(camera.y + bottom * camera.scale).toBeLessThanOrEqual(126)
+    // The margins of the scene's bounds would leave less than this.
+    expect(camera.scale).toBeGreaterThan((126 - 40) / scene.bounds.height)
+    dispose()
+  })
+
+  it('draws the Heat Map badge in the color of the outcome, on cards of every height', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    perfHooks.texts.length = 0
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1600 })
+    Object.defineProperty(root, 'clientHeight', { value: 900 })
+    const inner = makeTask('t4', 'Inner', 'ExecuteSql', 'Package\\Group')
+    const at = (x: number, height: number) => ({ x, y: 100, width: 300, height })
+    const scene = buildControlFlowScene([makeTask('t1', 'Slow'), makeTask('t2', 'Broken'), makeTask('t3', 'Low'), makeContainer('c1', 'Group', [inner])], [], {
+      nodes: { 'Package\\Slow': at(20, 64), 'Package\\Broken': at(360, 64), 'Package\\Low': at(700, 44), 'Package\\Group': { x: 20, y: 300, width: 500, height: 220 }, 'Package\\Group\\Inner': { x: 60, y: 380, width: 300, height: 64 } }, annotations: []
+    })
+    const metric = (nodeId: string, durationMs: number, status: string): SsisNodeHeatMetric => ({ nodeId, durationMs, durationShare: 1, intensity: 1, heatTier: 'critical', isCriticalPath: false, executionCount: 1, status })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    ;(engine as unknown as { host: { resize(): void } }).host.resize()
+    // A failure of an earlier iteration: the last one, which the figures are from, succeeded.
+    engine.update(scene, new Set(), new Set(), 'select', { t1: 'succeeded', t2: 'failed', t3: 'succeeded', c1: 'failed' }, undefined, undefined, {
+      t1: metric('t1', 1_001, 'succeeded'), t2: metric('t2', 2_002, 'succeeded'), t3: metric('t3', 3_003, 'succeeded'), c1: metric('c1', 4_004, 'failed')
+    })
+    perfHooks.boxes.length = 0
+    ;(engine as unknown as { draw(): void }).draw()
+    const boxesOf = (id: string) => {
+      const node = scene.nodes.find(item => item.id === id)!
+      return { node, boxes: perfHooks.boxes.filter(box => box.x >= node.x - 3 && box.x + box.width <= node.x + node.width + 3 && box.y >= node.y - 3 && box.y + box.height <= node.y + node.height + 3) }
+    }
+    const badge = (id: string, duration: string) => {
+      const { node, boxes } = boxesOf(id), text = perfHooks.texts.find(item => item.visible && item.text === duration)!
+      expect(text, `${id}: ${perfHooks.texts.map(item => item.text).join(', ')}`).toBeDefined()
+      const box = boxes.find(item => item.height === 16 && text.position.x > item.x && text.position.x < item.x + item.width && text.position.y >= item.y && text.position.y < item.y + item.height)!
+      expect(box, id).toBeDefined()
+      expect(text.style.fill).toBe(box.colors[0])
+      return { color: box.colors[0], middle: box.y + 8 - node.y }
+    }
+    expect(badge('t1', '1.00s')).toEqual({ color: colors.warning, middle: 42 })
+    expect(badge('t3', '3.00s')).toEqual({ color: colors.warning, middle: 22 })
+    expect(badge('c1', '4.00s').color).toBe(colors.error)
+    // The card of what failed is red all over, whatever its figures say.
+    const card = (id: string) => { const { node, boxes } = boxesOf(id); return boxes.filter(box => box.width >= node.width - 2).flatMap(box => box.colors) }
+    expect(card('t2')).toContain(colors.error)
+    expect(card('t2')).not.toContain(colors.warning)
+    expect(card('t1')).toContain(colors.warning)
+    engine.update(scene, new Set(), new Set(), 'select', { c1: 'failed' }, undefined, undefined, { c1: metric('c1', 4_004, 'succeeded') })
+    perfHooks.boxes.length = 0
+    ;(engine as unknown as { draw(): void }).draw()
+    expect(card('c1')).toContain(colors.error)
+    expect(card('c1')).not.toContain(colors.warning)
     engine.dispose()
     raf.mockRestore()
   })

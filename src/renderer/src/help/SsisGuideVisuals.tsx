@@ -744,7 +744,7 @@ export function SsisRunAndGanttVisual() {
         { name: 'SQL_RefreshAggs', container: 'Post-Load', duration: '6.1s', rate: 'Critical Path', delta: '+3% vs avg', tone: 'is-info', barClass: 'is-tail is-accent' }
       ]
     : [
-        { name: 'DF_Orders', container: 'Seq_LoadWarehouse · Local (.NET)', duration: '31.6s', rate: '210k rows/s', delta: 'Live Heat: High', tone: 'is-warning', barClass: 'is-wide is-warm' },
+        { name: 'DF_Orders', container: 'Seq_LoadWarehouse · Local (.NET)', duration: '31.6s', rate: '210k rows/s', delta: 'Live Heat: High', tone: 'is-warning', barClass: 'is-wide is-hot' },
         { name: 'ACE_ExcelExtract', container: 'Seq_LoadWarehouse · [Remote: WIN-ETL-01]', duration: '10.8s', rate: 'Hybrid Leaf', delta: 'Remote Win', tone: 'is-info', barClass: 'is-med is-cool' },
         { name: 'SQL_RefreshAggs', container: 'Post-Load · Local (.NET)', duration: '5.4s', rate: 'In-Memory Run', delta: 'Succeeded', tone: 'is-success', barClass: 'is-tail is-accent' }
       ]

@@ -123,6 +123,8 @@ export interface SsisPackageExecutionState {
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
+  /** Older lines left out of `logs` to keep it within its limit. */
+  readonly trimmedCount?: number
   readonly summary?: string
 }
 

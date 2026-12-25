@@ -10,6 +10,8 @@ export const overflowItem = { 'data-overflow-item': '' } as const
 export const overflowText = { 'data-overflow-text': '' } as const
 /** Marks a label its toolbar takes away before it folds any button: all of step 1 first, then of step 2 and so on, until the rest fit. */
 export const overflowLabel = (step: 1 | 2 | 3 | 4) => ({ 'data-overflow-label': step })
+/** Marks a figure ("Total: 1.2s"), which its toolbar shows whole or not at all, the last one going first: cut short, it would lose its value. */
+export const overflowFigure = { 'data-overflow-text': 'whole' } as const
 const shortestText = 56
 const overflowedAttribute = 'data-overflowed'
 // The More actions button's width (an icon button is --varia-control square), held by a probe while folding when the
@@ -35,13 +37,14 @@ function overflows(bar: HTMLElement): boolean {
   return contentEnd(bar, view) > bar.getBoundingClientRect().right - px(style.borderRightWidth) - px(style.paddingRight) + 0.5
 }
 
-/** Takes marked texts out that have less than a word's room, the narrowest first, as each one gives its room to the rest. */
+/** Takes marked texts out that have less than a word's room, the narrowest first, and figures that are cut, the last first, as each one gives its room to the rest. */
 function dropShortTexts(bar: HTMLElement): void {
   const texts = [...bar.querySelectorAll<HTMLElement>('[data-overflow-text]')].filter(text => text.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
+  const whole = (text: HTMLElement) => text.dataset.overflowText === 'whole'
   for (;;) {
-    const short = texts.filter(text => !text.hasAttribute(overflowedAttribute) && text.clientWidth < Math.min(text.scrollWidth, shortestText))
+    const short = texts.filter(text => !text.hasAttribute(overflowedAttribute) && text.clientWidth < (whole(text) ? text.scrollWidth : Math.min(text.scrollWidth, shortestText)))
     if (short.length === 0) return
-    short.reduce((least, text) => text.clientWidth <= least.clientWidth ? text : least).setAttribute(overflowedAttribute, '')
+    short.reduce((least, text) => whole(text) || text.clientWidth <= least.clientWidth ? text : least).setAttribute(overflowedAttribute, '')
   }
 }
 

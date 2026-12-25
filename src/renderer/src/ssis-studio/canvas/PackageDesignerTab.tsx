@@ -3861,6 +3861,7 @@ export default function PackageDesignerTab({
       errorCount={execState?.errorCount ?? 0}
       warningCount={execState?.warningCount ?? 0}
       droppedCount={execState?.droppedCount ?? 0}
+      trimmedCount={execState?.trimmedCount}
       summary={execState?.summary}
       linterDiagnostics={linterDiagnostics}
       validationDiagnostics={validationDiagnostics}

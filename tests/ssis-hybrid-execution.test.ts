@@ -1053,5 +1053,6 @@ describe('PR 8F-1 — Live Hybrid UI Badges (ExecutionOutputLog, ExecutionTimeli
 
     expect(host.textContent).toContain('Hybrid (WIN-ETL-01)')
     expect(host.textContent).toContain('Hybrid Split')
+    expect(host.querySelector('button[aria-label="Pause at Start"]')?.getAttribute('title')).toBe('Pause before the first task for debugger attach (Hybrid Split (Local .NET + WIN-ETL-01))')
   })
 })
