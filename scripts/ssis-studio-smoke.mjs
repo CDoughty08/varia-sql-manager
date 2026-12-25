@@ -1468,10 +1468,11 @@ try {
   await expect(cpTimeline).toContainText('Init BatchTag')
   await expect(cpTimeline).toContainText('Compute Score')
   await expect(cpTimeline).toContainText('Finalize Tag')
-  // An editor pane goes down to 320 px, and half of a split one further: More actions stays in the Run Bar and in the bar of every tab.
-  const barHosts = [[cpRunBar, cpRunBar.locator('..')], ...[['Build & Execution Output', 'Execution output controls'], ['Problems', 'Problems controls'], ['Timeline', 'Timeline controls']].map(([tab, name]) => [outputDock.getByRole('toolbar', { name }), outputDock, tab])]
+  // The editor pane goes down to 320 px, and a half of a split editor below that: More actions stays in the Run Bar and in the bar of every tab.
+  const dockViews = page.getByRole('tablist', { name: 'Bottom dock views' }), dock = dockViews.locator('xpath=ancestor::section[1]')
+  const barHosts = [[cpRunBar, cpRunBar.locator('..')], ...[['Build & Execution Output', 'Execution output controls'], ['Problems', 'Problems controls'], ['Timeline', 'Timeline controls']].map(([tab, name]) => [dock.getByRole('toolbar', { name }), dock, tab])]
   for (const [bar, host, tab] of barHosts) {
-    if (tab) await outputDock.getByRole('tab', { name: new RegExp('^' + tab) }).click()
+    if (tab) await dockViews.getByRole('tab', { name: tab }).click()
     for (const width of [320, 240]) {
       await host.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
       await expect.poll(async () => ({ bar: tab ?? 'Run Bar', width, ...await toolbarReach(bar) }), { timeout: 15_000 }).toEqual({ bar: tab ?? 'Run Bar', width, overflow: 0, covered: [] })
