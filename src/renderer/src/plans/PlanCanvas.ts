@@ -19,7 +19,7 @@ import { SpatialIndex, card, fit, intersects, resizeCamera, viewport, zoomAt, ty
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
-export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string }
+export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string; overview: string }
 export interface HoveredOperator { id: string; anchor: Rect }
 export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
@@ -35,7 +35,6 @@ const zoomSettleMs = 150
 const lowZoomThreshold = 0.15
 const dimmedAlpha = 0.28
 const dimmedGraphicAlpha = 0.25
-const overviewAlpha = 0.6
 const sameFilter = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean => {
   if (a === b) return true
   if (!a || !b || a.size !== b.size) return false
@@ -44,7 +43,7 @@ const sameFilter = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> |
 }
 const quantizeEdgeWidth = (width: number) => Math.round(width * 4) / 4
 const sameColors = (a: CanvasColors, b: CanvasColors) =>
-  a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning
+  a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning && a.overview === b.overview
 const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, new GraphicsPath(icon.path)]))
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
 /** The smallest canvas that shows the minimap: in a smaller one it covers operators (styles.css hides its control by the same sizes). */
@@ -79,6 +78,7 @@ export class PlanCanvas {
   private lodMatchedDirty = true
   private overlayDirty = true
   private lastOverlayLowZoom = false
+  private lastOverlayPixel = 1
   private edgeWidths: number[] = []
   private edgeColors: string[] = []
   private edgeAlphas: number[] = []
@@ -721,7 +721,7 @@ export class PlanCanvas {
     }
     this.lodMatchedDirty = false
   }
-  private rebuildOverlay(colors: CanvasColors, lowZoom: boolean): void {
+  private rebuildOverlay(colors: CanvasColors, lowZoom: boolean, pixel: number): void {
     if (!this.overlay) return
     this.overlay.clear()
     const highlighted = new Set<PlacedNode>()
@@ -732,14 +732,15 @@ export class PlanCanvas {
     for (const node of this.activeNodes) highlighted.add(node)
     // Around the card, whose own border keeps the warning color.
     const outline = (placed: PlacedNode, gap: number, stroke: { color: string; width: number }) => {
-      const x = placed.x - gap, y = placed.y - gap, width = placed.width + 2 * gap, height = placed.height + 2 * gap
-      if (lowZoom) this.overlay!.rect(x, y, width, height).stroke(stroke)
-      else this.overlay!.roundRect(x, y, width, height, radii.sm.px + gap).stroke(stroke)
+      const inset = gap * pixel, x = placed.x - inset, y = placed.y - inset, width = placed.width + 2 * inset, height = placed.height + 2 * inset
+      if (lowZoom) this.overlay!.rect(x, y, width, height)
+      else this.overlay!.roundRect(x, y, width, height, radii.sm.px + inset)
+      this.overlay!.stroke({ color: stroke.color, width: stroke.width * pixel })
     }
     for (const placed of highlighted) outline(placed, 1.5, { color: colors.accent, width: 2 })
-    if (this.hovered && !highlighted.has(this.hovered)) outline(this.hovered, 1, { color: colors.muted, width: lowZoom ? 2 : 1 })
+    if (this.hovered && !highlighted.has(this.hovered)) outline(this.hovered, 1, { color: colors.muted, width: 1 })
     this.overlayDirty = false
-    this.lastOverlayLowZoom = lowZoom
+    this.lastOverlayLowZoom = lowZoom; this.lastOverlayPixel = pixel
   }
   private draw(): void {
     const app = this.app
@@ -780,7 +781,9 @@ export class PlanCanvas {
       if (this.cardsDirty) this.rebuildCards(colors)
       if (filtering && this.matchedDirty) this.rebuildMatched(colors)
     }
-    if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom) this.rebuildOverlay(colors, lowZoom)
+    // Outlines keep their screen size below 100%, where a thinner one would fall on the card's own border. Under the low-zoom limit they shrink with the cards.
+    const pixel = 1 / Math.max(lowZoomThreshold, Math.min(1, this.camera.scale))
+    if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom || this.lastOverlayPixel !== pixel) this.rebuildOverlay(colors, lowZoom, pixel)
     const pool = this.pool
     pool.begin()
     const label = (key: string, text: string, x: number, y: number, muted = false, alpha = 1) => {
@@ -838,13 +841,17 @@ export class PlanCanvas {
       if (this.overviewDirty) {
         this.overview.clear().rect(0, 0, width, height).fill(colors.background).stroke({ color: colors.border, width: 1 })
         const { bounds } = this.options.layout, scaleX = width / bounds.width, scaleY = height / bounds.height
-        // Blocks shrink in a large plan, down to 2 px, so its layers and rows stay apart as long as they can.
-        const block = (own: number, gap: number, least: number, most: number) => Math.min(most, Math.max(2, Math.round(own), Math.min(least, Math.floor(own + gap) - 1)))
+        // Blocks shrink in a large plan, down to 2 px, so its layers and rows stay apart as long as they can: neighbors are at least `room` + 1 px apart on the 2 px grid.
+        const block = (own: number, gap: number, least: number, most: number) => {
+          const room = 2 * Math.floor((own + gap) / 2) - 1
+          return Math.min(most, Math.max(2, Math.min(room, Math.max(least, Math.round(own)))))
+        }
         const blockWidth = block(card.width * scaleX, card.layerGap * scaleX, overviewBlock.width, largestOverviewBlock.width), blockHeight = block(card.height * scaleY, card.nodeGap * scaleY, overviewBlock.height, largestOverviewBlock.height)
         // A block smaller than its card's place in the map is in the middle of that place.
         const insetX = Math.max(0, Math.round((card.width * scaleX - blockWidth) / 2)), insetY = Math.max(0, Math.round((card.height * scaleY - blockHeight) / 2))
         for (const cell of this.overviewCells) this.overview.rect(Math.max(1, Math.min(width - 1 - blockWidth, cell.x + insetX)), Math.max(1, Math.min(height - 1 - blockHeight, cell.y + insetY)), blockWidth, blockHeight)
-        if (this.overviewCells.length) this.overview.fill({ color: colors.muted, alpha: overviewAlpha })
+        // Opaque, because a block kept off the map's edge can cover part of its neighbor.
+        if (this.overviewCells.length) this.overview.fill(colors.overview)
         this.overviewDirty = false
       }
       const bounds = this.options.layout.bounds

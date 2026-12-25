@@ -4,7 +4,7 @@ import { estimatedTotalRows, formatPlanMetric } from './diagnostics'
 import type { SourceStatement } from './sources'
 import type { CanvasColors } from './PlanCanvas'
 import { unquoteShowplanIdentifier } from './missing-index-script'
-import { contrast, hexColor, composite, opaqueHex } from '../../../shared/theme/color'
+import { alpha, contrast, hexColor, composite, opaqueHex } from '../../../shared/theme/color'
 
 export function operatorIcon(operator: string, logical = ''): SvgIconId {
   if (/aggregate/i.test(operator + ' ' + logical)) return 'plan-aggregate'
@@ -71,5 +71,7 @@ export function planCanvasColors(colors: Readonly<Record<string, string>>): Canv
   const surface = composite(hexColor(background), hexColor(colors['editor.background']!))
   const fill = contrast(hexColor(input), surface) < 1.03 ? colors['list.hoverBackground']! : input
   const card = opaqueHex(composite(hexColor(fill), surface))
-  return { background, card, text: colors.foreground!, muted: colors.descriptionForeground!, border: colors['panel.border']!, accent: colors.focusBorder!, warning: colors.warningForeground! }
+  // Mixed here, not drawn translucent, so blocks that touch or overlap on the map keep one color.
+  const overview = opaqueHex(composite(alpha(hexColor(colors.descriptionForeground!), 60), surface))
+  return { background, card, overview, text: colors.foreground!, muted: colors.descriptionForeground!, border: colors['panel.border']!, accent: colors.focusBorder!, warning: colors.warningForeground! }
 }

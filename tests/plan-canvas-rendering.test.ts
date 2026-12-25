@@ -69,7 +69,7 @@ import { fit } from '../src/renderer/src/plans/geometry'
 it('restores a linked camera during initialization without emitting camera changes', async () => {
   const root = document.createElement('div'), changed = vi.fn(), frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const canvas = new PlanCanvas({ root, statements: [], layout: layoutPlans([largePlan(2)]),
-    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
     select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   try {
     // Even a remote camera equal to the initial camera must prevent the default Fit.
@@ -97,7 +97,7 @@ it('allocates and measures row-flow labels only for visible label bounds, includ
     nodeId: String(i), physicalOp: 'Constant Scan', logicalOp: 'Constant Scan', object: '', warnings: [], properties: [], estimatedRows: i + 1,
     actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) }
   const canvas = new PlanCanvas({ root, statements: [statement], layout, camera: { x: 0, y: 200 - layout.nodes[0].y, scale: 1 },
-    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
     rowFlow: true, minimap: true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   const rendering = canvas as unknown as { draw(): void; pool: { stats: { active: number }; active: Map<string, unknown> } }
   try {
@@ -130,7 +130,7 @@ it.each([1, 1.25, 2, 3])('rasterizes visible labels at their displayed pixel siz
     nodeId: node.id, physicalOp: 'Index Seek', logicalOp: 'Index Seek', object: 'dbo.Orders', warnings: [], properties: [], estimatedRows: 10,
     actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) }
   const canvas = new PlanCanvas({ root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 },
-    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
     rowFlow: true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   const rendering = canvas as unknown as {
     draw(): void; app: { renderer: { resolution: number } }
@@ -173,7 +173,7 @@ it('updates DPI without a size change, moves the watch into a popout, and remove
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const targetFrames = vi.spyOn(target, 'requestAnimationFrame').mockReturnValue(2)
   const canvas = new PlanCanvas({ root, statements: [], layout: layoutPlans([]), camera: { x: 0, y: 0, scale: 1 },
-    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
     select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   const rendering = canvas as unknown as { app: { renderer: { resolution: number } } }
   let disposed = false
@@ -201,7 +201,7 @@ it('updates DPI without a size change, moves the watch into a popout, and remove
   }
 })
 
-const colors = { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' }
+const colors = { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' }
 const seeks = (input: ReturnType<typeof largePlan>): PlanStatement => ({ id: input.id, text: '', type: 'SELECT', estimatedCost: null, warnings: [], nodes: input.nodes.map(node => ({ ...node,
   nodeId: node.id, physicalOp: 'Index Seek', logicalOp: 'Index Seek', object: 'dbo.Orders', warnings: [], properties: [], estimatedRows: 10,
   actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) })
@@ -352,7 +352,7 @@ it('swaps layouts in place via setLayout without tearing down Pixi or losing cam
   const layout2 = layoutPlans([firstStatement, secondStatement])
   const hovered = vi.fn()
   const canvas = new PlanCanvas({ root, statements: [firstStatement], layout: layout1, camera: { x: 12, y: 24, scale: 1 },
-    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
     minimap: true, select() {}, cameraChanged() {}, hover: hovered, failed: () => { throw new Error('Canvas initialization failed') } })
   const rendering = canvas as unknown as {
     draw(): void; hovered?: unknown; overviewDirty: boolean
@@ -442,7 +442,8 @@ it('retains static base geometry across pan, zoom, hover and select, and switche
     expect(edgesClear).toHaveBeenCalledTimes(1)
     expect(cardsClear).toHaveBeenCalledTimes(1)
     expect(iconsClear).toHaveBeenCalledTimes(1)
-    expect(overlayClear).toHaveBeenCalledTimes(1)
+    // Only the outlines follow the zoom below 100%, to keep their size on the screen.
+    expect(overlayClear).toHaveBeenCalledTimes(3)
 
     canvas.select(layout.nodes[0].id)
     rendering.draw()
@@ -453,7 +454,7 @@ it('retains static base geometry across pan, zoom, hover and select, and switche
     expect(edgesClear).toHaveBeenCalledTimes(1)
     expect(cardsClear).toHaveBeenCalledTimes(1)
     expect(iconsClear).toHaveBeenCalledTimes(1)
-    expect(overlayClear).toHaveBeenCalledTimes(4)
+    expect(overlayClear).toHaveBeenCalledTimes(6)
 
     // Counter update with unchanged quantized edge width does not rebuild edges or cards.
     canvas.update([{ ...statement, nodes: statement.nodes.map(node => ({ ...node, actualRows: 101 })) }])
@@ -478,7 +479,7 @@ it('retains static base geometry across pan, zoom, hover and select, and switche
     rendering.draw()
     expect(edgesClear).toHaveBeenCalledTimes(3)
     expect(cardsClear).toHaveBeenCalledTimes(1)
-    expect(overlayClear).toHaveBeenCalledTimes(5)
+    expect(overlayClear).toHaveBeenCalledTimes(7)
 
     // Theme color change rebuilds base geometry.
     canvas.colors({ ...colors, card: '#111111' })
@@ -666,10 +667,10 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
     nodeId: String(i), physicalOp: i ? 'Clustered Columnstore Index Delete' : 'Sort', logicalOp: 'Sort', object: '', warnings: i === 1 ? ['Spill'] : [], properties: [], estimatedRows: 1,
     actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null })) }
   const canvas = new PlanCanvas({ root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 },
-    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00', overview: '#666666' },
     minimap: true, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   type Drawn = { rect(...args: number[]): Drawn; stroke(options: { color: string; width: number }): Drawn }
-  const rendering = canvas as unknown as { draw(): void; hovered?: unknown; overlayDirty: boolean; overlay: Drawn; cardIcons: Drawn; matchedIcons: Drawn; overview: Drawn; overviewCamera: Drawn
+  const rendering = canvas as unknown as { draw(): void; hovered?: unknown; overlayDirty: boolean; overlay: Drawn & { roundRect(...args: number[]): Drawn }; cardIcons: Drawn; matchedIcons: Drawn; overview: Drawn; overviewCamera: Drawn
     pool: { active: Map<string, { text: string }> } }
   try {
     await Promise.resolve()
@@ -703,6 +704,15 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
     expect(drawn(undefined, layout.nodes[0].id)).toEqual([['#8888ff', 2]])
     expect(drawn(layout.nodes[0], layout.nodes[0].id)).toEqual([['#8888ff', 2]])
 
+    // Below 100% the outline keeps one screen pixel, one pixel outside the card, clear of a warning's border.
+    const outlines = vi.spyOn(rendering.overlay, 'roundRect'), hover = layout.nodes[1]
+    canvas.setCamera({ x: 0, y: 0, scale: 0.5 })
+    expect(drawn(hover)).toEqual([['#aaaaaa', 2]])
+    expect(outlines.mock.calls.at(-1)!.slice(0, 4)).toEqual([hover.x - 2, hover.y - 2, hover.width + 4, hover.height + 4])
+    canvas.select(hover.id); rendering.draw(); strokes.mockClear()
+    canvas.setCamera({ x: 0, y: 0, scale: 0.25 }); rendering.draw()
+    expect(strokes.mock.calls.map(([options]) => [options.color, options.width])).toEqual([['#8888ff', 8]])
+
     // With the whole plan in view there is no frame around all of it.
     canvas.setCamera({ x: 100, y: 100, scale: 0.2 }); frame.mockClear(); rendering.draw()
     expect(frame).not.toHaveBeenCalled()
@@ -711,22 +721,23 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
-it.each([['chain', 40], ['wide', 30], ['balanced', 341]] as const)('keeps the minimap blocks of a %s plan of %i operators apart, down to 2 px', async (shape, count) => {
+it.each([['chain', 40], ['wide', 30], ['wide', 17], ['balanced', 341]] as const)('keeps the minimap blocks of a %s plan of %i operators apart, down to 2 px', async (shape, count) => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const root = document.createElement('div'), input = largePlan(count, shape), layout = layoutPlans([input])
   Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
   const canvas = new PlanCanvas({ root, statements: [seeks(input)], layout, camera: { x: 0, y: 0, scale: 1 }, colors, minimap: true,
     select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
-  const rendering = canvas as unknown as { draw(): void; overview: { rect(...args: number[]): unknown } }
-  // The distance between neighboring layers or rows, in the map's pixels.
-  const pitch = (places: number[], scale: number) => { const sorted = [...new Set(places)].sort((a, b) => a - b); return Math.min(...sorted.slice(1).map((place, i) => place - sorted[i])) * scale }
-  const layers = pitch(layout.nodes.map(node => node.x), minimapSize.width / layout.bounds.width), rows = pitch(layout.nodes.map(node => node.y), minimapSize.height / layout.bounds.height)
+  const rendering = canvas as unknown as { draw(): void; overview: { rect(...args: number[]): unknown; fill(options: unknown): unknown } }
   try {
     await Promise.resolve()
-    const blocks = vi.spyOn(rendering.overview, 'rect')
+    const blocks = vi.spyOn(rendering.overview, 'rect'), fill = vi.spyOn(rendering.overview, 'fill')
     rendering.draw()
     const [, , width, height] = blocks.mock.calls[1]
     expect(width).toBeGreaterThanOrEqual(2); expect(height).toBeGreaterThanOrEqual(2)
-    expect(width).toBeLessThan(Math.max(layers, 2.01)); expect(height).toBeLessThan(Math.max(rows, 2.01))
+    // Only blocks kept off the map's edge may touch or cover a neighbor, and one opaque color hides that. The smallest blocks fill the map's 2 px grid.
+    expect(fill.mock.calls.at(-1)).toEqual([colors.overview])
+    const inner = blocks.mock.calls.slice(1).filter(([x, y]) => x > 1 && y > 1 && x < minimapSize.width - 1 - width && y < minimapSize.height - 1 - height)
+    expect(inner.length).toBeGreaterThan(0)
+    expect(inner.some(([x, y], i) => inner.slice(i + 1).some(([otherX, otherY]) => Math.abs(x - otherX) < (width > 2 ? width + 1 : 2) && Math.abs(y - otherY) < (height > 2 ? height + 1 : 2)))).toBe(false)
   } finally { canvas.dispose(); frames.mockRestore() }
 })

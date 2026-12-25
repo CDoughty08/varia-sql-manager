@@ -245,13 +245,14 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
   const exactLayout = sameLayoutContext && layoutState.topology === topology
   const activeLayout = exactLayout ? layoutState : graphActive && sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
-  // Before a live plan has an operator to draw, its note is what fills the graph's place.
-  const waiting = live && !released && !statements.length ? live.note : ''
+  const empty = !statements.length && parsed.empty && (sources.length > 0 || !!prepared)
+  // Before a live plan has an operator to draw, its note is what fills the graph's place, unless a captured plan's own message does.
+  const waiting = live && !released && !statements.length && !parsed.error && !empty ? live.note : ''
   const content: Content = {
     ...parsed,
     ...activeLayout?.layout ? { layout: activeLayout.layout } : {},
     ...exactLayout && layoutState.error ? { error: layoutState.error } : {},
-    empty: !statements.length && parsed.empty && (sources.length > 0 || !!prepared),
+    empty,
     statements: statements as SourceStatement[],
     notices: [...parsed.notices, ...parsed.error && statements.length ? [parsed.error] : [],
       ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note && !waiting ? [live.note] : []]
@@ -888,7 +889,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
           onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} />}
         {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} cost={operatorCosts.get(hoveredNode.id)} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
           hold={() => canvas.current?.holdHover()} leave={() => canvas.current?.leaveHover()} />}
-        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties or open the XML source if available.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
+        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state" data-no-operators={!content.statements.length || undefined}><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties or open the XML source if available.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}

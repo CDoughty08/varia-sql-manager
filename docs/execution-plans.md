@@ -63,7 +63,8 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   Moving the XML caret or editing XML lets Graph select the containing operator. The lookup runs only on navigation,
   reuses one XML location index per document revision while the tab is open, and handles namespaces, nested statements,
   comments, CDATA and repeated NodeIds.
-- Forced colours mode uses the outline/properties view without GPU preparation; Statement SQL remains available. Every
+- Forced colours mode uses the outline/properties view without GPU preparation; Statement SQL remains available. While there
+  are no operators to list, the graph's place still says why, such as a live plan waiting for its first operator. Every
   pointer action has a toolbar or keyboard path.
 
 ### Properties and diagnostics

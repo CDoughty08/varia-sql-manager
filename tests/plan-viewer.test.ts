@@ -14,6 +14,7 @@ import type { PlanSource } from '../src/renderer/src/plans/sources'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/catalog'
 import type { PlanDocument } from '../src/shared/plans'
+import { stylesheetRules } from './fixtures/css-rules'
 
 const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
@@ -1011,13 +1012,27 @@ it('says why a live plan has nothing to draw yet in the graph\'s place, not in a
   const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
   document.body.append(localHost)
   const localRoot = createRoot(localHost), note = 'Waiting for the first operator.'
-  const show = (statements: typeof emptyLivePlan.statements) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
-    children: createElement(PlanViewer, { sources: [], identity: 'query:waiting', live: { queryId: 'q', running: true, note, model: { ...emptyLivePlan, statements } } }) })))
+  const show = (statements: typeof emptyLivePlan.statements, sources: PlanSource[] = []) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
+    children: createElement(PlanViewer, { sources, identity: 'query:waiting', live: { queryId: 'q', running: true, note, model: { ...emptyLivePlan, statements } } }) })))
   try {
     await show([])
     expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain(note)
     expect(localHost.querySelector('.notices-chip')).toBeNull()
+    // High contrast hides the graph for the outline, but not this message, which is nowhere else on the screen.
+    const hidden = stylesheetRules().filter(rule => rule.at.join() === '@media (forced-colors: active)' && rule.selector.startsWith('.plan-canvas-shell')
+      && rule.declarations.some(({ property, value }) => property === 'display' && value === 'none'))
+    expect(hidden).toHaveLength(1)
+    // happy-dom keeps an element's first :has() answer, so each state is matched on its own copy.
+    const hides = () => (localHost.querySelector('.plan-canvas-shell')!.cloneNode(true) as Element).matches(hidden[0].selector)
+    expect(hides()).toBe(false)
     await show([{ ...model.statements[0], sourceKey: 'live', partial: true }] as unknown as typeof emptyLivePlan.statements)
+    expect(localHost.querySelector('.notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
+    expect(hides()).toBe(true)
+    // A captured plan that has a message of its own keeps the graph's place, so the live note stays a notice.
+    parse.mockResolvedValueOnce({ ok: true, value: { ...model, statements: [] } })
+    await show([], [{ ...input, key: 'no-statements', read: async () => '<ShowPlanXML />' }])
+    await act(async () => mocks.observe?.(true))
+    await vi.waitFor(() => expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('no statements to display'))
     expect(localHost.querySelector('.notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
