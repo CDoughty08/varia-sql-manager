@@ -831,7 +831,6 @@ try {
   step = 'pane rows'
   // Side by side, too narrow for every tab: arrows instead of a scroll bar, the chosen tab whole, and both panes' rows level.
   await fit(1920, 1080)
-  const secondTabs = monitor().getByRole('tablist', { name: 'Second pane', exact: true })
   const secondPicked = await secondTabs.getByRole('tab', { selected: true }).textContent()
   await secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
   await expect(secondTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true })).toBeInViewport({ ratio: 1 })
