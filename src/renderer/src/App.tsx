@@ -216,6 +216,11 @@ function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
   return <QueryStatusBar tab={active} connection={connection} versions={versions} variant="bar" compact={false} />
 }
 
+/** The open solution's name, cut short before its trust state is. */
+function SolutionStatusText({ name, state }: { readonly name: string; readonly state: string }) {
+  return <span className="ssis-status-label"><span className="ssis-status-solution-name">{name}</span><span className="ssis-status-text">{` · ${state}`}</span></span>
+}
+
 function SsisFooterSegments() {
   const workbench = useWorkbench()
   const ssisWorkspace = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.workspace)
@@ -241,14 +246,14 @@ function SsisFooterSegments() {
   }, [activeSolution.kind, activeSolution.trusted])
 
   return <>
-    <span className="ssis-status-segment" title={host.title}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{host.label}</span>
+    <span className="ssis-status-segment" title={[host.label, host.title].filter(Boolean).join('\n')}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" /><span className="ssis-status-text">{host.label}</span></span>
     {activeSolution.kind !== 'none' && (activeSolution.trusted
       ? <span
           className="ssis-status-segment ssis-status-solution"
           title={activeSolution.alias ? `${activeSolution.alias} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
         >
           {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
-          <span>{activeLabel} · Trusted</span>
+          <SolutionStatusText name={activeLabel} state="Trusted" />
         </span>
       : <StateChipPopover
           open={restrictedOpen}
@@ -259,11 +264,11 @@ function SsisFooterSegments() {
           dismissOnOutsideClick
           dismissOnModal
           triggerClassName="ssis-status-segment ssis-status-solution ssis-restricted-chip"
-          triggerTitle="Workspace is in Restricted Mode. Click to review trust options."
+          triggerTitle={`${activeLabel} is in Restricted Mode. Click to review trust options.`}
           triggerContent={<>
             {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
             <Icon name="warning" />
-            <span>{activeLabel} · Restricted Mode</span>
+            <SolutionStatusText name={activeLabel} state="Restricted Mode" />
           </>}
           popoverClassName="ssis-restricted-popover"
           popoverRole="dialog"
@@ -285,7 +290,7 @@ function SsisFooterSegments() {
     </span>}
     <span className="ssis-status-spacer" />
     <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
-    <span className="ssis-status-segment">SSIS Studio</span>
+    <span className="ssis-status-segment ssis-status-product">SSIS Studio</span>
     <UpdateStatus />
   </>
 }

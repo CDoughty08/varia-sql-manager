@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
@@ -504,12 +504,25 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
       const marks = new Set<string>()
       return { classList: { contains: (name: string) => name === `query-status-${key}` }, clientWidth, scrollWidth, toggleAttribute: (name: string, on: boolean) => { if (on) marks.add(name); else marks.delete(name) }, marks }
     }
+    // The style of the separator a fact draws before itself: none, the status bar's dot or the query bar's line.
+    let margin: number | undefined
+    vi.stubGlobal('getComputedStyle', (element: { classList: { contains(name: string): boolean } }) => margin && !element.classList.contains('query-status-server') ? { content: '"|"', marginLeft: `${margin}px`, marginRight: `${margin}px` } : { content: 'none' })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    margin = 6
     const facts = [fact('server', 0, 70), fact('login', 30, 57), fact('database', 20, 20), fact('server', 40, 70), fact('login', 48, 90)]
     markSqueezed(facts as unknown as HTMLElement[])
     expect(facts.map(({ marks }) => [...marks])).toEqual([['data-squeezed'], ['data-squeezed'], [], [], []])
     facts[0]!.clientWidth = 70
     markSqueezed(facts as unknown as HTMLElement[])
     expect([...facts[0]!.marks]).toEqual([])
+    // The query's own bar has wider separators, so its facts need more room to show a letter.
+    margin = 10
+    const wide = [fact('server', 30, 70), fact('login', 44, 90), fact('database', 50, 90)]
+    markSqueezed(wide as unknown as HTMLElement[])
+    expect(wide.map(({ marks }) => [...marks])).toEqual([[], ['data-squeezed'], []])
+    const own = stylesheetRules().find(rule => rule.selector.startsWith('.query-status-bar [data-squeezed],'))
+    expect(own?.selector).toContain('.query-status-bar .query-status-segment:not(.query-status-segment:not([data-squeezed]) ~ *)::before')
+    expect(own?.declarations).toEqual([{ property: 'opacity', value: '0' }])
     const hidden = stylesheetRules().find(rule => rule.selector.startsWith('.query-status [data-squeezed],'))
     expect(hidden?.selector).toContain('.query-status-server[data-squeezed] + .query-status-segment::before')
     // Clear, not gone: nothing beside it moves, and screen readers still have it.

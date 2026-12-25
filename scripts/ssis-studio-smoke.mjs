@@ -35,6 +35,8 @@ import {
   ssisPaneMenuButton,
   ssisPaneTab,
   ssisTreeFit,
+  statusBar,
+  statusBell,
   titleBar,
   toolbarReach,
   toolbarAction
@@ -660,6 +662,21 @@ try {
   await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
   await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
+  // Zoomed in, the solution's name and the host give way in the status bar, not the notification bell after them.
+  await resizeContent(application, page, 1024, 700)
+  const zoom = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const restricted = statusBar(page).getByRole('button', { name: /Restricted Mode/ })
+  for (const [level, most] of [[2, 720], [4, 520], [5, 420]]) {
+    await zoom(level)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThan(most)
+    await expect.poll(async () => {
+      const [bar, bell] = await Promise.all([statusBar(page), statusBell(page)].map(item => item.boundingBox()))
+      return Math.max(0, Math.round(bell.x + bell.width - bar.x - bar.width))
+    }).toBe(0)
+    await expect(restricted).toBeVisible()
+  }
+  await zoom(0)
+  await resizeContent(application, page, 1600, 1000)
   const encCard = overview.locator('article').filter({ hasText: 'project-sensitive-aes256' }).first()
   await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
   await expect(encCard.getByText('Locked', { exact: true })).toBeVisible()

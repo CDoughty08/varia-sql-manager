@@ -41,8 +41,11 @@ export function deriveMultiStatus(
   return query?.multiSummary?.status
 }
 
-/** The least width that still shows some of a fact's name, the separator before a login included. */
-const leastWidth = (fact: Element) => fact.classList.contains('query-status-login') ? 40 : 24
+/** The least width that still shows some of a fact's name, the separator it draws before that included. */
+function leastWidth(fact: Element): number {
+  const separator = getComputedStyle(fact, '::before')
+  return separator.content === 'none' ? 24 : 28 + (parseFloat(separator.marginLeft) || 0) + (parseFloat(separator.marginRight) || 0)
+}
 
 /** Marks the facts squeezed down to a letter or none, so that no separator is left standing for them. */
 export function markSqueezed(facts: readonly HTMLElement[]): void {

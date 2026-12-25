@@ -1400,6 +1400,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Too narrow for any of its name, a fact shows nothing, nor does the separator beside it. Its room stays, so nothing moves. */
 .query-status [data-squeezed], .query-status .query-status-server[data-squeezed] + .query-status-segment::before,
 .query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .status-spid-room, .query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .query-status-segment::before { opacity: 0; }
+/* The query's own bar draws each separator in the fact after it, so one shows only after a fact that does. */
+.query-status-bar [data-squeezed], .query-status-bar .query-status-segment:not(.query-status-segment:not([data-squeezed]) ~ *)::before { opacity: 0; }
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
@@ -2913,6 +2915,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
 .status-bar > :not(.status-scripting) { flex-shrink: 0; white-space: nowrap; }
+/* In SSIS Studio the solution's name gives way first, down to a floor that keeps its trust state, then the host. */
+.status-bar > .ssis-status-segment { flex-shrink: 1; min-width: 0; min-height: 16px; overflow: hidden; }
+.status-bar > .ssis-status-solution { flex-shrink: 100000; min-width: 6em; }
+.status-bar > .ssis-restricted-chip { min-width: 12em; }
+.status-bar > .ssis-status-segment.ssis-status-solution-count, .status-bar > .ssis-status-segment.ssis-status-product { flex-shrink: 0; }
 /* The active query's facts, after the backend's state: its run, then server, login (SPID) and database, time and rows. */
 .status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 100000; min-width: 0; overflow: hidden; margin-left: 16px; }
 .status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: 0; }
@@ -2955,6 +2962,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
   .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
 }
+/* SSIS Studio's: its name, which the title bar has too, then the host's words beside an open solution. The dot and its tooltip stay. */
+@media (max-width: 720px) { .status-bar > .ssis-status-product { display: none; } }
+@media (max-width: 520px) { .status-bar > .ssis-status-segment:has(+ .ssis-status-solution) > .ssis-status-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); } }
 @media (max-width: 620px) { .status-bar:not(.query-popout-footer) .editor-status-size-warning > [data-icon] + span { display: none; } }
 @media (max-width: 520px) {
   .status-bar:not(.query-popout-footer) :is(.editor-status-mode[aria-pressed="false"], .query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
@@ -13778,13 +13788,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   gap: 5px;
   min-width: 0;
 }
-.ssis-status-solution-name {
-  font-weight: 600;
-  color: var(--varia-statusBar-foreground);
+.ssis-status-label {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+.ssis-status-text, .ssis-status-solution-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 240px;
+}
+.ssis-status-solution-name {
+  flex-shrink: 100000;
 }
 .ssis-status-solution-count {
   padding: 0 5px;

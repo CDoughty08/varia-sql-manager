@@ -56,6 +56,10 @@ describe('shared control styles', () => {
     const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
     expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
     expect([shrink[1], value('.status-bar > .editor-status', 'min-width'), value('.status-bar > .editor-status', 'overflow'), value('.status-bar > :not(.status-scripting)', 'flex-shrink')]).toEqual([1, '0', 'hidden', '0'])
+    // In SSIS Studio the solution's name goes first, then its trust state and the host, all cut inside their own segment.
+    const segment = '.status-bar > .ssis-status-segment'
+    expect(['flex-shrink', 'min-width', 'overflow'].map(property => value(segment, property))).toEqual(['1', '0', 'hidden'])
+    expect([value('.status-bar > .ssis-status-solution', 'flex-shrink'), value('.ssis-status-solution-name', 'flex-shrink'), value('.ssis-status-text, .ssis-status-solution-name', 'text-overflow')]).toEqual(['100000', '100000', 'ellipsis'])
   })
 
   it('keeps the room of the bell\'s count and of the switcher\'s before there is anything to count', () => {
