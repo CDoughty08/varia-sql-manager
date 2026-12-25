@@ -97,6 +97,16 @@ describe('closing one result', () => {
     const [other] = run(1, 'q4', 4, { columns: columns.map((column, at) => at ? column : { ...column, name: 'other' }) })
     expect(state(other).widths).toBeUndefined()
   })
+  it('keeps no widths of a closed tab: a run under its id starts from its columns\' types', () => {
+    const { results, run } = fixture()
+    const [first] = run(1)
+    results.gridState('t1', first).measured = Float64Array.from(results.getSnapshot().t1.sets[0].descriptor.columns, () => 120)
+    const [again] = run(1, 'q2', 2)
+    expect(results.gridState('t1', again).widths).toBeDefined()
+    results.release('t1')
+    const [next] = run(1, 'q3', 3)
+    expect(results.gridState('t1', next)).not.toHaveProperty('widths')
+  })
   it('measures a re-run anew when a column of the same name has another type, length, precision or scale', () => {
     const column = { name: 'Amount', dataType: 'decimal', wire: 'text', nullable: true, maxLength: 9, precision: 18, scale: 2 } as const
     const widthsAfter = (next: object) => {

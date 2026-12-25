@@ -712,8 +712,11 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
         return now?.tabId === tabId && now.queryId === queryId && results.getSnapshot()[tabId]?.queryId === queryId
       }
       const tab = results.getSnapshot()[tabId]
+      // A re-run keeps the earlier run's Results view, still empty, until its first set: whichever of the two views is open stays.
+      const waiting = !!tab?.heldViews && tab.sets.length === 0
       // Leave progress on automatic Messages so that the first set can still select Results.
-      const view = output.get(tabId).available.includes('results') ? 'results' : tab?.view === 'messages' && !tab.manualView ? undefined : 'messages'
+      const view = !waiting && output.get(tabId).available.includes('results') ? 'results'
+        : tab?.view === 'messages' && (waiting || !tab.manualView) || waiting && tab?.view === 'results' ? undefined : 'messages'
       if (output.reveal(tabId, view, current)) return true
       if (!current()) {
         notifications.notify({ severity: 'info', message: `${name} no longer shows that execution of BigQuery job ${jobId}. Open it again from Job History.` })

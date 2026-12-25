@@ -362,10 +362,17 @@ describe('discard results after execution', () => {
     // As wide as the tab it stands for: its name and its count.
     expect([place()?.textContent, place()?.querySelector('.badge') === null, place()?.getAttribute('aria-hidden')]).toEqual(['Execution plan', false, 'true'])
     expect(room()).toEqual(usual)
+    // Until its first set the pane says so, held back so that a quick run never flashes it (states-kit.test.ts has the delay).
+    const empty = () => host.querySelector('.output-empty')
+    expect([empty()?.classList.contains('output-waiting'), empty()?.textContent]).toEqual([true, expect.stringContaining('Result sets appear here')])
     await act(async () => { await f.results.finish(tab.id, 'q2', { summary: summaryOf([descriptor(2, { rowsRead: 12_345_678, rowsStored: 1, rowsAvailable: 1 })], { status: 'completedWithErrors' }) }) })
     expect([planTab(), place()]).toEqual([false, null])
     // More than the usual room holds: the run asks for its own.
     expect(room()).toEqual(['Completed with errors', ' · 12,345,678 rows'])
+    expect(empty()).toBeNull()
+    // Closed results are no wait: their text shows at once.
+    act(() => { f.results.closeResults(tab.id) })
+    expect(empty()?.classList.contains('output-waiting')).toBe(false)
   })
 
   it('omits the .output-views tablist box before a query has any output views', () => {

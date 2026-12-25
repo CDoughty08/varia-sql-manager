@@ -195,16 +195,20 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
   return avail
 }
 
-/** The room of the run summary that a tool's label never takes: under it the summary shows only its icon (styles.css, the
+/** The least room a tool's label ever leaves the run summary: under it the summary shows only its icon (styles.css, the
  *  output-summary container). */
 export const summaryKeeps = 92
 /**
  * The room the run summary lends the tools' labels ('1 pinned', 'Spaces', 'Headers: Id'), so that choosing one folds no
- * tool and moves none before it. Past that a label folds the toolbar as any other width does.
+ * tool and moves none before it: that of its rows. The outcome keeps the room of the longest usual one whatever it says now,
+ * so a run that ends with errors cuts no word of it and folds nothing. Past that a label folds the toolbar as any other
+ * width does.
  */
 export function lentRoom(head: HTMLElement, view: Window | null, headDisplay: string): number {
   const status = headDisplay === 'grid' || headDisplay === 'inline-grid' ? null : head.querySelector(':scope > .run-status')
-  return status ? Math.max(0, unseenWidth(status, view, '::before') + unseenWidth(status, view, '::after') - summaryKeeps) : 0
+  if (!status) return 0
+  const outcome = unseenWidth(status, view, '::before')
+  return Math.max(0, outcome + unseenWidth(status, view, '::after') - Math.max(summaryKeeps, outcome))
 }
 /** What the shown labels of the tools matching `selector` add to them: a trigger's text beside its icon, and Headers whole. */
 export function labelWidth(element: HTMLElement, view: Window | null, selector: string): number {

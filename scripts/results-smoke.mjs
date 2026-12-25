@@ -3385,6 +3385,19 @@ try {
     await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors · 103,299 rows/) })
   }
   expect((await resultsToolbarFit(page)).fold).toContain('tight')
+  // Transposed adds the long Headers label: tools fold for it before the outcome loses a word.
+  const transposeTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
+  await resize(...fullSize)
+  await transposeTool.click()
+  await expect(resultsToolbar(page).getByRole('button', { name: /^Headers/ })).toBeVisible()
+  for (const width of [1440, 1280]) {
+    await resize(width, 900)
+    await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors(?!…)/) })
+  }
+  await resize(...fullSize)
+  await transposeTool.click()
+  await expect(transposeTool).toHaveAttribute('aria-pressed', 'false')
+  await resize(1200, 900)
   await searchBox.fill('customer')
   await expect(searchCount).toHaveText(/^1 of /)
   expect(await searchTextFit(page)).toBe(true)

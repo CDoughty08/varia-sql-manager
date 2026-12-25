@@ -2006,7 +2006,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The outcome and its rows keep their room while a tool group is left to fold: availableWidth reads the room .run-status asks
    for and folds the tools to leave it. The summary gives way first, down to the outcome's icon: to Output progress and a
    notice, which come and go and so must not fold a tool, and once all have folded. A tool's label ('1 pinned', 'Spaces')
-   takes the room of its facts, but not below the width at which the outcome goes (lentRoom's summaryKeeps, the container query). Then a notice, then the search box, so
+   takes the room of its facts, never the outcome's, nor so much that only the icon is left (lentRoom's summaryKeeps, the container query). Then a notice, then the search box, so
    the output's buttons stay in view. */
 .output-toolbar:has(.results-toolbar) > .output-status { flex: 1 1e6 max-content; min-width: var(--varia-glyph-sm); }
 .output-toolbar:has(.results-toolbar) > .job-notice { flex-shrink: 1e3; }

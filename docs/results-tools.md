@@ -640,7 +640,8 @@ batches of a script of several, then the time it ended (`at 22:44:51`), the dura
 and last the rows. Its tooltip has them all. Once every group has folded it may shrink to the outcome's icon. **Output
 progress** and the notice of a finished copy take their room from the summary while they show, so no tool folds or moves
 for them. The label of a tool that is not at its default (`1 pinned`, `Spaces`, `Headers: Id`) takes the room of the
-summary's facts the same way, up to the outcome, so choosing one does not fold the toolbar while the summary has that room.
+summary's facts the same way, up to the outcome, so choosing one does not fold the toolbar while the summary has that room,
+and `Completed with errors` stays whole.
 
 While a query that showed results runs again, **Results** stays open with its tools in place, disabled until the first
 result arrives. A run that then returns no rows ends in **Messages**. The new grids open at the column widths the last

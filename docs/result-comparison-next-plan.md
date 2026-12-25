@@ -114,8 +114,7 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
   - `tests/command-catalog.test.ts` (its `keylessItems` for both menus) and `results-smoke.mjs`'s grid-menu steps (their
     clicks, and the top-level Go to Possible Match's `aria-disabled` check) follow the move. That test assigns keys
     without a menu's `when`, so `tests/menus-content.test.ts` gains a comparison grid-menu sample
-    (`fixtures/menus-context.*.txt`), pinning Comparison's S and Then Sort Descending's N, and a comparison's More
-    results tools: keyless means keyless in that static assignment, but menus assign keys at run time among the items
+    (`fixtures/menus-context.*.txt`), pinning Comparison's N, and a comparison's More results tools: keyless means keyless in that static assignment, but menus assign keys at run time among the items
     shown, and a comparison hides Choose Headers…, so there Show Change Details takes its H. Each lane that adds to More
     results tools (C2 to C6, and C5b) updates `results-toolbar-fold.test.ts`'s pinned `output.tools` list.
 - **Engine-neutral.** Commands, context keys and settings declare both providers, except Script Differences (Q4).

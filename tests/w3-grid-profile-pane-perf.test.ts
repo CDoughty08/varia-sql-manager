@@ -188,10 +188,12 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     foreignHead.appendChild(passing('output-tools', 78)).append(passing('icon-button', 26, 'data-output-progress'))
     expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 + 90 + 26 - 150))
 
-    // The summary lends a tool's label what it asks for beyond its outcome, and nothing where it has a row of its own.
+    // The summary lends a tool's label the room of its rows, never its outcome's nor what would leave its icon alone, and nothing where it has a row of its own.
     expect(lentRoom(foreignHead, roomView, 'flex')).toBe(0)
     foreignHead.append(passing('run-status', 0))
-    expect(lentRoom(foreignHead, roomView, 'flex')).toBe(150 - summaryKeeps)
+    expect(lentRoom(foreignHead, roomView, 'flex')).toBe(50)
+    const shortView = { getComputedStyle: (_: Element, part?: string) => ({ width: part === '::before' ? '60px' : '50px' }) } as unknown as Window
+    expect(lentRoom(foreignHead, shortView, 'flex')).toBe(110 - summaryKeeps)
     expect(lentRoom(foreignHead, roomView, 'grid')).toBe(0)
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
@@ -212,7 +214,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await vi.waitFor(() => expect(toolbar.dataset.fold).toBe('export layout tight view sort space show'))
     expect(scrollReads).toBe(0)
 
-    // A label in a tool is no reason to fold while the summary can lend its room: 48 px more tools, 58 to lend.
+    // A label in a tool is no reason to fold while the summary can lend its room: 48 px more tools, 50 to lend.
     status.classList.add('run-status')
     const computed = window.getComputedStyle.bind(window)
     vi.spyOn(window, 'getComputedStyle').mockImplementation((element, part) => part ? { width: part === '::before' ? '100px' : '50px' } as CSSStyleDeclaration
@@ -230,7 +232,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await vi.waitFor(() => expect(scrollReads).toBeGreaterThan(0))
     expect(toolbar.dataset.fold).toBe('')
     // Past that it folds as any other width does.
-    label = 90
+    label = 54
     space.dataset.active = 'yes'
     await vi.waitFor(() => expect(toolbar.dataset.fold).toContain('export'))
   })
