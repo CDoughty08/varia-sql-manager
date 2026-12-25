@@ -217,7 +217,7 @@
 - **Side panels that answer the first click:** in a narrow output pane, the **Cell Preview Panel**, **Column Profile** and **Pivot Results** buttons are pressed only while their panel is open over the grid, and one click opens or closes it. **Word Wrap**, **Show White Space**, **Pin** and **Selected Columns Only** now show when they are on.
 - **The keyboard stays in the results:** closing Column Profile, Cell Preview or Pivot returns you to the grid, so the arrow keys keep working.
 - **Column Profile opens at your column:** the card of the selected cell's column is in view when the panel opens, and the list stays put once you scroll it.
-- **Find in Cell Preview shows what it finds:** the search box moves the value down instead of covering it, and the number of matches shows at the panel's default width.
+- **Find in Cell Preview shows what it finds:** the search box moves the value down, each match you step to stays clear of the box, and the number of matches shows at the panel's default width.
 - **Cell Preview keeps still:** a cut or pinned value shows a **Truncated** or **Pinned** chip in the panel's bar instead of a line that pushed the value down. Click the chip for the limit, or for **Follow selection**. Column Profile's cards also stay in place when you list only the selected columns or its figures arrive.
 - **True sizes for binary values:** Cell Preview gives the stored bytes of a binary value instead of the length of its hex text, and says "first" when Varia keeps only the start of a value.
 - **Your cell stays in view:** opening Column Profile, Cell Preview or Pivot beside the grid no longer hides the selected cell.

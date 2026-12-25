@@ -35,7 +35,7 @@ export interface QueryEditorUse {
   readonly widgetHostAttribute?: string
   /** Whether Ctrl/⌘+click opens a definition Peek tab (default true; false for non-SQL viewers like Cell Preview). */
   readonly definitionLinks?: boolean
-  /** Whether Find moves the text down to make room for its box (default false): in a small viewer it would cover the text it finds. */
+  /** Whether Find keeps the text it finds clear of its box (default false): in a small viewer it would cover the text it finds. */
   readonly findAboveText?: boolean
 }
 
@@ -100,7 +100,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   })
   overflow.setAttribute('data-query-editor-id', instance.getId())
   const functionHelp = readOnly ? undefined : placeFunctionHelp(instance, overflow)
-  const findRoom = use.findAboveText ? makeFindRoom(instance, top) : undefined
+  const findRoom = use.findAboveText ? makeFindRoom(workbench.monaco, instance, top) : undefined
   if (use.widgetHostAttribute) overflow.setAttribute(use.widgetHostAttribute, '')
   const options = workbench.editorOptions.bindEditor(instance, transform)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
@@ -156,15 +156,30 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
 const findBoxHeight = 33
 
 /**
- * Keeps the text clear of Find's box while it is open. Monaco's own addExtraSpaceOnTop scrolls past the room it makes, so
- * the box would still cover the first lines of any value longer than the viewer.
+ * Keeps the text clear of Find's box while it is open. Padding moves the first lines below the box. Further down it lies
+ * over the top lines of the view, which Monaco takes for visible: Find's reveal is wrapped, so a match there (or out of
+ * view) goes to the middle of the room under the box. Monaco's own addExtraSpaceOnTop scrolls past the room it makes.
  */
-function makeFindRoom(instance: editor.IStandaloneCodeEditor, top: number): Disposable | undefined {
+function makeFindRoom(monaco: Workbench['monaco'], instance: editor.IStandaloneCodeEditor, top: number): Disposable | undefined {
   const state = instance.getContribution<Disposable & {
     getState(): { readonly isRevealed: boolean; onFindReplaceStateChange(listener: (event: { readonly isRevealed: boolean }) => void): Disposable }
   }>('editor.contrib.findController')?.getState()
-  return state?.onFindReplaceStateChange(event => {
-    if (event.isRevealed) instance.updateOptions({ padding: { top: state.isRevealed ? top + findBoxHeight : top } })
+  if (!state) return undefined
+  const covered = top + findBoxHeight
+  const reveal = instance.revealRangeInCenterIfOutsideViewport
+  instance.revealRangeInCenterIfOutsideViewport = (range, scrollType) => {
+    if (state.isRevealed) {
+      const { height, contentWidth, horizontalScrollbarHeight } = instance.getLayoutInfo(), line = instance.getOption(monaco.editor.EditorOption.lineHeight)
+      const lowest = height - (instance.getScrollWidth() > contentWidth ? horizontalScrollbarHeight : 0) - line
+      const matchTop = instance.getTopForPosition(range.startLineNumber, range.startColumn), offset = matchTop - instance.getScrollTop()
+      // In a view too short for both, the match goes as low as it can.
+      if (offset < covered || offset > lowest) instance.setScrollTop(matchTop - Math.min(lowest, Math.max(covered, (covered + lowest) / 2)), scrollType)
+    }
+    // Then Monaco's own, for the match's column.
+    reveal.call(instance, range, scrollType)
+  }
+  return state.onFindReplaceStateChange(event => {
+    if (event.isRevealed) instance.updateOptions({ padding: { top: state.isRevealed ? covered : top } })
   })
 }
 

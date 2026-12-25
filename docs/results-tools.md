@@ -175,9 +175,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   A query window with Results open can stay visible while the main window is minimized.
 - **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
   widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
-  toolbar, menu or command palette to open a panel over that query’s grid. The toolbar's button is pressed, and the menu's
-  item checked, only while that panel is open there: choosing it again turns the panel off. A click on the grid closes
-  Cell Preview, so the grid's own menu opens it again. Use the buttons to switch panels.
+  toolbar, menu or command palette to open a panel over that query’s grid. The toolbar's button is pressed only while that
+  panel is open there, and clicking it again closes the panel. **Column Profile** and **Cell Preview Panel** work the same way
+  in the menu, where they are checked, and in the palette; **Pivot Results…** there always opens the builder. A click on the
+  grid closes Cell Preview, so the grid's own menu opens it again. Use the buttons to switch panels.
   Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
   return to its button. Closing a panel that has the focus gives the focus to the grid, or to the next panel's button while
   others stay folded. Widening the group brings the panels back beside the grid at their previous widths.
@@ -218,7 +219,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   column's SQL type, line count and UTF-8 byte size (a binary value's stored bytes instead, "3 B" for `0x02FF00`; "first
   64 KB" when Varia keeps only the start), stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
   formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
-  Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down instead of covering it, and counts the matches
+  Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down and never covers the match it is on, and counts the matches
   unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
   220 to 900 px). When Column Profile and Cell Preview fit on the same side, they sit

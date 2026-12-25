@@ -1213,6 +1213,11 @@ export const cellPreviewPinned = page => cellPreview(page).getByRole('button', {
 /** Find's match count in the cell preview, and whether the first line of the value is clear of Find's box. */
 export const cellPreviewFindCount = page => cellPreview(page).locator('.find-widget .matchesCount')
 export const cellPreviewFindClear = page => cellPreview(page).evaluate(panel => panel.querySelector('.find-widget').getBoundingClientRect().bottom <= panel.querySelector('.view-line').getBoundingClientRect().top + 1)
+/** The match Find is on ("28 of 45"), once it is drawn clear of Find's box and inside the viewer; undefined until then. */
+export const cellPreviewMatchShown = page => cellPreview(page).evaluate(panel => {
+  const box = panel.querySelector('.find-widget').getBoundingClientRect(), view = panel.querySelector('.monaco-editor').getBoundingClientRect(), match = panel.querySelector('.currentFindMatch')?.getBoundingClientRect()
+  return match && match.top >= box.bottom - 1 && match.bottom <= view.bottom + 1 ? panel.querySelector('.find-widget .matchesCount').textContent : undefined
+})
 /** The pivot builder beside the grids (PivotPanel): its source, row groups, column group and values, then Build Pivot. */
 export const pivotPanel = page => outputPane(page).getByRole('complementary', { name: 'Pivot', exact: true })
 /** The builder's head facts: how many rows its source has ("100 rows", or "… as sorted and filtered"). */

@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, cellPreviewFindClear, cellPreviewFindCount, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -1822,6 +1822,23 @@ try {
   expect((await editorText()).startsWith('{\n  "items": [\n    {\n      "id": 1,\n      "name": "Item 1",\n')).toBe(true)
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
+  // Stepping through a value longer than the panel, forward and back, Find shows each match clear of its box.
+  await cell(0, 1).click()
+  await expect(cellPreview(page)).toContainText('</name>')
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await page.keyboard.insertText('<name>')
+  await expect(cellPreviewFindCount(page)).toHaveText(/^1 of \d+$/)
+  const matches = Number((await cellPreviewFindCount(page).textContent()).split(' of ')[1])
+  expect(matches).toBeGreaterThan(10)
+  for (let match = 2; match <= matches; match++) {
+    await page.keyboard.press('Enter')
+    await expect.poll(() => cellPreviewMatchShown(page)).toBe(`${match} of ${matches}`)
+  }
+  for (let match = matches - 1; match >= 1; match--) {
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => cellPreviewMatchShown(page)).toBe(`${match} of ${matches}`)
+  }
+  await page.keyboard.press('Escape')
   // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window. Closing
   // it draws the query's tab again in one task, whatever the value's size. That task takes 5 to 10 plain blocks, which came to
   // 75 ms on a slow runner.
