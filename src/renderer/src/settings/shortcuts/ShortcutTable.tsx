@@ -8,7 +8,7 @@ import { shortcutScope } from '../../../../shared/commands/scopes'
 import Icon from '../../Icon'
 import { KeyCaps } from './CaptureField'
 import type { GestureRow } from './gesture-rows'
-import { sourceTitles, type BindingRow, type BindingSource, type CommandRow } from './shortcut-draft'
+import { bindingName, sourceTitles, type BindingRow, type BindingSource, type CommandRow } from './shortcut-draft'
 import { focusFirst, isElement } from '../../core/focus'
 import type { ShortcutGroup } from './shortcuts-search'
 
@@ -101,7 +101,7 @@ export default function ShortcutTable({ groups, platform, selected, onSelect, on
       </td>
       const source = <td className="shortcuts-source-cell">
         <SourceChip source={binding?.source ?? (row.lock ? row.lock.source : 'unbound')} lock={row.lock?.reason} />
-        {binding && changed && !byPlatform && <button type="button" className="ui-button" data-control-size="dense" tabIndex={-1} aria-label={`Reset ${binding.label.text} for ${row.title}`} onClick={event => { event.stopPropagation(); reset(row, binding) }}>Reset</button>}
+        {binding && changed && !byPlatform && <button type="button" className="ui-button" data-control-size="dense" tabIndex={-1} aria-label={`Reset ${bindingName(row, binding)} for ${row.title}`} onClick={event => { event.stopPropagation(); reset(row, binding) }}>Reset</button>}
       </td>
       const cells = byPlatform
         ? allPlatforms.map(item => {

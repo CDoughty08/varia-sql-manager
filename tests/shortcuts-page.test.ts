@@ -65,6 +65,31 @@ describe('Shortcuts draft', () => {
     // Locked keys cannot be removed.
     expect(removeRule(emptyShortcutFile, ruleOf(emptyShortcutFile, 'edit.copy', 'ctrl+c'), 'win32')).toBe(emptyShortcutFile)
   })
+  it('takes F5 from the editor or the output alone, and gives either back alone', () => {
+    const scopes = (draft: ShortcutFile) => rowOf(draft, 'query.execute').bindings.filter(binding => binding.label.text === 'F5' && binding.source === 'default').map(binding => binding.scopeTitle)
+    const ruleIn = (scope: string) => rowOf(emptyShortcutFile, 'query.execute').bindings.find(binding => binding.label.text === 'F5' && binding.scope === scope)!.rule
+    const output = removeRule(emptyShortcutFile, ruleIn('queryOutput'), 'win32')
+    expect(output.bindings).toEqual([{ command: 'query.execute', key: 'f5', scope: 'queryOutput', remove: true }])
+    expect(scopes(output)).toEqual(['SQL Query Editor'])
+    const both = removeRule(output, ruleIn('queryEditor'), 'win32')
+    expect(scopes(both)).toEqual([])
+    expect(scopes(restoreRule(both, ruleIn('queryOutput'), 'win32'))).toEqual(['Query Output'])
+    // A removal from before the output had the key takes both, and each comes back by itself.
+    const old = file([{ command: 'query.execute', key: 'f5', remove: true }])
+    expect(scopes(old)).toEqual([])
+    const editor = restoreRule(old, ruleIn('queryEditor'), 'win32')
+    expect(scopes(editor)).toEqual(['SQL Query Editor'])
+    expect(restoreRule(editor, ruleIn('queryOutput'), 'win32').bindings).toEqual([])
+    // Another command takes F5 in the grid, in the editor, or by an import: Execute keeps it elsewhere.
+    for (const scope of ['resultsGrid', 'global'] as const) {
+      const taken = assignShortcut(emptyShortcutFile, 'file.new', chords('f5'), scope, 'win32', verdictFor(emptyShortcutFile, 'file.new', chords('f5'), scope, 'win32').conflicts)
+      expect(effectiveRules('win32', taken).problems).toEqual([])
+      expect(scopes(taken), scope).toEqual(['SQL Query Editor', 'Query Output'])
+    }
+    const { conflicts } = verdictFor(emptyShortcutFile, 'file.new', chords('f5'), 'queryEditor', 'win32')
+    expect(scopes(assignShortcut(emptyShortcutFile, 'file.new', chords('f5'), 'queryEditor', 'win32', conflicts))).toEqual(['Query Output'])
+    expect(scopes(mergeImport(emptyShortcutFile, file([{ command: 'file.new', key: 'f5', scope: 'queryEditor' }]), 'win32'))).toEqual(['Query Output'])
+  })
   it('reassigns a conflicting key by removing it from the other command, or offers a narrower scope', () => {
     const verdict = verdictFor(emptyShortcutFile, 'file.saveAs', chords('ctrl+u'), 'global', 'win32')
     expect(verdict.verdict).toBe('conflict')
@@ -361,6 +386,17 @@ describe('Shortcuts page', () => {
     expect(capture.value).toBe('')
     // The row's Reset drops the staged entry.
     await click(button('Reset Ctrl+Shift+E for Save As…'))
+    expect(latest.bindings).toEqual([])
+  })
+  it('names the scope at the buttons of a key the command has twice', async () => {
+    await render()
+    await search('query.execute')
+    await click(row('query.execute'))
+    expect([button('Remove F5'), !!button('Remove F5 (SQL Query Editor)'), !!button('Remove Ctrl+Enter')]).toEqual([undefined, true, true])
+    await click(button('Remove F5 (Query Output)'))
+    expect(latest.bindings).toEqual([{ command: 'query.execute', key: 'f5', scope: 'queryOutput', remove: true }])
+    expect(!!button('Restore F5 (Query Output)')).toBe(true)
+    await click(button('Reset F5 (Query Output) for Execute'))
     expect(latest.bindings).toEqual([])
   })
   it('keeps the focus beside a control its own action takes away or disables', async () => {

@@ -15,7 +15,7 @@ import {
 } from '../core/pixi-canvas'
 import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, card, fit, intersects, resizeCamera, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
+import { SpatialIndex, card, fit, fittedIndex, intersects, resizeCamera, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
@@ -191,7 +191,7 @@ export class PlanCanvas {
         this.camera = camera
         this.options.cameraChanged({ ...camera }, true)
       },
-      onResize: (width, height) => { if (this.sizeChanged && width > 1 && height > 1 && this.camera.fitted !== undefined) this.fit(this.camera.fitted === 'batch' ? undefined : this.camera.fitted, true) },
+      onResize: (width, height) => { if (this.sizeChanged && width > 1 && height > 1 && this.camera.fitted !== undefined) { this.refit(); this.host.requestRehydrate() } },
       onInitialized: () => { if (!this.cameraRequested) this.fit() },
       onSuspend: () => { this.dismissHover(); this.clearInteractiveZoom() },
       onDraw: () => this.draw(),
@@ -218,7 +218,7 @@ export class PlanCanvas {
   /** Fit, zoom and reveal derive the camera from the measured viewport, so before initialization they do not count as requests. */
   private moveCamera(camera: PlanCamera, notify = true, resized?: true): boolean {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return false
-    if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.scale === camera.scale && this.camera.fitted === camera.fitted) return true
+    if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.scale === camera.scale && sameFit(this.camera.fitted, camera.fitted)) return true
     this.dismissHover()
     this.camera = { ...camera, scale: Math.max(0.00001, Math.min(3, camera.scale)) }
     if (notify) { if (resized) this.options.cameraChanged({ ...this.camera }, resized); else this.options.cameraChanged({ ...this.camera }) }
@@ -279,8 +279,13 @@ export class PlanCanvas {
     this.host.requestRehydrate()
   }
   private fitTo(statement?: number, resized?: true): void {
-    const bounds = statement === undefined ? this.options.layout.bounds : this.options.layout.statements[statement] ?? this.options.layout.bounds
-    this.moveCamera({ ...fit(bounds, this.width, this.height), fitted: statement ?? 'batch' }, true, resized)
+    const entry = statement === undefined ? undefined : this.options.statements[statement], bounds = statement === undefined ? undefined : this.options.layout.statements[statement]
+    this.moveCamera({ ...fit(bounds ?? this.options.layout.bounds, this.width, this.height), fitted: entry && bounds ? { id: entry.id, text: entry.text } : 'batch' }, true, resized)
+  }
+  /** A live plan or an edited document can put the fitted statement elsewhere, also while no canvas shows it. When it is gone, the whole batch is what is left to fit. */
+  private refit(): void {
+    const { fitted } = this.camera, statement = typeof fitted === 'object' ? fittedIndex(fitted, this.options.statements) : -1
+    this.fitTo(statement < 0 ? undefined : statement, true)
   }
   zoom(factor: number): void {
     this.moveCamera(zoomAt(this.camera, this.width / 2, this.height / 2, factor))
@@ -352,7 +357,6 @@ export class PlanCanvas {
   }
   /** Swaps layout and statements in place, preserving the WebGL context and selection. A fitted plan is fitted again; a camera moved by hand stays. */
   setLayout(layout: PlanLayout, statements: readonly PlanStatement[]): void {
-    const { fitted } = this.camera, fittedId = typeof fitted === 'number' ? this.options.statements[fitted]?.id : undefined
     this.options.layout = layout
     this.options.statements = statements
     this.index = new SpatialIndex(layout.nodes)
@@ -370,11 +374,7 @@ export class PlanCanvas {
       if (next && next.x === this.hovered.x && next.y === this.hovered.y && next.width === this.hovered.width && next.height === this.hovered.height) this.hovered = next
       else this.dismissHover()
     }
-    if (fitted !== undefined && this.width > 1 && this.height > 1) {
-      // A live plan can put statements before the fitted one. When that one is gone, the whole batch is what is left to fit.
-      const statement = statements.findIndex(entry => entry.id === fittedId)
-      this.fitTo(statement < 0 ? undefined : statement, true)
-    }
+    if (this.camera.fitted !== undefined && this.width > 1 && this.height > 1) this.refit()
     this.invalidate()
   }
   private buildOverview(layout: PlanLayout): { x: number; y: number }[] {

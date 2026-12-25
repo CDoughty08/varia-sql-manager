@@ -13,6 +13,7 @@ import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
 import type { PlanSource } from '../src/renderer/src/plans/sources'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/catalog'
+import type { PlanCamera } from '../src/renderer/src/plans/geometry'
 import { planLimits, type PlanDocument } from '../src/shared/plans'
 import { stylesheetRules } from './fixtures/css-rules'
 
@@ -773,6 +774,40 @@ it.each([false, true])('keeps a growing live sample admitted beside a peer (expl
     expect(localHost.textContent).not.toContain('Plan paused')
     expect(preparation.mounted.stats.nodes).toBe(13)
   } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+})
+
+it('keeps a comparison\'s new fit when its inputs collapse, and follows the camera the host names next', async () => {
+  const localHost = document.createElement('div'), localRoot = createRoot(localHost), content = { statements: [{ ...model.statements[0], id: 's', sourceKey: 'document',
+    nodes: [model.statements[0].nodes[0], { ...model.statements[0].nodes[0], id: 'child', nodeId: '1', parentId: 'n' }] }], notices: [] }
+  document.body.append(localHost)
+  const local = createRef<PlanViewerHandle>(), cameraChanged = vi.fn(), preparation = new PlanPreparationCache()
+  const localWorkbench = { ...workbench, planPreparation: preparation } as unknown as Workbench
+  const before = { x: 1, y: 2, scale: 0.4, fitted: 'batch' as const }, refit = { x: 5, y: 6, scale: 0.9, fitted: 'batch' as const }
+  vi.stubGlobal('Worker', LayoutWorker)
+  const show = (camera: PlanCamera) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'compared', scope: 'compared', visible: true, transient: true,
+    prepared: content, controllerRef: local, navigation: { selected: 'n', camera, select() {}, cameraChanged } }) })))
+  try {
+    await show(before)
+    await act(async () => mocks.observe?.(true))
+    await vi.waitFor(() => expect(mocks.canvas.mock.lastCall?.[0].camera).toEqual(before))
+    mocks.restore.mockClear(); mocks.setLayout.mockClear()
+    // The canvas fits the smaller graph, which the host hears without rendering.
+    mocks.setLayout.mockImplementation(() => mocks.canvas.mock.lastCall?.[0].cameraChanged(refit, true))
+    await act(async () => Array.from(localHost.querySelectorAll('button')).find(entry => entry.getAttribute('aria-label') === 'Collapse inputs')!.click())
+    await vi.waitFor(() => expect(mocks.setLayout).toHaveBeenCalledOnce())
+    expect(cameraChanged).toHaveBeenCalledExactlyOnceWith(refit, true)
+    expect(mocks.restore).not.toHaveBeenCalled()
+    expect(local.current?.getCamera()).toEqual(refit)
+    const next = { x: 7, y: 8, scale: 1 }
+    await show(next)
+    expect(mocks.restore).toHaveBeenCalledExactlyOnceWith(next)
+    expect(local.current?.getCamera()).toEqual(next)
+  } finally {
+    mocks.setLayout.mockReset()
     await act(async () => localRoot.unmount())
     preparation.dispose()
     localHost.remove()

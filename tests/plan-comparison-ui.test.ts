@@ -119,16 +119,17 @@ it('fits only the plan last fitted again when the panes are resized, and shows t
   await render(); await click('Compare selected plans')
   await act(async () => MatchingWorker.instances[0].complete())
   const changed = (side: number, camera: PlanCamera, resized?: true) => act(async () => { if (resized) viewers.navigation[side]!.cameraChanged!(camera, resized); else viewers.navigation[side]!.cameraChanged!(camera) })
+  const fitted = { id: 'left:s', text: 'SELECT 1' }
   const forget = () => { viewers.restored[0].mockClear(); viewers.restored[1].mockClear() }
   // Statement 1 of the left plan is another statement on the right, so the right one gets the place without the mark.
-  await changed(0, { x: 1, y: 2, scale: 0.5, fitted: 0 })
+  await changed(0, { x: 1, y: 2, scale: 0.5, fitted })
   expect(viewers.restored[1]).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 2, scale: 0.5 })
   expect(viewers.cameras[1]).not.toHaveProperty('fitted')
   // Differences opens: whichever pane is resized last, both show the left plan's new fit.
   const left = { x: 3, y: 4, scale: 0.3 }
   for (const order of [[0, 1], [1, 0]]) {
     forget()
-    for (const side of order) await changed(side, side === 0 ? { ...left, fitted: 0 } : { x: 9, y: 9, scale: 0.5 }, true)
+    for (const side of order) await changed(side, side === 0 ? { ...left, fitted } : { x: 9, y: 9, scale: 0.5 }, true)
     expect(viewers.restored[0]).not.toHaveBeenCalled()
     expect(viewers.cameras[1]).toEqual(left)
   }
@@ -139,7 +140,7 @@ it('fits only the plan last fitted again when the panes are resized, and shows t
   expect(viewers.restored[1]).not.toHaveBeenCalled()
   // Its graph is back and fitted to the pane it now has.
   viewers.graphs[0] = true
-  await changed(0, { ...left, fitted: 0 }, true)
+  await changed(0, { ...left, fitted }, true)
   expect(viewers.restored[1]).toHaveBeenCalledExactlyOnceWith(left)
   // Moved by hand, neither is fitted: each pane keeps its own middle.
   await changed(1, { x: 5, y: 6, scale: 1 })

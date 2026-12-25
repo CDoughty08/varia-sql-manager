@@ -44,7 +44,8 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   statement or the whole batch.
 - A plan opens fitted to its pane and is fitted again whenever the pane changes size or the graph does, as when you collapse
   inputs, until you pan or zoom. From then on
-  a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on.
+  a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on. A fitted statement
+  is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
   assistive technology even when edge labels are hidden at low zoom. Its rows expose selection, position and expansion
   state.

@@ -18,6 +18,7 @@ open **Details** to check affected layouts and **Results guide** for the new con
 second monitor, move the query there.
 
 - **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F5** runs the query again while the focus is anywhere in its output, such as after a click on its text or a blank part.
+  An F5 shortcut of your own goes first there. **Options › Environment › Shortcuts** lists this one with the scope **Query Output**; removing it keeps F5 in the editor.
   **F6** moves focus between that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
   An ordinary run opens output when it starts. If you hide output during the run, it opens again on completion
   without changing your active tab or window.

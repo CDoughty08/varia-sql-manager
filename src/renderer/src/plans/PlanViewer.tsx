@@ -528,6 +528,13 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     return () => { disposed = true; canvas.current?.dispose(); canvas.current = undefined }
   }, [identity, scope, graphActive, retry, hasLayout, released])
   useEffect(() => { canvas.current?.setLiveTelemetry?.(liveRunning) }, [liveRunning])
+  // Before the layout, and only when the host names another camera: a new layout fits a fitted plan again, and the camera of the
+  // host's last render is the one before that.
+  useEffect(() => {
+    const value = navigation?.camera
+    if (!value) return
+    camera.current = value; zoomStore.set(value.scale); canvas.current?.restoreCamera(value)
+  }, [navigation?.camera])
   useEffect(() => {
     if (!content.layout || !canvas.current) return
     canvas.current.setLayout(content.layout, layoutRef.current.statements)
@@ -555,11 +562,6 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     const entry = statements.find(entry => entry.id === navigation.statement)
     if (entry) setStatement({ id: entry.id, sourceKey: entry.sourceKey })
   }, [navigation?.statement, statements])
-  useEffect(() => {
-    const value = navigation?.camera
-    if (!value) return
-    camera.current = value; zoomStore.set(value.scale); canvas.current?.restoreCamera(value)
-  }, [navigation?.camera, content.layout])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])

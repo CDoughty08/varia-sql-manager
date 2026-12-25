@@ -63,7 +63,7 @@ vi.mock('pixi.js', async original => {
 vi.mock('../src/renderer/src/core/windows', () => ({ observeResize: () => ({ dispose() {} }), observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window, windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) } }))
 import { PlanCanvas, minimapRoom, minimapSize } from '../src/renderer/src/plans/PlanCanvas'
-import { fit } from '../src/renderer/src/plans/geometry'
+import { fit, type PlanCamera } from '../src/renderer/src/plans/geometry'
 
 it('restores a linked camera during initialization without emitting camera changes', async () => {
   const root = document.createElement('div'), changed = vi.fn(), frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
@@ -619,10 +619,10 @@ it('M1: dims non-matching operator labels and highlights matching operators when
 
 it('fits the plan again as its pane is resized, until it is panned or zoomed', async () => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
-  const root = document.createElement('div'), changed = vi.fn(), layout = layoutPlans([largePlan(20), largePlan(6)])
+  const root = document.createElement('div'), changed = vi.fn(), statements = [seeks(largePlan(20)), { ...seeks(largePlan(6)), id: 'b' }], layout = layoutPlans(statements)
   let width = 600, height = 100
   Object.defineProperty(root, 'clientWidth', { get: () => width }); Object.defineProperty(root, 'clientHeight', { get: () => height })
-  const canvas = new PlanCanvas({ root, statements: [], layout, colors, select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  const canvas = new PlanCanvas({ root, statements, layout, colors, select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   const resize = (nextWidth: number, nextHeight: number) => { width = nextWidth; height = nextHeight; canvas.resize() }
   try {
     await Promise.resolve(); await Promise.resolve()
@@ -635,7 +635,7 @@ it('fits the plan again as its pane is resized, until it is panned or zoomed', a
     // A fitted statement stays that statement.
     canvas.fit(1)
     resize(700, 300)
-    expect(canvas.getCamera()).toEqual({ ...fit(layout.statements[1], 700, 300), fitted: 1 })
+    expect(canvas.getCamera()).toEqual({ ...fit(layout.statements[1], 700, 300), fitted: { id: 'b', text: statements[1].text } })
     canvas.pan(10, 0)
     const panned = canvas.getCamera()
     expect(panned.fitted).toBeUndefined()
@@ -679,7 +679,7 @@ it('fits a fitted plan again when its graph changes, and leaves one moved by han
     // A fitted statement is followed to its new place. Without it, the whole batch is shown.
     canvas.fit(0)
     canvas.setLayout(both, [b, a])
-    expect(canvas.getCamera()).toEqual({ ...fit(both.statements[1], 600, 300), fitted: 1 })
+    expect(canvas.getCamera()).toEqual({ ...fit(both.statements[1], 600, 300), fitted: { id: a.id, text: a.text } })
     canvas.setLayout(layoutPlans([b]), [b])
     expect(canvas.getCamera()).toEqual({ ...fit(layoutPlans([b]).bounds, 600, 300), fitted: 'batch' })
     canvas.pan(10, 0)
@@ -687,6 +687,31 @@ it('fits a fitted plan again when its graph changes, and leaves one moved by han
     canvas.setLayout(both, [b, a])
     expect(canvas.getCamera()).toEqual(panned)
   } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('finds a fitted statement again when a new canvas starts from the saved camera', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const statement = (id: string, text: string, nodes: number) => ({ ...seeks(largePlan(nodes)), id, text })
+  const reopened = async (statements: ReturnType<typeof statement>[], fitted: PlanCamera['fitted']) => {
+    const root = document.createElement('div'), layout = layoutPlans(statements)
+    Object.defineProperty(root, 'clientWidth', { value: 600 }); Object.defineProperty(root, 'clientHeight', { value: 300 })
+    const canvas = new PlanCanvas({ root, statements, layout, colors, camera: { x: 1, y: 2, scale: 0.5, fitted }, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+    await Promise.resolve(); await Promise.resolve()
+    const { fitted: mark, ...camera } = canvas.getCamera()
+    canvas.dispose()
+    return { mark, at: layout.statements.findIndex(bounds => JSON.stringify(fit(bounds, 600, 300)) === JSON.stringify(camera)), batch: JSON.stringify(fit(layout.bounds, 600, 300)) === JSON.stringify(camera) }
+  }
+  try {
+    // A live plan put a statement before it.
+    expect(await reopened([statement('a', 'SELECT 1', 4), statement('b', 'SELECT 2', 9)], { id: 'b', text: 'SELECT 2' })).toEqual({ mark: { id: 'b', text: 'SELECT 2' }, at: 1, batch: false })
+    // The first statement was deleted from a document, which numbers its statements: s1 is another one now.
+    expect(await reopened([statement('s0', 'SELECT 2', 9), statement('s1', 'SELECT 3', 14)], { id: 's1', text: 'SELECT 2' })).toEqual({ mark: { id: 's0', text: 'SELECT 2' }, at: 0, batch: false })
+    // A live plan learned the statement's text.
+    expect(await reopened([statement('a', 'SELECT 1', 4), statement('b', 'SELECT 2', 9)], { id: 'b', text: '' })).toEqual({ mark: { id: 'b', text: 'SELECT 2' }, at: 1, batch: false })
+    // It is gone, or two others could be it.
+    expect(await reopened([statement('s0', 'SELECT 1', 4), statement('s1', 'SELECT 3', 14)], { id: 's1', text: 'SELECT 2' })).toEqual({ mark: 'batch', at: -1, batch: true })
+    expect(await reopened([statement('s0', 'SELECT 2', 4), statement('s1', 'SELECT 2', 14)], { id: 's2', text: 'SELECT 2' })).toEqual({ mark: 'batch', at: -1, batch: true })
+  } finally { frames.mockRestore() }
 })
 
 it('shows the minimap only in a canvas with room for it, and while part of the plan is out of view', async () => {

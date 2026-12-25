@@ -59,6 +59,13 @@ describe('validateShortcut', () => {
     expect(global).toMatchObject({ verdict: 'shadow', message: 'Properties overrides this in the Table Designer.' })
     expect(global.shadows.map(shadow => [shadow.rule.command, shadow.overrides])).toEqual([['tableDesigner.properties', false]])
   })
+  it('lets any scope take the output\'s F5, and says whose it is', () => {
+    const grid = check({ command: 'file.new', key: 'f5', scope: 'resultsGrid' })
+    expect(grid.conflicts.map(rule => rule.command)).not.toContain('query.execute')
+    const free = removing('win32', ...grid.conflicts.map(rule => ({ command: rule.command, key: 'f5', remove: true as const })))
+    expect(check({ command: 'file.new', key: 'f5', scope: 'resultsGrid' }, 'win32', free)).toMatchObject({ verdict: 'shadow', message: 'In the Results Grid this overrides Execute (Query Output).', conflicts: [] })
+    expect(check({ command: 'file.new', key: 'f5' }).shadows.map(shadow => [shadow.rule.command, scopeOfWhen(shadow.rule.whenSource).id, shadow.overrides])).toContainEqual(['query.execute', 'queryOutput', true])
+  })
   it('lets a command’s key reach a wider scope, but not repeat where it already works', () => {
     expect(check({ command: 'query.execute', key: 'mod+e' })).toMatchObject({ verdict: 'ok', rule: { command: 'query.execute', chords: ['ctrl+e'] } })
     expect(check({ command: 'query.execute', key: 'mod+e' }).rule?.when).toBeUndefined()
@@ -75,8 +82,8 @@ describe('validateShortcut', () => {
     const save = check({ command: 'file.new', key: 'mod+s', scope: 'resultsGrid' })
     expect(save.conflicts.map(rule => rule.command)).toEqual(['output.saveResultsAs'])
     expect(save.narrowerScopes).toEqual([])
-    // Custom clauses are not presets, so they never shadow: a Global F5 conflicts with Execute's F5 in the output, the SSIS documents' F5, Job History's and Peek's.
-    expect(check({ command: 'file.new', key: 'f5' }).conflicts.map(rule => [rule.command, scopeOfWhen(rule.whenSource).id])).toEqual([['query.execute', 'custom'], ['ssis.refreshOperations', 'custom'], ['agent.refreshJobs', 'custom'], ['agent.refreshFleetJobs', 'custom'], ['bigquery.refreshJobs', 'custom'], ['ssis.refreshProperties', 'custom'], ['peek.refresh', 'custom']])
+    // Custom clauses are not presets, so they never shadow: a Global F5 conflicts with the SSIS documents' F5, Job History's and Peek's.
+    expect(check({ command: 'file.new', key: 'f5' }).conflicts.map(rule => [rule.command, scopeOfWhen(rule.whenSource).id])).toEqual([['ssis.refreshOperations', 'custom'], ['agent.refreshJobs', 'custom'], ['agent.refreshFleetJobs', 'custom'], ['bigquery.refreshJobs', 'custom'], ['ssis.refreshProperties', 'custom'], ['peek.refresh', 'custom']])
     expect(check({ command: 'file.new', key: 'mod+k mod+k', scope: 'queryEditor' }).conflicts.map(rule => rule.command)).toEqual(['edit.toggleBookmark'])
   })
   it('refuses with a reason', () => {
@@ -128,7 +135,7 @@ describe('validateShortcut', () => {
       // Against the catalogue without the rule itself, its own key comes back as it was: allowed, never refused.
       const others = defaultRules(platform).filter(other => other !== rule)
       const scope = rule.bridge ? 'queryEditor' : scopeOfWhen(rule.whenSource).id
-      if (scope === 'custom') continue
+      if (scope === 'custom' || scope === 'queryOutput') continue
       const key = rule.chords.join(' ')
       const verdict = check({ command: rule.command, key, scope }, platform, others)
       expect(verdict.verdict, `${platform} ${rule.command} ${key}`).not.toBe('refused')
