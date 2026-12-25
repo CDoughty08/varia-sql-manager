@@ -54,6 +54,17 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
   })
 
+  it('mounts nothing between the toolbar and the column grid in TableDesigner.tsx', () => {
+    const designer = read('src', 'renderer', 'src', 'designer', 'TableDesigner.tsx')
+    const between = sliceBetween(designer, '<Toolbar id=', '<div className="table-designer-main">', 'TableDesigner.tsx')
+    expect(between.slice(between.indexOf('/>') + 2).trim()).toBe('')
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/\n\.table-designer-status \{[^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/)
+    // The state's label shrinks rather than running past a narrow group's edge.
+    expect(css).toMatch(/\n\.state-chip-trigger\.table-designer-chip \{ flex: 0 1 auto;/)
+    expect(css).toMatch(/\n\.table-designer-chip > span:last-child \{[^}]*overflow: hidden; text-overflow: ellipsis;/)
+  })
+
   it('mounts no flow-level QuerySizeWarning above Monaco in EditorArea.tsx', () => {
     const editorAreaSrc = read('src', 'renderer', 'src', 'editor-groups', 'EditorArea.tsx')
     expect(editorAreaSrc).not.toContain('<QuerySizeWarning')

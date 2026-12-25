@@ -46,7 +46,7 @@ describe('shared control styles', () => {
   it('shows what the person stopped in the warning color, and information in the color of information', () => {
     for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
       expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')
-    for (const selector of ['.object-dialog-message.stopped', '.table-designer-bar.warning']) expect(value(selector, 'background'), selector).toBe('var(--varia-banner-warningBackground)')
+    expect(value('.object-dialog-message.stopped', 'background')).toBe('var(--varia-banner-warningBackground)')
     expect(value('.object-dialog-message.info', 'background')).toBe('var(--varia-statusPill-infoBackground)')
     expect(value('.object-dialog-message.info', 'color')).toBe('var(--varia-statusPill-infoForeground)')
   })

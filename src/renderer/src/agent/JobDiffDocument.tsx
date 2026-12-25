@@ -10,7 +10,7 @@ import {
 import type { StatusTone } from '../../../shared/theme/tones'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
 import EnvironmentTag from '../EnvironmentTag'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
@@ -130,11 +130,7 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     langRef.current = snapshot.language
     diffRef.current = diffEditor
 
-    // Commands that fit the pane have nothing to scroll: without its slider the overview is only the marks, not a gray block.
-    const modified = diffEditor.getModifiedEditor()
-    const overview = () => { host.toggleAttribute('data-fits', modified.getScrollHeight() <= modified.getLayoutInfo().height) }
-    const scrolled = modified.onDidScrollChange(overview), laidOut = modified.onDidLayoutChange(overview)
-    overview()
+    const overview = markWhenItFits(diffEditor, host)
 
     const unsubOptions = workbench.editorOptions.subscribe(() => {
       if (disposed) return
@@ -153,8 +149,7 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     return () => {
       disposed = true
       unsubOptions()
-      scrolled.dispose()
-      laidOut.dispose()
+      overview.dispose()
       modelsRef.current = undefined
       langRef.current = undefined
       diffRef.current = undefined
