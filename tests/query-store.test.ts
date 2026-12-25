@@ -2087,17 +2087,17 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const openedTargets: Array<[string, string, string]> = []
     let quickPickOpts: { items: unknown; onDidAccept?: (item: { id: string }) => void } | undefined
     let selectedNode: unknown
+    const focusActive = vi.fn()
     const disposeContrib = queryStoreContribution({
       commands: { register: (_id: string, spec: { run: (args?: unknown) => void }) => { handler = spec.run; return { dispose: () => {} } } } as never,
       queryStore: { open: (c: string, db: string, view: string) => { openedTargets.push([c, db, view]); return 'doc' } } as never,
       explorer: { getSnapshot: () => ({ selected: 'sel' }), menuNode: () => selectedNode } as never,
-      documents: { active: { connectionId: connId, database: 'master' } } as never,
+      documents: { active: { connectionId: connId, database: 'master' }, focusActive } as never,
       connections: {
         getSnapshot: () => [{ id: connId, server: 'sql01', database: 'master', providerId: 'sqlserver' }],
         isLiveSqlServer: (id: string) => id === connId,
         isLive: (id: string) => id === connId
       } as never,
-      notifications: { notify: vi.fn() } as never,
       quickInput: { show: (opts: typeof quickPickOpts) => { quickPickOpts = opts } } as never,
       databaseList: {
         getSnapshot: () => new Map([[connId, [
@@ -2124,6 +2124,8 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     expect(pickItems.map(i => i.id)).toEqual(['SalesDb'])
     quickPickOpts!.onDidAccept?.(pickItems[0])
     expect(openedTargets).toEqual([[connId, 'SalesDb', 'regressed']])
+    // Each opened dashboard took the focus.
+    expect(focusActive).toHaveBeenCalledTimes(2)
     disposeContrib.dispose()
   })
 })

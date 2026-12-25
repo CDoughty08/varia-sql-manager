@@ -5258,7 +5258,10 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 @container pivot-panel (max-height: 200px) { .pivot-aside { display: none; } }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
-.help-home, .help-prose { font-size: var(--varia-size-md); }
+.help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
+/* A guide is read as a page: its title, its section titles and its text go down in size in that order. */
+[data-help-guide] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
+[data-help-guide] .document-section-title { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-home { max-width: 72em; margin: 0 auto; padding: var(--varia-space-5); }
 .help-intro p { margin: var(--varia-space-2) 0; max-width: 72em; }
 .help-intro h2 { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
@@ -5270,11 +5273,13 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-card strong { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-card span { line-height: var(--varia-line-md); }
 .help-card-open { margin-top: auto; color: var(--varia-foreground); }
-.help-prose { max-width: 72em; line-height: var(--varia-line-md); }
+.help-prose { max-width: 72em; }
 .help-prose p { margin: 0 0 var(--varia-space-4); }
 .help-prose li { margin-bottom: var(--varia-space-3); }
 .help-reference { display: inline; overflow-wrap: anywhere; }
-.help-reference button { white-space: normal; border-color: var(--varia-panel-border); }
+.help-reference button { white-space: normal; }
+.help-reference button:not(.link-button) { border-color: var(--varia-panel-border); }
+.help-reference .link-button { font-weight: 600; text-align: start; overflow-wrap: anywhere; }
 .help-sample { margin: var(--varia-space-5) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); }
 .help-sample figcaption { font-weight: 600; margin-bottom: var(--varia-space-4); }
 .help-sample label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); }
@@ -5309,13 +5314,16 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-hero-foot { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
 .help-ssis-stack { display: flex; flex-direction: column; gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
 .help-ssis-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
-.help-ssis-trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
-.help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; }
+/* Wide enough for the environment matrix; a third card beside two takes a row of its own. */
+.help-ssis-trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28em), 1fr)); gap: var(--varia-space-4); margin: var(--varia-space-4) 0; }
+.help-ssis-trio > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.help-ssis-card { margin: var(--varia-space-4) 0; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; container: help-ssis-card / inline-size; }
 .help-ssis-split > .help-ssis-card, .help-ssis-trio > .help-ssis-card, .help-ssis-stack > .help-ssis-card { margin: 0; }
 .help-ssis-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .help-ssis-card-title { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
 .help-ssis-legend { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
-.help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; }
+.help-ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; min-width: 0; max-width: 100%; overflow-wrap: break-word; }
+.help-ssis-pill > [data-icon], .help-ssis-node-head > [data-icon] { flex: none; }
 .help-ssis-pill.is-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .help-ssis-pill.is-info { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .help-ssis-pill.is-warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
@@ -5346,11 +5354,12 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-node { display: flex; flex-direction: column; gap: var(--varia-space-0); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-tile-background); }
 .help-ssis-node.is-accent { border-color: var(--varia-focusBorder); }
 .help-ssis-node.is-compact { padding: var(--varia-space-1) var(--varia-space-2); }
-.help-ssis-node-head { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
+.help-ssis-node-head { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-sm); }
+.help-ssis-node-head strong { min-width: 0; overflow-wrap: anywhere; }
 .help-ssis-node-meta { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .help-ssis-edge-row { display: flex; justify-content: center; }
 .help-ssis-branch-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-2); }
-.help-ssis-branch { display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); }
+.help-ssis-branch { min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); }
 .help-ssis-inline-toggle { display: inline-flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .help-ssis-inline-toggle button { font-size: var(--varia-size-xs); border-color: var(--varia-panel-border); }
 .help-ssis-inline-toggle button[aria-pressed="true"] { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: var(--varia-button-background); transition: none; }
@@ -5366,9 +5375,15 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-hop-connector { display: flex; justify-content: center; color: var(--varia-descriptionForeground); }
 .help-ssis-steps-3 { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: var(--varia-space-2); }
 .help-ssis-step-box { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
-.help-ssis-step-box p { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.help-ssis-step-box p { margin: 0; overflow-wrap: anywhere; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .help-ssis-step-head { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
 .help-ssis-step-arrow { display: flex; align-items: center; justify-content: center; color: var(--varia-descriptionForeground); }
+/* A narrow card puts the steps under one another, and the toolbox above its canvas. */
+@container help-ssis-card (max-width: 560px) {
+  .help-ssis-steps-3 { grid-template-columns: minmax(0, 1fr); }
+  .help-ssis-step-arrow > [data-icon] { rotate: 90deg; }
+}
+@container help-ssis-card (max-width: 460px) { .help-ssis-designer-mini { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-mini-code { display: block; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
 .help-ssis-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-3); margin: 0; }
 .help-ssis-compare-cell { padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); }
@@ -5403,6 +5418,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .help-ssis-gantt-stat { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .help-ssis-problems { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .help-ssis-problem-row { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-xs); }
+.help-ssis-problem-row > .help-ssis-pill { flex: none; }
+.help-ssis-problem-row > :not(.help-ssis-pill) { min-width: 0; overflow-wrap: anywhere; }
 .help-ssis-mode-pills { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .help-ssis-diff-mini { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-xs); }
 .help-ssis-diff-prop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }

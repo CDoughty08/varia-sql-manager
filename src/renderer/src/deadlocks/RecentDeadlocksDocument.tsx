@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { grantStatement, serverStatePermission } from '../../../shared/activity/catalog'
 import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { windows } from '../core/windows'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
@@ -38,6 +39,16 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   }, [files])
 
   const entries = state?.listResult?.entries ?? []
+  // The tab opens before its events are read, with the focus on a header button: they take it as they arrive, unless the
+  // user has pressed something meanwhile.
+  const waiting = useRef<number | undefined>(state?.listResult ? undefined : windows.inputRevision)
+  const read = !!state?.listResult
+  useLayoutEffect(() => {
+    if (!read || waiting.current === undefined) return
+    const untouched = waiting.current === windows.inputRevision
+    waiting.current = undefined
+    if (untouched && documents.getSnapshot().activeId === documentId) documents.focusActive()
+  }, [documentId, documents, read])
   const handleListKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!state || !entries.length) return
     const index = entries.findIndex(e => e.id === state.selectedId)

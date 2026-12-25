@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { commandIds } from '../src/shared/commands/catalog'
 import { defaultRules, resolveKeybinding, type Platform } from '../src/shared/commands/keybindings'
@@ -11,7 +11,7 @@ import { defaultSettings, settingKeys } from '../src/shared/settings/catalog'
 import { defaultTierBDisplayName } from '../src/shared/ssis-studio/scripts'
 import { HelpService } from '../src/renderer/src/help/HelpService'
 import HelpDocument, { guideLoaders } from '../src/renderer/src/help/HelpDocument'
-import { GuideAction } from '../src/renderer/src/help/References'
+import { CommandRef, GestureRef, GuideAction, SettingRef } from '../src/renderer/src/help/References'
 import { BigQueryResultsSample, MultiServerSample, SsisStudioWorkflowSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome, ssisStudioSampleSummary } from '../src/renderer/src/help/Samples'
 import {
   SsisAnalyzeTrioVisual,
@@ -363,6 +363,25 @@ describe('contextual references', () => {
     expect(lessonCommand('ssisStudio.compareGitDiff', 'win32', defaultSettings).path).toBe('SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR…')
     expect(lessonCommand('ssisCanvas.attachDataViewer', 'win32', defaultSettings).path).toBe('SSIS Canvas context menu › Attach Data Viewer')
     expect(settingValueLabel('queryResults.grid.copyColumnHeaders', { ...defaultSettings, 'queryResults.grid.copyColumnHeaders': true })).toBe('On')
+  })
+})
+
+describe('references in guide text', () => {
+  it('keep a sentence whole: a setting and a gesture are links, and a command without a key says nothing about keys', () => {
+    const fixture = { ...workbenchFixture(), platform: 'win32' as const }
+    try {
+      const render = (child: ReactElement) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: child }))
+      const inline = render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders' }))
+      expect(inline).toMatch(/<button type="button" class="link-button" title="Open Options › [^"]+">Include column headers when copying the results: Off<\/button><\/span>$/)
+      expect(inline).not.toContain('Open this Options page')
+      // A setting on a line of its own has room for the page's path and a button.
+      expect(render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders', ownLine: true }))).toContain('aria-label="Open this Options page for Include column headers when copying the results"')
+      expect(render(createElement(GestureRef, { id: 'grid.addToSelection' }))).toMatch(/<button type="button" class="link-button"[^>]*>[^<]+<\/button> <span>[^<]+<\/span><\/span>$/)
+      const text = (html: string) => html.replace(/<[^>]+>/g, '')
+      expect(text(render(createElement(CommandRef, { id: 'file.new', context: 'workbench' })))).toMatch(/ › New Query .+ \(.+\)$/)
+      expect(lessonShortcut('deadlocks.recent', 'workbench', fixture.platform, fixture.keybindings.getRules())).toBeUndefined()
+      expect(text(render(createElement(CommandRef, { id: 'deadlocks.recent', context: 'workbench' })))).toBe('View › View Recent Deadlocks…')
+    } finally { fixture.dispose() }
   })
 })
 

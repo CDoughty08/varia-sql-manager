@@ -242,7 +242,7 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
           })
         } else if (sameItems.length === 0 && combined.length > 0) {
           this.o.quickInput.setMessage({
-            text: `No other connected server has a job named "${left.jobName}". Pick any job below to compare.`,
+            text: `No other connected server has a job named "${left.jobName}". Pick any job in the list to compare.`,
             severity: 'info'
           })
         }
@@ -251,7 +251,7 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
       onDidAccept: item => {
         if (!item.connectionId || !item.jobName) return
         try {
-          this.openDiff(left, { connectionId: item.connectionId, jobName: item.jobName })
+          this.o.focus?.(this.openDiff(left, { connectionId: item.connectionId, jobName: item.jobName }))
         } catch (error) {
           this.o.notifications?.notify({ severity: 'warning', message: error instanceof Error ? error.message : 'Could not compare jobs.' })
         }

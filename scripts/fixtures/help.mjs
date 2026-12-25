@@ -103,6 +103,24 @@ export async function gettingStartedSmoke(page, menu, application) {
       await expect(results.getByRole('table', { name: 'Fictional returned rows' })).toBeVisible()
       await expect.poll(() => results.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
       await results.screenshot({ path: 'artifacts/getting-started-narrow.png' })
+      // No guide scrolls sideways in a narrow window, no drawing's label leaves its box, and a guide's sizes go down from its title to its text.
+      await results.getByRole('button', { name: 'All guides', exact: true }).click()
+      const titles = await home.getByRole('button', { name: /Read guide$/ }).evaluateAll(cards => cards.map(card => card.querySelector('strong').textContent))
+      expect(titles.length).toBeGreaterThan(5)
+      for (const title of titles) {
+        await home.getByRole('button', { name: title }).click()
+        const guide = helpPage(page, title), column = guide.getByRole('region', { name: `${title} sections`, exact: true })
+        await expect(column.getByRole('heading', { name: 'Continue learning', exact: true })).toBeAttached()
+        expect(await column.evaluate(element => [element, ...element.querySelectorAll('figure, figure *')]
+          .filter(item => item.clientWidth && (item === element || getComputedStyle(item).overflowX === 'visible') && item.scrollWidth > item.clientWidth + 1)
+          .map(item => `${item.className || item.tagName}: ${item.scrollWidth} in ${item.clientWidth}`)), title).toEqual([])
+        const size = locator => locator.first().evaluate(element => parseFloat(getComputedStyle(element).fontSize))
+        const [heading, section, text] = [await size(guide.getByRole('heading', { level: 1 })), await size(column.getByRole('heading', { level: 2 })), await size(column.locator('p'))]
+        expect(heading, title).toBeGreaterThan(section)
+        expect(section, title).toBeGreaterThan(text)
+        await guide.getByRole('button', { name: 'All guides', exact: true }).click()
+      }
+      await home.getByRole('button', { name: /Work with query results/ }).click()
     } finally {
       await main.evaluate((win, previous) => win.setBounds(previous), bounds)
       await page.emulateMedia({ reducedMotion: 'no-preference' })

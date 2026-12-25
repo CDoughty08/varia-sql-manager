@@ -216,6 +216,19 @@ describe("agent.jobs' shared rules", () => {
 })
 
 describe('Job Activity Monitor', () => {
+  it('puts the focus in every SQL Server Agent document a command opens', async () => {
+    const fixture = workbenchFixture()
+    try {
+      fixture.api.push(readyBackend(1))
+      fixture.connect({ ...connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1), engineEdition: 3 })
+      const focused: (string | undefined)[] = []
+      vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+      const opens = { 'agent.jobActivity': 'agentJobActivity', 'agent.fleetJobActivity': 'agentFleetJobActivity', 'agent.overview': 'agentOverview', 'agent.schedules': 'agentSchedules', 'agent.viewHistory': 'agentLogViewer',
+        'agent.newJob': 'agentJob', 'agent.newAlert': 'agentAlert', 'agent.newOperator': 'agentOperator', 'agent.operators': 'agentOperators', 'agent.newProxy': 'agentProxy' } as const
+      for (const id of Object.keys(opens) as (keyof typeof opens)[]) expect(await fixture.commands.execute(id, undefined, 'palette'), id).toBe(true)
+      expect(focused).toEqual(Object.values(opens))
+    } finally { fixture.dispose() }
+  })
   it('registers its commands with no environment variable set (AG-9 removed the release gate)', () => {
     const fixture = workbenchFixture()
     try { expect(['agent.jobActivity', 'agent.refreshJobs', 'agent.startJobs'].map(id => fixture.commands.has(id as never))).toEqual([true, true, true]) } finally { fixture.dispose() }

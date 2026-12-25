@@ -553,6 +553,34 @@ describe('DeadlockReader error codes align with liveErrorCodes', () => {
 })
 
 describe('deadlocks.recent command contribution targeting', () => {
+  it('is greyed with the reason until a SQL Server is connected, as Query Store is, instead of failing in a toast', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    const errors = vi.spyOn(fixture.commands, 'reportError'), notices = vi.spyOn(fixture.notifications, 'notify')
+    const offered = () => (['deadlocks.recent', 'queryStore.open'] as const).map(id => fixture.commands.isEnabled(id))
+    expect(offered()).toEqual([false, false])
+    expect(fixture.commands.unavailableReason('deadlocks.recent')).toBe('Connect to a SQL Server first.')
+    for (const id of ['deadlocks.recent', 'queryStore.open'] as const) expect(await fixture.commands.execute(id, undefined, 'palette')).toBe(false)
+    // A BigQuery connection has neither.
+    fixture.connections.add({ ...connectionInfo('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 1), providerId: 'bigquery' }, { provider: 'bigquery', project: 'bq-project', authentication: 'gcloud' })
+    expect(offered()).toEqual([false, false])
+    expect(errors).not.toHaveBeenCalled()
+    expect(notices).not.toHaveBeenCalled()
+    fixture.connect(connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1))
+    expect(offered()).toEqual([true, true])
+    fixture.dispose()
+  })
+  it('puts the focus in the tab it opens', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    fixture.connect(connectionInfo('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1))
+    vi.spyOn(fixture.api, 'deadlocksList').mockResolvedValue({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    await fixture.commands.execute('deadlocks.recent', undefined, 'palette')
+    expect(focused).toEqual(['deadlocks'])
+    fixture.dispose()
+  })
   it('never falls back to another live server when an explicit connectionId is lost or closed', async () => {
     const fixture = workbenchFixture()
     fixture.api.push(readyBackend(1))

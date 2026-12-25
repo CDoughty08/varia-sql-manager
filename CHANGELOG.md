@@ -337,7 +337,12 @@
 - **Clearer marks in Options:** Every dot that marks a change has the accent color, also in the Shortcuts tables and beside the pending changes. **Changes applied** goes away when you open another page or search. Rows in the **Mouse** view line up on their first line, and the line numbers in the font preview no longer run into the SQL at large sizes.
 - **Remote Execution Host fits its page:** The descriptions wrap inside their cards, the page no longer scrolls sideways, and the program's path has a row of its own.
 
-<!-- ui-fixes:help -->
+- **The command palette stays put:** Choosing a command that is not available now highlights that command and explains why below the list, starting with the command's name. The rows no longer move down under the pointer, so a second click cannot reach a different command.
+- **Commands you can run come first:** The palette opens with your recent commands and then the ones available now. Those that are not available follow at the end.
+- **The keyboard is ready in the tab you open:** Job Activity Monitor and its Fleet version, Agent Overview, Manage Schedules, the Log File Viewer, job comparisons, alerts, operators, proxies, Query Store and View Recent Deadlocks take the keyboard as they open, so the arrow keys work without a click first.
+- **One answer when nothing is connected:** Without a SQL Server connection, **Query Store** and **View Recent Deadlocks** are dimmed and say what they need, like Search Objects and Job Activity Monitor, instead of showing a message or an error afterwards.
+- **Getting Started reads like a page:** Guide titles, section titles and text now go down in size in that order. A setting or gesture named in a sentence is a link to its Options page instead of a button that breaks the line, and a command without a shortcut no longer says so each time.
+- **SSIS Studio guide fits its pane:** Names stay inside their boxes in the drawings, steps stack in a narrow window, and the guide no longer scrolls sideways.
 
 ## [0.13.1] - 2026-12-17
 

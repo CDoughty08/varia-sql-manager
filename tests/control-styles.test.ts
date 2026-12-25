@@ -20,7 +20,7 @@ describe('shared control styles', () => {
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
     expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
     // Prose for reading is a step larger than the controls.
-    expect(value('.help-home, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
+    expect(value('.help-home, .help-intro, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
     // Activity Monitor's filter keeps its width, whatever the text size.
     expect(['flex', 'min-width', 'max-width'].map(property => value('.activity-filter-box', property))).toEqual(['1 1 160px', '160px', '320px'])
     expect(value('button, input, select, textarea', 'font')).toBe('inherit')

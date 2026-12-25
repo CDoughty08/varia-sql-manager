@@ -16,8 +16,9 @@ to CLAUDE.md so Codex and Claude receive the same instructions.
    focus when its tab remounts; `GuidePage` supplies the section body. Guide modules must not focus themselves when they
    finish loading (the user may have moved elsewhere). A rejected lazy import stays failed for the window's lifetime;
    recovery points to other guides or a restart.
-3. Use `CommandRef`, `SettingRef` and `GestureRef` for current names, paths, keys and values. Declare those references
-   in the catalog. Do not transcribe default key strings or use the reader's current Help focus to resolve them.
+3. Use `CommandRef`, `SettingRef` and `GestureRef` for current names, paths, keys and values. In a sentence, a setting
+   reads as its name and value and links to its Options page; give one that is a line of its own `ownLine`, which adds
+   the page's path and a button. Declare those references in the catalog. Do not transcribe default key strings or use the reader's current Help focus to resolve them.
    A new lesson context belongs in the shared references helper, with checks for focus flags and scope precedence.
 4. Prefer ordinary JSX prose and the small sample families in `Samples.tsx`. Reuse actual pure domain helpers
    where appropriate (authentication uses the production catalog). Samples are explicitly fictional, bounded,

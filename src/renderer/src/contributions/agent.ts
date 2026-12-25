@@ -31,11 +31,16 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     if (node) return node.lost ? undefined : live(node.connectionId)
     return live(documents.active?.connectionId) ?? live(explorer.menuNode(explorer.getSnapshot().selected)?.connectionId)
   }
+  // Each opened document takes the focus on its main control, so its keys work at once.
   const open = (connectionId: string) => {
-    try { jobActivity.open(connectionId) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
+    try { jobActivity.open(connectionId); documents.focusActive() } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
   }
   const openHistory = (connectionId: string, where: LogViewerOpen) => {
-    try { logViewer.open(connectionId, where) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The Log File Viewer could not open.') }
+    try {
+      const state = logViewer.get(logViewer.open(connectionId, where))
+      // Recycle's confirmation takes it instead.
+      if (!state?.recycle && !state?.serverRecycle) documents.focusActive()
+    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The Log File Viewer could not open.') }
   }
   /** The jobs picked in a monitor, or every job when none is picked or the palette is run with more than the viewer checks one by one. */
   const pickedJobs = (ids: readonly string[]): LogViewerOpen => ids.length && ids.length <= agentLimits.historyJobs ? { jobs: ids } : {}
@@ -126,7 +131,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     if (!choices.length) { commands.reportError(connections.liveSqlServer().length > 0 ? refused : 'Connect to a SQL Server first.'); return }
     quickInput.show({ ariaLabel: title, placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => then(item.id) })
   }
-  const report = (run: () => void, fallback: string) => { try { run() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
+  const report = (run: () => void, fallback: string) => { try { run(); documents.focusActive() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
   const openJob = (connectionId: string, name: string) => report(() => jobDocuments.openJob(connectionId, name), 'The job could not be opened.')
   const pickJob = (connectionId: string) => quickInput.show({
     ariaLabel: 'Open Job', placeholder: 'Select a job', noun: 'jobs',
