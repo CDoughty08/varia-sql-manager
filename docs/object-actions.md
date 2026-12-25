@@ -185,8 +185,9 @@ server is connected again, from the dialog or by itself, the dialog moves to the
 goes on with what was entered, except passwords (`resume` in `dialogs/definitions.ts`), with focus on the password it asks for again
 or else on the field the user was in. Reconnect waits, saying so, while the server connects already and until a lost SQL
 backend has restarted. The other dialogs are about an object that may have changed meanwhile, so they offer Close and say to
-reconnect and open them again. An action that was running when the server went says that its outcome is unknown, also after a reconnect
-and beside any later message (the server's lists could not be read, a password is missing), until OK runs again.
+reconnect and open them again. When the connection or the SQL backend goes while an action runs, or SQL Server does not confirm a Stop in
+time, the dialog says that the outcome is unknown, also after a reconnect and beside any later message (the server's lists could not be
+read, a password is missing), until OK runs again.
 
 Delete Object for a database also offers "Delete backup and restore history information for databases" (checked,
 greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog, drawn in the danger

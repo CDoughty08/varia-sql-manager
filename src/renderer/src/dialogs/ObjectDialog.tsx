@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type Ref } from 'react'
-import { dialogSpecs, scriptActionTitles, unknownOutcomeMessage, type DialogPageSpec, type ModalDialogId, type PageId } from '../../../shared/actions/catalog.ts'
+import { dialogSpecs, scriptActionTitles, type DialogPageSpec, type ModalDialogId, type PageId } from '../../../shared/actions/catalog.ts'
 import type { ActionStep, ActionStepStatus } from '../../../shared/actions/schema.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { scriptDestinations, type ScriptDestination } from '../../../shared/scripting/catalog.ts'
@@ -372,7 +372,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
         {/* Under the page: a message that comes or goes leaves every field where it was. */}
         {spec.steps && <StepsPanel steps={steps} />}
         {/* Something newer to say (the lists could not be read, a password is missing) joins what the lost run left open, never replaces it. */}
-        {open.unknownOutcome && open.error?.message !== unknownOutcomeMessage && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{unknownOutcomeMessage}</span></div>}
+        {open.unknownOutcome && open.error?.message !== open.unknownOutcome && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.unknownOutcome}</span></div>}
         {open.error && <div id={dialogMessageId} className={'object-dialog-message' + (open.phase === 'stopped' ? ' stopped' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>
           <Icon name={open.phase === 'stopped' ? stepIcons.cancelled : 'error'} /><span>{open.error.message}</span></div>}
         {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
