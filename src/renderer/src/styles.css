@@ -710,7 +710,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .recovery-grid input { width: 16px; height: 16px; margin: 0; vertical-align: middle; }
 .recovery-dialog .connect-error { margin: 12px 0 0; }
 /* Tools › Options: resizable navigation rail, unified cross-page search & modified filter, spacious form rows,
-   theme swatches, SQL font preview, and compact PropertyGrid + Shortcuts pages. */
+   theme swatches, SQL font preview, and the Shortcuts page. */
 .connection-modal.options-dialog { width: min(960px, calc(100vw - 48px)); height: min(700px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.options-dialog:focus { outline: none; }
 .options-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); border-bottom: 1px solid var(--varia-dialog-separatorBackground); --sash-border: var(--varia-dialog-separatorBackground); }
@@ -733,17 +733,22 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-pages [aria-expanded="true"] .options-twisty .codicon { transform: rotate(90deg); }
 .options-empty { margin: 8px var(--varia-space-4); color: var(--varia-descriptionForeground); }
 .options-dialog mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
-.varia-split-main.options-page { overflow-y: auto; }
+.varia-split-main.options-page { overflow-y: auto; scrollbar-gutter: stable; }
 .options-filter-bar { display: flex; align-items: center; padding: 10px var(--varia-space-4) 0; }
 .options-back-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-weight: 600; }
 .options-back-link:hover { text-decoration: underline; }
 .options-heading { margin: 0; padding: 14px var(--varia-space-4) 8px; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-settings-headerForeground); overflow-wrap: anywhere; }
-.options-filter-bar + .options-heading { padding-top: 6px; }
+.options-filter-bar + .options-heading-row > .options-heading { padding-top: 6px; }
+/* What applies to every row of the page sits on its title's line, once. */
+.options-heading-row { display: flex; align-items: last baseline; padding-inline-end: var(--varia-space-4); }
+.options-heading-row > .options-heading { min-width: 0; padding-inline-end: var(--varia-space-2); }
+.options-heading-row > .options-badge { flex: none; }
 .options-crumb { display: block; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; color: var(--varia-descriptionForeground); }
 .options-note { margin: 0 var(--varia-space-4) 10px; line-height: 1.5; color: var(--varia-descriptionForeground); }
 .options-note[data-tone="warning"] { display: flex; align-items: baseline; gap: var(--varia-space-2); color: var(--varia-foreground); }
 .options-note[data-tone="warning"] > [data-icon] { flex: none; color: var(--varia-warningForeground); }
 .options-form { padding: 0 var(--varia-space-4) 18px; }
+.options-form .options-note { margin-inline: 0; }
 .options-search-results { display: flex; flex-direction: column; gap: var(--varia-space-4); }
 .options-search-group { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .options-search-crumb { align-self: flex-start; padding: 2px 0 4px; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-list-highlightForeground); }
@@ -760,14 +765,18 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-form-row[data-disabled] { color: var(--varia-disabledForeground); }
 .options-row-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .options-row-title { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.options-row-dot { flex: none; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); }
+.options-row-dot { flex: none; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); }
+/* Every dot in Options that marks a change. */
+.options-row-dot, .shortcuts-dot, .mouse-dot[data-on] { background: var(--varia-button-background); }
 .options-row-title > .options-row-dot { position: absolute; inset-inline-start: -10px; }
 .options-label { font-weight: 500; overflow-wrap: anywhere; }
 .options-form-row[data-changed] .options-label { font-weight: 600; }
 .options-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; }
 .options-badge[data-tone="warning"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .options-row-desc { margin: 2px 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.options-row-controls { flex: 0 0 min(268px, 44%); display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-2); min-height: var(--varia-control); }
+.options-row-controls { flex: 0 0 min(268px, 50%); min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-2); min-height: var(--varia-control); }
+/* Beside a wide navigation rail its values go on two lines rather than being cut. */
+.options-row-controls > .segmented { min-width: 0; flex-wrap: wrap; }
 .options-row-controls select.options-control { width: 210px; max-width: calc(100% - 28px); }
 .options-number-wrap { display: flex; align-items: center; gap: var(--varia-space-2); flex: 1; min-width: 0; }
 .options-number-wrap .options-number { flex: none; width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -779,6 +788,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-row-reset:hover { color: var(--varia-foreground); }
 .options-control { width: 100%; }
 .options-hint { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); text-align: left; overflow-wrap: anywhere; }
+/* A row's problem sits where its height does not change: a number's in its hint's place, two half-height lines, any other beside the label. */
+.options-number-wrap > .options-field-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; line-height: calc(var(--varia-control) / 2); }
+.options-row-title > .options-field-error { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.options-description > .options-field-error { color: var(--varia-inputValidation-errorForeground); }
 .options-field-error { font-size: var(--varia-size-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
 /* Theme mode swatch cards and active palette selector in Environment › General. */
 .options-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
@@ -798,14 +811,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-theme-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .options-theme-meta strong { font-size: var(--varia-size-sm); font-weight: 600; }
 .options-theme-meta span { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.options-theme-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2) var(--varia-space-4); margin-top: var(--varia-space-3); }
-.options-theme-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
-.options-theme-actions select.options-control { width: 200px; }
+.options-theme-cards + .options-form-row { margin-top: var(--varia-space-2); }
+.options-theme-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 /* Live Transact-SQL font preview card in Environment › Fonts and Colors. */
 .options-sql-preview { margin-top: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-editor-background); }
 .options-sql-preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 6px 12px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .options-sql-preview-code { margin: 0; padding: 12px 14px; overflow-x: auto; font-family: var(--varia-font-mono); line-height: 1.5; color: var(--varia-foreground); }
-.options-sql-preview-code .sql-ln { display: inline-block; width: 22px; color: var(--varia-descriptionForeground); user-select: none; }
+.options-sql-preview-code .sql-ln { display: inline-block; width: 3ch; color: var(--varia-descriptionForeground); user-select: none; }
 .options-sql-preview-code .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); }
 .options-sql-preview-code .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-weight: 600; }
 .options-sql-preview-code .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); }
@@ -908,7 +920,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .monaco-preview-slider, .monaco-preview-slider.is-always { border: 1px solid CanvasText; background: transparent; opacity: 1; }
   .monaco-preview-mm-bar.is-hl, .monaco-preview-tick, .monaco-preview-tick.is-mid, .monaco-preview-tick.is-bot { background: Highlight; opacity: 1; }
 }
-/* Dense PropertyGrid (Scripting, Commands, Editor Tab & Status Bar, Table Designer). */
+/* Table Designer's PropertyGrid. */
 .options-list { flex: 1; min-width: 0; padding: 4px 0 8px; }
 .options-category { height: 22px; line-height: 22px; padding: 0 12px; font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .options-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 46%); align-items: center; gap: 2px 8px; min-height: 24px; padding: 1px 12px 1px 22px; }
@@ -916,29 +928,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-row-name > .options-row-dot { position: absolute; inset-inline-start: -12px; }
 .options-row label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .options-row-control { display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-1); min-width: 0; }
-.options-row-control > .ui-field { flex: 1; width: auto; min-width: 0; }
-.options-row-control > .options-row-reset, .options-row-control > .options-row-reset-slot { margin-left: auto; flex: none; width: 22px; height: 22px; min-height: 22px; }
 .options-row[data-focused] { background: var(--varia-list-inactiveSelectionBackground); }
 .options-row [data-changed] { font-weight: 700; }
 .options-row[data-changed] .options-row-name label { font-weight: 600; }
 .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field) { color: var(--varia-disabledForeground); }
-/* In Options, a property-grid page keeps its grid behaviour but takes the form pages' geometry: the same margins, section
-   heads with a divider, row height, indent and control column. */
-.options-dialog .options-list { padding: 0 var(--varia-space-4) 18px; }
-.options-dialog .options-list > [role="group"] + [role="group"] { margin-top: var(--varia-space-4); }
-.options-dialog .options-list .options-category { height: auto; padding: 0 0 var(--varia-space-1); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-dialog-separatorBackground); line-height: var(--varia-line-sm); font-size: var(--varia-size-sm); }
-.options-dialog .options-list .options-row { grid-template-columns: minmax(0, 1fr) min(268px, 44%); gap: 2px var(--varia-space-4); min-height: 30px; padding: 3px 8px 3px 14px; margin: 0 -8px 0 -14px; border-radius: var(--varia-radius-sm); }
-.options-dialog .options-list .options-row:hover { background: var(--varia-list-hoverBackground); }
-.options-dialog .options-list .options-row[data-focused] { background: var(--varia-list-inactiveSelectionBackground); }
-.options-dialog .options-list .options-row-name > .options-row-dot { inset-inline-start: -10px; }
-.options-dialog .options-list .options-row:not([data-changed]) label { font-weight: 500; }
 .options-description { flex-shrink: 0; height: 88px; overflow-y: auto; padding: 8px var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); background: var(--varia-sideBar-background); overflow-wrap: anywhere; }
 .options-description-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .options-description-notes { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .options-description p { margin: 2px 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .options-dialog .options-error { margin: 0 var(--varia-space-4) 8px; flex-shrink: 0; }
-.options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.options-staged.is-saved { color: var(--varia-statusPill-successForeground); font-weight: 600; }
+.options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.options-outcome { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-statusPill-successForeground); font-weight: 600; }
 @media (forced-colors: active) {
   .options-row[data-focused], .options-form-row[data-focused] { outline: 1px solid CanvasText; outline-offset: -1px; }
   .options-row-dot, .options-pages [role="treeitem"][data-modified]::before { background: CanvasText; forced-color-adjust: none; }
@@ -948,26 +948,34 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .options-dialog mark { color: Highlight; }
 }
 /* Tools › Options › Environment › Shortcuts: a table of the shortcuts of every command above SSMS's inspector. */
-.shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px 10px; }
+.shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px var(--varia-space-4) 10px; }
 .shortcuts-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-.shortcuts-head-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.shortcuts-title { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
+/* The basis leaves room for the notice chip, which alone shrinks when it appears: the row does not wrap, nor does its heading. */
+.shortcuts-head-main { flex: 1 1 540px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.shortcuts-head-main > .state-chip-trigger { flex: 0 1 auto; min-width: 28px; }
+.shortcuts-notice-chip > .chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.shortcuts-notice { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); overflow-wrap: anywhere; }
+.shortcuts-notice > ul { margin: 0; padding-left: 16px; }
+.shortcuts-title { flex: none; white-space: nowrap; margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .shortcuts-muted { color: var(--varia-descriptionForeground); }
 .shortcuts-scheme, .shortcuts-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .shortcuts-scheme select { min-width: 170px; }
+.shortcuts-scheme > .ui-button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .shortcuts-toolbar > button[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 .shortcuts-search { position: relative; flex: 1 1 220px; min-width: 0; }
 .shortcuts-search[data-recording] .shortcuts-search-input { --ui-field-border: var(--varia-chip-activeBorder); }
 .shortcuts-check { display: inline-flex; align-items: center; gap: 4px; }
 .shortcuts-count { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .shortcuts-table { flex: 1 1 160px; min-height: 120px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
-.shortcuts-table table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+/* Separate borders: a collapsed one belongs to the table, not to the sticky header, and scrolls away with the rows. */
+.shortcuts-table table, .mouse-view { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .shortcuts-table td { height: var(--varia-row); }
 .shortcuts-table th, .shortcuts-table td { padding: 0 6px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shortcuts-table thead th { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); font-weight: 600; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
 .shortcuts-table thead th:first-child { width: 42%; }
 .shortcuts-table table[data-platforms] thead th:first-child { width: 34%; }
 .shortcuts-group th { height: var(--varia-row); color: var(--varia-settings-headerForeground); font-weight: 600; font-size: var(--varia-size-xs); border-top: 1px solid var(--varia-panel-border); }
+.shortcuts-table tbody > .shortcuts-group:first-child > th { border-top: 0; }
 .shortcuts-group-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-weight: 600; font-size: var(--varia-size-xs); color: inherit; }
 .shortcuts-group-toggle[aria-expanded="true"] .codicon { transform: rotate(90deg); }
 .shortcuts-table tr[data-row] { cursor: default; }
@@ -979,7 +987,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-command { display: flex; align-items: center; gap: 6px; }
 .shortcuts-command-title { overflow: hidden; text-overflow: ellipsis; }
 .shortcuts-dot, .shortcuts-nodot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); }
-.shortcuts-dot { display: inline-block; background: var(--varia-documentTabs-modifiedIndicator); }
+.shortcuts-dot { display: inline-block; }
 .shortcuts-keys { display: inline-flex; gap: 3px; margin-right: 4px; }
 .shortcuts-keys[data-source="user"] kbd { border-color: var(--varia-chip-activeBorder); color: var(--varia-chip-activeForeground); background: var(--varia-chip-activeBackground); }
 .shortcuts-keys[data-source="removed"] kbd { text-decoration: line-through; color: var(--varia-disabledForeground); }
@@ -997,11 +1005,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-new { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .shortcuts-new:disabled { opacity: .45; }
 .shortcuts-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.shortcuts-field > .shortcuts-muted { font-size: var(--varia-size-xs); }
-.shortcuts-used-row { display: flex; align-items: baseline; gap: 6px; min-height: var(--varia-line-xs); }
-.shortcuts-list, .shortcuts-used { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.shortcuts-list { min-height: 22px; }
-.shortcuts-list > li { display: flex; align-items: center; gap: 6px; }
+/* The new-shortcut side sets the height; a long list of the command's shortcuts scrolls beside it. */
+.shortcuts-current { contain: size; }
+.shortcuts-inspector-message { flex: none; height: calc(2lh + 2 * var(--varia-space-1)); overflow-y: auto; }
+.shortcuts-inspector-message > p { min-height: 100%; }
+.shortcuts-inspector-message > .shortcuts-message > span { gap: 0; }
+.shortcuts-inspector-message > .shortcuts-muted { margin: 0; font-size: var(--varia-size-xs); }
+.shortcuts-used-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.shortcuts-used-row > :first-child { flex: none; }
+.shortcuts-used { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.shortcuts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-height: 22px; overflow-y: auto; }
+.shortcuts-list > li { flex: none; display: flex; align-items: center; gap: 6px; }
 .shortcuts-list > li > button { margin-inline-start: auto; }
 .shortcuts-lock { margin-left: auto; color: var(--varia-descriptionForeground); }
 .shortcuts-capture-row { display: flex; gap: 6px; }
@@ -1017,8 +1031,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shortcuts-banner ul { margin: 3px 0 0; padding-left: 16px; }
 .shortcuts-banner > button { color: inherit; }
 .shortcuts-banner[data-kind="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.shortcuts-banner[data-kind="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
-.shortcuts-banner[data-kind="info"] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .shortcuts-mouse { flex: 1; overflow: auto; list-style: none; margin: 0; padding: 0; }
 .shortcuts-mouse > li { display: flex; justify-content: space-between; gap: 12px; min-height: var(--varia-row); align-items: center; padding: 0 6px; }
 .shortcuts-scrim { position: fixed; inset: 0; z-index: 20010; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); }
@@ -1041,14 +1053,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .shortcuts-table tr[aria-selected="true"] td { outline: 1px solid CanvasText; outline-offset: -1px; }
   .shortcuts-dot { background: CanvasText; forced-color-adjust: none; }
+  .shortcuts-scheme > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; }
   /* Record Keys' pressed state is a fill otherwise, which forced colours drop. */
   .shortcuts-toolbar > button[aria-pressed="true"] { border-color: Highlight; }
   .shortcuts-keys[data-source="removed"] kbd { color: GrayText; }
   .shortcuts-message, .shortcuts-banner { border: 1px solid CanvasText; }
 }
 /* Tools › Options › Shortcuts, Mouse view: one row per gesture, a modifier dropdown for those that can be remapped. */
-.mouse-view { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .mouse-view th, .mouse-view td { padding: 3px 8px; text-align: left; vertical-align: top; font-weight: normal; overflow-wrap: anywhere; }
+/* The first lines of a row share a baseline, whatever the height of the list or button beside them. */
+.mouse-view tbody > [data-gesture] > * { vertical-align: baseline; }
 .mouse-view thead th { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .mouse-col-gesture { width: 26%; }
 .mouse-col-binding { width: 46%; }
@@ -1057,8 +1071,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .mouse-group th { padding-top: 8px; font-weight: 600; color: var(--varia-settings-headerForeground); }
 /* Inside the row header, not on it: a flex th leaves table layout. */
 .mouse-gesture { display: inline-flex; align-items: baseline; gap: 6px; }
-.mouse-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; align-self: center; }
-.mouse-dot[data-on] { background: var(--varia-focusBorder); }
+.mouse-dot { flex: none; width: 6px; height: 6px; border-radius: var(--varia-radius-pill); align-self: center; }
 .mouse-details { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
 .mouse-about, .mouse-reason, .mouse-keyboard { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .mouse-problems { display: flex; flex-direction: column; gap: 2px; }
@@ -1067,14 +1080,15 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .mouse-problem[data-severity="warning"] { color: var(--varia-warningForeground); }
 .mouse-binding { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .mouse-action { color: var(--varia-descriptionForeground); }
-.mouse-source { display: inline-flex; align-items: center; gap: 4px; }
+.mouse-source { display: inline-flex; align-items: baseline; gap: 4px; }
+.mouse-source > [data-icon] { align-self: center; }
 .mouse-source[data-source="user"] { font-weight: 600; }
 .mouse-source[data-source="builtin"], .mouse-source[data-source="setting"] { color: var(--varia-descriptionForeground); }
-.mouse-reset { margin-inline-start: var(--varia-space-1); }
+.mouse-reset { margin-inline-start: var(--varia-space-1); vertical-align: middle; }
 .mouse-link { padding: 0; border: 0; color: var(--varia-list-highlightForeground); text-decoration: underline; }
 .mouse-empty { margin: 8px 10px; color: var(--varia-descriptionForeground); }
 @media (forced-colors: active) {
-  .mouse-dot[data-on] { background: Highlight; }
+  .mouse-dot[data-on] { background: CanvasText; forced-color-adjust: none; }
   .mouse-problem[data-severity] { color: CanvasText; }
   .mouse-link { color: LinkText; }
 }
@@ -7211,8 +7225,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* === QOL-19: Fleet Job Activity Monitor & Maintenance Suspend === */
-.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.document-kept-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
-.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"], .state-chip-trigger.document-kept-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
+.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.document-kept-chip, .state-chip-trigger.shortcuts-notice-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
+.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"], .state-chip-trigger.document-kept-chip[aria-expanded="true"], .state-chip-trigger.shortcuts-notice-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
 .state-chip-trigger.fleet-config-chip { border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); }
 .state-chip-trigger.fleet-config-chip[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 .state-chip-popover.agent-suspend-popover, .state-chip-popover.fleet-cap-popover, .state-chip-popover.fleet-config-popover { min-width: 300px; max-width: min(440px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -7268,7 +7282,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .rg-cell-badge[data-tone="critical"] { border-color: var(--varia-notificationsError-border); color: var(--varia-errorForeground); }
 .rg-cell-badge[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); color: var(--varia-notificationsInfoIcon-foreground); }
 @media (forced-colors: active) {
-  .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
+  .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.shortcuts-notice-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
 }
 
 /* In a narrow document the two ways to another server show as their icons, their words kept in the tooltip and for assistive
@@ -12863,6 +12877,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   background: var(--varia-editorWidget-background);
   border-color: var(--varia-panel-border);
 }
+.ssis-rhost-opts .options-row-desc {
+  -webkit-line-clamp: none;
+}
 .ssis-rhost-pill {
   display: inline-flex;
   align-items: center;
@@ -12901,7 +12918,10 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   align-items: flex-start;
   gap: 6px;
   padding: 10px 12px;
+  min-width: 0;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-radius: var(--varia-radius-sm);
   border: 1px solid var(--varia-panel-border);
   background: var(--varia-editor-background);
@@ -12913,6 +12933,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 .ssis-rhost-mode-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: var(--varia-size-sm);
@@ -12943,14 +12964,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 20px;
 }
+/* A path needs the row's whole width: its label and help above, the field and Browse below. */
+.ssis-rhost-opts .options-form-row:has(.ssis-rhost-path-input) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--varia-space-1);
+}
 .ssis-rhost-opts .options-row-controls:has(.ssis-rhost-path-input) {
-  flex: 1 1 420px;
-  max-width: 560px;
-  justify-content: flex-end;
+  flex: none;
 }
 .ssis-rhost-path-input {
-  width: min(520px, 100%);
-  min-width: 360px;
+  flex: 1;
+  min-width: 0;
 }
 .ssis-rhost-roots {
   display: flex;
@@ -14587,8 +14612,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 
 /* QOL-05b: Editor Tab and Status Bar Studio inside Tools › Options */
-.options-tab-studio { display: flex; flex-direction: column; }
-.tab-studio { display: flex; flex-direction: column; gap: var(--varia-space-4); padding: 0 var(--varia-space-4) 18px; }
+.tab-studio { display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
 .tab-studio-preview-card { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); }
 .tab-studio-preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-preview-title { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-weight: 600; color: var(--varia-settings-headerForeground); min-width: 0; }
@@ -14598,24 +14622,31 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .tab-studio-groups .dv-tabs-and-actions-container { display: flex; align-items: stretch; background: var(--varia-documentTabs-background); border-bottom: 1px solid var(--varia-documentTabs-border); }
 .tab-studio-tabs-row { display: flex; align-items: stretch; flex: 1; min-width: 0; height: var(--varia-documentTab); overflow-x: auto; scrollbar-width: none; }
 .tab-studio-tabs-row::-webkit-scrollbar { display: none; }
-.tab-studio-tabs-row .dv-tab { flex: 1 0 200px; min-width: 200px; height: 100%; display: flex; box-sizing: border-box; }
+.tab-studio-tabs-row .dv-tab { flex: 1 1 0; min-width: 88px; height: 100%; display: flex; box-sizing: border-box; }
 .tab-studio-tabs-row .query-tab { width: 100%; }
 .tab-studio-tabs-row .tab-select { background: transparent; text-align: left; }
+/* The sample tabs stay narrow, yet the page is about their icons: these keep them, and give up the mark that offers to pin. */
+.tab-studio-tabs-row .query-tab .tab-select { gap: var(--varia-space-1); }
+.tab-studio-tabs-row .query-tab .tab-select > .tab-icon { display: inline-flex; flex: none; }
+.tab-studio-tabs-row .query-tab:not([data-pinned]) .tab-pin { display: none; }
 .tab-studio-tabs-row .tab-select:hover:not(:disabled) { background: transparent; color: inherit; }
 .tab-studio-query-bar { height: var(--varia-control); border-bottom: 0; }
 .tab-studio-db-label { font-size: var(--varia-size-xs); color: var(--varia-foreground); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tab-studio-split-grid { display: grid; grid-template-columns: 1fr 1fr; }
+/* Pinned while the settings under it scroll; a control that takes the focus stops below it. */
+.tab-studio-pinned { position: sticky; top: 0; z-index: 1; margin-block: calc(-1 * var(--varia-space-2)); margin-inline: -14px -8px; padding: var(--varia-space-2) 8px var(--varia-space-2) 14px; background: var(--varia-editorWidget-background); }
+.tab-studio :is(button, input, select) { scroll-margin-block: 124px var(--varia-space-2); }
+.tab-studio-split-grid, .tab-studio-split-hdr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.tab-studio-split-hdr { padding-inline: 0; }
+.tab-studio-split-hdr > span { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding-inline: var(--varia-space-2); }
+.tab-studio-split-hdr > span > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-studio-split-group { min-width: 0; cursor: pointer; }
 .tab-studio-split-group + .tab-studio-split-group { border-left: 1px solid var(--varia-editorGroup-border); }
-.tab-studio-split-group .tab-studio-tabs-row .dv-tab { flex: 1 0 184px; min-width: 184px; }
-.tab-studio-group-badge { display: flex; align-items: center; padding: 0 var(--varia-space-1); background: var(--varia-documentTabs-background); flex: none; }
 .tab-studio-legend { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .tab-studio-legend-icons { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }
 .tab-studio-legend-item { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-weight: 600; color: var(--varia-foreground); }
 .tab-studio-legend[data-icon-tint="monochrome"] .tab-studio-legend-item[data-dialect] .tab-icon { color: var(--varia-documentTabs-iconForeground); }
 .tab-studio-legend[data-dialect-icons="false"] .tab-studio-legend-item .tab-icon { display: none; }
 .tab-studio-legend[data-dialect-icons="false"] .tab-studio-legend-icons { opacity: 0.6; }
-.tab-studio-token-summary { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-sec-actions { display: flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .tab-style-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1); }
 .tab-style-card { display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); padding: 6px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; white-space: normal; }
@@ -14646,14 +14677,12 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .tab-style-thumb[data-thumb-style="baseline"] .tab-style-thumb-item.is-act { background: var(--varia-documentTabs-activeBackground); box-shadow: inset 0 2px 0 var(--varia-connection-red); }
 .tab-studio-controls { display: flex; flex-direction: column; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .tab-studio-ctrl-row { display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
-.tab-studio-ctrl-row[data-disabled] { color: var(--varia-disabledForeground); }
-.tab-studio-ctrl-inline { flex-direction: row; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: var(--varia-control); }
 .tab-studio-ctrl-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.tab-studio-ctrl-row > .segmented { align-self: flex-start; }
 .tab-studio-ctrl-row label { font-weight: 500; }
 .tab-studio-hint { font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-ctrl-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-variant-numeric: tabular-nums; }
 .tab-studio-range { width: 100%; height: 4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.tab-studio-select { width: 140px; }
 .tab-studio-swatch-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; margin-top: var(--varia-space-0); }
 .tab-studio-swatch { width: 20px; height: 20px; padding: 0; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-button-border); cursor: pointer; }
 .tab-studio-swatch:hover:not(:disabled) { border-color: var(--varia-focusBorder); }
@@ -14661,7 +14690,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .tab-studio-swatch.is-active { box-shadow: 0 0 0 2px var(--varia-editorWidget-background), 0 0 0 3px var(--varia-foreground); transition: none; }
 .tab-studio-color-picker { width: 28px; height: 22px; padding: 0; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
 .tab-studio-hex-input { width: 88px; font-family: var(--varia-font-mono); }
-@media (max-width: 760px) { .tab-studio-split-grid { grid-template-columns: 1fr; } .tab-studio-split-group + .tab-studio-split-group { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); } }
+@media (max-width: 760px) { .tab-studio-pinned { position: static; } .tab-studio-split-grid, .tab-studio-split-hdr { grid-template-columns: minmax(0, 1fr); } .tab-studio-split-group + .tab-studio-split-group { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); } }
 @media (forced-colors: active) {
   .tab-style-card.is-active, button.tab-style-card.is-active:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .tab-style-card.is-active:focus-visible { outline-color: HighlightText; }
@@ -15096,7 +15125,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-profile-bar { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
 .sql-fmt-profile-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-subrow { padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
-.sql-fmt-profile-picker { max-width: 100%; display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
+.sql-fmt-profile-picker { flex: 1 1 auto; max-width: 100%; display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-field-label { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .sql-fmt-profile-select { min-width: min(180px, 100%); max-width: 100%; }
@@ -15113,25 +15142,28 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-scope-active strong { color: var(--varia-foreground); }
 
 .sql-fmt-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); }
-.sql-fmt-class-toggles { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.sql-fmt-class-chip { gap: var(--varia-space-1); }
+.sql-fmt-class-toggles { display: flex; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); flex-wrap: wrap; padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
+.sql-fmt-class-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .sql-fmt-class-tag { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); opacity: 0.85; }
 .sql-fmt-filter-right { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-compact-select { height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
 .sql-fmt-tiny-select { font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); max-width: 140px; }
 .sql-fmt-search { width: 160px; }
 
-.sql-fmt-feedback-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: 24px; line-height: 20px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); padding: 0 var(--varia-space-1); }
+/* Pinned over the rules while they scroll, since it answers edits made in them. */
+.sql-fmt-feedback-strip { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: 24px; line-height: 20px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); padding: 0 var(--varia-space-1); }
 .sql-fmt-feedback-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sql-fmt-promote-btn { flex: none; height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
 .sql-fmt-confirm-text { font-size: var(--varia-size-xs); color: var(--varia-foreground); flex-basis: 100%; overflow-wrap: anywhere; }
 
-/* Reserve room for preview controls, custom input and SQL even when the toolbar wraps. */
-.sql-fmt-workspace { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: minmax(420px, auto); gap: var(--varia-space-3); }
+/* Reserve room for preview controls, custom input and SQL even when the toolbar wraps. In a taller window the panes fill what
+   the title bar, description and footer leave, so scrolling to them shows both whole. */
+.sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 212px)); display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: minmax(var(--sql-fmt-pane), auto); gap: var(--varia-space-3); }
 @container formatter (max-width: 580px) {
-  .sql-fmt-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(360px, auto); }
+  .sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 580px)); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(360px, auto); }
 }
-.sql-fmt-rules-pane { container: formatting-rules / inline-size; max-height: 420px; display: flex; flex-direction: column; gap: var(--varia-space-2); overflow-y: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); padding: var(--varia-space-2); min-height: 0; }
+.sql-fmt-rules-pane { container: formatting-rules / inline-size; max-height: var(--sql-fmt-pane); display: flex; flex-direction: column; gap: var(--varia-space-2); overflow-y: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); padding: var(--varia-space-2); min-height: 0; }
+.sql-fmt-workspace :is(button, input, select) { scroll-margin-top: 32px; }
 .sql-fmt-empty { margin: var(--varia-space-4) 0; text-align: center; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .sql-fmt-section { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .sql-fmt-section-head { display: flex; align-items: center; justify-content: space-between; padding: var(--varia-space-1) var(--varia-space-1); border-bottom: 1px solid var(--varia-panel-border); }
@@ -15142,20 +15174,23 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-rule-row:hover { background: var(--varia-list-hoverBackground); }
 .sql-fmt-rule-row[data-disabled="true"] { opacity: 0.58; }
 .sql-fmt-rule-info { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
-.sql-fmt-rule-title-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.sql-fmt-rule-label { font-size: var(--varia-size-sm); color: var(--varia-foreground); }
+.sql-fmt-rule-title-row { position: relative; display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
+.sql-fmt-rule-title-row > .options-row-dot { position: absolute; inset-inline-start: -7px; }
+.sql-fmt-rule-label { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); }
 .sql-fmt-badge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); background: var(--varia-badge-background); color: var(--varia-badge-foreground); line-height: 16px; }
 .sql-fmt-disabled-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.sql-fmt-rule-controls { display: inline-grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--varia-space-1); flex: none; max-width: 100%; }
+/* One control column, as on the form pages. */
+.sql-fmt-rule-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--varia-space-1); flex: 0 0 clamp(200px, 40%, 250px); max-width: 100%; }
 .sql-fmt-rule-row[data-compound] { flex-direction: column; align-items: stretch; }
+.sql-fmt-rule-row[data-compound] .sql-fmt-rule-controls { flex: none; }
 @container formatting-rules (max-width: 320px) {
   .sql-fmt-rule-row { flex-direction: column; align-items: stretch; }
-  .sql-fmt-rule-controls { align-self: end; }
-  .sql-fmt-rule-row[data-compound] .sql-fmt-rule-controls { align-self: stretch; }
+  .sql-fmt-rule-controls { flex: none; width: 200px; align-self: end; }
+  .sql-fmt-rule-row[data-compound] .sql-fmt-rule-controls { width: auto; align-self: stretch; }
 }
-.sql-fmt-enum-select { height: 24px; font-size: var(--varia-size-xs); min-width: 120px; max-width: 170px; padding: 0 var(--varia-space-1); }
+.sql-fmt-enum-select { height: 24px; font-size: var(--varia-size-xs); width: 100%; min-width: 0; max-width: 170px; padding: 0 var(--varia-space-1); }
 .sql-fmt-int-wrap { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.sql-fmt-int-input { width: 62px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); }
+.sql-fmt-int-input { text-align: right; font-variant-numeric: tabular-nums; width: 62px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); }
 .sql-fmt-unit { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .sql-fmt-split-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .sql-fmt-split-cell { display: flex; min-width: 0; align-items: center; gap: var(--varia-space-1); }
@@ -15166,12 +15201,14 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-subcheck { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .sql-fmt-comma-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr)); gap: var(--varia-space-1); }
 .sql-fmt-comma-cell { display: inline-flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.sql-fmt-kw-input { width: 170px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
+.sql-fmt-kw-input { width: 100%; max-width: 170px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
 
 /* Live Preview Pane */
 .sql-fmt-preview { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); overflow: hidden; min-height: 0; }
 .sql-fmt-preview-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); flex-wrap: wrap; }
 .sql-fmt-preview-bar-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
+/* Room for "Report · 99 issues", so a new count wraps or moves nothing beside it. */
+.sql-fmt-report-slot { display: inline-flex; min-width: 140px; }
 .sql-fmt-preview-title { font-size: var(--varia-size-xs); font-weight: 700; color: var(--varia-settings-headerForeground); white-space: nowrap; }
 .sql-fmt-preview-status { flex: none; height: 24px; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 .sql-fmt-preview-status-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

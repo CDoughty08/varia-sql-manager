@@ -107,7 +107,7 @@ export default function MouseView({ draft, onChange, platform, search, onOpenPag
           <td>
             <span className="mouse-source" data-source={row.source} title={row.locked}>{row.locked && <Icon name="lock" />}{gestureSourceTitles[row.source]}</span>
             {row.options.length > 0 && <button type="button" className="ui-button icon-button mouse-reset" data-control-size="dense" disabled={!row.changed} title={`Reset to ${row.defaultLabel}`}
-              aria-label={`Reset ${row.title} to ${row.defaultLabel}`} onClick={() => pick(row, undefined)}><Icon name="discard" /></button>}
+              aria-label={`Reset ${row.title} to ${row.defaultLabel}`} onClick={event => { event.currentTarget.closest('tr')?.querySelector('select')?.focus(); pick(row, undefined) }}><Icon name="discard" /></button>}
           </td>
         </tr>)}
       </tbody>

@@ -1,4 +1,5 @@
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { flushSync } from 'react-dom'
 import type { ApiResult } from '../../../../shared/contracts'
 import type { CommandId } from '../../../../shared/commands/catalog'
 import { effectiveRules } from '../../../../shared/commands/effective'
@@ -9,11 +10,12 @@ import Icon from '../../Icon'
 import { Chip, ChipGroup } from '../../kit/Chip'
 import Segmented from '../../kit/Segmented'
 import SearchField from '../../kit/SearchField'
+import StateChipPopover from '../../kit/StateChipPopover'
 import CaptureField, { KeyCaps, type CaptureSource } from './CaptureField'
-import { Sheet } from './ConflictSheet'
+import { captureFieldId, Sheet } from './ConflictSheet'
 import { filterGestureRows, gestureRows, type LinkedSettings } from './gesture-rows'
 import ImportPreview, { type ImportMode } from './ImportPreview'
-import Inspector, { captureFieldId } from './Inspector'
+import Inspector from './Inspector'
 import MouseView from './MouseView'
 import {
   commandRows, draftProblems, importSummary, mergeImport, removeEntries, replaceImport, resetAll, resetAllCounts, resetRow, stagedChanges, type CommandRow, type ImportSummary
@@ -44,9 +46,12 @@ interface Props {
   readonly linked?: LinkedSettings
   /** Opens another Options page (for linked settings in the Mouse view). */
   readonly onOpenPage?: (page: string) => void
+  /** Says in the dialog's footer what an action here did. */
+  readonly onStatus?: (text: string) => void
 }
 
 const chipTitles: Readonly<Record<ChipToken, string>> = { modified: 'Modified', conflicts: 'Conflicts', unbound: 'Unbound' }
+const cannotImport = 'This file cannot be imported'
 const plural = (count: number, one: string, many = one + 's') => `${count} ${count === 1 ? one : many}`
 const salvageText = 'Some shortcuts could not be read. Varia kept the valid ones and moved the original file aside. Nothing else changed.'
 const selectionOf = (match: ShortcutRowMatch): ShortcutSelection => ({ command: match.row.id, index: match.binding ? match.row.bindings.indexOf(match.binding) : -1 })
@@ -68,7 +73,7 @@ function selectedMatch(order: readonly ShortcutRowMatch[], rows: readonly Comman
 type SheetState =
   | { readonly kind: 'resetAll'; readonly everywhere: boolean }
   | { readonly kind: 'import'; readonly file: ShortcutFile; readonly summary: ImportSummary; readonly problems: readonly string[] }
-  | { readonly kind: 'refused'; readonly message: string }
+  | { readonly kind: 'refused'; readonly title: string; readonly message: string }
 
 /**
  * Tools › Options › Environment › Shortcuts: SSMS's Keyboard page with Varia's mouse gestures. A segmented control shows
@@ -76,7 +81,7 @@ type SheetState =
  * Record Keys; the table lists every command with its shortcuts, and the inspector below edits the selected one.
  * Every change is staged in `draft` until OK.
  */
-export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage }: Props) {
+export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus }: Props) {
   const [view, setView] = useState<ShortcutsView>('all')
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState(false)
@@ -85,8 +90,8 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const [builtInOpen, setBuiltInOpen] = useState(false)
   const [selected, setSelected] = useState<ShortcutSelection>()
   const [sheet, setSheet] = useState<SheetState>()
-  const [notice, setNotice] = useState<{ readonly kind: 'info' | 'error'; readonly text: string }>()
   const [showSalvage, setShowSalvage] = useState(true)
+  const [showNotices, setShowNotices] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pinned, setPinned] = useState<{ readonly command: CommandId; readonly query: string }>()
 
@@ -125,7 +130,17 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     if (next === 'mouse') { setRecording(false); setRecord([]) }
   }
 
-  const clearFilters = () => { setQuery(''); setRecord([]); setRecording(false) }
+  const searchInput = useRef<HTMLInputElement>(null), viewGroup = useRef<HTMLDivElement>(null)
+  /** The link goes with the empty table, so the search box, which recording keys had replaced, has the focus. */
+  const clearFilters = () => {
+    flushSync(() => { setQuery(''); setRecord([]); setRecording(false) })
+    searchInput.current?.focus()
+  }
+  /** A gesture's row goes with the table: the view it opened has the focus. */
+  const showMouse = () => {
+    flushSync(() => changeView('mouse'))
+    viewGroup.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus()
+  }
   const searchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // As in Options' own search box, Enter or Down goes to the results.
     if (event.key === 'Enter' || event.key === 'ArrowDown') {
@@ -135,13 +150,13 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   }
   const startImport = async () => {
     if (busy) return
-    setBusy(true); setNotice(undefined)
+    setBusy(true); onStatus?.('')
     try {
       const result = await files.importFile()
-      if (!result.ok) { setSheet({ kind: 'refused', message: result.error }); return }
+      if (!result.ok) { setSheet({ kind: 'refused', title: cannotImport, message: `${result.error} Nothing was changed.` }); return }
       if ('cancelled' in result.value) return
       const checked = shortcutFileSchema.safeParse(result.value.file)
-      if (!checked.success) { setSheet({ kind: 'refused', message: 'It is not a Varia shortcuts file.' }); return }
+      if (!checked.success) { setSheet({ kind: 'refused', title: cannotImport, message: 'It is not a Varia shortcuts file. Nothing was changed.' }); return }
       const file = checked.data as ShortcutFile
       setSheet({ kind: 'import', file, summary: importSummary(draft, file, platform), problems: result.value.problems })
     } finally { setBusy(false) }
@@ -152,23 +167,50 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   }
   const startExport = async () => {
     if (busy) return
-    setBusy(true); setNotice(undefined)
+    setBusy(true); onStatus?.('')
     try {
       const result = await files.exportFile(draft)
-      if (!result.ok) setNotice({ kind: 'error', text: `The shortcuts could not be exported: ${result.error.replace(/\.$/, '')}.` })
-      else if (!result.value.cancelled) setNotice({ kind: 'info', text: `Exported ${plural(draft.bindings.length, 'shortcut')} and ${plural(Object.keys(draft.gestures).length, 'gesture')} to the file you chose. Defaults are not written: the file holds only your changes and its scheme.` })
+      if (!result.ok) setSheet({ kind: 'refused', title: 'Export failed', message: `${result.error.replace(/\.$/, '')}.` })
+      else if (!result.value.cancelled) onStatus?.(`Exported ${plural(draft.bindings.length, 'shortcut')} and ${plural(Object.keys(draft.gestures).length, 'gesture')}, without the defaults`)
     } finally { setBusy(false) }
+  }
+  const salvage = showSalvage && salvaged !== undefined
+  const lapsed = `${problems.length} no longer ${problems.length === 1 ? 'applies' : 'apply'}`
+  const noticeLabel = problems.length ? lapsed + (salvage ? ', some not read' : '') : salvage ? 'Some not read' : ''
+  /** A settled notice takes its button away: the other notice's button has the focus first, or, as the last one takes the chip too, a control that stays. */
+  const settleNotice = (button: HTMLElement, action: () => void) => {
+    const other = [...button.closest('.shortcuts-notices')?.querySelectorAll('button') ?? []].find(item => item !== button)
+    other?.focus()
+    action()
+    if (other) return
+    setShowNotices(false);
+    (windows.activeDocument() ?? document).getElementById('shortcuts-scheme')?.focus()
   }
   const reset = resetAllCounts(draft, platform)
   const staged = stagedChanges(draft, stored)
 
   return <div className="shortcuts-page">
     <div className="shortcuts-head">
-      <div className="shortcuts-head-main">
+      <div ref={viewGroup} className="shortcuts-head-main">
         <h4 className="shortcuts-title">Keyboard and mouse shortcuts</h4>
         <span id="shortcuts-view-label" className="visually-hidden">Show</span>
         <Segmented id="shortcuts-view" labelledBy="shortcuts-view-label" value={view} onChange={value => changeView(value as ShortcutsView)}
           segments={[{ value: 'all', label: 'All' }, { value: 'keyboard', label: 'Keyboard' }, { value: 'mouse', label: 'Mouse' }]} />
+        {noticeLabel && <StateChipPopover open={showNotices} onOpenChange={setShowNotices} tone="warning" placement="below" dismissOnModal={false} autoFocusOnKeyboard
+          triggerClassName="shortcuts-notice-chip" triggerTitle={noticeLabel} triggerContent={<><Icon name="warning" /><span className="chip-text">{noticeLabel}</span></>}
+          popoverClassName="shortcuts-notices" popoverAriaLabel="Shortcut notices">
+          {problems.length > 0 && <div className="shortcuts-notice">
+            <div><strong>{problems.length === 1 ? '1 shortcut no longer applies.' : `${problems.length} shortcuts no longer apply.`}</strong> {problems.length === 1 ? 'It stays in the file until you remove it.' : 'They stay in the file until you remove them.'}</div>
+            <ul>{problems.slice(0, 5).map(problem => <li key={problem.index}>{problem.label ? <KeyCaps label={problem.label} /> : <code>{problem.binding.key}</code>} for {problem.binding.command}: {problem.message}</li>)}
+              {problems.length > 5 && <li>and {problems.length - 5} more</li>}</ul>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={event => settleNotice(event.currentTarget, () => onChange(removeEntries(draft, problems.map(problem => problem.index), platform)))}>Remove</button>
+          </div>}
+          {salvage && <div className="shortcuts-notice">
+            <div>{salvaged || salvageText}</div>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={event => settleNotice(event.currentTarget, () => setShowSalvage(false))}>Dismiss</button>
+          </div>}
+        </StateChipPopover>}
+        <span className="visually-hidden" role="status">{noticeLabel && `Shortcuts: ${noticeLabel}`}</span>
       </div>
       <div className="shortcuts-scheme">
         <label htmlFor="shortcuts-scheme" className="visually-hidden">Mapping scheme:</label>
@@ -176,19 +218,11 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
           {shortcutSchemes.map(scheme => <option key={scheme.id} value={scheme.id}>{scheme.title}</option>)}
           {!shortcutSchemes.some(scheme => scheme.id === draft.scheme) && <option value={draft.scheme}>{draft.scheme} (not in this version)</option>}
         </select>
-        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy} onClick={() => void startImport()}><Icon name="folder-opened" />Import…</button>
-        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy} onClick={() => void startExport()}><Icon name="export" />Export…</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-disabled={busy || undefined} onClick={() => void startImport()}><Icon name="folder-opened" />Import…</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-disabled={busy || undefined} onClick={() => void startExport()}><Icon name="export" />Export…</button>
         <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={!reset.here && !reset.elsewhere && !reset.gestures} onClick={() => setSheet({ kind: 'resetAll', everywhere: false })}><Icon name="discard" />Reset All…</button>
       </div>
     </div>
-    {salvaged !== undefined && showSalvage && <div className="shortcuts-banner" data-kind="info" role="status"><Icon name="info" /><div>{salvaged || salvageText}</div>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss" onClick={() => setShowSalvage(false)}><Icon name="close" /></button></div>}
-    {problems.length > 0 && <div className="shortcuts-banner" data-kind="warning" role="status"><Icon name="warning" /><div>
-      <strong>{problems.length === 1 ? '1 shortcut no longer applies.' : `${problems.length} shortcuts no longer apply.`}</strong> They stay in the file until you remove them.
-      <ul>{problems.slice(0, 5).map(problem => <li key={problem.index}>{problem.label ? <KeyCaps label={problem.label} /> : <code>{problem.binding.key}</code>} for {problem.binding.command}: {problem.message}</li>)}</ul>
-    </div><button type="button" className="ui-button" onClick={() => onChange(removeEntries(draft, problems.map(problem => problem.index), platform))}>Remove</button></div>}
-    {notice && <div className="shortcuts-banner" data-kind={notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}><Icon name={notice.kind === 'error' ? 'error' : 'pass'} /><div>{notice.text}</div>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss" onClick={() => setNotice(undefined)}><Icon name="close" /></button></div>}
     <div className="shortcuts-toolbar">
       {activeRecording
         ? <div className="shortcuts-search" data-recording>
@@ -196,7 +230,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
           <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record keys" autoFocus className="shortcuts-search-input"
             placeholder="Press a shortcut… (Escape and Enter are recorded too; Tab leaves)" />
         </div>
-        : <SearchField className="shortcuts-search" label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
+        : <SearchField inputRef={searchInput} className="shortcuts-search" label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
           placeholder={view === 'mouse' ? 'Search mouse gestures' : 'Search shortcuts: try @modified, @scope:editor, @source:user'} onChange={setQuery} onKeyDown={searchKeyDown} />}
       {view !== 'mouse' && <>
         <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={recording} title="Record Keys: filter by the exact shortcut you press" onClick={() => { setRecording(!recording); setRecord([]) }}><Icon name="record-keys" />Record Keys</button>
@@ -210,16 +244,16 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     {view === 'mouse'
       ? <MouseView draft={draft} onChange={onChange} platform={platform} search={query} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} />
       : <>
-        <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={() => changeView('mouse')}
+        <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={showMouse}
           selected={current ? selectionOf(current) : undefined}
-          onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => { if (current) setPinned({ command: current.row.id, query: searched }); onChange(resetRow(draft, binding)) }}
+          onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => editCurrent(resetRow(draft, binding))}
           builtIn={filtering ? undefined : { open: builtInOpen, onToggle: () => setBuiltInOpen(!builtInOpen) }}
           byPlatform={platformRows}
           empty={<><div>{recording && record.length ? 'No shortcut uses those keys.' : 'No shortcuts match.'}</div><button type="button" className="shortcuts-link" onClick={clearFilters}>Clear filters</button></>} />
         {current && <Inspector key={current.row.id} row={current.row} draft={draft} platform={platform} onChange={editCurrent} capture={capture} />}
       </>}
     <span className="visually-hidden" role="status">{staged ? `${plural(staged, 'shortcut change')} staged` : ''}</span>
-    {sheet?.kind === 'resetAll' && <Sheet title="Reset all shortcuts?" onCancel={() => setSheet(undefined)}>
+    {sheet?.kind === 'resetAll' && <Sheet title="Reset all shortcuts?" fallback="shortcuts-scheme" onCancel={() => setSheet(undefined)}>
       <p>This removes your {plural(reset.here, 'change')} on {platformTitles[platform]} and restores the defaults.{reset.gestures ? ' Mouse gestures reset too.' : ''}{reset.elsewhere && !sheet.everywhere ? ` ${plural(reset.elsewhere, 'entry', 'entries')} for other platforms stay in the file.` : ''}</p>
       {reset.elsewhere > 0 && <label className="shortcuts-check"><input type="checkbox" checked={sheet.everywhere} onChange={event => setSheet({ kind: 'resetAll', everywhere: event.target.checked })} />Also remove entries for other platforms</label>}
       <p className="shortcuts-muted">Nothing changes until you choose OK in Options.</p>
@@ -229,8 +263,8 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       </div>
     </Sheet>}
     {sheet?.kind === 'import' && <ImportPreview summary={sheet.summary} problems={sheet.problems} onImport={mode => finishImport(sheet.file, mode)} onCancel={() => setSheet(undefined)} />}
-    {sheet?.kind === 'refused' && <Sheet title="This file cannot be imported" onCancel={() => setSheet(undefined)}>
-      <p className="shortcuts-message" data-kind="refused"><Icon name="error" /><span>{sheet.message} Nothing was changed.</span></p>
+    {sheet?.kind === 'refused' && <Sheet title={sheet.title} onCancel={() => setSheet(undefined)}>
+      <p className="shortcuts-message" data-kind="refused"><Icon name="error" /><span>{sheet.message}</span></p>
       <div className="shortcuts-sheet-actions"><button type="button" className="ui-button primary" autoFocus onClick={() => setSheet(undefined)}>OK</button></div>
     </Sheet>}
   </div>
