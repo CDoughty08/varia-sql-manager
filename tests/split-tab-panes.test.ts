@@ -19,7 +19,7 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
-vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => createElement('button', { 'data-plan-stub': '' }) }))
 
 function bindPlans(panes: PaneService, onScreen: (id: string) => boolean = () => true) {
   panes.bindOutput({ onScreen, hostVisible: () => true, popout: () => false, subscribe: () => () => {} })
@@ -123,6 +123,32 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(f.panes.planOnScreen(tab.id, 'live', queryId)).toBe(false)
     act(() => { f.results.begin(tab.id, 'next') })
     expect(sampling()).toBe(false)
+    await act(async () => run.finish())
+  })
+
+  it('keeps the focus in the output when a run started from there replaces what had it, run after run', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    const tab = f.documents.create('Again.sql', 'SELECT 1', 'master', 'c1')
+    f.documents.update(tab.id, { includeLivePlan: true })
+    let run = f.startQuery()
+    cleanups.push(f.output.mount(tab.id, document))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench,
+        children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} }) }))
+    })
+    for (let again = 0; again < 2; again++) {
+      await act(async () => run.finish())
+      await act(async () => f.output.show(tab.id, 'plan'))
+      const plan = host.querySelector<HTMLElement>('[data-plan-stub]')!
+      plan.focus()
+      expect(document.activeElement).toBe(plan)
+      await act(async () => { run = f.startQuery() })
+      // The new run took the old plan with it. The shown view's tab has the focus, so F5 still belongs to the output.
+      expect(plan.isConnected).toBe(false)
+      expect(document.activeElement?.matches('[data-output-tab][aria-selected="true"]')).toBe(true)
+    }
     await act(async () => run.finish())
   })
 

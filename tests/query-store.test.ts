@@ -952,6 +952,17 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     expect(question()).toBeNull()
     expect(document.activeElement).toBe(removeBtn)
 
+    // Confirmed, the red button removes the plan, and the focus stays in the page while its button goes with the plan.
+    const execute = vi.spyOn(service, 'executePlanAction').mockResolvedValue(undefined as never)
+    await act(async () => { removeBtn.click() })
+    const confirm = [...question()!.querySelectorAll('button')].find(b => b.textContent === 'Remove Plan')!
+    expect(confirm.classList.contains('danger')).toBe(true)
+    await act(async () => { confirm.focus(); confirm.click() })
+    expect(execute).toHaveBeenCalledExactlyOnceWith('doc-m5', 'queryStoreRemovePlan', 42, 2)
+    expect(question()).toBeNull()
+    expect(host.contains(document.activeElement)).toBe(true)
+    execute.mockRestore()
+
     // L3: when Query Store is Off, ALTER DATABASE escapes ] as ]]
     await act(async () => {
       service.seedDocument({

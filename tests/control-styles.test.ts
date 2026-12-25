@@ -49,7 +49,24 @@ describe('shared control styles', () => {
     for (const file of ['RetainedPlans', 'PlanComparison']) for (const [tag] of readFileSync(`src/renderer/src/plans/${file}.tsx`, 'utf8').matchAll(/<select\b[^>]*/g)) expect(tag, file).toContain('className="ui-field"')
     // Only the counts at the end of the plan toolbar are pushed away; the state of a running query keeps the row's gap.
     expect(inFile('.plan-tools-fact', 'margin-left')).toBeUndefined()
-    expect(inFile('.plan-tools-fact[data-last]', 'margin-left')).toBe('auto')
+    expect(inFile('.plan-tools-count', 'justify-content')).toBe('flex-end')
+  })
+  it('keeps the plan toolbar one bar high, with its controls in place while a plan loads', () => {
+    // Both rules are for the same element, so the later one wins.
+    const heights = base.filter(rule => ['.scroll-strip', '.plan-tools', '.deadlock-toolbar'].includes(rule.selector) && rule.declarations.some(item => item.property === 'height')).map(rule => rule.selector)
+    expect(heights).toEqual(['.scroll-strip', '.plan-tools', '.deadlock-toolbar'])
+    // The lists have one width whatever they hold, the counts take none, and scroll arrows come after the controls.
+    expect(value('.plan-tools select', 'width')).toMatch(/^\d+px$/)
+    expect(value('.plan-tools select', 'min-width')).toBeUndefined()
+    expect(value('.plan-tools-count', 'width')).toBe('0')
+    expect(readFileSync('src/renderer/src/plans/PlanViewer.tsx', 'utf8')).toMatch(/<ScrollStrip className="plan-tools"[^>]* arrows="after"/)
+    // An operator's second line starts under its name, past the icon.
+    expect(value('.plan-operator-item small', 'padding-left')).toBe('calc(var(--varia-glyph-md) + var(--varia-space-1))')
+  })
+  it('leaves the minimap visible under the pointer', () => {
+    const own = base.find(rule => rule.selector.startsWith('.plan-minimap-control:hover'))!
+    expect(own.declarations).toContainEqual(expect.objectContaining({ property: 'background', value: 'transparent' }))
+    expect(compare(specificity(own.selector), specificity('button:hover:not(:disabled)'))).toBeGreaterThan(0)
   })
   it('shows what the person stopped in the warning color, and information in the color of information', () => {
     for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])

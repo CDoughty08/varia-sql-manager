@@ -204,6 +204,14 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(paired.select).toHaveBeenCalledExactlyOnceWith(comparisonNode.id)
   await act(async () => mocks.canvas.mock.lastCall?.[0].cameraChanged(localCamera))
   expect(paired.cameraChanged).toHaveBeenCalledExactlyOnceWith(localCamera)
+  // A camera only the pane's size moved is kept and passed on as such.
+  const moved = vi.fn(), resizedCamera = { x: 1, y: 2, scale: 0.4 }
+  paired.cameraChanged.mockClear()
+  await render([input], true, undefined, { ...comparisonProps, onCameraChanged: moved })
+  await act(async () => mocks.canvas.mock.lastCall?.[0].cameraChanged(resizedCamera, true))
+  expect(paired.cameraChanged).toHaveBeenCalledExactlyOnceWith(resizedCamera, true)
+  expect(controller.current?.getCamera()).toEqual(resizedCamera)
+  expect(moved).not.toHaveBeenCalled()
   await render([input], true, undefined, { ...comparisonProps, navigation: { ...paired, selected: '', camera: localCamera } })
   expect(controller.current?.getSelectedOperator()).toBe('')
   expect(mocks.restore).toHaveBeenLastCalledWith(localCamera)
@@ -348,6 +356,8 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
     expect([...localHost.querySelectorAll('[role="status"]')].some(status => status.textContent?.includes(released.note))).toBe(true)
     // A chip in the toolbar holds the note, so nothing appears over the graph.
     expect(localHost.querySelector('.plan-tools .notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
+    // Without its word in a narrow toolbar, the icon tells it from the missing index chip's warning.
+    expect(localHost.querySelector('.notices-chip [data-icon]')?.getAttribute('data-icon')).toBe('info')
     expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit batch"]')!.disabled).toBe(!prepared)
     expect(button('Live').disabled).toBe(true)
     expect(localHost.textContent).not.toContain('select live_only')
@@ -984,7 +994,7 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
       expect(button(name)!.title, name).toContain(name)
     }
     // Not "1 statements".
-    expect(localHost.querySelector('.plan-tools-fact[data-last]')?.textContent).toMatch(/^1 statement\b(?!s)/)
+    expect(localHost.querySelector('.plan-tools-count')?.textContent).toMatch(/^1 statement\b(?!s)/)
     const usable = () => graphTools.filter(name => !button(name)!.disabled)
     expect(usable()).toContain('Row flow')
     await act(async () => button('Statement SQL')!.click())
@@ -992,5 +1002,20 @@ it('names every icon button of its one-row toolbar, and offers only what the sho
     expect(button('Outline')!.disabled).toBe(false)
     await act(async () => button('Statement SQL')!.click())
     expect(usable()).toContain('Minimap')
+  } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
+})
+
+it('says why a live plan has nothing to draw yet in the graph\'s place, not in a notice', async () => {
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost), note = 'Waiting for the first operator.'
+  const show = (statements: typeof emptyLivePlan.statements) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: { ...workbench, planPreparation: localCache } as unknown as Workbench,
+    children: createElement(PlanViewer, { sources: [], identity: 'query:waiting', live: { queryId: 'q', running: true, note, model: { ...emptyLivePlan, statements } } }) })))
+  try {
+    await show([])
+    expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain(note)
+    expect(localHost.querySelector('.notices-chip')).toBeNull()
+    await show([{ ...model.statements[0], sourceKey: 'live', partial: true }] as unknown as typeof emptyLivePlan.statements)
+    expect(localHost.querySelector('.notices-chip')?.getAttribute('aria-label')).toBe('1 Plan Notice')
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })

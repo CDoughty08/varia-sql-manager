@@ -177,7 +177,7 @@
 
 #### Execution plans
 
-- **More room for the plan:** the execution plan toolbar is now one row of icon buttons with tooltips, and the note about how an estimate was compiled moved into a chip in the output's header, so the graph gets the space they took.
+- **More room for the plan:** the execution plan toolbar is now one row of icon buttons with tooltips, and the note about how an estimate was compiled moved into a chip in the output's header, so the graph gets the space they took. Its buttons stay in place while the plan loads.
 - **Plans fit their pane:** a plan is fitted again when its pane changes size, until you pan or zoom. After that, resizing keeps the part you were looking at in view.
 - **Operator facts first:** select an operator and Properties starts with that operator. The statement's facts are in a section below it that you open when you need them.
 - **Go to XML finds the operator:** in a plan saved as one long line, Go to XML now scrolls to the operator instead of staying at the start of the line. A deadlock report's XML scrolls sideways properly too.

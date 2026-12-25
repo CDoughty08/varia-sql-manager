@@ -10,9 +10,9 @@ export default function NoticesChip({ notices, about }: {
 }) {
   const [open, setOpen] = useState(false)
   const noun = notices.length === 1 ? 'Notice' : 'Notices'
-  return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below"
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below"
     triggerClassName="notices-chip" triggerAriaLabel={`${notices.length} ${about} ${noun}`} triggerTitle={`Show ${about.toLowerCase()} ${noun.toLowerCase()}`}
-    triggerContent={<><Icon name="warning" /><span>{notices.length}<span className="notices-chip-word"> {noun}</span></span></>}
+    triggerContent={<><Icon name="info" /><span>{notices.length}<span className="notices-chip-word"> {noun}</span></span></>}
     popoverAriaLabel={`${about} notices`}>
     <ul className="notices-chip-list">{notices.map((notice, index) => <li key={index}>{notice}</li>)}</ul>
   </StateChipPopover>

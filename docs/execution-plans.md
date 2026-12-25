@@ -8,7 +8,7 @@ plan XML, compares two plans side by side, and records per-execution SqlClient s
 The Execution Plan output and `.sqlplan` documents share one Pixi viewer. Open a captured Actual, Live or Estimated
 plan in the query’s output, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
 the plan document. The toolbar is always one row of icon buttons, each named in its
-tooltip; a narrow pane scrolls it sideways. Drag the separator toward the editor to give the graph more space.
+tooltip, which stay in place while the plan loads; a narrow pane scrolls it sideways. Drag the separator toward the editor to give the graph more space.
 
 ### Canvas
 
@@ -27,8 +27,8 @@ tooltip; a narrow pane scrolls it sideways. Drag the separator toward the editor
   outline, search or rankings expands only its ancestors.
 - An operator with a warning has an amber border and a warning icon in its corner. The selected operator has a thick accent
   outline, the one under the pointer a thin gray one.
-- The minimap (at most 80 × 48 cells) draws each operator as a block of its own size, or as large as the space between operators allows in a big plan,
-  and frames the part in view when that is not the whole plan. It centres the viewport on click or drag; when focused, arrow keys pan and Home fits
+- The minimap (at most 80 × 48 cells) draws each operator as a small block and frames the part in view when that is not the
+  whole plan. It centers the viewport on click or drag; when focused, arrow keys pan and Home fits
   the batch. It hides when the canvas is under 400 × 160 px, where it would cover operators.
 - Outline and properties separators accept dragging, arrow keys, Home and End. Pane widths and visibility, minimap and
   row-flow visibility persist in settings. Camera, selection and collapsed branches live in a bounded in-memory view
@@ -59,7 +59,7 @@ tooltip; a narrow pane scrolls it sideways. Drag the separator toward the editor
   camera. The graph's own controls (zoom, fit, minimap, row flow, collapse and expand) are off meanwhile. It does not guess a location in an edited query, a repeated statement, a procedure or dynamic SQL.
 - **Go to XML** opens the source plan document at the operator, verified by NodeId and document revision; it is
   unavailable for live-only operators. It scrolls sideways to the operator when the plan's XML is one long line, drawing up
-  to 250,000 characters of it. Graph/XML switches keep the XML caret and the graph selection independently.
+  to 250,000 characters of it, also when you come back from the graph or another tab. Graph/XML switches keep the XML caret and the graph selection independently.
   Moving the XML caret or editing XML lets Graph select the containing operator. The lookup runs only on navigation,
   reuses one XML location index per document revision while the tab is open, and handles namespaces, nested statements,
   comments, CDATA and repeated NodeIds.
@@ -351,6 +351,8 @@ short identifier. Hover for the full path or capture context.
   The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
   different inputs or press **Compare selected plans** to retry.
+- With **Link selection, zoom and pan** on, both graphs show the same part. When their panes change size, a plan you fitted is
+  fitted again and the other follows it.
 - The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
   clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.

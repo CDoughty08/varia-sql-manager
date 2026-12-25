@@ -627,8 +627,11 @@ it('fits the plan again as its pane is resized, until it is panned or zoomed', a
   try {
     await Promise.resolve(); await Promise.resolve()
     expect(canvas.getCamera()).toEqual({ ...fit(layout.bounds, 600, 100), fitted: 'batch' })
+    changed.mockClear()
     resize(900, 500)
     expect(canvas.getCamera()).toEqual({ ...fit(layout.bounds, 900, 500), fitted: 'batch' })
+    // The person did not move it, which a comparison has to know.
+    expect(changed).toHaveBeenCalledExactlyOnceWith(canvas.getCamera(), true)
     // A fitted statement stays that statement.
     canvas.fit(1)
     resize(700, 300)
@@ -675,6 +678,8 @@ it('tells hovered from selected, marks warnings on cards, and draws a readable m
     // The first call is the map's own background.
     for (const [x, y, width, height] of blocks.mock.calls.slice(1)) {
       expect(width).toBeGreaterThanOrEqual(6); expect(height).toBeGreaterThanOrEqual(4)
+      // Three operators would otherwise fill the map with the largest shapes on the canvas.
+      expect(width).toBeLessThanOrEqual(24); expect(height).toBeLessThanOrEqual(8)
       expect(x).toBeGreaterThanOrEqual(0); expect(y).toBeGreaterThanOrEqual(0)
     }
     expect(blocks.mock.calls.length).toBeGreaterThan(1)

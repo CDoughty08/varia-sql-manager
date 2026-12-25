@@ -170,3 +170,11 @@ it('clears a linked selection through selectOperator and echoes between two view
   expect(controllers.map(entry => entry.current?.getSelectedOperator())).toEqual(['', ''])
   expect(events).toEqual([['n0', '', 'n3', ''], ['n0', '', 'n3', '']])
 })
+
+it('starts an outline row\'s second line with the table and index, and keeps the full name in its tooltip', async () => {
+  const { host, render } = mount(), object = '[Sales].[dbo].[Orders].[IX_Status]'
+  await render({ prepared: { statements: [statement('s1', [{ ...operator('n1', null, 'Index Seek'), object }])], notices: [] } })
+  const row = host.querySelector('[role="treeitem"]')!
+  expect(row.querySelector('small')!.textContent).toMatch(/^Orders\.IX_Status · /)
+  expect(row.getAttribute('title')).toContain(object)
+})

@@ -64,9 +64,22 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
   // An explicit XML target handed to a remounting document is a navigation, like Go to XML: it replaces kept bookkeeping.
   useEffect(() => { if (xmlTarget) { kept.preserve = false; kept.entry = undefined; onSource(true) } }, [])
   useEffect(() => { if (source && kept.preserve && !kept.entry) kept.entry = xmlPosition() }, [source])
-  useLayoutEffect(() => { if (source) measureShownEditor(documents.editorOf(documentId)) }, [source, documents, documentId])
   // The editor belongs to the group, whose other documents keep Monaco's own limit.
   const longLines = useRef<editor.IStandaloneCodeEditor | undefined>(undefined)
+  /** A saved plan is often one long line, and Monaco draws only its start. Draws as far as `column`, within reason; false when Monaco does already. */
+  const drawAsFarAs = (view: editor.IStandaloneCodeEditor, column: number) => {
+    if (column <= monacoLineLimit) return false
+    view.updateOptions({ stopRenderingLineAfter: Math.min(column + 1_000, longestDrawnLine) })
+    longLines.current = view
+    return true
+  }
+  useLayoutEffect(() => {
+    const view = source ? documents.editorOf(documentId) : undefined
+    measureShownEditor(view)
+    // Back from the graph or another tab, the kept caret can be past what Monaco draws by itself.
+    const place = view?.getSelection()
+    if (view && place && drawAsFarAs(view, Math.max(place.startColumn, place.endColumn))) view.revealRangeInCenter(place)
+  }, [source, documents, documentId])
   useLayoutEffect(() => () => {
     longLines.current?.updateOptions({ stopRenderingLineAfter: monacoLineLimit })
     longLines.current = undefined
@@ -77,11 +90,7 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
     if (!location || !editor) return
     const start = model.getPositionAt(location.start), end = model.getPositionAt(location.openEnd)
     const range = { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column }
-    // A saved plan is often one long line, and Monaco draws only its start. Draw as far as the element, within reason.
-    if (range.endColumn > monacoLineLimit) {
-      editor.updateOptions({ stopRenderingLineAfter: Math.min(range.endColumn + 1_000, longestDrawnLine) })
-      longLines.current = editor
-    }
+    drawAsFarAs(editor, range.endColumn)
     editor.setSelection(range); editor.revealRangeInCenter(range); editor.focus()
     setXmlTarget(undefined)
   }, [source, xmlTarget, version, model, locations, documents, documentId])

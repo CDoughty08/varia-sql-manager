@@ -41,6 +41,7 @@ import type { ConnectionService } from '../src/renderer/src/services/connections
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import { workbenchFixture } from './fixtures/workbench'
 
 const sampleDeadlockXml = `<deadlock-list>
@@ -896,6 +897,8 @@ describe('deadlock graph colors', () => {
     const theme = resolveBuiltin(type).colors, colors = deadlockCanvasColors(theme)
     expect(colors.waiterEdge).toBe(theme.warningForeground)
     expect(colors.waiterEdge).not.toBe(theme.errorForeground)
+    // The legend names the lines by the same colors.
+    expect(stylesheetRules().filter(rule => rule.selector === '.deadlock-legend-line[data-kind="waiter"]' && !rule.at.length).flatMap(rule => rule.declarations).map(item => item.value).join()).toContain('var(--varia-warningForeground)')
     expect(colors.victimPillFg).toBe(theme['statusPill.criticalForeground'])
     expect(contrast(hexColor(colors.victimPillFg), hexColor(colors.victimPillBg))).toBeGreaterThanOrEqual(4.5)
     expect(contrast(hexColor(colors.victimFg), hexColor(colors.victimBg))).toBeGreaterThanOrEqual(4.5)

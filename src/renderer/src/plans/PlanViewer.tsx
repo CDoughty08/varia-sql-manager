@@ -747,7 +747,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     event.preventDefault()
     event.stopPropagation()
   }}>
-    <ScrollStrip className="plan-tools" label="Plan navigation">
+    <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after">
       {live && <>
         <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
           { value: 'live', label: 'Live', disabled: released },
@@ -852,7 +852,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         </div>
       </StateChipPopover>}
       {content.notices.length > 0 && <NoticesChip notices={content.notices} about="Plan" />}
-      {content.statements.length > 0 && <span className="plan-tools-fact" data-last="">{counted(content.statements.length, 'statement')} · {counted(allNodes.size, 'operator')}</span>}
+      {content.statements.length > 0 && <span className="plan-tools-count"><span className="plan-tools-fact">{counted(content.statements.length, 'statement')} · {counted(allNodes.size, 'operator')}</span></span>}
     </ScrollStrip>
     <span className="visually-hidden" role="status">{[...waiting ? [waiting] : [], ...content.notices].join(' ')}</span>
     <div className="plan-body">

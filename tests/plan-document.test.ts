@@ -21,7 +21,7 @@ it('waits for a new XML document to finish filling before mapping the caret back
   const model = { getValue: () => text, getVersionId: () => revision, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: (callback: () => void) => { changed = callback; return { dispose() {} } } }
   const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => filling, editorOf: () => ({ setSelection: select, revealRangeInCenter() {}, focus() {}, getPosition: () => position,
-    getSelection: () => range ? { startLineNumber: 1, startColumn: range.startColumn, isEmpty: () => false } : undefined }) },
+    getSelection: () => range ? { startLineNumber: 1, startColumn: range.startColumn, endColumn: range.endColumn, isEmpty: () => false } : undefined }) },
     planPreparation: { takeXml: () => ({ statement: 0, operator: 1, nodeId: '1' }), watchDocument() {} } } as unknown as Workbench
   function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'new', source, onSource: setSource }) }
   try {
@@ -138,26 +138,45 @@ it('measures an editor its tab hid and draws a long line as far as the element G
   const model = { getValue: () => text, getVersionId: () => 1, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: { column: number }) => value.column - 1,
     onDidChangeContent: () => ({ dispose() {} }) }
   const calls: string[] = []
+  let range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } | undefined
   const editor = { resetLineWidthCaches: () => { calls.push('reset') }, layout: () => { calls.push('layout') }, updateOptions: (options: { stopRenderingLineAfter: number }) => { calls.push(`draw ${options.stopRenderingLineAfter}`) },
-    setSelection() {}, revealRangeInCenter: () => { calls.push('reveal') }, focus() {}, getPosition: () => ({ lineNumber: 1, column: 1 }), getSelection: () => undefined }
+    setSelection: (value: typeof range) => { range = value }, revealRangeInCenter: (value: typeof range) => { calls.push(`reveal ${value!.startColumn}`) }, focus() {}, getPosition: () => ({ lineNumber: 1, column: 1 }),
+    getSelection: () => range && { ...range, isEmpty: () => false } }
   const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => editor }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
-  function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'oneline', source, onSource: setSource }) }
+  // The editor area keeps the view with the tab, and draws the document only while its tab shows.
+  let show!: (shown: boolean) => void
+  function Document() {
+    const [source, setSource] = useState(false), [shown, setShown] = useState(true)
+    show = setShown
+    return shown ? createElement(PlanDocument, { documentId: 'oneline', source, onSource: setSource }) : null
+  }
   const go = (operator: number) => act(async () => captured.viewer.mock.lastCall?.[0].navigateXml({ statement: 0, operator, nodeId: String(operator) }))
   try {
     await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Document) })))
     expect(calls).toEqual([])
     // Line widths read while the editor was hidden are 0, which would leave the reveal nowhere to scroll.
     await go(0)
-    expect(calls).toEqual(['reset', 'layout', 'reveal'])
+    const first = text.indexOf('<RelOp NodeId="0"') + 1
+    expect(calls).toEqual(['reset', 'layout', `reveal ${first}`])
     await act(async () => host.querySelectorAll<HTMLButtonElement>('button')[0].click())
     calls.length = 0
     await go(1)
-    const end = text.indexOf('<RelOp NodeId="1"') + '<RelOp NodeId="1" />'.length + 1
+    const start = text.indexOf('<RelOp NodeId="1"') + 1, end = start + '<RelOp NodeId="1" />'.length
     expect(end).toBeGreaterThan(10_000)
-    expect(calls).toEqual(['reset', 'layout', `draw ${end + 1_000}`, 'reveal'])
+    expect(calls).toEqual(['reset', 'layout', `draw ${end + 1_000}`, `reveal ${start}`])
     // The editor's other documents get Monaco's own limit back.
     calls.length = 0
     await act(async () => host.querySelectorAll<HTMLButtonElement>('button')[0].click())
     expect(calls).toEqual(['draw 10000'])
+    // Back in XML, and back from another tab, the kept selection is drawn and in view again.
+    calls.length = 0
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('button')[1].click())
+    const shown = ['reset', 'layout', `draw ${end + 1_000}`, `reveal ${start}`]
+    expect(calls).toEqual(shown)
+    await act(async () => show(false))
+    expect(calls.at(-1)).toBe('draw 10000')
+    calls.length = 0
+    await act(async () => show(true))
+    expect(calls).toEqual(shown)
   } finally { await act(async () => root.unmount()); host.remove() }
 })

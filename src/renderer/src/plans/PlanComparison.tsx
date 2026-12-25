@@ -11,6 +11,7 @@ import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
 import { runStatusWords } from '../results/status'
+import type { PlanCamera } from './geometry'
 import type { SourceStatement } from './sources'
 import './comparison.css'
 
@@ -96,6 +97,13 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   const rightViewer = useRef<PlanViewerHandle>(null)
   const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
+  /** Shows the other viewer what `side` shows. Only `side` stays fitted: a fitted statement is a place in its own plan. */
+  const followCamera = (side: number, camera: PlanCamera) => {
+    const { x, y, scale } = camera, followed = { x, y, scale }
+    camerasRef.current[side] = camera
+    camerasRef.current[1 - side] = followed
+    viewerRefs[1 - side].current?.restoreCamera(followed)
+  }
   const captureLocal = (id: string): ComparisonInput => {
     if (id === 'initial:0' && initialInputs) return initialInputs[0]
     if (id === 'initial:1' && initialInputs) return initialInputs[1]
@@ -280,10 +288,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
           const operator = found && comparison?.pairs[found.statement].operators[found.operator]
           setSelected([operator?.left ?? '', operator?.right ?? ''])
           const target = camerasRef.current[side] ?? viewerRefs[side].current?.getCamera()
-          if (target) {
-            camerasRef.current = [target, target]
-            viewerRefs[1 - side].current?.restoreCamera(target)
-          }
+          if (target) followCamera(side, target)
         }
       }} />Link selection, zoom and pan</label>
       <button type="button" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
@@ -347,12 +352,11 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
               if (next >= 0) { setPairIndex(next); setOperatorIndex(-1); setPage(0); setSelected(previous => linked ? ['', ''] : index === 0 ? ['', previous[1]] : [previous[0], '']) }
             }, cameraChanged: (camera, resized) => {
               camerasRef.current[index] = camera
-              if (resized) return
-              lastSide.current = index
-              if (linkedRef.current) {
-                camerasRef.current[1 - index] = camera
-                viewerRefs[1 - index].current?.restoreCamera(camera)
-              }
+              if (!resized) lastSide.current = index
+              if (!linkedRef.current) return
+              // Resized panes keep what is in their middle, unless one is fitted: that one alone is fitted again, and the other follows it.
+              const lead = resized ? camerasRef.current.findIndex(entry => entry?.fitted !== undefined) : index
+              if (lead >= 0) followCamera(lead, camerasRef.current[lead]!)
             } }} />
       </section>
       })}</div>

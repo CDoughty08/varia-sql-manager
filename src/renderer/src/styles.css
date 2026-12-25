@@ -2729,16 +2729,15 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .retained-plan-metadata pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plan-document-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
 .plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
-.plan-tools { container: plan-tools / inline-size; height: var(--varia-bar); }
 .plan-tools-group { display: inline-flex; align-items: center; gap: 2px; }
 .plan-tools .toolbar-divider { height: 16px; margin: 0; }
 :is(.plan-tools, .plan-document-tools) .segmented-option { padding: 0 var(--varia-space-2); }
 /* One width whatever the statements, so nothing beside the list moves as a plan loads. */
 .plan-tools select { width: 180px; font-size: var(--varia-size-xs); text-overflow: ellipsis; }
 .plan-tools-fact { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.plan-tools-fact[data-last] { margin-left: auto; }
-/* What only shows once the plan is read gives way first, so it never pushes the controls into scrolling. */
-@container plan-tools (max-width: 959px) { .plan-tools-fact[data-last] { display: none; } }
+/* What only shows once the plan is read gives way first. The counts take no width of their own: without room for all of them they wrap out of sight. */
+.plan-tools-count { display: flex; flex: 1 0 0; flex-wrap: wrap; justify-content: flex-end; width: 0; height: var(--varia-line-xs); overflow: hidden; line-height: var(--varia-line-xs); }
+.plan-tools-count::before { content: ''; width: 1px; height: 100%; }
 @container plan-tools (max-width: 819px) { .plan-missing-index-word, .plan-tools .notices-chip-word { display: none; } }
 .plan-filter-pill { display: inline-flex; align-items: stretch; height: var(--varia-control); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
 .plan-tools .plan-filter-pill-open { padding: 2px 6px 2px 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -2751,7 +2750,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .estimated-plan-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .estimated-plan-popover p { margin: 0; overflow-wrap: anywhere; }
 .estimated-plan-popover-actions { display: flex; }
-.output-panel .plan-viewer { container: output-plan / size; }
 .output-panel .plan-body { overflow-x: auto; }
 .output-panel .plan-canvas-shell { min-width: min(36%, 160px); }
 .output-panel .plan-outline { overflow: auto; }
@@ -2762,7 +2760,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .plan-sql-view { position: absolute; inset: 0; overflow: auto; padding: 12px; }
 .plan-sql-view pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); }
 .plan-minimap-control { position: absolute; right: 12px; bottom: 12px; width: 160px; height: 96px; padding: 0; border: 0; background: transparent; cursor: crosshair; touch-action: none; }
-.plan-minimap-control:hover { background: transparent; }
+.plan-minimap-control:hover:not(:disabled) { background: transparent; }
 .plan-canvas-shell { container-type: size; }
 @container (max-width: 399px) { .plan-minimap-control { display: none; } }
 @container (max-height: 159px) { .plan-minimap-control { display: none; } }
@@ -3143,7 +3141,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-popover[data-tone="success"] .state-chip-popover-icon { color: var(--varia-notificationsSuccessIcon-foreground); flex: none; }
 .state-chip-popover[data-tone="warning"] .state-chip-popover-icon { color: var(--varia-notificationsWarningIcon-foreground); flex: none; }
 .state-chip-popover[data-tone="error"] .state-chip-popover-icon { color: var(--varia-notificationsErrorIcon-foreground); flex: none; }
-.notices-chip > .codicon { color: var(--varia-warningForeground); }
+.notices-chip > .codicon { color: var(--varia-notificationsInfoIcon-foreground); }
 .notices-chip-list { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.query-size-warning { flex-direction: row; align-items: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.backend-banner { max-width: min(268px, calc(100vw - 16px)); gap: var(--varia-space-2); }
@@ -14885,6 +14883,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .activity-tile-deadlocks { position: absolute; top: var(--varia-space-1); right: calc(var(--varia-space-1) + var(--varia-control) + var(--varia-space-1)); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
 .activity-tile-deadlocks:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }
 .deadlock-viewer { container: deadlock-viewer / inline-size; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.plan-tools { container: plan-tools / inline-size; height: var(--varia-bar); }
 .deadlock-toolbar { height: var(--varia-bar); }
 .deadlock-toolbar-summary, .deadlock-toolbar-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .deadlock-toolbar-summary { gap: var(--varia-space-2); margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }

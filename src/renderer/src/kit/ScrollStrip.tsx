@@ -10,10 +10,12 @@ interface ScrollStripProps {
   /** Controls after the scrolling ones, always in view. */
   readonly end?: ReactNode
   readonly role?: 'toolbar' | 'group'
+  /** Where the scroll arrows go: around the controls, or both after them, so a strip whose content grows once it is shown never moves its controls. */
+  readonly arrows?: 'around' | 'after'
 }
 
 /** A single row of mixed controls. Keep the original inputs, popovers and tab order intact at any width. */
-export default function ScrollStrip({ label, className, children, end, role = 'toolbar' }: ScrollStripProps) {
+export default function ScrollStrip({ label, className, children, end, role = 'toolbar', arrows = 'around' }: ScrollStripProps) {
   const strip = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -52,11 +54,12 @@ export default function ScrollStrip({ label, className, children, end, role = 't
   }
 
   return <div ref={strip} role={role} aria-label={label} className={`scroll-strip ${className}`}>
-    {clip.overflow && arrow(-1)}
+    {clip.overflow && arrows === 'around' && arrow(-1)}
     <div ref={viewport} className="scroll-strip-viewport" onScroll={measure}
       data-clip-start={clip.start || undefined} data-clip-end={clip.end || undefined}>
       <div ref={content} className="scroll-strip-content">{children}</div>
     </div>
+    {clip.overflow && arrows === 'after' && arrow(-1)}
     {clip.overflow && arrow(1)}
     {end && <div ref={pinned} className="scroll-strip-end">{end}</div>}
   </div>
