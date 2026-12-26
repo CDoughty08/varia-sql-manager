@@ -1706,10 +1706,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
 /* A plan that is on has longer words, which a shorter bar drops for the scope label's room: the button says Plan whatever is
-   on, and keeps its color, icon and tooltip. */
+   on, and keeps its color, icon and tooltip. The hidden word holds the room of the heavier one of a plan that is on. */
 @container (max-width: 1120px) {
-  .plan-menu-label::before { content: attr(data-off); visibility: visible; }
-  .plan-menu-label::after { content: none; }
+  .plan-menu-label::before { content: attr(data-off); visibility: visible; font-weight: inherit; }
+  .plan-menu-label::after { content: attr(data-off); }
   .plan-menu-label > span { visibility: hidden; width: 0; overflow: hidden; }
 }
 /* Below these the widest Execute face, a preset environment tag, an open transaction's chip and both lists no longer fit
@@ -2321,6 +2321,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .rt-tab[data-selected], .rt-view[data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }
   .rt-tab[data-selected] .rt-server-status { color: HighlightText; }
+  .rt-view[data-selected] .rt-dot { background: HighlightText; }
   .rt-tab[data-selected] .rt-stmt-count { background: HighlightText; color: Highlight; }
   .rt-picker-row[data-active] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .rt-picker-row[aria-current="true"]:not([data-active]) { outline: 1px solid CanvasText; outline-offset: -1px; }
@@ -3161,10 +3162,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .memory-bar > span:is([data-part="packed"], [data-part="definitions"]), .memory-swatch:is([data-part="packed"], [data-part="definitions"]) { background: var(--varia-charts-purple); }
 .memory-bar > span:is([data-part="cache"], [data-part="records"]), .memory-swatch:is([data-part="cache"], [data-part="records"]) { background: var(--varia-charts-yellow); }
 .memory-bar > span:is([data-part="window"], [data-part="listings"]), .memory-swatch:is([data-part="window"], [data-part="listings"]) { background: var(--varia-charts-green); }
-:is(.memory-bar > span, .memory-swatch)[data-part="leased"] { background: var(--varia-charts-orange); }
-:is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: var(--varia-charts-foreground); }
-:is(.memory-bar > span, .memory-swatch)[data-part="reading"] { background: repeating-linear-gradient(-45deg, var(--varia-descriptionForeground) 0 3px, transparent 3px 6px); }
-:is(.memory-bar > span, .memory-swatch)[data-part="returned"] { background: repeating-linear-gradient(-45deg, var(--varia-successForeground) 0 3px, transparent 3px 6px); }
+.memory-bar > span[data-part="leased"], .memory-swatch[data-part="leased"] { background: var(--varia-charts-orange); }
+.memory-bar > span[data-part="stubs"], .memory-swatch[data-part="stubs"] { background: var(--varia-charts-foreground); }
+.memory-bar > span[data-part="reading"], .memory-swatch[data-part="reading"] { background: repeating-linear-gradient(-45deg, var(--varia-descriptionForeground) 0 3px, transparent 3px 6px); }
+.memory-bar > span[data-part="returned"], .memory-swatch[data-part="returned"] { background: repeating-linear-gradient(-45deg, var(--varia-successForeground) 0 3px, transparent 3px 6px); }
 .memory-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-4); margin: var(--varia-space-1) 0 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); }
 .memory-legend li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--varia-space-2); }
 .memory-swatch { width: 8px; height: 8px; border-radius: 2px; }
@@ -3224,11 +3225,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .memory-bar, .memory-mini, .memory-tile, .memory-state, .memory-packed-chip { border: 1px solid CanvasText; }
   /* Each part keeps its own pattern, so the bars and the legend still tell them apart without colour. */
   .memory-bar > span, .memory-mini > span, .memory-swatch { forced-color-adjust: none; background: CanvasText; opacity: 1; }
+  .memory-bar > span:is([data-part="raw"], [data-part="names"]), .memory-swatch:is([data-part="raw"], [data-part="names"]) { background: CanvasText; }
   .memory-mini > span:not([data-state]), .memory-bar > span:is([data-part="packed"], [data-part="definitions"]), .memory-swatch:is([data-part="packed"], [data-part="definitions"]) { background: repeating-linear-gradient(90deg, CanvasText 0 2px, Canvas 2px 4px); }
   .memory-bar > span:is([data-part="cache"], [data-part="records"]), .memory-swatch:is([data-part="cache"], [data-part="records"]) { background: repeating-linear-gradient(0deg, CanvasText 0 2px, Canvas 2px 4px); }
   .memory-bar > span:is([data-part="window"], [data-part="listings"]), .memory-swatch:is([data-part="window"], [data-part="listings"]) { background: repeating-linear-gradient(45deg, CanvasText 0 1px, Canvas 1px 4px); }
-  :is(.memory-bar > span, .memory-swatch)[data-part="leased"] { background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 4px); }
-  :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
+  .memory-bar > span[data-part="leased"], .memory-swatch[data-part="leased"] { background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 4px); }
+  .memory-bar > span[data-part="stubs"], .memory-swatch[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
   .memory-bar > span:is([data-part="returned"], [data-part="reading"]), .memory-swatch:is([data-part="returned"], [data-part="reading"]) { background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 4px); }
 }
 .update-status { display: flex; align-items: center; margin-left: var(--varia-space-2); white-space: nowrap; }
@@ -4395,7 +4397,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .document-crumbs ol::before { content: '\200b'; flex: none; width: 0; margin-inline-end: calc(-1 * var(--varia-space-0)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .document-crumbs li { display: inline-flex; flex: 1 0 7ch; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: max-content; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* The room of a step that went is not left before the title (DocumentFrame.tsx, placeAfterPath). */
-.document-crumbs ~ .document-title, .document-crumbs ~ button, .document-crumbs ~ span:not(.visually-hidden) { position: relative; inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
+.document-crumbs ~ .document-title, .document-crumbs ~ :where(button):not(.visually-hidden), .document-crumbs ~ :where(span):not(.visually-hidden) { position: relative; inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
 .document-crumb { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
@@ -4856,7 +4858,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }
   .document-heading { flex: 1 1 auto; }
   .document-crumbs ol { height: auto; }
-  .document-crumbs ~ .document-title, .document-crumbs ~ button, .document-crumbs ~ span:not(.visually-hidden) { inset-inline-start: auto; }
+  .document-crumbs ~ .document-title, .document-crumbs ~ :where(button):not(.visually-hidden), .document-crumbs ~ :where(span):not(.visually-hidden) { inset-inline-start: auto; }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }
@@ -6366,13 +6368,14 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled) { forced-color-adjust: none; border-bottom-color: Highlight; background: Highlight; color: HighlightText; }
   .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
   .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon { color: inherit; }
-  .page-tab[aria-selected="true"] > .inspector-tab-dot, .page-tab[aria-selected="true"] > .connect-tab-badge, .page-tab[aria-selected="true"] > .ssis-ed-badge, .page-tab[aria-selected="true"] > .ssis-sub-tab-count, .page-tab[aria-selected="true"] > .agent-job-diff-badge, .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
+  .page-tab[aria-selected="true"] > .connect-tab-badge, .page-tab[aria-selected="true"] > .ssis-ed-badge, .page-tab[aria-selected="true"] > .ssis-sub-tab-count, .page-tab[aria-selected="true"] > .agent-job-diff-badge, .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
   .varia-sash::after { forced-color-adjust: none; background: CanvasText; }
   .varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { forced-color-adjust: none; background: Highlight; }
   .cap-chip, .cap-chip.on { border-color: CanvasText; }
   .cap-chip.on { outline: 1px solid Highlight; }
   .fact-grid-link { color: LinkText; }
   .inspector-tab-dot { forced-color-adjust: none; background: CanvasText; }
+  .page-tab[aria-selected="true"] > .inspector-tab-dot { background: HighlightText; }
   .ratio-bar-track, .ratio-bar-mini { border: 1px solid CanvasText; }
   .ratio-bar-seg, .ratio-bar-swatch { forced-color-adjust: none; background: Highlight; }
   .ratio-bar-seg { border-right: 1px solid Canvas; }
@@ -16170,8 +16173,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
-    & :not(.connection-swatch, .connect-live-dot, .live-dot, .ssis-corner-count, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & :not(.connection-swatch, .connect-live-dot, .live-dot, .ssis-port-dot, .ssis-port-mig-changed-dot, .ssis-corner-count, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
     & .live-dot { background: HighlightText; }
+    & .ssis-port-dot, & .ssis-port-mig-changed-dot { background: HighlightText; }
     /* It covers the icon under it in the fill of the button. */
     & .ssis-corner-count { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
   }

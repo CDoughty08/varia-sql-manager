@@ -797,7 +797,7 @@ describe('forced colors', () => {
   })
 
   it('keeps the keys and swatches that carry a color, and tells run outcomes apart by the pattern the chart draws', () => {
-    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend', '.bq-timeline-key'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
+    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend', '.bq-timeline-key', '.ssis-cmp-bar', '.bq-plan-phase-bar > i'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
     // A dot is nothing but its fill, which forced colors would paint over.
     const dot = /\.[\w-]+-dot(?![\w-])/g, ends = (selector: string) => selectorParts(selector).flatMap(part => part.split(/[\s>+~]+/).at(-1)!.replace(/::?[\w-]+(\(.*\))?/g, '').match(dot) ?? [])
     const filled = new Set(allRules.filter(({ at, declarations }) => !at.includes('@media (forced-colors: active)') && declarations.some(({ property, value }) => /^background(-color)?$/.test(property) && value !== 'transparent')).flatMap(({ selector }) => ends(selector)))
@@ -834,6 +834,27 @@ describe('forced colors', () => {
     const inside = (mark: string) => forced.find(({ selector }) => selector.includes('.ssis-dock-tab.is-active') && selector.includes('.ssis-run-btn.is-pressed') && selector.endsWith(` ${mark}`))?.declarations.map(({ value }) => value)
     expect(inside('.live-dot')).toEqual(['HighlightText'])
     expect(inside('.ssis-corner-count')).toEqual(['Highlight', '0 0 0 1px Highlight'])
+    // The dots of a pressed Portability button and of a chosen file.
+    const dots = ['.ssis-port-dot', '.ssis-port-mig-changed-dot']
+    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(dots))
+    expect(dots.map(dot => forced.some(({ selector, declarations }) => selector.includes('.ssis-sub-tab.is-active') && selector.includes('.ssis-run-btn.is-pressed') && selectorParts(selector).some(part => part.endsWith(` ${dot}`)) && declarations.some(({ property, value: set }) => property === 'background' && set === 'HighlightText')))).toEqual([true, true])
+  })
+
+  it('draws the dot of a tab in the color that shows on the tab, chosen or not', () => {
+    const dot = (name: string, tab: string[]) => { const style = computed([name], true, [tab]); return [style.get('forced-color-adjust'), style.get('background-color')] }
+    expect(dot('.inspector-tab-dot', ['.page-tab', '.inspector-tab', '[aria-selected="false"]'])).toEqual(['none', 'CanvasText'])
+    expect(dot('.inspector-tab-dot', ['.page-tab', '.inspector-tab', '[aria-selected="true"]'])).toEqual(['none', 'HighlightText'])
+    expect(dot('.rt-dot', ['.rt-view', '[data-selected]'])).toEqual(['none', 'HighlightText'])
+  })
+
+  it('draws each part of the memory bars and its key in one pattern of system colors, and in one theme color otherwise', () => {
+    const parts = ['raw', 'names', 'packed', 'definitions', 'cache', 'records', 'window', 'listings', 'leased', 'stubs', 'reading', 'returned']
+    for (const part of parts) for (const system of [false, true]) {
+      const bar = computed(['span', `[data-part="${part}"]`], system, [['.memory-bar']]).get('background-color')
+      expect(bar, part).toBeDefined()
+      expect(computed(['.memory-swatch', `[data-part="${part}"]`], system).get('background-color'), part).toBe(bar)
+      if (system) expect(bar, part).toMatch(/^(?!.*(?:var\(|transparent)).*CanvasText/)
+    }
   })
 
   it('never takes the ring of a button that keeps its own colors from the theme', () => {

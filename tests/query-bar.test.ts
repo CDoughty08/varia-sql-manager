@@ -470,7 +470,10 @@ describe('query bar', () => {
     const said = '@container (max-width: 1120px)'
     expect([value('.plan-menu-label', 'display'), value('.plan-menu-label > span, .plan-menu-label::before, .plan-menu-label::after', 'grid-area'), value('.plan-menu-label::before', 'content'), value('.plan-menu-label::after', 'content'), value('.plan-menu-label::before', 'font-weight'), value('.query-bar-action.plan-menu-trigger[data-active]', 'font-weight')])
       .toEqual(['inline-grid', '1 / 1', 'attr(data-both)', 'attr(data-actual)', '500', '500'])
-    expect([value('.plan-menu-label::before', 'content', [said]), value('.plan-menu-label::after', 'content', [said]), value('.plan-menu-label > span', 'width', [said])]).toEqual(['attr(data-off)', 'none', '0'])
+    expect([value('.plan-menu-label::before', 'content', [said]), value('.plan-menu-label::after', 'content', [said]), value('.plan-menu-label > span', 'width', [said])]).toEqual(['attr(data-off)', 'attr(data-off)', '0'])
+    // There the word seen has the button's weight, regular with no plan on, and the hidden one keeps the room of the heavier.
+    expect([value('.plan-menu-label::before', 'font-weight', [said]), value('.plan-menu-label::before', 'visibility', [said]), value('.plan-menu-label::after', 'visibility', [said]), value('.plan-menu-label::after', 'font-weight', [said])]).toEqual(['inherit', 'visible', undefined, undefined])
+    expect([value('.plan-menu-label::after', 'visibility'), value('.plan-menu-label::after', 'font-weight'), value('.query-bar-action', 'font-weight')]).toEqual(['hidden', '500', undefined])
     // No rule but the ring's asks whether a transaction is open: its start would change Execute under the pointer, or move
     // what is after it. Without the label's room the chip comes after the buttons, and gives up its own word first.
     expect(rules.filter(rule => /\.query-bar\S*:has\([^)]*query-txn-chip/.test(rule.selector)).map(rule => rule.selector)).toEqual(['.query-bar:has(.query-txn-chip) .query-run[data-selection]::after'])
