@@ -8,7 +8,7 @@ import type { IconId } from '../../../../../../src/shared/icons'
 import type { Answer, Context, DraftOf, Fixed, Mapping, Page, Saved, Setting, Step, TargetColumn, Written } from '../../description'
 import CodeBox from './CodeBox'
 import ColumnPicker from './ColumnPicker'
-import Combo, { listOf, type Source } from './Combo'
+import Combo, { listOf, Moves, type Source } from './Combo'
 import { useHistory } from './history'
 import Mapper, { type AskState } from './Mapper'
 import ModeButton from './ModeButton'
@@ -61,7 +61,12 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const settled = (id: string) => setTimeout(() => { for (const setting of step.settings) if (setting.describe?.reads.includes(id)) void describe(setting, false) })
 
   const shown = step.settings.filter(setting => isShown(setting, step, values))
-  const errors = new Map(shown.flatMap(setting => { const error = errorOf(setting, facts); return error ? [[setting.id, error]] : [] }))
+  /** Why the columns could not be read. An extension that is not here is no error of the setting. */
+  const unread = (setting: Setting) => {
+    const asked = valueOf(setting, values).mode === 'fixed' ? describedFor(setting, step, values) : undefined, failed = asked === undefined ? undefined : asking[answerKey(setting, asked)]?.failed
+    return failed?.why === 'gone' ? undefined : failed?.message
+  }
+  const errors = new Map(shown.flatMap(setting => { const error = errorOf(setting, facts) ?? unread(setting); return error ? [[setting.id, error]] : [] }))
   const open = shown.filter(setting => valueOf(setting, values).mode !== 'fixed')
   // A row that was listed stays until the filter changes, so it does not vanish under the hands of whoever repairs it.
   for (const setting of filter === 'errors' ? shown.filter(item => errors.has(item.id)) : filter === 'open' ? open : []) kept.current.add(setting.id)
@@ -126,7 +131,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   }
 
   const row = (setting: Setting) => {
-    const id = `setting-${setting.id}`, now = valueOf(setting, values), error = errors.get(setting.id)
+    const id = `setting-${setting.id}`, now = valueOf(setting, values), error = errorOf(setting, facts)
     const picked = now.mode === 'fixed' && setting.choices?.find(item => item.value === now.value)?.help
     const value = now.mode === 'variable' && !error ? `now ${variableNow(now.text, context)}` : now.mode === 'code' && !error ? 'worked out just before the step starts' : undefined
     const note = value ?? ([picked, setting.fixed && `Always fixed. ${setting.fixed}`].filter(Boolean).join(' ') || undefined)
@@ -141,7 +146,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const draft = useMemo(() => draftOf(facts), [facts]), askView = useCallback((method: string, of: DraftOf, signal: AbortSignal) => ask<{ text: string; unknown: readonly string[] }>(method, of, signal), [])
   const changedLabel = history.last && step.settings.find(item => item.id === history.last?.setting)?.label
 
-  return <FieldHints><main className="panel" aria-label={step.name} onKeyDownCapture={keyDown} onFocusCapture={() => { stay.current++ }}>
+  return <FieldHints><Moves value={history.moves}><main className="panel" aria-label={step.name} onKeyDownCapture={keyDown} onFocusCapture={() => { stay.current++ }}>
     <header>
       <h1>{step.icon && <Icon name={step.icon as IconId} />}{step.name}</h1>
       {step.help && <p>{step.help}</p>}
@@ -152,7 +157,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
           <button type="button" className="icon-button" aria-label="Undo" title="Undo (Ctrl+Z)" aria-disabled={!history.canUndo || undefined} onClick={() => goBack(true)}><Icon name="discard" /></button>
           <button type="button" className="icon-button" aria-label="Redo" title="Redo (Ctrl+Y)" aria-disabled={!history.canRedo || undefined} onClick={() => goBack(false)}><Icon name="redo" /></button>
         </span>
-        <span className="unseen" role="status" key={history.last?.count}>{history.last && `${history.last.did}: ${changedLabel}`}</span>
+        <span className="unseen" role="status" key={history.moves}>{history.last && `${history.last.did}: ${changedLabel}`}</span>
       </div>
     </header>
     <div className="panel-rows">
@@ -161,5 +166,5 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
       {step.views.map(view => <TextView key={view.method} view={view} draft={draft} ask={askView} />)}
     </div>
     <FieldHintStrip />
-  </main></FieldHints>
+  </main></Moves></FieldHints>
 }

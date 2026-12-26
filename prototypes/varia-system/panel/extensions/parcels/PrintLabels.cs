@@ -50,8 +50,8 @@ public sealed class PrintLabels
     [View("What the printer gets", "json")]
     public static Task<Shown> Request(Draft<PrintLabels> now, CancellationToken stop)
     {
-        var printer = now.Known(s => s.Printer, out var name) ? name : $"«Printer: {now.Written(s => s.Printer) ?? "not chosen yet"}»";
-        var limit = now.Known(s => s.GiveUp, out var time) ? time.TotalSeconds.ToString(CultureInfo.InvariantCulture) : "?";
+        var printer = now.Known(s => s.Printer, out var name) ? name : $"«Printer: {now.Instead(s => s.Printer)}»";
+        var limit = now.Known(s => s.GiveUp, out var time) ? time.TotalSeconds.ToString(CultureInfo.InvariantCulture) : $"\"«Give up after: {now.Instead(s => s.GiveUp)}»\"";
         return Task.FromResult(new Shown($$"""{ "printer": "{{printer}}", "seconds": {{limit}} }""", now.Written(s => s.Printer) is null ? [] : [printer]));
     }
 }

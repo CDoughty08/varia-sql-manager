@@ -1,9 +1,9 @@
 // The column mapper: one row for each column that can be filled. One stop for Tab, and the arrow keys move in it.
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import InlineError from '../../../../../../src/renderer/src/kit/InlineError'
 import Icon from '../../../../../../src/renderer/src/Icon'
 import type { Incoming, Mapping } from '../../description'
-import Combo, { listOf } from './Combo'
+import Combo, { listOf, Moves } from './Combo'
 import type { MappedColumn } from './model'
 
 export interface AskState { readonly busy?: boolean; readonly failed?: { readonly why: string; readonly message: string } }
@@ -26,9 +26,11 @@ const nothing = 'Leave empty', byName = 'Match by name'
 
 export default function Mapper({ id, label, rows, mapping, incoming, known, waitsFor, state, aria, onChange, onRefresh }: Props) {
   const [at, setAt] = useState(0), [editing, setEditing] = useState<{ readonly name: string; readonly text: string }>(), [extra, setExtra] = useState(''), grid = useRef<HTMLDivElement>(null), add = useRef<HTMLInputElement>(null)
-  const current = Math.min(at, Math.max(0, rows.length - 1)), back = useRef(false)
+  const moves = useContext(Moves), current = Math.min(at, Math.max(0, rows.length - 1)), back = useRef(false)
   const cell = (index: number) => grid.current?.querySelector<HTMLElement>(`[data-row="${index}"]`)
   useEffect(() => { if (back.current && !editing) { back.current = false; (cell(current) ?? add.current)?.focus() } }, [editing, current, rows.length])
+  // The open cell holds the text from before. Leaving it would write that again.
+  useLayoutEffect(() => { if (editing) { back.current = true; setEditing(undefined) } }, [moves]) // eslint-disable-line
 
   const set = (row: MappedColumn, from: string | undefined) => {
     const { [row.key]: _, ...rest } = mapping

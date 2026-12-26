@@ -157,16 +157,18 @@ export function asCode(setting: Setting, value: Fixed): string {
   }
 }
 
-/** What an extension's method gets. A setting that is not fixed goes along as it is written, never as a guess. */
+/** What an extension's method gets. A setting that is not fixed goes along as it is written, never as a guess,
+ * and a value with an error is marked as one. */
 export function draftOf(facts: Facts): DraftOf {
-  const settings: Record<string, { value: unknown } | { written: string }> = {}, described: Record<string, { items: readonly TargetColumn[] }> = {}
+  const settings: Record<string, { value: unknown } | { written: string } | { wrong: string }> = {}, described: Record<string, { items: readonly TargetColumn[] }> = {}
   for (const setting of facts.step.settings) {
     if (!isShown(setting, facts.step, facts.values)) continue
     const now = valueOf(setting, facts.values)
     if (setting.control === 'mapper') { const items = columnsOf(setting, facts); if (items) described[setting.id] = { items } }
     if (now.mode !== 'fixed') { settings[setting.id] = { written: now.text }; continue }
     if (setting.control === 'mapper') { settings[setting.id] = { value: { pairs: mappedBy(setting, facts).filter(row => row.from).map(row => ({ to: row.name, from: row.from })) } }; continue }
-    if (now.value === '' || setting.control !== 'columns' && errorOf(setting, facts)) continue
+    if (now.value === '') continue
+    if (typeof now.value === 'string' && errorOf(setting, facts)) { if (now.value.trim()) settings[setting.id] = { wrong: now.value }; continue }
     settings[setting.id] = { value: setting.control === 'number' ? Number(now.value) : setting.control === 'duration' ? secondsOf(now.value as string) : setting.control === 'columns' ? chosenOf(setting, now.value as readonly string[], facts) : now.value }
   }
   return { settings, described, incoming: facts.context.incoming }

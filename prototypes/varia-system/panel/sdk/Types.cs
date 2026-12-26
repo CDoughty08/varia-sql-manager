@@ -47,6 +47,7 @@ public sealed class Draft<T>
 {
     private readonly Dictionary<string, object?> known = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> written = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> wrong = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Columns> described = new(StringComparer.Ordinal);
 
     public Draft(JsonElement json)
@@ -56,6 +57,7 @@ public sealed class Draft<T>
             // The panel may send a setting that a newer or older build of the extension does not have.
             if (typeof(T).GetProperty(setting.Name) is not { } property) continue;
             if (setting.Value.TryGetProperty("written", out var text)) written[setting.Name] = text.GetString() ?? "";
+            else if (setting.Value.TryGetProperty("wrong", out var refused)) wrong[setting.Name] = refused.GetString() ?? "";
             else known[setting.Name] = Read(setting.Value.GetProperty("value"), Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType);
         }
         foreach (var map in json.GetProperty("described").EnumerateObject()) described[map.Name] = map.Value.Deserialize<Columns>(JsonSerializerOptions.Web)!;
@@ -65,7 +67,7 @@ public sealed class Draft<T>
     /// <summary>The columns of the rows that arrive at the step.</summary>
     public IReadOnlyList<IncomingColumn> Incoming { get; }
 
-    /// <summary>True if the setting has a value now, and false if it is empty, a variable or C#.</summary>
+    /// <summary>True if the setting has a value now, and false if it is empty, not valid, a variable or C#.</summary>
     public bool Known<TValue>(Expression<Func<T, TValue>> setting, [NotNullWhen(true)] out TValue? value)
     {
         value = default;
@@ -76,6 +78,10 @@ public sealed class Draft<T>
 
     /// <summary>What is written for a setting that is a variable or C#, or null if it is neither.</summary>
     public string? Written<TValue>(Expression<Func<T, TValue>> setting) => written.GetValueOrDefault(Name(setting));
+
+    /// <summary>For a text to read: what is written for a variable or C#, or why a fixed setting has no value.</summary>
+    public string Instead<TValue>(Expression<Func<T, TValue>> setting) =>
+        Written(setting) ?? (wrong.TryGetValue(Name(setting), out var refused) ? $"{refused} is not valid" : "not chosen yet");
 
     /// <summary>The saved answer of the setting's Describe method, or null.</summary>
     public Columns? Described<TValue>(Expression<Func<T, TValue>> setting) => described.GetValueOrDefault(Name(setting));

@@ -1,9 +1,12 @@
 // A text field with a list that searches. The list comes one page at a time from a source, which is asked only when the
 // list opens or its text changes. The text can always be typed instead.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import InlineError from '../../../../../../src/renderer/src/kit/InlineError'
 import Icon from '../../../../../../src/renderer/src/Icon'
 import type { Answer, Item, Page } from '../../description'
+
+/** How often the panel has undone or redone a change. What is open for the old value closes then. */
+export const Moves = createContext(0)
 
 export type Source = (text: string, after: string | undefined, signal: AbortSignal) => Promise<Answer<Page>>
 
@@ -37,7 +40,7 @@ export default function Combo({ id, value, source, label, named, placeholder, ar
   const [open, setOpen] = useState(false), [active, setActive] = useState(-1), [list, draw] = useState<State>({ items: [], loading: false })
   // Two events can come before the next drawing, so what they read is not what is drawn but what is true.
   const now = useRef(list), setList = (state: State) => { now.current = state; draw(state) }
-  const root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), popup = useRef<HTMLDivElement>(null)
+  const moves = useContext(Moves), root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), popup = useRef<HTMLDivElement>(null)
   const asked = useRef<{ text: string; stop: AbortController } | undefined>(undefined), changed = useRef(false), timer = useRef<number>(undefined)
   /** The row that a key asked for before its page was here. */
   const wanted = useRef<number>(undefined)
@@ -64,6 +67,7 @@ export default function Combo({ id, value, source, label, named, placeholder, ar
   useEffect(() => { if (wanted.current !== undefined && list.items.length > wanted.current) { setActive(wanted.current); wanted.current = undefined } }, [list])
   useEffect(() => () => { clearTimeout(timer.current); asked.current?.stop.abort() }, [])
   useEffect(() => { if (inCell) { input.current?.focus(); input.current?.select(); show('') } }, []) // eslint-disable-line
+  useLayoutEffect(() => { if (open) hide() }, [moves]) // eslint-disable-line
   useLayoutEffect(() => { if (open) popup.current?.showPopover() }, [open])
   useLayoutEffect(() => { popup.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' }) }, [active])
 
@@ -89,7 +93,7 @@ export default function Combo({ id, value, source, label, named, placeholder, ar
       case 'Escape': if (open || inCell) { taken(); hide(); onDone?.('escape') } break
     }
   }
-  const describe = list.loading ? 'Loading' : list.missing ? `${list.missing} comes first. It has no fixed value yet.` : list.failed ? '' : list.items.length ? `${list.items.length}${list.next ? ' shown, more follow. Type to search.' : ` found`}` : 'Nothing found'
+  const describe = list.loading ? 'Loading' : list.missing ? `${list.missing} comes first. It has no value that can be used yet.` : list.failed ? '' : list.items.length ? `${list.items.length}${list.next ? ' shown, more follow. Type to search.' : ` found`}` : 'Nothing found'
 
   return <div className="combo" ref={root} data-draft={draft || undefined} onBlur={event => {
     if (root.current?.contains(event.relatedTarget as Node | null)) return

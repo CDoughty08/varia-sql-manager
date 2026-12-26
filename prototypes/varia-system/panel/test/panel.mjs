@@ -101,6 +101,68 @@ await runCases({
     await savedAs({})
   }),
 
+  'undo closes what is open for the old value, and leaving it writes nothing': () => using('labels', {}, async ({ page, hands: { reach, press, type, find } }) => {
+    const popup = page.locator('.combo-popup'), closed = what => until(`${what} to close`, async () => await popup.count() === 0, 5)
+    await reach('combobox', 'Printer')
+    await type('zz')
+    await popup.getByText('Nothing found').waitFor()
+    await press('ControlOrMeta+z')
+    await closed('the list')
+    same(await find('combobox', 'Printer').inputValue(), '')
+    await press('ArrowDown')
+    await find('option', /^Printer 001/).waitFor()
+
+    await reach('button', 'Refresh the columns of What is printed where')
+    await press('Enter')
+    await reach('gridcell', /^Name: filled by Name/)
+    await press('ArrowDown', 'Enter')
+    await type('Region')
+    await press('Enter')
+    await until('the focus back in the grid', () => find('gridcell', /^Street: filled by Region/).evaluate(element => element === document.activeElement))
+    await press('Enter')
+    await find('combobox', 'Column that fills Street').waitFor()
+    await press('ControlOrMeta+z')
+    await closed('the cell')
+    await until('the focus on the cell', () => find('gridcell', /^Street: empty/).evaluate(element => element === document.activeElement), 5)
+    await press('Tab')
+
+    await reach('combobox', 'Sort by')
+    await type('Name')
+    await press('Enter', 'ArrowDown')
+    await popup.waitFor()
+    await press('ControlOrMeta+z')
+    await closed('the list of columns')
+    await press('Tab')
+    await savedAs({})
+  }),
+
+  'columns that could not be read count as an error': () => using('write', { connections: { warehouse: 'Server=nothing' } }, async ({ page, hands: { reach, press, type, find } }) => {
+    await reach('combobox', 'Connection')
+    await type('warehouse')
+    await reach('combobox', 'Table')
+    // The extension refuses this name before it calls a server.
+    await type('master.dbo.Nope')
+    await press('Tab')
+    const message = page.locator('.mapper').getByRole('alert')
+    await message.waitFor()
+    await reach('radio', 'All', 'Shift+Tab')
+    await press('ArrowRight', 'ArrowRight')
+    check(await find('radio', 'Errors (1)').isChecked(), 'The error is not counted.')
+    check(await message.isVisible() && await page.getByText('No errors.').count() === 0, 'The filter hides the row.')
+  }),
+
+  'a view opens where it can be seen, and says which value is not valid': () => using('write', {}, async ({ app, page, hands: { reach, press, retype } }) => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(620, 600))
+    await until('the small window', () => page.evaluate(() => innerHeight === 600))
+    await reach('textbox', 'Batch size')
+    await retype('0')
+    await reach('button', 'Exact SQL')
+    await press('Enter')
+    await page.locator('.text-view .view-lines').getByText('Batch size: 0 is not valid').first().waitFor()
+    const [view, rows] = await page.evaluate(() => ['.text-view', '.panel-rows'].map(name => { const { top, bottom } = document.querySelector(name).getBoundingClientRect(); return { top, bottom } }))
+    check(view.top >= rows.top - 1 && view.bottom <= rows.bottom + 1, `The view is at ${JSON.stringify(view)} and the rows are at ${JSON.stringify(rows)}.`)
+  }),
+
   'a column typed by hand keeps its place when it goes and when the columns are read': () => using('labels', {}, async ({ hands: { reach, press, type, find } }) => {
     await reach('textbox', 'Name of a column for What is printed where')
     await type('Foo')
@@ -183,9 +245,12 @@ await runCases({
       check(await find('switch', 'Lock the whole table').isChecked(), 'The switch is not on.')
       const message = page.getByText('The extension is not installed here', { exact: false })
       same(await message.count(), 0)
+      const errors = await find('radio', /^Errors/).innerText()
       await reach('button', 'Refresh the columns of Column mapping')
       await press('Enter')
       await page.getByText('These are the columns as they were last read.', { exact: false }).waitFor()
+      // An extension that is not here is no error of a setting.
+      same(await find('radio', errors).count(), 1)
       await reach('button', 'Exact SQL')
       await press('Enter')
       await until('the view to say so', async () => await message.count() === 2)

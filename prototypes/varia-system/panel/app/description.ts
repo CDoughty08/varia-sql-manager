@@ -52,7 +52,7 @@ export interface Item { readonly value: string; readonly detail?: string | null 
 export interface Page { readonly items: readonly Item[]; readonly next?: string | null; readonly missing?: string | null }
 export interface Shown { readonly text: string; readonly unknown: readonly string[] }
 export interface DraftOf {
-  readonly settings: Readonly<Record<string, { readonly value: unknown } | { readonly written: string }>>
+  readonly settings: Readonly<Record<string, { readonly value: unknown } | { readonly written: string } | { readonly wrong: string }>>
   readonly described: Readonly<Record<string, { readonly items: readonly TargetColumn[] }>>
   readonly incoming: readonly Incoming[]
 }
