@@ -79,7 +79,7 @@ sealed class Injection(Fault fault, Point point, CoordinatorHost coordinator)
                 _release = Pass;
                 break;
             case Fault.MachineStalls:
-                machine.Freeze();
+                await machine.FreezeAsync();
                 _release = () => { Pass(); machine.Thaw(); };
                 break;
             case Fault.CoordinatorDies:
@@ -118,7 +118,6 @@ sealed class Injection(Fault fault, Point point, CoordinatorHost coordinator)
                 break;
         }
         Struck = true;
-        await Task.CompletedTask;
     }
 
     /// <summary>Where the first attempt must end according to the page, before anybody decides something about an Unknown.</summary>

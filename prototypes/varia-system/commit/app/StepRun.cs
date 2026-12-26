@@ -56,8 +56,8 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
                 if (first)
                 {
                     (FirstState, FirstWhy) = (state.State, state.Why);
-                    // Late enough for a hasty decision to be wrong, and early enough for a careful one to go on.
-                    if (injection is not null) _ = Task.Run(async () => { await Task.Delay(800); injection.Release(); Note("the fault is over"); });
+                    // Early enough for a careful decision to go on. A hasty one needs no end of the fault, which then comes after it.
+                    if (injection is not null && mistake != "looks too early") _ = Task.Run(async () => { await Task.Delay(800); injection.Release(); Note("the fault is over"); });
                 }
                 if (state.State == State.Unknown)
                 {

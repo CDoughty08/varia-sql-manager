@@ -36,9 +36,11 @@ sealed class Proof
             proof._container = Value("CONTAINER");
             proof.Admin = new Server("sqlserver", Value("HOST"), int.Parse(Value("PORT_1433")), Value("USER"), Value("PASSWORD"), "varia_proof_commit");
             (proof.Sees, proof.Blind) = await proof.Target.SetUpAsync();
+            proof.Say($"  {await proof.Target.VersionAsync()}");
         }
         await part(proof);
-        proof.Say($"  took {clock.Elapsed.TotalSeconds:0} s on {Environment.ProcessorCount} processors");
+        string processor = File.ReadLines("/proc/cpuinfo").FirstOrDefault(line => line.StartsWith("model name", StringComparison.Ordinal))?.Split(':')[1].Trim() ?? "?";
+        proof.Say($"  took {clock.Elapsed.TotalSeconds:0} s on {Environment.ProcessorCount} processors, {processor}, {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >> 30} GB");
         await File.WriteAllTextAsync(Variable("VARIA_PROOF_CASES"), Json.Write(proof._cases));
     }
 

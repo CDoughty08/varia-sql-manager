@@ -57,11 +57,10 @@ static class Sentences
         bool other = (await coordinator.AskAsync(new Request("may commit", attempt, "another"))).Yes;
         proof.Case($"{sentence}: another process gets no permission for it", !other);
 
-        var runs = await Task.WhenAll(Enumerable.Range(0, 10).Select(one => OnceAsync(proof, coordinator, Plain, "loaded", (machine, id) =>
+        var runs = await Task.WhenAll(Enumerable.Range(0, 10).Select(one => OnceAsync(proof, coordinator, Plain, "loaded", async (machine, id) =>
         {
-            machine.Freeze();
+            await machine.FreezeAsync();
             _ = Task.Run(async () => { await coordinator.UntilOverAsync(id); machine.Thaw(); });
-            return Task.CompletedTask;
         })));
         proof.Case($"{sentence}: a worker that comes back is refused and rolls back", runs.All(run => run.Attempt.State == State.Closed && run.Rows == 0 && run.Said.Contains("done Failed refused")), $"{runs.Length} times");
     }
@@ -91,12 +90,13 @@ static class Sentences
 
     private static async Task DiedBeforeTheNoteAsync(Proof proof, CoordinatorHost coordinator)
     {
-        long[] sent = new long[20];
+        long[] sent = [.. Enumerable.Repeat(-1L, 20)];
         var runs = await Task.WhenAll(sent.Select((none, i) => OnceAsync(proof, coordinator, Plain, "permitted", (machine, id) =>
         {
             long before = machine.Database.Passed(Direction.Request);
             machine.Kill();
-            _ = machine.Ended.ContinueWith(_ => sent[i] = machine.Database.Passed(Direction.Request) - before, TaskScheduler.Default);
+            // The connection has ended when the relay is empty, so nothing can come after this.
+            _ = Task.Run(async () => { await machine.Database.EmptyAsync(); sent[i] = machine.Database.Passed(Direction.Request) - before; });
             return Task.CompletedTask;
         })));
         proof.Case("a process that died before its note has sent nothing", sent.All(bytes => bytes == 0) && runs.All(run => run.Attempt is { State: State.Closed, Permitted: true } && run.Rows == 0), $"{runs.Length} times, with permission and no byte to the database");

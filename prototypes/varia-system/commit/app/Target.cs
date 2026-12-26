@@ -33,6 +33,7 @@ interface ITarget
         _ => throw new ArgumentException($"No target of the kind {server.Kind}.")
     };
 
+    Task<string> VersionAsync();
     Task<ILoad> BeginAsync(string step, string attempt);
 
     /// <summary>With the login of the step, which may not have the right to see it.</summary>

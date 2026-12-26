@@ -32,6 +32,8 @@ sealed class SqlServerTarget(Server server) : ITarget
         return await command.ExecuteScalarAsync();
     }
 
+    public async Task<string> VersionAsync() => $"SQL Server {await ScalarAsync("SELECT CONVERT(nvarchar(50), SERVERPROPERTY('ProductVersion'))")}";
+
     public async Task<ILoad> BeginAsync(string step, string attempt)
     {
         var connection = await OpenAsync(step);

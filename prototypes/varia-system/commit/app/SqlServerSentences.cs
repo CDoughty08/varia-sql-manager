@@ -102,7 +102,7 @@ sealed class SqlServerSentences(Proof proof, CoordinatorHost coordinator)
             {
                 if (said != "noted") return Task.CompletedTask;
                 var caught = machine.Database.HoldNext(committed ? Direction.Reply : Direction.Request);
-                _ = Task.Run(async () => { await caught; machine.Freeze(); struck.SetResult(); });
+                _ = Task.Run(async () => { await caught; await machine.FreezeAsync(); struck.SetResult(); });
                 return Task.CompletedTask;
             });
             await using var ending = machine;

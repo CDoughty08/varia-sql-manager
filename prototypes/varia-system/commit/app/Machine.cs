@@ -148,7 +148,20 @@ sealed class Machine : IAsyncDisposable
     public void Kill() { Killed = true; _process.Kill(); }
 
     /// <summary>Stops the process as the system would, with every connection still open, and the one beside it too.</summary>
-    public void Freeze() { _frozen = true; Beside.Set(Line.Hold); Signal(19); }
+    public async Task FreezeAsync()
+    {
+        _frozen = true;
+        Beside.Set(Line.Hold);
+        Signal(19);
+        // On a busy computer some threads go on for a while. The fault has struck only when all of them have stopped.
+        while (Directory.GetDirectories($"/proc/{_process.Id}/task").Any(Runs)) await Task.Delay(1);
+    }
+
+    private static bool Runs(string thread)
+    {
+        try { return !File.ReadAllText($"{thread}/stat").Contains(") T "); }
+        catch (IOException) { return true; }
+    }
     public void Thaw() { Signal(18); _frozen = false; Beside.Set(Line.Pass); }
 
     private void Signal(int signal) { if (kill(_process.Id, signal) != 0) throw new InvalidOperationException("The worker could not be stopped or continued."); }
