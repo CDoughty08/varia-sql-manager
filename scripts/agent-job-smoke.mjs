@@ -295,7 +295,7 @@ try {
   await page.keyboard.press('F1')
   await page.keyboard.type('Manage Schedules')
   await quickInputRows(page).filter({ hasText: 'Manage Schedules' }).first().click()
-  await expect(documentTab(page, 'Schedules')).toHaveAttribute('aria-selected', 'true')
+  await expect(documentTab(page, 'Schedules - server-a')).toHaveAttribute('aria-selected', 'true')
   const grid = page.getByRole('table', { name: 'Schedules', exact: true })
   await expect(grid.getByRole('button', { name: 'Weekly reports', exact: true })).toBeVisible()
   const nightlySwitch = grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })
@@ -319,8 +319,8 @@ try {
   expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'update', schedule: { id: 2 }, name: 'Quarter close' } })
   await page.screenshot({ path: 'artifacts/agent-schedules-dark.png' })
   // With every change saved the tab closes at once, and New › Schedule… opens it again on a new schedule; Create adds it.
-  await closeDocumentButton(page, 'Schedules').click()
-  await expect(documentTab(page, 'Schedules')).toHaveCount(0)
+  await closeDocumentButton(page, 'Schedules - server-a').click()
+  await expect(documentTab(page, 'Schedules - server-a')).toHaveCount(0)
   await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], ['New', 'Schedule…'])
   const created = page.getByRole('region', { name: 'New schedule', exact: true })
   // New schedule puts the caret in its Name, not in the filter, once the first read draws it.
@@ -620,7 +620,7 @@ try {
   await expect(page.getByRole('combobox', { name: 'Command Palette', exact: true })).toBeFocused()
   await page.keyboard.type('Operators and Notifications')
   await quickInputRows(page).filter({ hasText: 'Operators and Notifications…' }).first().click()
-  await expect(documentTab(page, 'Operators and Notifications')).toHaveAttribute('aria-selected', 'true')
+  await expect(documentTab(page, 'Operators and Notifications - server-a')).toHaveAttribute('aria-selected', 'true')
   const operators = documentFrame(page, 'Operators and notifications')
   await operators.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
   await expect(operators.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
@@ -776,7 +776,7 @@ try {
   await page.keyboard.press('F1')
   await page.keyboard.type('Manage Schedules')
   await quickInputRows(page).filter({ hasText: 'Manage Schedules' }).first().click()
-  await expect(documentTab(page, 'Schedules')).toHaveAttribute('aria-selected', 'true')
+  await expect(documentTab(page, 'Schedules - server-a')).toHaveAttribute('aria-selected', 'true')
   const scheduleGrid = page.getByRole('table', { name: 'Schedules', exact: true })
   const nightlyEnabled = scheduleGrid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })
   if (!await nightlyEnabled.isChecked()) {
@@ -807,7 +807,7 @@ try {
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
   await page.keyboard.press('Enter')
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
-  await documentTab(page, 'Schedules').click()
+  await documentTab(page, 'Schedules - server-a').click()
   await page.getByRole('radio', { name: 'Next 7 days', exact: true }).click()
   // Backup has only Nightly 02:30: a run each day of the week from Monday.
   await expect(timeline.getByRole('gridcell', { name: /^Backup, .*7 runs, first Mon 02:30/ })).toBeVisible()
@@ -822,7 +822,7 @@ try {
   // A click on a drawn bar opens that run's job (its tab, open since Enter above).
   await nightlyLane.locator(part.agentTimelineBar).last().click()
   await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
-  await documentTab(page, 'Schedules').click()
+  await documentTab(page, 'Schedules - server-a').click()
   const zoomIn = page.getByRole('button', { name: 'Zoom in', exact: true })
   await zoomIn.click()
   await expect(page.getByRole('slider', { name: 'Scroll the timeline', exact: true })).toBeEnabled()
@@ -843,7 +843,7 @@ try {
   step = 'shared schedule'
   // Nightly 02:30 is now Nightly's and Backup's. The grid names its jobs; an edit to it warns, naming both, and Save says how many jobs it
   // changes; Save as new schedule moves the edit to a new schedule. The job document warns the same way and offers Copy for this job only.
-  await documentTab(page, 'Schedules').click()
+  await documentTab(page, 'Schedules - server-a').click()
   await page.getByRole('radio', { name: 'Grid', exact: true }).click()
   const sharedRow = scheduleGrid.getByRole('row').filter({ has: page.getByRole('button', { name: 'Nightly 02:30', exact: true }) })
   await expect(sharedRow.getByRole('cell').nth(4)).toContainText(/^Shared: (Nightly|Backup), \+1 \((Nightly, Backup|Backup, Nightly)\)$/)

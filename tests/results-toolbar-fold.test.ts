@@ -131,6 +131,15 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
     expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
+    expect(Number(value('.rs-caption-toggle[data-named]', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
+  })
+  it('never cuts a result\'s row count: a fact without room wraps below the one line drawn, the first one too', () => {
+    const rules = stylesheetRules()
+    const value = (selector: string, property: string) => rules.filter(rule => rule.at.length === 0 && rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
+    expect(['display', 'flex-wrap', 'height', 'overflow', 'white-space'].map(property => value('.result-facts', property))).toEqual(['flex', 'wrap', 'var(--varia-line-xs)', 'hidden', 'pre'])
+    // An item on the first line that takes no width, so that even the first fact has something to wrap after.
+    expect([value('.result-facts::before', 'content'), value('.result-facts::before', 'height')]).toEqual(["''", 'var(--varia-line-xs)'])
+    expect(rules.filter(rule => /\.(result|rt|rs-caption)-facts/.test(rule.selector) && rule.declarations.some(item => item.property === 'text-overflow'))).toEqual([])
   })
   it('colors a refused click for a moment under reduced motion too, which zeroes the durations it is otherwise timed by', () => {
     const rules = stylesheetRules()

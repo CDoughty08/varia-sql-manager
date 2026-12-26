@@ -618,6 +618,10 @@ describe('named results in the stack', () => {
     expect(facts[1]).not.toMatch(/Result/)
     expect(facts[2]).toMatch(/^Result 3 · /)
     expect(facts[3]).not.toMatch(/Result/)
+    // Each fact is an item of its own, which is drawn whole or not at all; the tooltip has them all.
+    const first = all('.rs-caption-facts')[0]
+    expect(first.title).toBe(facts[0])
+    expect([...first.children].map(item => item.textContent)).toEqual(facts[0]!.split(/(?= · )/))
     // The whole name and the number are in the toggle's tooltip, as the name may end in an ellipsis; a named result's Pivot
     // has its name there, and an unnamed result none.
     const toggles = all<HTMLButtonElement>('.rs-caption-toggle')

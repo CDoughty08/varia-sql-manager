@@ -300,6 +300,13 @@ export function PivotMark({ tabId, entry, name, ordinal, source, stale, running,
   </>
 }
 
+/** A result's facts, its rows first. One without room for the whole of it is not drawn, the last first; the tooltip has them
+ *  all. Rows change while the set streams; the grid's own label announces its counts. */
+export function ResultFacts({ className, facts }: { className: string; facts: readonly string[] }) {
+  const text = facts.join(' · ')
+  return <span className={`result-facts ${className}`} title={text} aria-live="off">{text.split(' · ').map((fact, index) => <span key={index}>{index ? ` · ${fact}` : fact}</span>)}</span>
+}
+
 /**
  * A set's caption: Collapse, its name, rows (counting while they stream) and columns, the batch it came from, Save
  * Results As for it and, in a stack that closes results (`onClose`), its close button, which is disabled while the query
@@ -349,8 +356,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
       <span className="rs-caption-name">{name}</span>
     </button>
     {target && <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />}
-    {/* Rows change while the set streams; the grid's own label announces its counts. */}
-    <span className="rs-caption-facts" aria-live="off">{facts.join(' · ')}</span>
+    <ResultFacts className="rs-caption-facts" facts={facts} />
     <FilterChips tabId={tabId} entry={entry} name={spoken} sort={sort} refocus={refocus} />
     {batch && <span className="rs-caption-batch">{batch}</span>}
     {pivotOf !== undefined && <PivotMark tabId={tabId} entry={entry} name={name} ordinal={pivotOf} source={pivotSource ?? entryNumber({ number: pivotOf })} stale={!!stale} running={running} refocus={refocus} />}

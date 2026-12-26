@@ -316,6 +316,12 @@ describe('shared control styles', () => {
     expect(narrow('.query-tab .tab-select')).toEqual([expect.objectContaining({ property: 'padding-inline', value: '6px var(--varia-space-0)' })])
   })
 
+  it('lines up the names in the list of hidden tabs: its icons keep one size, whichever button opened it', () => {
+    // The list is drawn inside .tab-strip-more, so a glyph size for everything in there makes a codicon narrower than a drawn icon.
+    expect(value('.tab-strip-count > .codicon', 'font-size')).toBe('var(--varia-glyph-sm)')
+    expect(rules.filter(rule => /\.tab-strip-more\b.*(codicon|icon)|\.query-shelf-overflow\b.*(codicon|tab-icon)/.test(rule.selector) && rule.declarations.some(item => /^(font-size|width|flex)$/.test(item.property))).map(rule => rule.selector)).toEqual([])
+  })
+
   it('gives a query in the list of hidden tabs the icon its tab has: the tint of its language, and what the icon options and forced colors make of it', () => {
     const icon = (selector: string, property: string, from = base) => from.filter(rule => selectorAlternatives(rule.selector).includes(`${selector} .tab-icon`)).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
     for (const [dialect, token] of [['tsql', 'tsql'], ['bigquery', 'bigquery'], ['cross', 'crossEngine']]) {

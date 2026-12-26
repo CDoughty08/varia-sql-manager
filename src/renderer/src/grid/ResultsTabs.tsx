@@ -8,7 +8,7 @@ import { isElement, pendingFocusedWindow } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
-import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, scrollbarSize, settledContent } from './ResultsStack'
+import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent } from './ResultsStack'
 import { minGridHeight } from './stack'
 import { visibleColumnCount } from './hidden-columns'
 import { groupView, pickerRequests, selectedEntry, selectedGroup, selectedItem, topItems, type TopItem } from './result-picker'
@@ -161,8 +161,7 @@ const ViewFacts = memo(function ViewFacts({ entry, sort, totalBatches, cached }:
   if (entry.descriptor.kind === 'executionPlan') facts.push('execution plan')
   const batch = batchText(entry.descriptor.batchNumber, entry.descriptor.iteration, totalBatches)
   if (batch) facts.push(batch)
-  // Rows change while the set streams; the grid's own label announces its counts.
-  return <span className="rt-facts" aria-live="off">{facts.join(' · ')}</span>
+  return <ResultFacts className="rt-facts" facts={facts} />
 })
 
 /** Save Results As for the selected view, while its rows are held. */

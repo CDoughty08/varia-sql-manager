@@ -427,4 +427,5 @@ export function agentScheduleCommandEntries(): { readonly [K in AgentScheduleCom
     'agentSchedules.delete': { title: 'Delete Schedule', category: 'SQL Server Agent', icon: 'trash', keywords: ['agent', 'schedule', 'remove', 'drop'], precondition: inSchedules, unavailableHint: 'Select a schedule you own (sysadmin: any) first.' }
   }
 }
-export const agentSchedulesTabName = 'Schedules'
+export const agentSchedulesTitle = 'Schedules'
+export const agentSchedulesTabName = (server: string): string => `${agentSchedulesTitle} - ${server}`

@@ -120,6 +120,7 @@
 - **Stale last run:** A job's header updates when the run ends, without a reload. The outcome and duration are always from the same run.
 - **New Alert, New Operator and Add Recommended Alerts:** These menu items never appeared. The first two are now under New on the SQL Server Agent node, and the third is on the Alerts folder. New Alert needs SQL Server on Windows.
 - **Fleet Job Activity Monitor:** It has the same toolbar, menu and names as Job Activity Monitor. Change Owner, Attach Schedule and Change Category open Job Activity Monitor for that server. In Options, Max active servers is now Servers read at once, and Poll interval is Refresh every.
+- **Schedules tabs looked the same:** With two servers open, both tabs just said Schedules. The tab now names its server, and so does Operators and Notifications.
 - **Selecting every job by accident:** Right-clicking a column header or pressing Ctrl+Space no longer does this in the job monitors.
 - **Deleting a step:** You can undo it, and pressing Enter again no longer deletes the next one.
 - **Focus after saving:** You stay where you were in the job.

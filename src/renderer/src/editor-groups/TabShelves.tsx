@@ -518,7 +518,7 @@ function TabStripMore({ group, tabs, workspace, useTabMarks, watchFocus, onRefre
   const { gestures } = useWorkbench()
   const id = `tab-outside-${workspace}-${group.id}`, label = `Show ${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'} out of view`
   return <div className="tab-strip-more">
-    {tabs.length > 0 && <button type="button" ref={watchFocus} aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id} onKeyDown={openerKeyDown}>
+    {tabs.length > 0 && <button type="button" className="tab-strip-count" ref={watchFocus} aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id} onKeyDown={openerKeyDown}>
       {tabs.length > 99 ? '99+' : tabs.length}<Icon name="chevron-down" />
     </button>}
     <OverflowList group={group} id={id} label="Tabs out of view" tabs={tabs} useTabMarks={useTabMarks} watchFocus={watchFocus} onRefresh={onRefresh} />

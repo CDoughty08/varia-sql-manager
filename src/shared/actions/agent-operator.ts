@@ -336,4 +336,5 @@ export function agentOperatorCommandEntries(): { readonly [K in AgentOperatorCom
   }
 }
 export const agentOperatorTabName = (name: string | undefined): string => name === undefined ? 'New Operator' : `Operator Properties - ${name}`
-export const agentOperatorsTabName = 'Operators and Notifications'
+export const agentOperatorsTitle = 'Operators and Notifications'
+export const agentOperatorsTabName = (server: string): string => `${agentOperatorsTitle} - ${server}`

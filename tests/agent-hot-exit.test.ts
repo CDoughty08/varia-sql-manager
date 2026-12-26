@@ -240,6 +240,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     const state = first.documents.keepCustom(id)!
     const f = bench()
     const document = f.documents.reopenKept('agentSchedules', { name: 'Schedules', state, targetId })
+    expect(document.name).toBe(first.documents.get(id)!.name)
+    expect(document.name).toMatch(/^Schedules - ./)
     f.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'Lock request time out period exceeded.' })
     f.accept(uuid(60))
     f.targets.attachTarget(targetId, uuid(60))
@@ -622,6 +624,8 @@ describe('hot exit for the alert, operator and notifications documents', () => {
     const state = first.documents.keepCustom(id)!
     const f = bench()
     const document = f.documents.reopenKept('agentOperators', { name: 'Operators and Notifications', state, targetId })
+    expect(document.name).toBe(first.documents.get(id)!.name)
+    expect(document.name).toMatch(/^Operators and Notifications - ./)
     const draft = f.operatorsDocuments.get(document.id)!.draft as Map<string, Map<string, number>>
     expect(draft).toBeInstanceOf(Map)
     expect(draft.get('Severity 017')?.get('Backup')).toBe(notifyEmail)

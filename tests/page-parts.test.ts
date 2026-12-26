@@ -11,6 +11,8 @@ import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioSe
 import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
+import { agentOperatorsTabName } from '../src/shared/actions/agent-operator'
+import { agentSchedulesTabName } from '../src/shared/actions/agent-schedule'
 import { tabNameParts } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { queryStoreTitle } from '../src/renderer/src/query-store/QueryStoreService'
 import { commandDescriptor } from '../src/shared/commands/catalog'
@@ -179,9 +181,11 @@ describe('tabs', () => {
     expect(['display', 'overflow-x', 'border', 'border-bottom', 'background'].map(property => declared('.securables-tabs', property)))
       .toEqual(['flex', 'auto', '1px solid var(--varia-panel-border)', undefined, 'var(--varia-panelTitle-background)'])
   })
-  it('of a monitoring page shorten the page\'s words before the server', () => {
+  it('of a server\'s page shorten the page\'s words before the server', () => {
     expect(tabNameParts({ kind: 'queryStore', name: queryStoreTitle('server-b', 'AppData') })).toEqual(['Query Store', ' - AppData · server-b'])
     expect(tabNameParts({ kind: 'activityMonitor', name: 'Activity Monitor - a - b' })).toEqual(['Activity Monitor', ' - a - b'])
+    expect(tabNameParts({ kind: 'agentSchedules', name: agentSchedulesTabName('server-b') })).toEqual(['Schedules', ' - server-b'])
+    expect(tabNameParts({ kind: 'agentOperators', name: agentOperatorsTabName('server-b') })).toEqual(['Operators and Notifications', ' - server-b'])
     // Any other document, and a name with nothing after the page, is one text.
     expect([tabNameParts({ name: 'orders - old.sql' }), tabNameParts({ kind: 'deadlocks', name: 'Mine' })]).toEqual([undefined, undefined])
     expect(declared('.tab-name[data-page-first]', 'display')).toBe('flex')

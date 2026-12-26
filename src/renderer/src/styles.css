@@ -1340,7 +1340,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-strip-more { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: flex-end; width: var(--tab-count-width, 40px); }
 .tab-strip-more > button { display: flex; align-items: center; justify-content: center; height: var(--varia-control); min-width: 32px; padding: 0 2px 0 4px; color: var(--varia-documentTabs-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .tab-strip-more > button:hover { color: var(--varia-foreground); }
-.tab-strip-more .codicon { font-size: var(--varia-glyph-sm); }
+/* The button's chevron alone: the list it opens is beside it, and its icons keep the size they have in their tabs. */
+.tab-strip-count > .codicon { font-size: var(--varia-glyph-sm); }
 .query-shelf-feedback { position: absolute; right: 8px; z-index: 4; max-width: calc(100% - 16px); padding: 6px 10px; border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-xs); pointer-events: none; }
 /* Decoration yields in narrow splits; the environment and SID still have their own row. */
 @container (width < 176px) {
@@ -2219,11 +2220,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rs-item[data-collapsed] .rs-caption { border-bottom-color: transparent; }
 .rs-caption-toggle { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; height: 22px; padding: 0 6px 0 0; border-radius: var(--varia-radius-sm); color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
 /* A name the query gave (a #Name marker, or a Pivot or comparison of a named result) gives way and ends in an ellipsis;
-   the toggle's tooltip and its grid's accessible name have it whole. An unnamed result's name never gives way, as before. */
-.rs-caption-toggle[data-named] { flex: 0 1 auto; min-width: 0; max-width: 60%; }
+   the toggle's tooltip and its grid's accessible name have it whole. It gives way before the facts, down to a few letters:
+   losing a fraction of a pixel to it would drop a whole fact. An unnamed result's name never gives way, as before. */
+.rs-caption-toggle[data-named] { flex: 0 1e6 auto; min-width: calc-size(max-content, min(size, 10ch)); max-width: 60%; }
 .rs-caption-toggle > .codicon { flex: none; }
 .rs-caption-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.rs-caption-facts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+/* A result's facts, in its caption or beside its tab, are whole or not there: a cut row count would read as another number.
+   A fact without room wraps below the one line drawn, the last first; the empty item before them lets the first wrap too. */
+.result-facts { display: flex; flex-wrap: wrap; height: var(--varia-line-xs); min-width: 0; overflow: hidden; line-height: var(--varia-line-xs); white-space: pre; font-variant-numeric: tabular-nums; }
+.result-facts::before { content: ''; height: var(--varia-line-xs); }
+.rs-caption-facts { flex: 1 1 auto; }
 .rs-caption-batch { flex-shrink: 0; }
 .rs-caption-save, .rs-caption-close { flex-shrink: 0; }
 /* An out-of-date Pivot: a warning chip and Update beside it; while it is built again, the state and Cancel. */
@@ -2273,7 +2279,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .rt-root[data-compact] .rt-overflow { margin: 0 0 3px 4px; }
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
-.rt-inline-right .rt-facts { flex: 0 1 auto; min-width: 0; }
+.rt-inline-right .rt-facts { flex: 0 1 auto; }
 .rt-overflow:hover { background: var(--varia-toolbar-hoverBackground); }
 .rt-overflow[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); transition: none; }
 .rt-overflow:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -2305,7 +2311,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* An out-of-date Pivot's view tab. */
 .rt-dot { display: inline-block; width: 6px; height: 6px; margin-left: var(--varia-space-1); border-radius: 50%; background: var(--varia-warningForeground); vertical-align: middle; }
 .rt-view-label { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
-.rt-facts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.rt-facts { flex: 1 1 auto; }
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
 .rt-close:hover:not(:disabled) { opacity: 1; }

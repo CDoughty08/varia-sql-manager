@@ -12,7 +12,7 @@ import {
   type AgentAlertPreset, type AgentCounterValuesResult, type AgentRecommendedSave
 } from '../../../shared/actions/agent-alert.ts'
 import {
-  agentOperatorChangeCount, agentOperatorProblems, agentOperatorSave, agentOperatorsTabName, agentOperatorTabName, agentOperatorText, initialAgentOperatorDraft,
+  agentOperatorChangeCount, agentOperatorProblems, agentOperatorSave, agentOperatorsTabName, agentOperatorsTitle, agentOperatorTabName, agentOperatorText, initialAgentOperatorDraft,
   matrixChangeCount, matrixChanges, matrixProblems, notifyMatrix, type AgentNotifyMatrix, type AgentOperatorDocumentModel, type AgentOperatorDraft, type AgentOperatorsModel
 } from '../../../shared/actions/agent-operator.ts'
 import type { ActionDescribeResult, ActionError, ActionExecuteRequest, ActionExecuteResult, ActionScriptRequest, DescribeId } from '../../../shared/actions/schema.ts'
@@ -60,7 +60,8 @@ export interface AgentObjectSpec<M, D> {
   readonly committed?: (model: M, base: D, draft: D, done: number) => D
   /** The object as saved, which the document reads again. */
   readonly saved: (model: M, draft: D, target: ObjectRef) => ObjectRef
-  readonly tabName: (target: ObjectRef) => string
+  /** The tab's name. The page of a whole server names it (`server`); without one, what a notice or a script file calls the page. */
+  readonly tabName: (target: ObjectRef, server?: string) => string
   readonly readOnly: (model: M) => string | undefined
 }
 
@@ -190,7 +191,7 @@ export const operatorsSpec: AgentObjectSpec<AgentOperatorsModel, AgentNotifyMatr
   },
   requests: (model, base, draft) => matrixChanges(model, base, draft).map(({ alert, changes }) => ({ action: 'agentAlert', target: { kind: 'agentAlert', name: alert.name }, agentObjectId: alert.id, agentAlert: { notifications: changes } })),
   saved: (_model, _draft, target) => target,
-  tabName: () => agentOperatorsTabName,
+  tabName: (_target, server) => server === undefined ? agentOperatorsTitle : agentOperatorsTabName(server),
   readOnly: model => model.readOnly
 }
 
@@ -243,10 +244,11 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     return connection
   }
   private create(connection: LiveConnection, target: ObjectRef, preset?: AgentAlertPreset): string {
-    const document = this.options.documents.openCustom(this.kind, this.spec.tabName(target), connection.id, 'msdb')
+    const server = connection.displayName || connection.server
+    const document = this.options.documents.openCustom(this.kind, this.spec.tabName(target, server), connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
     this.put({
-      id: document.id, target, server: connection.displayName || connection.server, ...connection.login ? { login: connection.login } : {}, phase: 'loading', revision: 0, edits: 0, changes: 0,
+      id: document.id, target, server, ...connection.login ? { login: connection.login } : {}, phase: 'loading', revision: 0, edits: 0, changes: 0,
       ...preset ? { preset } : {}, frame: initialFrameState(this.spec.sections), script: { state: 'idle', message: noScriptNotice }
     })
     void this.describe(document.id)
@@ -423,7 +425,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const target = this.spec.saved(state.model, state.draft, state.target)
     this.patch(id, { phase: 'loading', target, changes: 0, unread: true, preset: undefined, ...created ? { created } : {} })
     this.options.documents.setDirty(id, false)
-    this.options.documents.update(id, { name: this.spec.tabName(target) })
+    this.options.documents.update(id, { name: this.spec.tabName(target, state.server) })
     await this.describe(id, created ? agentObjectText.created(this.spec.noun) : agentObjectText.saved(this.spec.noun))
     return true
   }
@@ -585,7 +587,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     let shaped = false
     try { shaped = !!model && draft !== undefined && base !== undefined && sameShape(this.spec.initial(model), draft) && sameShape(this.spec.initial(model), base) && (preset === undefined || (typeof preset === 'object' && preset !== null)) } catch { shaped = false }
     if (!value || !model || draft === undefined || base === undefined || !shaped) throw new Error(keptAgentText.unreadable(kept.name))
-    const document = this.options.documents.openKeptCustom(this.kind, this.spec.tabName(value.target), kept.database ?? 'msdb', kept.targetId)
+    const document = this.options.documents.openKeptCustom(this.kind, this.spec.tabName(value.target, value.server), kept.database ?? 'msdb', kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, base, draft, revision: 1, edits: 0, changes: 0,
