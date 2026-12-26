@@ -845,6 +845,9 @@ describe('forced colors', () => {
     expect(dot('.inspector-tab-dot', ['.page-tab', '.inspector-tab', '[aria-selected="false"]'])).toEqual(['none', 'CanvasText'])
     expect(dot('.inspector-tab-dot', ['.page-tab', '.inspector-tab', '[aria-selected="true"]'])).toEqual(['none', 'HighlightText'])
     expect(dot('.rt-dot', ['.rt-view', '[data-selected]'])).toEqual(['none', 'HighlightText'])
+    // The same dot in the menu of the tabs that do not fit, whose chosen row clears what lies in it.
+    expect(dot('.inspector-tab-dot', ['.inspector-tab-menu-item', '[aria-checked="false"]'])).toEqual(['none', 'CanvasText'])
+    expect(dot('.inspector-tab-dot', ['.inspector-tab-menu-item', '[aria-checked="true"]'])).toEqual(['none', 'HighlightText'])
   })
 
   it('draws each part of the memory bars and its key in one pattern of system colors, and in one theme color otherwise', () => {
