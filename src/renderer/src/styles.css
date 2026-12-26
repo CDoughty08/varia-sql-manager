@@ -1582,8 +1582,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-bar-action.cancel { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-errorForeground); font-weight: 600; }
 .query-bar-action.cancel:hover:not(:disabled) { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-banner-errorForeground); }
 /* Being checked or waiting at its own prompt, the run has sent nothing: no running color. */
-.query-bar-action.cancel[data-waiting], .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
-.query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.query-bar-action.cancel[data-waiting] { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
+.query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }
 .query-elapsed { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; opacity: 0.9; }
 .query-scope { flex-shrink: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 /* One room whatever it holds: up to 18em, which a short bar takes back before anything else. An open transaction's chip
@@ -1920,7 +1920,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-choice-menu { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: 1px; min-width: 176px; padding: 4px; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .results-choice-head { padding: 3px 8px 4px; margin-bottom: 2px; border-bottom: 1px solid var(--varia-menu-separatorBackground); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 .results-choice-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--varia-radius-sm); color: var(--varia-menu-foreground); text-align: left; }
-.results-choice-item:hover, .results-choice-item:focus-visible { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); outline: none; }
+.results-choice-item:hover, .results-choice-item:focus-visible { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
 .results-choice-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .results-choice-item[aria-checked="true"] .results-choice-name { font-weight: 600; }
 .results-choice-item[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
@@ -4168,8 +4168,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* The names keep their share of the narrow panel, and a long one wraps; the short values give up the space. */
 .table-designer-properties .options-row { grid-template-columns: minmax(96px, 1fr) minmax(80px, 50%); padding-inline-start: var(--varia-space-4); }
 .table-designer-properties .options-row label { white-space: normal; overflow-wrap: break-word; }
-.table-designer-description { margin: 0; padding: 6px 10px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.table-designer-description { border-top: 1px solid var(--varia-panel-border); color: var(--varia-editorWidget-foreground); }
+.table-designer-description { margin: 0; padding: 6px 10px; border-top: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-editorWidget-foreground); }
 .table-designer-script { width: 100%; min-height: 180px; resize: vertical; font: var(--varia-size-sm)/16px var(--varia-font-mono); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--varia-input-border); white-space: pre; overflow: auto; }
 .table-designer-warning { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-editorWidget-foreground); }
 .connection-modal.sub-dialog:has(.table-designer-script) { width: min(720px, calc(100vw - 48px)); }
@@ -5058,7 +5057,6 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
   .restore-timeline-covered { fill: Highlight; }
   .restore-timeline-base { fill: GrayText; }
   .restore-timeline-point { fill: LinkText; }
-  .property-value.restore-to { border-color: CanvasText; }
 }
 /* New Database (D1b): its grids edit in place, so a cell holds a borderless field that fills it; the File Name's
    default shows as an italic placeholder, as SSMS shows <default> names. */
@@ -8713,7 +8711,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-variables-dock { container: ssis-variables / inline-size; }
 .ssis-params-tab, .ssis-variables-dock { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-params-tab { container: ssis-params / inline-size; }
-.ssis-studio-toolbar, .ssis-dock-bar { flex: none; min-height: 36px; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: nowrap; overflow-x: auto; }
+.ssis-studio-toolbar, .ssis-dock-bar { flex: none; border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: nowrap; overflow-x: auto; }
+.ssis-studio-toolbar { min-height: 36px; padding: var(--varia-space-1) var(--varia-space-3); }
 .ssis-dock-bar { min-height: 32px; padding: 2px var(--varia-space-3); }
 .ssis-dock-title-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-settings-headerForeground); font-size: var(--varia-size-sm); flex: none; }
 .ssis-dock-title { font-weight: 600; white-space: nowrap; }
@@ -9503,7 +9502,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-log-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The bars of the Output, Problems and Timeline tabs and of the Data Viewers are one row of one height, so what is under
    them starts at the same place. Buttons move to More actions before anything else gives way. */
-.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar { flex: none; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; height: 34px; min-width: 0; padding: 0 var(--varia-space-2); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar { flex: none; display: flex; align-items: center; flex-wrap: nowrap; height: 34px; min-width: 0; padding: 0 var(--varia-space-2); }
+.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary { gap: 6px; background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > * { flex-shrink: 0; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-exec-search-box { min-width: 56px; }
@@ -11000,7 +11000,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   background: var(--varia-editor-background);
   flex-shrink: 0;
 }
-.ssis-dv-bar { gap: 4px; border-bottom-color: var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
+.ssis-dv-bar { gap: 4px; border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
 /* The counts give way first, then the title and the label of Pause, then buttons fold, and only then are the tabs cut below their share. */
 .ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 10000; }
 .ssis-dv-bar > .ssis-dv-iteration { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }

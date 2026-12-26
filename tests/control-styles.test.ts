@@ -5,7 +5,7 @@ import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanv
 import { deltaEOK, hexColor } from '../src/shared/theme/color'
 import { spaceScale } from '../src/shared/theme/metrics'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
+import { compare, computed, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
 
 const rules = [...stylesheetRules(), ...cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8'))]
@@ -210,7 +210,8 @@ describe('shared control styles', () => {
     expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'var(--varia-dialog-separatorBackground)'])
     expect(value('select, input, textarea.property-input', 'background')).not.toBe('transparent')
     expect(value('.property-value.restore-to', 'border-style')).toBe('solid')
-    expect(rules.some(({ selector, at }) => selector === readOnly && at.some(rule => rule.includes('forced-colors')))).toBe(true)
+    // In high contrast too, by the rule that finally applies.
+    expect([['.property-input', '[readonly]'], ['.property-value', '.restore-to']].map(field => computed(field, true).get('border-color'))).toEqual(['GrayText', 'GrayText'])
   })
   it('draws an object dialog\'s destructive button as the ones of the dialogs over it', () => {
     expect(value(':is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled)', 'color')).toBe('var(--varia-errorForeground)')

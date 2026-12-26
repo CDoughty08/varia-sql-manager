@@ -442,10 +442,6 @@ export const ssisReuseModes: readonly SsisReuseComparison[] = [
   }
 ]
 
-export function getSsisReuseMode(id: SsisReuseKind): SsisReuseComparison {
-  return ssisReuseModes.find(item => item.id === id) ?? ssisReuseModes[0]
-}
-
 export function SsisReuseWalkthroughVisual() {
   const [selected, setSelected] = useState<SsisReuseKind>('linked-script')
   const shown = ssisReuseModes.findIndex(item => item.id === selected)
@@ -610,10 +606,6 @@ export const ssisExecutionModes: readonly SsisExecutionModeSpec[] = [
     telemetryTag: '[Remote: WIN-ETL-01]'
   }
 ]
-
-export function getSsisExecutionMode(id: SsisExecutionModeId): SsisExecutionModeSpec {
-  return ssisExecutionModes.find(item => item.id === id) ?? ssisExecutionModes[0]
-}
 
 export function SsisCrossPlatformExecutionVisual() {
   const [modeId, setModeId] = useState<SsisExecutionModeId>('local-cp')

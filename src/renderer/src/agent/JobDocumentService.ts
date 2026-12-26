@@ -137,7 +137,7 @@ export interface JobDocumentState {
    */
   readonly flowOverlay?: 'last' | 'live'
   readonly flowBefore?: 'last'
-  /** The last delete, for its banner and Undo until Save or Reload. */
+  /** The last delete, for its notification and Undo until Save or Reload. */
   readonly deletion?: StepDeletion
   /** The selected step's Parse: running, or its errors (none: it parsed). */
   readonly parse?: JobStepParse

@@ -29,8 +29,6 @@ import {
   SsisTrustModeVisual,
   SsisWorkflowRoadmap,
   filterSsdtCompatItems,
-  getSsisExecutionMode,
-  getSsisReuseMode,
   ssdtCompatFilters,
   ssisExecutionModes,
   ssisReuseModes,
@@ -213,12 +211,13 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(item.guidance.length).toBeGreaterThan(20)
     }
     expect(ssisExecutionModes.map(item => item.id)).toEqual(['local-cp', 'local-win', 'remote-win', 'hybrid'])
-    expect(getSsisExecutionMode('local-cp').engine).toContain('Varia.Ssis.Runner')
-    expect(getSsisExecutionMode('remote-win').badgeLabel).toContain('mTLS')
-    expect(getSsisExecutionMode('hybrid').telemetryTag).toContain('[Remote:')
+    const executionMode = (id: string) => ssisExecutionModes.find(item => item.id === id)!, reuseMode = (id: string) => ssisReuseModes.find(item => item.id === id)!
+    expect(executionMode('local-cp').engine).toContain('Varia.Ssis.Runner')
+    expect(executionMode('remote-win').badgeLabel).toContain('mTLS')
+    expect(executionMode('hybrid').telemetryTag).toContain('[Remote:')
     expect(ssisReuseModes.map(item => item.id)).toEqual(['linked-script', 'blueprint'])
-    expect(getSsisReuseMode('linked-script').folder).toContain('shared-scripts/')
-    expect(getSsisReuseMode('blueprint').folder).toContain('blueprints/')
+    expect(reuseMode('linked-script').folder).toContain('shared-scripts/')
+    expect(reuseMode('blueprint').folder).toContain('blueprints/')
   })
   it('renders every visual walkthrough card with fictional names, live setting bindings and zero backend calls', () => {
     const enabled = workbenchFixture(), disabled = workbenchFixture({ settings: { 'ssisStudio.enabled': false } })

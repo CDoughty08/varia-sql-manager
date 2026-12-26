@@ -1378,7 +1378,7 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
         {list}
       </div>
       {pane && !preview && <section className="ssis-monitor-detail" aria-label="Execution preview">
-        <EmptyState icon="pulse" {...previewPlaceholder(state, operations.connected(id))} />
+        <EmptyState icon="ssis-package" {...previewPlaceholder(state, operations.connected(id))} />
       </section>}
       {preview && previewed && <section className="ssis-monitor-detail" aria-label={`Preview of execution ${preview.executionId}`}
         onPointerDownCapture={() => focus(true)} onFocusCapture={() => focus(true)}>

@@ -174,7 +174,7 @@ The bottom **Connection Managers Tray** and full **Connection Managers** tab man
 
 - **Write-only credentials:** Passwords are never displayed back in the UI and travel only over write-only secret slots.
 - **Parameterized `fx` expressions:** Click **Expr** / **Add Expression** to bind `ConnectionString`, `ServerName`, `InitialCatalog`, and other properties using the SSIS Expression Editor.
-- **Test Connection (Trusted Mode):** Unavailable, in the menu too, until the folder is trusted. Tests SQL Server connections cross-platform via `Microsoft.Data.SqlClient` and non-SQL Windows OLE DB/custom providers via `Varia.SsisHost`.
+- **Test Connection (Trusted Mode):** Unavailable, in the menu and the connection editor too, until the folder is trusted. Tests SQL Server connections cross-platform via `Microsoft.Data.SqlClient` and non-SQL Windows OLE DB/custom providers via `Varia.SsisHost`.
 - **Open in SQL Workbench:** One click jumps straight to SQL Workbench using a matching saved Varia connection without exposing connection passwords to the renderer.
 
 ---
