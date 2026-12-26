@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'">
+    <title>One canvas</title>
+    <link rel="stylesheet" href="./page.css">
+  </head>
+  <body>
+    <header>
+      <nav aria-label="Path"></nav>
+      <div role="toolbar" aria-label="Zoom">
+        <button data-zoom="0.8" aria-label="Zoom out">-</button>
+        <output aria-label="Zoom level"></output>
+        <button data-zoom="1.25" aria-label="Zoom in">+</button>
+        <button data-fit>Fit</button>
+      </div>
+    </header>
+    <main tabindex="0" aria-label="Graph"></main>
+    <script type="module" src="./page.ts"></script>
+  </body>
+</html>

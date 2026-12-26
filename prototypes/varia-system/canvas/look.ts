@@ -1,0 +1,81 @@
+// Looks at the picture itself, so that a step only counts as drawn if its colours really are where it should be.
+import { colors, tones } from './colors.ts'
+import type { GraphCanvas } from './GraphCanvas.ts'
+import { stepTypes, type GraphIndex, type Step } from './model.ts'
+import { idle } from './timing.ts'
+
+const rgb = (hex: string) => [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16))
+const near = (data: Uint8Array, at: number, color: readonly number[], by: number) => color.every((value, index) => Math.abs(data[at + index]! - value) <= by)
+
+/** Waits until every text that belongs in the view is there. */
+async function textsReady(canvas: GraphCanvas): Promise<void> {
+  // The exact size of the texts follows 150 ms after the last zoom.
+  for (let still = 0, draws = -1; still < 12;) { await idle(1); still = canvas.stats.draws === draws ? still + 1 : 0; draws = canvas.stats.draws }
+}
+
+/** What is wrong with the picture of a step: its card, the colour of its type and its name. */
+function wrongWith(canvas: GraphCanvas, step: Step): string | undefined {
+  const box = canvas.screen(step.id), { width, height } = canvas.size, scale = canvas.view.scale
+  if (!box || box.x < 0 || box.y < 0 || box.x + box.width > width || box.y + box.height > height) return 'is not in the view'
+  const bar = canvas.pixels({ x: box.x + scale, y: box.y + box.height / 2, width: 1, height: 1 })
+  if (!near(bar.data, 0, rgb(tones[stepTypes[step.type].tone]), 12)) return `has no bar in its colour, but ${[...bar.data.slice(0, 3)]}`
+  const name = canvas.pixels({ x: box.x + 36 * scale, y: box.y + 6 * scale, width: 60 * scale, height: 14 * scale })
+  let card = 0, letters = 0
+  for (let at = 0; at < name.data.length; at += 4) { if (near(name.data, at, rgb(colors.card), 4)) card++; else if (name.data[at]! > 150) letters++ }
+  if (!card) return 'has no card'
+  return letters < 20 ? 'has no name' : undefined
+}
+
+/** Goes to every step, only by moving and zooming as a user would, and looks at it there. */
+export async function allStepsAreDrawn(canvas: GraphCanvas, index: GraphIndex): Promise<{ seen: number; wrong: string[] }> {
+  const wrong: string[] = [], { width, height } = canvas.size, left = new Set(index.graph.nodes.filter(node => node.kind === 'step'))
+  canvas.fit()
+  canvas.zoomAt(width / 2, height / 2, 1 / canvas.view.scale)
+  let seen = 0
+  while (left.size) {
+    const next = left.values().next().value!, at = canvas.screen(next.id)!
+    canvas.panBy(width / 2 - at.x - at.width / 2, height / 2 - at.y - at.height / 2)
+    await textsReady(canvas)
+    for (const step of [...left]) {
+      const box = canvas.screen(step.id)!
+      if (step !== next && (box.x < 0 || box.y < 0 || box.x + box.width > width || box.y + box.height > height)) continue
+      left.delete(step)
+      const problem = wrongWith(canvas, step)
+      if (problem) wrong.push(`${step.id} ${problem}`); else seen++
+    }
+  }
+  return { seen, wrong }
+}
+
+interface Side { readonly steps: string[]; readonly wires: string[]; readonly places: Map<string, string>; readonly pictures: Map<string, string> }
+
+/** Shows a Data Flow in place and full size at 100 %, and returns what was drawn of it on both. */
+export async function sameInBoth(canvas: GraphCanvas, index: GraphIndex, id: string): Promise<{ steps: string[]; wires: string[]; differences: string[] }> {
+  const inside = new Set(index.children(id).map(node => node.id)), touching = new Set(index.graph.wires.filter(wire => inside.has(wire.from) || inside.has(wire.to)).map(wire => wire.id))
+  const side = async (): Promise<Side> => {
+    const first = canvas.current.byId.get(index.children(id)[0]!.id)!
+    canvas.setCamera({ scale: 1, x: 200 - first.x, y: 200 - first.y })
+    await textsReady(canvas)
+    const drawn = canvas.drawn(), steps = drawn.steps.filter(step => canvas.shownRoot === id || inside.has(step)), wires = drawn.wires.filter(wire => canvas.shownRoot === id || touching.has(wire))
+    const places = new Map(steps.map(step => { const box = canvas.screen(step)!; return [step, `${box.x},${box.y},${box.width},${box.height}`] }))
+    // A wire inside has the same corners on both. One that comes from outside starts elsewhere, and only its presence counts.
+    for (const { wire, points } of canvas.current.wires) if (inside.has(wire.from) && inside.has(wire.to)) places.set(wire.id, points.map(point => `${point.x - first.x},${point.y - first.y}`).join(' '))
+    // The corners are left out, because what is behind them differs.
+    const pictures = new Map(steps.map(step => { const box = canvas.screen(step)!; return [step, canvas.pixels({ x: box.x + 7, y: box.y + 7, width: box.width - 14, height: box.height - 14 }).data.join()] }))
+    return { steps: steps.toSorted(), wires: wires.toSorted(), places, pictures }
+  }
+  canvas.open(undefined)
+  const place = await side()
+  canvas.open(id)
+  const full = await side()
+  canvas.open(undefined)
+  const differences: string[] = []
+  const compare = (what: string, a: readonly string[], b: readonly string[]) => { if (a.join() !== b.join()) differences.push(`${what} in place: ${a.join(', ')}; full size: ${b.join(', ')}`) }
+  compare('steps', place.steps, full.steps)
+  compare('wires', place.wires, full.wires)
+  compare('expected steps', [...inside].toSorted(), place.steps)
+  compare('expected wires', [...touching].toSorted(), place.wires)
+  for (const [key, value] of place.places) if (full.places.get(key) !== value) differences.push(`${key} is at another place`)
+  for (const [key, value] of place.pictures) if (full.pictures.get(key) !== value) differences.push(`${key} looks different`)
+  return { steps: place.steps, wires: place.wires, differences }
+}
