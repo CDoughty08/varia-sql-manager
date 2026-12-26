@@ -1857,7 +1857,9 @@ internal static class SsisEngineDataFlowChecks
             using var stopController = new NativeDataViewerController();
             using var stopCts = new CancellationTokenSource();
             // Let go, so few rows could all be through before the stop arrives on a busy machine: the batch after the paused one waits for it.
-            stopSink.OnPathRowCountCallback = item => { if (item.Rows > 4) stopCts.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)); };
+            // Not for the token's own handle, which is set before the stop reaches the run's linked tokens.
+            using var stopArrived = new ManualResetEventSlim();
+            stopSink.OnPathRowCountCallback = item => { if (item.Rows > 4) stopArrived.Wait(TimeSpan.FromSeconds(30)); };
             var stopTask = new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions
             {
                 RunId = "run-dv-stop",
@@ -1868,6 +1870,7 @@ internal static class SsisEngineDataFlowChecks
             var stopReached = await Task.WhenAny(stopPaused.Task, Task.Delay(TimeSpan.FromSeconds(30))) == stopPaused.Task;
             stopController.UnblockAll();
             stopCts.Cancel();
+            stopArrived.Set();
             try { await stopTask; } catch (OperationCanceledException) { }
             var stopStates = stopSink.ViewerEvents.Select(e => e.Payload.TryGetValue("state", out var state) ? state?.ToString() : null).OfType<string>().ToList();
             check(stopReached && stopStates.Count(s => s == "released") == 1 && stopStates[^1] == "released" && !stopStates.Contains("detached"),
