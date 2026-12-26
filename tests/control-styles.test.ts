@@ -22,6 +22,8 @@ describe('shared control styles', () => {
     expect(value('.cell-preview-lang', 'width')).toBe('112px')
     expect([value('.profile-line', 'height'), value('.profile-line', 'flex-shrink'), value('.profile-line', 'white-space')]).toEqual(['24px', '0', 'nowrap'])
     expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
+    // Never to nothing, which would leave its gap before a long result name.
+    expect([value('.profile-head > .profile-title', 'min-width'), value('.profile-head > .profile-title', 'text-overflow')]).toEqual(['calc-size(max-content, min(size, 9ch))', 'ellipsis'])
     expect(value('.results-panel-overlay .profile-head > .profile-title', 'margin-right')).toBe('6px')
     // Below these widths the title goes, so the facts beside it have the room.
     expect(rules.filter(({ at }) => at.some(rule => rule.startsWith('@container profile-head'))).map(({ at, selector, declarations }) => [at.join(), selector, ...declarations.map(item => `${item.property}: ${item.value}`)])).toEqual([

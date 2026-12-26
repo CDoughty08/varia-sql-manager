@@ -9,19 +9,12 @@ import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
 import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent } from './ResultsStack'
-import { minGridHeight } from './stack'
+import { minGridHeight, revealLeft } from './stack'
 import { visibleColumnCount } from './hidden-columns'
 import { groupView, pickerRequests, selectedEntry, selectedGroup, selectedItem, topItems, type TopItem } from './result-picker'
 import ResultsPicker from './ResultsPicker'
 
 export { groupView, selectedEntry, topItems, type TopItem } from './result-picker'
-
-/** The strip's scroll offset that shows a tab from `start` to `start + width` whole, moving as little as it can (a tab wider
- *  than the strip shows its start). */
-export function revealLeft(scrollLeft: number, viewWidth: number, start: number, width: number): number {
-  if (start < scrollLeft || width >= viewWidth) return start
-  return start + width > scrollLeft + viewWidth ? start + width - viewWidth : scrollLeft
-}
 
 /** The width of the fade at a strip edge that hides tabs: .rt-strip's mask in styles.css, --varia-space-4. */
 const stripFade = 16
@@ -157,11 +150,11 @@ const ViewFacts = memo(function ViewFacts({ entry, sort, totalBatches, cached }:
   const snapshot = useSyncExternalStore(entry.handle.subscribe, entry.handle.getSnapshot)
   const columns = visibleColumnCount(entry.descriptor), number = entrySecondary(entry)
   // A named result's number leads its facts, as in its Stacked caption, so two tabs of one name are told apart on screen.
-  const facts = [...number ? [number] : [], rowsFact(snapshot, sort, cached), `${formatCount(columns)} ${plural(columns, 'column')}`]
+  const facts = [rowsFact(snapshot, sort, cached), `${formatCount(columns)} ${plural(columns, 'column')}`]
   if (entry.descriptor.kind === 'executionPlan') facts.push('execution plan')
   const batch = batchText(entry.descriptor.batchNumber, entry.descriptor.iteration, totalBatches)
   if (batch) facts.push(batch)
-  return <ResultFacts className="rt-facts" facts={facts} />
+  return <ResultFacts className="rt-facts" number={number} facts={facts} />
 })
 
 /** Save Results As for the selected view, while its rows are held. */

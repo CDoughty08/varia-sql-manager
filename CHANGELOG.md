@@ -129,7 +129,7 @@
 - **Schedules tabs looked the same:** With two servers open, both tabs just said Schedules. The tab now names its server, and so does Operators and Notifications.
 - **Grayed-out job menu:** Right-clicking a job sometimes opened a menu with almost every action disabled. This also happened in BigQuery Job History.
 - **Selecting every job by accident:** Right-clicking a column header or pressing Ctrl+Space no longer does this in the job monitors.
-- **Deleting a step:** You can undo it, and pressing Enter again no longer deletes the next one.
+- **Deleting a step:** Pressing Enter again no longer deletes the next one, and the list stays where it is. Undo is now in a notification.
 - **Focus after saving:** You stay where you were in the job.
 - **Long errors when saving:** They used to push the page down. They are now shown in a notification, and Copy details gives you the full text.
 - **Flow view:** The step editor opens where you can see it, and the mouse wheel scrolls the page.

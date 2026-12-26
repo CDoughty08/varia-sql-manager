@@ -118,6 +118,8 @@ export const part = {
   resultFacts: '.rs-caption-facts',
   /** A caption's or view row's facts and filters, which are cut off before the buttons after them. */
   resultAbout: '.result-about',
+  resultFilters: '.rs-filters',
+  resultFilterText: '.rs-filter-text',
   resultStack: '.rs-stack',
   resultTabs: '.rt-root',
   /** A live grid's frame (LiveGridPane), which holds the grid and its strips. */
@@ -1310,6 +1312,39 @@ export const captionButtonsCut = (toggle, width) => toggle.locator('xpath=..').e
     return [...caption.querySelectorAll(`${about} ~ button`)].filter(button => button.getBoundingClientRect().right > right + 0.5).map(button => button.getAttribute('aria-label'))
   } finally { caption.style.width = '' }
 }, { width, about: part.resultAbout })
+/** What a caption draws at each of `widths` (px), set for the measurement alone: whether its name and its filters' words are
+ *  cut, the facts drawn, and the px its facts hold without drawing one. */
+export const captionAt = (toggle, widths) => toggle.locator('xpath=..').evaluate((caption, { widths, part }) => {
+  const cut = element => element.scrollWidth > element.clientWidth + 1, facts = caption.querySelector(part.resultFacts)
+  try {
+    return widths.map(width => {
+      caption.style.width = `${width}px`
+      const box = facts.getBoundingClientRect()
+      const drawn = [...facts.children].filter(fact => { const { top, width } = fact.getBoundingClientRect(); return width > 0 && top < box.top + box.height / 2 }).map(fact => fact.textContent).join('')
+      return { width, nameCut: cut(caption.querySelector(part.resultName)), wordsCut: [...caption.querySelectorAll(part.resultFilterText)].some(cut), drawn, blank: drawn ? 0 : Math.round(box.width) }
+    })
+  } finally { caption.style.width = '' }
+}, { widths, part: { resultFacts: part.resultFacts, resultName: part.resultName, resultFilterText: part.resultFilterText } })
+/** Tabs through a caption's filter buttons at `width` px from its Collapse button: each button that is not wholly within the
+ *  filters' part of the row while it has the focus, by name, then how far that part stays scrolled once focus leaves it. */
+export const tabThroughFilters = async (toggle, width) => {
+  const caption = toggle.locator('xpath=..'), filters = caption.locator(part.resultFilters), page = toggle.page()
+  await caption.evaluate((element, width) => { element.style.width = `${width}px` }, width)
+  try {
+    await toggle.focus()
+    const count = await filters.getByRole('button').count(), hidden = []
+    for (let at = 0; at < count; at++) {
+      await page.keyboard.press('Tab')
+      hidden.push(...await filters.evaluate(group => {
+        const button = group.ownerDocument.activeElement, box = button.getBoundingClientRect(), room = group.getBoundingClientRect()
+        return group.contains(button) && box.left >= room.left - 1 && box.right <= room.right + 1 ? [] : [button.getAttribute('aria-label') ?? button.textContent]
+      }))
+    }
+    const scrolled = await filters.evaluate(group => group.scrollLeft)
+    await page.keyboard.press('Tab')
+    return { hidden, scrolled: scrolled > 0, after: await filters.evaluate(group => group.scrollLeft) }
+  } finally { await caption.evaluate(element => { element.style.width = '' }) }
+}
 /** A caption's facts by the Collapse button that names it ("Result 1 · 20 rows · 2 columns" for a named result). */
 export const resultFacts = toggle => toggle.locator('xpath=..').locator(part.resultFacts)
 /** The views a group can show: its Table (`plan` when the result is a SQL-returned plan set) and its Pivot. */

@@ -181,3 +181,10 @@ export function revealScrollTop(layout: Pick<StackLayout, 'heights' | 'offsets'>
   if (bottom > scrollTop + viewportHeight) return Math.max(top, bottom - viewportHeight)
   return undefined
 }
+
+/** A row's scroll offset that shows an item (a tab, a filter's button) from `start` to `start + width` whole, moving as little as it can (an item
+ *  wider than the row shows its start). */
+export function revealLeft(scrollLeft: number, viewWidth: number, start: number, width: number): number {
+  if (start < scrollLeft || width >= viewWidth) return start
+  return start + width > scrollLeft + viewWidth ? start + width - viewWidth : scrollLeft
+}

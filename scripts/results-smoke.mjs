@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionButtonsCut, captionFits, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -2770,6 +2770,14 @@ try {
   await expect(cell(3, 0)).toHaveText('5')
   await expect(caption).toContainText('8 of 100 rows')
   await page.screenshot({ path: resolve('artifacts', 'results-filters.png') })
+  // However narrow the caption, it draws the row count or gives its room to the filters.
+  const narrowing = Array.from({ length: 24 }, (_, at) => 700 - at * 25)
+  const drawnAt = await captionAt(resultToggle(page, 'Result 1'), narrowing)
+  expect(drawnAt.filter(({ blank }) => blank > 1)).toEqual([])
+  expect(drawnAt[0].drawn).toMatch(/^8 of 100 rows · /)
+  expect(drawnAt.at(-1).drawn).toBe('')
+  // Tab scrolls each button of the filters that are cut off into view, and the first filter is back once focus leaves them.
+  expect(await tabThroughFilters(resultToggle(page, 'Result 1'), 250)).toEqual({ hidden: [], scrolled: true, after: 0 })
   await filterList.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(filterList).toHaveCount(0)
   // The focused button went with the filters: focus is on the result's caption, not lost to the page.
@@ -2779,6 +2787,24 @@ try {
   await idInView()
   await expect(cell(1, 0)).toHaveText('1')
   console.log('Results checks: the Filter submenu filters by selected values, NULL, a range and duplicates; the caption counts the rows and removes and clears filters.')
+  // A named result's caption: its filter's words give way before its name, and its number before its row count.
+  await run('-- varia-fake: sets=W1*100 names=Orders%20by%20region')
+  await settled()
+  const named = namedResultGrid(page, 'Orders by region', 1), namedToggle = resultToggle(page, 'Orders by region, Result 1')
+  await cell(0, 1, named).click()
+  await cell(0, 1, named).click({ button: 'right' })
+  await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
+  await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Exclude Selected Values', exact: true }).click()
+  await expect(caption).toContainText('99 of 100 rows')
+  const namedAt = await captionAt(namedToggle, narrowing)
+  expect(namedAt.filter(({ nameCut, wordsCut }) => nameCut && !wordsCut)).toEqual([])
+  expect(namedAt.some(({ nameCut, wordsCut }) => wordsCut && !nameCut)).toBe(true)
+  expect(namedAt.filter(({ drawn }) => drawn && !drawn.includes('99 of 100 rows'))).toEqual([])
+  expect(namedAt.some(({ drawn }) => drawn.startsWith('99 of 100 rows'))).toBe(true)
+  await run('-- varia-fake: sets=W1*100')
+  await settled()
+  await expect(anyResultGrid(page)).toHaveCount(1)
+  console.log('Results checks: a narrow caption shortens its filters before the name, keeps the row count longest and leaves no blank room; Tab reaches the filters that are cut off.')
 
   // 13c2. Keep Selected Rows: the rows the selection covers, whatever their values, as one filter whose chip counts them.
   // A sort keeps them, and keeping a selection of the kept rows replaces the filter instead of adding another.

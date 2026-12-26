@@ -134,13 +134,19 @@ describe('results toolbar in a narrow pane', () => {
     // A name and a filter's words can end in an ellipsis, so they give way before the facts, which are whole or not there.
     for (const selector of ['.rs-caption-toggle[data-named]', '.rs-filters']) expect(Number(value(selector, 'flex')?.split(' ')[1]), selector).toBeGreaterThanOrEqual(1e6)
     expect(['.rs-caption-facts', '.rt-facts'].map(selector => value(selector, 'flex'))).toEqual(['1 1 auto', '1 1 auto'])
-    // Each filter keeps its Remove button and a letter or two, and all of them together leave the facts room for a row count or half, unless that cuts the first.
+    // The filters start from their least width and grow into free room, so their words give way before a result's name, which only a full row cuts.
+    expect(['width', 'flex', 'max-width', '--rs-filters-least'].map(property => value('.rs-filters', property))).toEqual([
+      'calc-size(max-content, min(size, var(--rs-filters-least)))', '1e6 1e6 auto', 'max-content', 'calc(var(--rs-filter-places) * 12ch)'])
+    // Each keeps its Remove button and a letter or two. All of them together leave the facts room for the row count this result has, or none if it would not fit.
     expect([value('.rs-filters', 'min-width'), value('.rs-filter', 'min-width')]).toEqual([
-      'calc-size(max-content, min(size, var(--rs-filter-places) * 12ch, max(50%, 100% - 18ch, 11ch)))', 'calc-size(max-content, min(size, 11ch))'])
+      'calc-size(max-content, min(size, 100%, max(min(var(--rs-filters-least), 100% - var(--rs-rows-room)), (var(--rs-rows-room) - max(100% - min(size, var(--rs-filters-least)), min(50%, 100% - 11ch))) * 999)))', 'calc-size(max-content, min(size, 11ch))'])
+    expect(value('.rs-filters', '--rs-rows-room')).toBe('calc(var(--rs-rows-length) * 0.9ch + var(--varia-space-2))')
+    // A folded row has no facts to leave room for.
+    expect([value('.rt-root[data-fold="one"] .rt-facts', 'display'), value('.rt-root[data-fold="one"] .rs-filters', '--rs-rows-room')]).toEqual(['none', '0px'])
     // They and the facts are cut off together, so their least width never pushes the buttons after them out of the row.
     expect(['flex', 'min-width', 'overflow'].map(property => value('.result-about', property))).toEqual(['1 1 auto', '0', 'hidden'])
     // The batch is the last fact, so it goes after the filters' words and before the others.
-    expect(value('.rs-caption-batch', 'flex')).toBe('0 1e3 auto')
+    expect(value('.rs-caption-batch', 'flex')).toBe('0 1e6 auto')
     // Beside the tabs the count stays against Save when the column count is left out.
     expect(value('.rt-inline-right .rt-facts', 'justify-content')).toBe('flex-end')
   })
@@ -150,6 +156,10 @@ describe('results toolbar in a narrow pane', () => {
     expect(['display', 'flex-wrap', 'height', 'overflow', 'white-space'].map(property => value('.result-facts', property))).toEqual(['flex', 'wrap', 'var(--varia-line-xs)', 'hidden', 'pre'])
     // An item on the first line that takes no width, so that even the first fact has something to wrap after.
     expect([value('.result-facts::before', 'content'), value('.result-facts::before', 'height')]).toEqual(["''", 'var(--varia-line-xs)'])
+    // A named result's number comes before its rows but goes first, all at once, where the two do not fit.
+    expect(['flex', 'max-width', 'overflow'].map(property => value('.result-number', property))).toEqual(['none', 'calc((100% - var(--rs-lead-length) * 0.9ch - var(--varia-space-2)) * 999)', 'hidden'])
+    // The gap after the facts goes with the last of them, so none is left where no fact is drawn.
+    expect([value('.result-about', 'gap'), value('.result-about > .result-facts:not(:last-child) > span', 'margin-right')]).toEqual([undefined, 'var(--varia-space-2)'])
     expect(rules.filter(rule => /\.(result|rt|rs-caption)-facts/.test(rule.selector) && rule.declarations.some(item => item.property === 'text-overflow'))).toEqual([])
   })
   it('colors a refused click for a moment under reduced motion too, which zeroes the durations it is otherwise timed by', () => {
