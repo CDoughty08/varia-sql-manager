@@ -662,7 +662,7 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     const room = stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve]::after')?.declarations
     expect(room).toEqual(expect.arrayContaining([{ property: 'content', value: "attr(data-reserve) / ''" }, { property: 'height', value: '0' }, { property: 'visibility', value: 'hidden' }, { property: 'white-space', value: 'pre' }]))
     // A value alone is not wider than the same words kept as room, by the gap before a second one.
-    expect(stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve] > :only-child')?.declarations).toEqual([{ property: 'grid-column', value: '1 / -1' }])
+    expect(stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve] > :where(span):only-child')?.declarations).toEqual([{ property: 'grid-column', value: '1 / -1' }])
     expect(host.textContent).not.toContain('Multi-server')
   })
   it('says of a job without runs that it has not run yet, in place of its duration', async () => {
@@ -808,7 +808,7 @@ describe('the Agent\'s fields and facts', () => {
     expect(search.previousElementSibling?.textContent).toBe('Add shared schedule')
     // Said once: the rail only says that there are none, and the page beside it what that means.
     expect(host.textContent!.split('it runs only when started').length).toBe(2)
-    expect(value('.agent-job-schedules-fill .agent-job-schedules-scroll > :not(ul)', 'margin-inline')).toBe('calc(var(--varia-space-2) + 1px)')
+    expect(value('.agent-job-schedules-fill .agent-job-schedules-scroll > p', 'margin-inline')).toBe('calc(var(--varia-space-2) + 1px)')
   })
   it('sets each header fact\'s label on its value\'s baseline', () => {
     for (const selector of ['.document-facts > div', '.inspector-kpi-item', '.inspector-kpi-value']) expect(value(selector, 'align-items'), selector).toBe('baseline')

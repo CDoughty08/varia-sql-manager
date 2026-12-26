@@ -882,7 +882,7 @@ includes it.
 | `killBudgetMs` | 25,000 | Milliseconds a Kill Process request may take; past it, sessions not yet tried are left alone and reported so |
 | `killMessageChars` | 2,000 | Characters of a Kill outcome's message |
 | `cancelIds` | 16 | Details reads one cancel may name |
-| `cancelTombstones` | 64 | Cancelled Details ids main remembers, so a read cancelled before it was sent is refused |
+| `cancelTombstones` | 64 | Canceled Details ids main remembers, so a read canceled before it was sent is refused |
 | `cancelTombstoneMs` | 60,000 | Milliseconds main remembers them |
 | `sessionId` | 32,767 | The largest session id |
 | `fileLatencyMs` | 10,000 | The largest latency threshold a files filter may carry (`activityMonitor.fileLatency*`) |

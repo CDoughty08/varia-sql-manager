@@ -21,15 +21,17 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
   or what it waits for instead of **Executing**. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
   Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
-  Plan`, or `Actual + Live`), and a choice from it returns focus to the query (`QueryBar.tsx`).
+  Plan`, or `Actual + Live`) in the room of the longest one, so a choice moves no button after it; it returns focus to the
+  query (`QueryBar.tsx`).
 - **Side by side.** Each bar says what its own Execute runs: a query you left with text selected still shows
   **Run Selection** and its lines, and its Execute runs only those.
-- **Narrow query bars.** The bar keeps one row. The key hint on Execute and the words of **Parse**, **Client Statistics**
-  and **Read-Only** go first, while the room of the scope label shrinks; next an active plan's words. In a bar of 700 px or
-  less the scope label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows
-  only its time), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the
-  scope label goes at 860 px, so the estimate keeps its price. Wherever the label may be missing, a ring around Execute
-  says that only the selection runs.
+- **Narrow query bars.** The bar keeps one row. A bar of 1120 px or less has no room for the name of a plan that is on:
+  its button says **Plan** in every state. At 960 px or less the key hint on Execute and the words of **Parse**, **Client
+  Statistics** and **Read-Only** go, while the room of the scope label shrinks. In a bar of 700 px or less the scope
+  label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows only its
+  time), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the scope
+  label goes at 860 px, so the estimate keeps its price. Wherever the label may be missing, a ring around Execute says
+  that only the selection runs.
 - **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:
   the chip gives up its time first, and a label that does not fit whole beside it is left out. On a BigQuery query the
   estimate is shortened before the chip is. In a bar too narrow for the label the chip comes after the buttons instead,

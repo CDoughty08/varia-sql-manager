@@ -454,7 +454,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const rules = stylesheetRules(), value = (selector: string, property: string) =>
       rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
     // The digit of a held key takes the mark's place; the two are never drawn over each other.
-    expect(value('.inspector-tab-mark > *', 'grid-area')).toBe('1 / 1')
+    expect(value('.inspector-tab-mark > :where(.inspector-tab-idx), .inspector-tab-mark > :where([data-icon])', 'grid-area')).toBe('1 / 1')
     expect(value('.inspector-frame[data-mod-held] .inspector-tab-idx + .codicon', 'visibility')).toBe('hidden')
     for (const problem of ['error', 'warning']) expect(value(`:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="${problem}"] > .codicon`, 'color')).toBe(`var(--varia-${problem}Foreground)`)
     // Nothing that comes and goes on a tab takes part in the strip's layout.

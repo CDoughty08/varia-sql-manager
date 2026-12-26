@@ -285,10 +285,11 @@ try {
     // Read on along the line, away from the operator, and to another tab: the plan comes back where it was being read.
     const readOnAndReturn = async name => {
       await element.hover()
+      // Some hundred pixels at a time and no pause between: the way there is long, and the two are a few hundred apart.
       await expect(async () => {
         await page.mouse.wheel(-120, 0)
-        await expect(element).not.toBeInViewport({ timeout: 250 })
-      }).toPass()
+        await expect(element).not.toBeInViewport({ timeout: 50 })
+      }).toPass({ intervals: [0], timeout: 15000 })
       await expect(read).toBeInViewport()
       await selectOpenDocument(page, /^SQLQuery2/)
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('SQLQuery2')

@@ -326,7 +326,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
         if (open) close(event.detail === 0)
         else openMenu(event.detail === 0 ? 'first' : false)
       }}>
-      <Icon name={state.icon} /><span className="query-bar-label">{state.label}</span><Icon name="chevron-down" className="plan-menu-chevron" />
+      <Icon name={state.icon} /><span className="query-bar-label plan-menu-label" data-off={planButtonState(false, false).label} data-actual={planButtonState(true, false).label} data-both={planButtonState(true, true).label}><span>{state.label}</span></span><Icon name="chevron-down" className="plan-menu-chevron" />
     </button>
     {open && host && createPortal(
       <div ref={menu} id={menuId} className="plan-menu-popover" role="menu" aria-label="Execution Plan Options"

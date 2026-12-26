@@ -143,6 +143,8 @@ export default function ConnectionManagerEditor({
 
   const [testing, setTesting] = useState<boolean>(false)
   const [testResult, setTestResult] = useState<SsisTestConnectionResult | null>(null)
+  // Main refuses a test in Restricted Mode; its answer no longer holds once the folder is trusted.
+  useEffect(() => { if (trusted) setTestResult(result => result?.status === 'untrusted' ? null : result) }, [trusted])
   const [saving, setSaving] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
   const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false)
@@ -1004,7 +1006,7 @@ export default function ConnectionManagerEditor({
           type="button"
           className="ui-button"
           data-control-variant="secondary"
-          disabled={saving || testing}
+          disabled={!trusted || saving || testing}
           title={trusted ? 'Test connection using current editor fields' : 'Workspace Trust required to test connections'}
           onClick={() => void handleTest()}
         >

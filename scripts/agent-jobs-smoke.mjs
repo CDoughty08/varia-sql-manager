@@ -700,6 +700,8 @@ try {
   await expect(restoreBtn).toBeEnabled()
   await restoreBtn.click()
   await expect(suspendChip).toHaveCount(0)
+  // Dismissed, since it lies over the end of the list's Close.
+  await seeToast(page, 'Restored 2 jobs')
   await frame().getByRole('region', { name: 'Enable Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   await expect.poll(async () => (await rows()).map(row => `${row.name}:${row.tone}`)).toEqual(['Nightly:none', 'Backup:none', 'Purge:muted'])
   console.log('Suspend & Restore passed: Suspended (2) chip appeared, Restore stayed disabled while filtered, Clear filters & re-check enabled Restore, and Purge remained disabled.')

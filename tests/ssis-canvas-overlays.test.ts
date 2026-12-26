@@ -509,7 +509,7 @@ describe('designer layout rules', () => {
     expect(source).toContain('<span {...overflowLastLabel}><ReservedLabel text={chip.label} options={allRunStatusLabels} /></span>')
     expect(readFileSync('src/renderer/src/ssis-studio/AttachDebuggerBanner.tsx', 'utf8')).toContain('<span {...overflowLastLabel}><ReservedLabel text={ssisRunStatusLabels.paused}')
     // The time is shorter once the run is over: 95ms after 00:00.0.
-    expect(rule('.ssis-run-timer > :last-child')).toContain('min-width: 7ch;')
+    expect(rule('.ssis-run-timer > :where(span):last-child')).toContain('min-width: 7ch;')
     // Paused is a button with a border, and as wide as the chip it replaces.
     expect(rule('.ssis-run-status-chip')).toContain('padding: 0 8px;')
     expect(rule('.ssis-attach-chip')).toContain('padding: 0 calc(var(--varia-space-2) - 1px);')
@@ -551,8 +551,8 @@ describe('designer layout rules', () => {
 
   it('keeps the traced column and the button that ends the trace on a small canvas', () => {
     expect(rule('.ssis-df-lineage-hud-col, .ssis-df-lineage-hud-type')).toMatch(/min-width: 0;.*text-overflow: ellipsis; white-space: nowrap;/)
-    expect(rule('.ssis-df-lineage-hud > :is(.ssis-pill, .ssis-hud-btn)')).toContain('flex: none;')
-    expect(inContainer('(max-width: 439px)')).toContain('.ssis-df-lineage-hud > :is(.ssis-df-lineage-hud-label, .ssis-df-lineage-hud-type) { display: none; }')
+    expect(rule('.ssis-df-lineage-hud > .ssis-pill, .ssis-df-lineage-hud > .ssis-hud-btn')).toContain('flex: none;')
+    expect(inContainer('(max-width: 439px)')).toContain('.ssis-df-lineage-hud > .ssis-df-lineage-hud-label, .ssis-df-lineage-hud > .ssis-df-lineage-hud-type { display: none; }')
     expect(inContainer('(max-width: 339px)')).toContain('.ssis-df-lineage-hud > .ssis-df-lineage-hud-hops { display: none; }')
     expect(readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')).toMatch(/ssis-df-lineage-hud-col" title=\{`\$\{activeTrace\.columnName\} \$\{activeTrace\.formattedType\}`\}/)
   })
@@ -590,7 +590,7 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-toolbox')).toContain('container: ssis-toolbox / inline-size;')
     expect(rule('.ssis-toolbox-title')).toContain('flex: none; white-space: nowrap;')
     expect(rule('.ssis-toolbox-cat > [data-icon], .ssis-toolbox-count')).toContain('flex: none;')
-    expect(rule('.ssis-toolbox-cat > :not([data-icon], .ssis-toolbox-count)')).toMatch(oneLine)
+    expect(rule('.ssis-toolbox-cat > :where(span):not([data-icon], .ssis-toolbox-count)')).toMatch(oneLine)
     expect(rule('.ssis-toolbox-ext-note > .ui-button')).toContain('max-width: 100%;')
     expect(rule('.ssis-toolbox-ext-note > .ui-button > span:not(.codicon)')).toContain('text-overflow: ellipsis;')
     const toolbox = inContainer('ssis-toolbox (max-width: 199px)')

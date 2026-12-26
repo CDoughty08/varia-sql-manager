@@ -461,12 +461,19 @@ describe('query bar', () => {
     // Execute keeps a word down to a split's bar: its long ones go first, and not where a bar has fewer buttons beside it.
     const words = rules.filter(rule => rule.at.length && /\[data-long\]|\.query-bar-label$/.test(rule.selector) && !/toggle|has\(/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
     expect(words.map(rule => [rule.at.join(' '), rule.selector])).toEqual([
-      ['@container (max-width: 780px)', '.plan-menu-trigger[data-active] .query-bar-label'],
       ['@container (max-width: 680px)', '.plan-menu-trigger .query-bar-label'],
       ['@container (max-width: 560px)', '.query-bar:not([data-bigquery], [data-multi-server]) [data-long]'],
       ['@container (max-width: 500px)', '.query-bar-label'],
       ['@container (width < 1050px)', '.output-indicator .query-bar-label']
     ])
+    // The Plan button is as wide whatever is on: its longest words hold the label's room, and a shorter bar says Plan in every state.
+    const said = '@container (max-width: 1120px)'
+    expect([value('.plan-menu-label', 'display'), value('.plan-menu-label > span, .plan-menu-label::before, .plan-menu-label::after', 'grid-area'), value('.plan-menu-label::before', 'content'), value('.plan-menu-label::after', 'content'), value('.plan-menu-label::before', 'font-weight'), value('.query-bar-action.plan-menu-trigger[data-active]', 'font-weight')])
+      .toEqual(['inline-grid', '1 / 1', 'attr(data-both)', 'attr(data-actual)', '500', '500'])
+    expect([value('.plan-menu-label::before', 'content', [said]), value('.plan-menu-label::after', 'content', [said]), value('.plan-menu-label > span', 'width', [said])]).toEqual(['attr(data-off)', 'attr(data-off)', '0'])
+    // There the word seen has the button's weight, regular with no plan on, and the hidden one keeps the room of the heavier.
+    expect([value('.plan-menu-label::before', 'font-weight', [said]), value('.plan-menu-label::before', 'visibility', [said]), value('.plan-menu-label::after', 'visibility', [said]), value('.plan-menu-label::after', 'font-weight', [said])]).toEqual(['inherit', 'visible', undefined, undefined])
+    expect([value('.plan-menu-label::after', 'visibility'), value('.plan-menu-label::after', 'font-weight'), value('.query-bar-action', 'font-weight')]).toEqual(['hidden', '500', undefined])
     // No rule but the ring's asks whether a transaction is open: its start would change Execute under the pointer, or move
     // what is after it. Without the label's room the chip comes after the buttons, and gives up its own word first.
     expect(rules.filter(rule => /\.query-bar\S*:has\([^)]*query-txn-chip/.test(rule.selector)).map(rule => rule.selector)).toEqual(['.query-bar:has(.query-txn-chip) .query-run[data-selection]::after'])
@@ -477,7 +484,7 @@ describe('query bar', () => {
     expect(roomless('@container query-bar (max-width: 860px)', selector => !selector.startsWith(crowded))).toEqual([])
     expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 1100px)'])).toBe('none')
     // A BigQuery estimate, which shortens for it, stands between them, so no button is after what changes its width.
-    const estimate = '.query-bar :is(.bigquery-cost-chip, .bigquery-cost-group)'
+    const estimate = '.query-bar .bigquery-cost-chip, .query-bar .bigquery-cost-group'
     expect(rules.filter(rule => /\.query-bar|\.query-scope|bigquery-cost/.test(rule.selector) && !rule.selector.startsWith(crowded)).flatMap(rule => rule.declarations.filter(item => item.property === 'order').map(item => [rule.at.join(' '), rule.selector, item.value])))
       .toEqual([['@container query-bar (max-width: 700px)', estimate, '1'], ['@container query-bar (max-width: 700px)', '.query-scope-room', '2']])
     expect(value('.query-bar .query-txn-chip > span:not(.codicon, .icon)', 'display', ['@container query-bar (max-width: 580px)'])).toBe('none')

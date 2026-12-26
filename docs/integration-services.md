@@ -145,7 +145,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   an open question without a click (the list refreshes, or a command takes you elsewhere), the question closes and a toast names the operation that was left alone. During refresh or after a
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
   the path before sending the request. When you disconnect the server and keep the tab, the header says **Disconnected**, the
-  tiles keep their last counts, dimmed, with the time they were read, and the filters turn grey until you connect again. A name still being typed in one then waits there, applied to nothing.
+  tiles keep their last counts, dimmed, with the time they were read, and the filters turn gray until you connect again. A name still being typed in one then waits there, applied to nothing.
   Back and Forward still walk the pages already read; a page that was not read says **Disconnected**, and Older run, Newer run,
   Last execution and the bars of the run history lead nowhere until then.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
@@ -163,7 +163,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
   `OnProgress` / `PostExecute` events, and live **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks
-  after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn grey where they are.
+  after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn gray where they are.
   If the updates stop while the run goes on, the header says **Live updates stopped**; choose it for the reason and **Refresh**.
   Below the header: a callout with where a failed run failed, which tasks never ran (the first three, then how many more) and
   its first error (Show errors keeps only the errors); this run and the package's 29 before it (the run history, with
@@ -196,12 +196,12 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
 run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
 under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
-never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar, and a failed one as a
+never-started runs gray, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar, and a failed one as a
 taller one, so it is not missed.
 A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
 header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
 numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
-The legend names each colour and mark, and gives the median. On a run page this run is outlined and labelled This run in the
+The legend names each color and mark, and gives the median. On a run page this run is outlined and labeled This run in the
 row over the plot, clear of every bar, so even a run of seconds against a median of minutes is easy to find, and it is measured
 against the others (it is left out of the median).
 Two runs picked to compare (**Select 2 Runs**, or Shift+Click on a bar) carry their numbers, 1 for the older and 2 for the newer,
@@ -261,7 +261,7 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
   (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
   **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes
-  are in the error colour. Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
+  are in the error color. Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
@@ -292,7 +292,7 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
     when they differ), with what changed between them: the status first, then the total duration delta (e.g.,
     `+00:00:14 / +38%`; durations under ten seconds show tenths, and the delta is of the exact times). **Swap Sides**, **Copy Comparison Summary** (Markdown)
     and **Open in SSIS Studio** are here; the page's header has **Refresh**, which reads both runs again. The delta is
-    coloured as slower or faster only between two runs that finished: a failed run's short time is no improvement.
+    colored as slower or faster only between two runs that finished: a failed run's short time is no improvement.
   - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
     matching `catalog.execution_parameter_values`) in a filterable, copyable `LocalGrid`. For `sensitive = 1` parameters,
     Varia never reads or renders plaintext values — sensitive rows show strictly `Sensitive · source changed` or

@@ -1315,7 +1315,7 @@ try {
   await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
   await expect(resultGrid(page, 'Result 1')).not.toContainText('STMT_AT_CARET_FIRST')
   console.log('Editor checks: Ctrl+Shift+Enter executes only the statement at the caret (1 result set from a two-statement buffer).')
-  // Selecting text, running it and opening a transaction move nothing in the query bar, and at the smallest window a Production query's lists stay
+  // Selecting text, running it, turning a plan on and opening a transaction move nothing in the query bar, and at the smallest window a Production query's lists stay
   // in their box. Dragging the Explorer's divider and pressing the blank status bar leave focus in the query.
   const windowSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(application, page, 1024, 700)
@@ -1333,6 +1333,18 @@ try {
     expect(await queryBarLayout(page)).toEqual(resting)
   } finally { await rm(join(control, 'hold', 'query.execute'), { force: true }) }
   await expect(queryBarButton(page, 'Run Selection')).toBeEnabled()
+  // In a bar with room for a plan's name and in one that says Plan whatever is on.
+  for (const width of [1024, 1560]) {
+    await resizeContent(application, page, width, 700)
+    await expect.poll(async () => (await queryBarLayout(page)).past).toBeLessThanOrEqual(0)
+    const planOff = await queryBarLayout(page)
+    for (const [option, name] of [['Include Actual Plan', 'Actual Plan'], ['Include Live Plan', 'Actual + Live'], ['Include Actual Plan', 'Live Plan'], ['Include Live Plan', 'Plan']]) {
+      await clickQueryPlanOption(page, option)
+      await expect(queryPlanButton(page)).toHaveAccessibleName(name)
+      expect(await queryBarLayout(page), `${name} at ${width}px`).toEqual(planOff)
+    }
+  }
+  await resizeContent(application, page, 1024, 700)
   await writeFile(join(control, 'report-transactions'), '')
   try {
     // The chip appears in the scope label's room, which every bar wider than 700 px has.

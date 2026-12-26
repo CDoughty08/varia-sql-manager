@@ -116,7 +116,7 @@ describe('results toolbar in a narrow pane', () => {
     const rules = stylesheetRules().filter(rule => rule.at.length === 0)
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
     // Text and numeric headers and a transposed grid's names alike, pinned or not.
-    const shown = ':is(.rg-ch, .rg-rn):has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))', header = `:is(.rg-ch.is-pinned, ${shown})`
+    const marked = ':has(> :is(.rg-cs.on, .rg-cs.busy, .rg-cf.on))', shown = `.rg-ch${marked}, .rg-rn${marked}`, header = `:is(.rg-ch.is-pinned, :is(.rg-ch, .rg-rn)${marked})`
     expect(value(`.rg-ch.is-pinned, ${shown}`, 'display')).toBe('flex')
     // The type stays on the name's baseline, as in every other header, with the pin, arrow and funnel centered beside them.
     expect(value(`.rg-ch.is-pinned, ${shown}`, 'align-items')).toBe('baseline')
@@ -124,9 +124,9 @@ describe('results toolbar in a narrow pane', () => {
     // A pin that would leave a sorted column's name no letter gives it its room, all at once.
     expect(value('.rg-ch:has(> :is(.rg-cs.on, .rg-cs.busy)) > .rg-cp', 'width')).toMatch(/^clamp\(0px, \(100% - \d+px\) \* 999, 16px\)$/)
     // In flow, the arrow and funnel take room from the text instead of lying over it, where no ellipsis could show.
-    const buttons = ':is(.rg-ch, .rg-rn) > :is(.rg-cs.on, .rg-cs.busy, :is(.rg-cs.on, .rg-cs.busy) + .rg-cf, .rg-cf.on)'
+    const buttons = ['.rg-cs.on', '.rg-cs.busy', ':is(.rg-cs.on, .rg-cs.busy) + .rg-cf', '.rg-cf.on'].map(button => `:is(.rg-ch, .rg-rn) > ${button}`).join(', ')
     expect([value(buttons, 'position'), value(buttons, 'flex'), value(buttons, 'align-self')]).toEqual(['static', 'none', 'flex-start'])
-    expect(value(`${header} > :is(.rg-cn, .rg-ct)`, 'text-overflow')).toBe('ellipsis')
+    expect(value(`${header} > .rg-cn, ${header} > .rg-ct`, 'text-overflow')).toBe('ellipsis')
     // Any weight that is not far greater takes a fraction of a pixel from the other, which already ends it in an ellipsis.
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)

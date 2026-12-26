@@ -32,7 +32,7 @@ export function cssRules(css: string): CssRule[] {
   for (const char of css.replace(/\/\*[\s\S]*?\*\//g, '')) {
     if (char === '{') { preludes.push(text.trim()); text = '' } else if (char === '}') {
       const own = preludes.pop() ?? '', around = preludes.at(-1)
-      const selector = own.includes('&') && around ? own.replaceAll('&', around) : own
+      const selector = own.includes('&') && around ? own.replaceAll('&', around.includes(',') ? `:is(${around})` : around) : own
       if (text.trim()) rules.push({ at: preludes.filter(prelude => prelude.startsWith('@')), selector, declarations: declarationsOf(text) })
       text = ''
     } else text += char

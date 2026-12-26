@@ -32,7 +32,7 @@
   border-collapse: collapse;
   text-align: start;
 }
-.options-hint-preview :is(th, td) {
+.options-hint-preview th, .options-hint-preview td {
   text-align: start;
   vertical-align: top;
   padding: var(--varia-space-2) var(--varia-space-1);

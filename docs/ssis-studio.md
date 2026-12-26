@@ -174,7 +174,7 @@ The bottom **Connection Managers Tray** and full **Connection Managers** tab man
 
 - **Write-only credentials:** Passwords are never displayed back in the UI and travel only over write-only secret slots.
 - **Parameterized `fx` expressions:** Click **Expr** / **Add Expression** to bind `ConnectionString`, `ServerName`, `InitialCatalog`, and other properties using the SSIS Expression Editor.
-- **Test Connection (Trusted Mode):** Unavailable, in the menu too, until the folder is trusted. Tests SQL Server connections cross-platform via `Microsoft.Data.SqlClient` and non-SQL Windows OLE DB/custom providers via `Varia.SsisHost`.
+- **Test Connection (Trusted Mode):** Unavailable, in the menu and the connection editor too, until the folder is trusted. Tests SQL Server connections cross-platform via `Microsoft.Data.SqlClient` and non-SQL Windows OLE DB/custom providers via `Varia.SsisHost`.
 - **Open in SQL Workbench:** One click jumps straight to SQL Workbench using a matching saved Varia connection without exposing connection passwords to the renderer.
 
 ---
@@ -319,7 +319,7 @@ Selecting **Local (.NET Cross-Platform)** executes packages directly on Windows,
   ```bash
   varia-ssis-run run ./SalesEtl.ispac --package LoadSales.dtsx --param BatchName=CI_RUN --json-events
   ```
-  Supports `.dtsx` and `.ispac`, `--param`, `--var`, `--env-var <Name=ENV>` (secret-safe CI environment variable overrides), `--password-stdin` (redacted from all output), `--allowed-root`, `--timeout`, `--validate-only`, and `--json` / `--json-events`, returning exit codes `0` (success), `1` (runtime/CLI failure), `2` (portability/validation blocker), and `130` (cancelled). Its output has every message of the run: a `Started` and a `Finished` line for each task and container, once per loop iteration, and a row count for each data flow path, as `[level] source: message` lines, or as `event` lines with `--json`. A package that loops thousands of times prints as many lines.
+  Supports `.dtsx` and `.ispac`, `--param`, `--var`, `--env-var <Name=ENV>` (secret-safe CI environment variable overrides), `--password-stdin` (redacted from all output), `--allowed-root`, `--timeout`, `--validate-only`, and `--json` / `--json-events`, returning exit codes `0` (success), `1` (runtime/CLI failure), `2` (portability/validation blocker), and `130` (canceled). Its output has every message of the run: a `Started` and a `Finished` line for each task and container, once per loop iteration, and a row count for each data flow path, as `[level] source: message` lines, or as `event` lines with `--json`. A package that loops thousands of times prints as many lines.
 - **Differential Parity Harness (`VARIA_TEST_SSIS_PARITY=1`):** Verified live on Windows against real `DTExec` (`15.0`/`16.0`/`17.0`) and SQL Server 2022/2025 via `node scripts/ssis-engine-parity-live.mjs` ([testing.md](testing.md)).
 
 ### Opt-In Remote Windows Host (`VariaRemoteHostService`) & Two-Tier Extension Editing

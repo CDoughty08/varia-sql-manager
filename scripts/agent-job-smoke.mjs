@@ -300,6 +300,7 @@ try {
   await expect(grid.getByRole('button', { name: 'Weekly reports', exact: true })).toBeVisible()
   const nightlySwitch = grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })
   // Saving…, the outcome and the read after it all appear beside the grid, never above it: the switch stays under the pointer.
+  await nightlySwitch.scrollIntoViewIfNeeded()
   const switchPlaces = await placesDuring(grid, async () => {
     await nightlySwitch.click()
     await expect.poll(async () => (await scheduleSaves()).at(-1)).toMatchObject({ target: { kind: 'agent' }, agentSchedule: { op: 'disable', schedule: { id: 1, version: 2 } } })
@@ -781,6 +782,8 @@ try {
   if (!await nightlyEnabled.isChecked()) {
     await nightlyEnabled.click()
     await expect(nightlyEnabled).toBeChecked()
+    // Dismissed, since it lies over Attach in a small window.
+    await seeToast(page, 'Nightly 02:30')
   }
   await scheduleGrid.getByRole('button', { name: 'Nightly 02:30', exact: true }).click()
   const nightlySchedule = page.getByRole('region', { name: 'Schedule Nightly 02:30', exact: true })

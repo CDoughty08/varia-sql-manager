@@ -1107,7 +1107,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 
 #### Object Explorer context menu (`explorer.context`)
 
-Right-click an Object Explorer node (which selects it) or the empty area below the servers, or press Shift+F10 or the context-menu key in the tree for the selected node. Items act on that node. Script … as names the node's kind (Script Table as, Script View as, …) and greys the verbs it does not support; docs/scripting.md lists them.
+Right-click an Object Explorer node (which selects it) or the empty area below the servers, or press Shift+F10 or the context-menu key in the tree for the selected node. Items act on that node. Script … as names the node's kind (Script Table as, Script View as, …) and grays the verbs it does not support; docs/scripting.md lists them.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1653,7 +1653,7 @@ Right-click a task, container, component, precedence constraint, path, or empty 
 
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
 
-Right-click the BigQuery Job History grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected job; one that does not apply to it is greyed once the selected row's cells are read, and its reason shows in the details pane.
+Right-click the BigQuery Job History grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected job; one that does not apply to it is grayed once the selected row's cells are read, and its reason shows in the details pane.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1788,7 +1788,7 @@ Right-click the execution plan's Properties pane, or press Shift+F10 or the cont
 
 #### Job Activity Monitor context menu (`agent.jobs.context`)
 
-Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Monitor (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh. In Fleet each job is reached on its own server, and an item that takes the jobs of one server is greyed and says so when more are selected.
+Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Monitor (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh. In Fleet each job is reached on its own server, and an item that takes the jobs of one server is grayed and says so when more are selected.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |

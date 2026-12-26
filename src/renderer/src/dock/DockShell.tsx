@@ -501,7 +501,7 @@ function DockShellInner<
       const syncPanel = () => { syncHeaders(api); if (!restoring.current) publishVisibility(api) }
       const panelEvents = [api.onDidAddPanel(syncPanel), api.onDidRemovePanel(syncPanel), api.onDidAddGroup(() => syncHeaders(api))]
       const shellRoot = root.current!
-      const narrowed = observeResize(shellRoot, () => fitDock(api, shellRoot.clientWidth))
+      const narrowed = observeResize(shellRoot, () => fitDock(api, shellRoot.clientWidth, shellRoot.clientHeight))
       guides.current = new DockingGuides(
         api,
         shellRoot,

@@ -996,4 +996,40 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     await service.trustWorkspace()
     expect(service.getSnapshot().testResults[connectionId]?.status).toBe('failed')
   })
+
+  it('offers no test in the connection editor of a restricted folder, and drops a refused one once the folder is trusted', async () => {
+    let status: 'untrusted' | 'failed' = 'untrusted'
+    const onTest = vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: false, status, engine: 'none', elapsedMs: 0, message: 'Refused.' }))
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+    const show = (trusted: boolean) => act(async () => root.render(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, initialConnection: sampleConnections[0], trusted, onSave: async () => {}, onTest, onTrustWorkspace: async () => {}, onClose: () => {}
+    })))
+    const button = () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Test Connection')!
+    const result = () => host.querySelector('.ssis-cm-test-feedback strong')?.textContent
+
+    await show(false)
+    expect(button().disabled).toBe(true)
+    await act(async () => { button().click() })
+    expect(onTest).not.toHaveBeenCalled()
+
+    // The folder was restricted elsewhere just before the test: main refuses it.
+    await show(true)
+    expect(button().disabled).toBe(false)
+    await act(async () => { button().click() })
+    expect(result()).toBe('Refused.')
+    await show(false)
+    expect(result()).toBe('Refused.')
+    await show(true)
+    expect(result()).toBeUndefined()
+
+    // A real failure is a result of the connection, not of the trust state.
+    status = 'failed'
+    await act(async () => { button().click() })
+    await show(false)
+    await show(true)
+    expect(result()).toBe('Refused.')
+  })
 })

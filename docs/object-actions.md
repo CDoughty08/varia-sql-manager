@@ -50,7 +50,7 @@ is reserved on Windows and Linux.
 
 ## Object kinds
 
-✓ enabled, ○ shown greyed, – not offered.
+✓ enabled, ○ shown grayed, – not offered.
 
 | Kind | Subtypes | Select Top 1000 Rows | Rename | Delete | Properties | Take Database Offline | Bring Database Online | Detach Database… | Disable Login | Enable Login | Unlock Login… | Start Job at Step… | Stop Job | Start SQL Server Agent | Stop SQL Server Agent | Restart SQL Server Agent |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -110,17 +110,17 @@ A node's status badge (`explorerNodeStatus`) can overlay its row: a disabled log
 Only `disabled` changes a login's actions: a login denied permission to connect can still be disabled, as in SSMS.
 
 A database row carries its runtime state as listed (state, user access, read-only, standby); a newer live status sample wins.
-Rules narrow a database's actions by it, each with the reason a greyed item shows. The states: `online`, `restoring`, `recovering`, `recoveryPending`, `suspect`, `emergency`, `offline`, `copying`, `offlineSecondary`, `other`.
+Rules narrow a database's actions by it, each with the reason a grayed item shows. The states: `online`, `restoring`, `recovering`, `recoveryPending`, `suspect`, `emergency`, `offline`, `copying`, `offlineSecondary`, `other`.
 | Action | States | Access | Read-only | Effect | Reason |
 | --- | --- | --- | --- | --- | --- |
-| Take Database Offline | offline | Any | Any | Greyed | The database is offline. |
-| Take Database Offline | restoring, recovering, copying, offlineSecondary | Any | Any | Greyed | A database that is restoring or recovering cannot be taken offline. |
-| Bring Database Online | online | Any | Any | Greyed | The database is online. |
-| Bring Database Online | restoring, recovering, copying | Any | Any | Greyed | A database that is restoring or recovering cannot be brought online. |
-| Detach Database… | restoring, recovering, copying | Any | Any | Greyed | Wait until it finishes restoring or recovering. |
-| Detach Database… | suspect, recoveryPending | Any | Any | Greyed | Set the database to EMERGENCY with T-SQL before you detach it. |
-| Rename | restoring, recovering, recoveryPending, suspect, emergency, offline, copying, offlineSecondary, other | Any | Any | Greyed | The database must be online to be renamed. |
-| Rename | Any | Any | Yes | Greyed | A read-only database cannot be renamed. |
+| Take Database Offline | offline | Any | Any | Grayed | The database is offline. |
+| Take Database Offline | restoring, recovering, copying, offlineSecondary | Any | Any | Grayed | A database that is restoring or recovering cannot be taken offline. |
+| Bring Database Online | online | Any | Any | Grayed | The database is online. |
+| Bring Database Online | restoring, recovering, copying | Any | Any | Grayed | A database that is restoring or recovering cannot be brought online. |
+| Detach Database… | restoring, recovering, copying | Any | Any | Grayed | Wait until it finishes restoring or recovering. |
+| Detach Database… | suspect, recoveryPending | Any | Any | Grayed | Set the database to EMERGENCY with T-SQL before you detach it. |
+| Rename | restoring, recovering, recoveryPending, suspect, emergency, offline, copying, offlineSecondary, other | Any | Any | Grayed | The database must be online to be renamed. |
+| Rename | Any | Any | Yes | Grayed | A read-only database cannot be renamed. |
 
 Each action names the servers that offer it (`box`, `managedInstance`, `cloud`: an on-premises SQL Server or a container, Azure SQL Managed Instance, Azure SQL Database);
 the Servers column above says which, and on another server the menu hides the item. Menus read the server through
@@ -190,7 +190,7 @@ time, the dialog says that the outcome is unknown, beside any later message (the
 password is missing) and also after a reconnect or an OK that ran nothing, until OK runs again.
 
 Delete Object for a database also offers "Delete backup and restore history information for databases" (checked,
-greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog, drawn in the danger
+grayed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog, drawn in the danger
 color and run by Enter as in SSMS, is the only confirmation. OK names the database the dialog read (its database_id and create_date): a database renamed, dropped
 or replaced since, so that another now has the name, is refused before anything runs ("… is not the one Delete Object
 read"; close the dialog and open it again), rather than dropped on warnings and sessions the dialog never showed for it.
@@ -208,9 +208,9 @@ host, and whether each has an open transaction; at most 8 of them, never Varia's
 uses the database when it is in it or has a transaction there from another database: SET SINGLE_USER WITH ROLLBACK
 IMMEDIATE rolls back both. Under Close existing connections the dialog counts the sessions with an open transaction,
 which closing rolls back, and names Varia's own query windows whose session holds one (by session, whatever database
-the window is in). On Azure SQL Managed Instance, which cannot set SINGLE_USER, Close existing connections is greyed
-with that reason, and a request that asks for it is refused before anything runs; where the option is greyed, the dialog
-only counts the open transactions. An offline database has no sessions to close: the option is greyed ("An offline
+the window is in). On Azure SQL Managed Instance, which cannot set SINGLE_USER, Close existing connections is grayed
+with that reason, and a request that asks for it is refused before anything runs; where the option is grayed, the dialog
+only counts the open transactions. An offline database has no sessions to close: the option is grayed ("An offline
 database has no connections to close.") and its Delete runs no SINGLE_USER. Without VIEW SERVER STATE (or with VIEW
 SERVER PERFORMANCE STATE denied on SQL Server 2022 and later) the dialog counts and lists no sessions, since SQL Server
 shows such a login only its own, and the database's owner still describes, scripts and deletes it: the transaction DMVs
@@ -236,16 +236,16 @@ VIEW SERVER STATE the Message says the sessions are unknown, and OK runs.
 the box is cleared the Status is Not ready and OK is disabled, with the reason beside it; Check Again counts them again.
 Checked, OK runs `SET OFFLINE WITH ROLLBACK IMMEDIATE` (about 3 s even on an idle database, probed). Either way the run
 can wait for locks, so Stop (focused once OK starts the run) cancels it in SQL Server and the database stays online; the
-row then asks to Check Again. A success keeps the dialog open with Close focused and Script greyed, as
+row then asks to Check Again. A success keeps the dialog open with Close focused and Script grayed, as
 SSMS's progress dialog does; the sessions and what dropping them rolls back are no longer shown.
 
 Tasks › Bring Online opens Bring Database Online - <name> and runs `SET ONLINE` at once, with nothing to confirm; Stop
 cancels a recovery that waits. The menu offers it on any state SQL Server lets `SET ONLINE` act on (offline, recovery
-pending, suspect, emergency) and greys it while the database is online, restoring, recovering or copying. A database left
+pending, suspect, emergency) and grays it while the database is online, restoring, recovering or copying. A database left
 SINGLE_USER (or RESTRICTED_USER) while it was offline comes back so, and the reply says so in a message (read after
 SET ONLINE under a budget of its own, so a Stop that arrives just then leaves the success a success).
 
-Both are offered on box SQL Server only (Managed Instance cannot set OFFLINE or ONLINE), greyed on SQL Server's own
+Both are offered on box SQL Server only (Managed Instance cannot set OFFLINE or ONLINE), grayed on SQL Server's own
 databases and absent on a snapshot. The backend re-derives the state rules above from `sys.databases` before it runs
 anything, refuses a database whose identity changed since the dialog read it, and needs ALTER ANY DATABASE, dbcreator,
 ownership, or (while it is online) ALTER on the database: `HAS_PERMS_BY_NAME` on the database answers 0 to a login with no
@@ -270,7 +270,7 @@ boxes are disabled. Enter on the closed Sessions list opens it, as on any disclo
 `sp_detach_db` refuses a database other sessions use (3703, `IN_USE`), so while sessions are connected and Drop Connections
 is cleared the Status is Not ready and OK is disabled; Check Again counts them again. So is a database SQL Server would refuse:
 one used for replication, one with a database snapshot (3709, `DEPENDENTS`), in an availability group, or mirrored, each a
-blocking warning. The menu greys Detach… while the database is restoring, recovering or copying, and while it is suspect or
+blocking warning. The menu grays Detach… while the database is restoring, recovering or copying, and while it is suspect or
 recovery pending (SQL Server's 3707 asks for EMERGENCY first). A database that is not online on a Windows server is Not ready
 until its box is checked, Detach while offline (OFFLINE) or Detach anyway (EMERGENCY): SQL Server may leave a database
 detached in those states with files no attach can open (OS error 5). On Linux the dialog only
@@ -281,7 +281,7 @@ Detach needs sysadmin or membership in the database's db_owner role (its owner i
 CONTROL on the database, ALTER ANY DATABASE and dbcreator pass SET OFFLINE's check but get 7983 (`PERMISSION_DENIED`) from
 `sp_detach_db`, after Drop Connections would already have rolled everyone back. So the describe and the execute read the
 permission first (sysadmin or ownership in master, db_owner membership inside an online database) and refuse the rest. Update
-Statistics is greyed and cleared, and refused at execute, while the database is not online, read-only or in standby:
+Statistics is grayed and cleared, and refused at execute, while the database is not online, read-only or in standby:
 `sp_updatestats` raises 942 on an offline database, which aborts the detach, and 15635 on the others, which does not.
 
 OK runs Close existing connections (`SET SINGLE_USER WITH ROLLBACK IMMEDIATE`, only with Drop Connections), then Detach the
@@ -299,7 +299,7 @@ the Databases folder is listed again, so the node goes, the database's Database 
 turn orphan ("This database no longer exists on <server>." with only Close), and a toast says "<name> was detached. Its
 files stay on the server.", counts the query windows that were using it, and offers Copy paths. The connection forgets
 the name as it does for a dropped database. Detach is offered on box SQL Server only (Managed Instance cannot run
-`sp_detach_db`), greyed on SQL Server's own databases and absent on a snapshot; the backend re-derives every rule above
+`sp_detach_db`), grayed on SQL Server's own databases and absent on a snapshot; the backend re-derives every rule above
 before it runs anything and refuses a database whose identity changed since the dialog read it.
 
 ### Rename of a database
@@ -331,8 +331,8 @@ its Database Properties documents follow the new name. MODIFY NAME gives the dat
 changes takes it, so its Apply is not refused as another database's. When logins default to the old name a warning says how
 many, since they cannot connect without naming a database until their defaults change.
 
-Rename is greyed unless the database is online and read-write (MODIFY NAME checkpoints it: SQL Server answers 902 for a
-read-only or standby database, probed), and F2 on a greyed one says why in a notice, as the command palette's greyed row does
+Rename is grayed unless the database is online and read-write (MODIFY NAME checkpoints it: SQL Server answers 902 for a
+read-only or standby database, probed), and F2 on a grayed one says why in a notice, as the command palette's grayed row does
 (Take Offline and Bring Online likewise). It is refused on an availability group database,
 and needs CONTROL SERVER, ownership, or ALTER on the database (`can_rename`): a dbcreator member with no user in the database is refused before
 anything runs, because SQL Server refuses its MODIFY NAME with 916 (probed). Managed Instance renames, but cannot set
@@ -466,7 +466,7 @@ Options shows Collation,
 Recovery model, Compatibility level and Containment type, then every option under its category: a boolean as a
 switch, an enum of four values or fewer as a segmented control, a longer or server-supplied one as a list, a number as
 a number field, and what Varia does not change as text. A row's whole description shows in a strip under the
-sections while the pointer or focus is in the row (cleared cleanly when switching sections), and as the label's tooltip; why a row is greyed and what is wrong
+sections while the pointer or focus is in the row (cleared cleanly when switching sections), and as the label's tooltip; why a row is grayed and what is wrong
 with a value show under it, and a section with a problem is marked in the list. Changed values are bold and say
 "Changed" (part of the control's description for screen readers), and the tab shows unsaved changes.
 
@@ -479,9 +479,9 @@ until a Refresh, and the message says to Discard Changes, then Refresh. The Scri
 run while it is open,
 once typing pauses; with nothing changed it says "There is no action to be scripted." A snapshot, a database that is not online or
 not accessible, a database the login may not ALTER, and Azure SQL Managed Instance open read-only with a note.
-Compatibility level is greyed for a login outside sysadmin (SSMS ignores the change silently), and Containment type
+Compatibility level is grayed for a login outside sysadmin (SSMS ignores the change silently), and Containment type
 when the server's contained database authentication is off. The owner of master, model, tempdb cannot change.
-On a read-only database only Database Read-Only and Restrict Access change, and the owner is greyed. Turning Database
+On a read-only database only Database Read-Only and Restrict Access change, and the owner is grayed. Turning Database
 Read-Only on cannot share an Apply with a change SQL Server applies after it and refuses on a read-only database (the
 "Read-only" column below, and the owner): SSMS would leave the database read-only with that change failed, so Varia
 says why and runs nothing.
@@ -705,7 +705,7 @@ Restore Database is a document tab ("Restore Database - <database>") with SSMS's
 (General, Files, Options), the Select backup devices and Backup Timeline sub-dialogs, and a Script
 drawer. The Databases folder's Restore Database… (R) and a user database's Tasks › Restore › Database… (D) open it, on
 SQL Server itself (not Azure SQL Database or Managed Instance); from a database, that database is the source. Its header
-verbs are Refresh and Restore, and Stop while it runs (catalogue commands, so the palette offers them too). Restore first reads the
+verbs are Refresh and Restore, and Stop while it runs (catalog commands, so the palette offers them too). Restore first reads the
 server again: the sections stay as they are, locked, and only a restore that runs turns them into one-line summaries.
 
 Its reads are `actions.describe` with `restoreDatabase`, the server as its target and a `restore` member, one of
@@ -860,7 +860,7 @@ whose backend or server is lost, or whose reply main stopped waiting for, says t
 
 SQL Server's own databases (master, model, msdb, tempdb) are refused as destinations, in any case (MSDB too): "Restore system databases with T-SQL; it needs single-user mode or a stopped Agent."
 Their backups can still be sources, restored under another name (msdb_copy), as SSMS allows.
-Prompt before restoring each backup and Verify Backup Media are greyed ("Not yet available").
+Prompt before restoring each backup and Verify Backup Media are grayed ("Not yet available").
 
 The labels (General, Files and Options; Source, Device, Destination, Restore to, Timeline…, Backup sets to restore and
 its columns, Manual Selection; Relocate all files to folder, Data file folder, Log file folder, Restore the database
@@ -881,8 +881,8 @@ another; files a file backup does not hold (`absent`: `is_present` 0) and log fi
 that continue the backup set of the checked rows, checked with them and never alone (copy-only and damaged logs never
 chain). One restore restores from one backup set: checking a row of another set starts again from it. Options has Restore
 as filegroup (the rows become filegroups, named with FILEGROUP =, and a Filegroup column first shows each row's name),
-Overwrite the existing database (WITH REPLACE), Prompt before restoring each backup (greyed, with a note saying why, as every
-greyed option has), Restrict access to the restored database (WITH RESTRICTED_USER), Restore the
+Overwrite the existing database (WITH REPLACE), Prompt before restoring each backup (grayed, with a note saying why, as every
+grayed option has), Restrict access to the restored database (WITH RESTRICTED_USER), Restore the
 database files as (Original File Name, File Type and Restore As, for the restored files, where they are unless typed), the
 Recovery state with SSMS's long labels ("Leave the database ready for use by rolling back the uncommitted transactions. Additional transaction logs cannot be restored. (RESTORE WITH RECOVERY)"…) and Rollback undo file, and Varia's own
 Log backup group.
@@ -893,12 +893,12 @@ has no such step and leaves the person to take and restore one; Varia offers "Ba
 files online (WITH COPY_ONLY)", checked by default for an online database in the full or bulk-logged recovery model WITH
 RECOVERY, to a new file named as SSMS names a tail-log backup. Unchecked there, Restore asks first ("No log backup is
 taken: under the full or bulk-logged recovery model, restored files stay restoring until a log backup taken after they are restored is restored."), as it does for WITH REPLACE. STANDBY
-is greyed while the database is online: SQL Server refuses it on an online file restore (4302), and only after the files
+is grayed while the database is online: SQL Server refuses it on an online file restore (4302), and only after the files
 are restored, so the preflight refuses it first.
 
 A file of the PRIMARY filegroup restores only offline: on an online database it puts the whole database in RESTORING, and
 with WITH REPLACE it restores the log file too, so the changes since the last log backup are lost and the database cannot
-recover (probed on 2025: 4303, then 927 for a tail-log backup). Varia greys PRIMARY's rows while the database is online or
+recover (probed on 2025: 4303, then 927 for a tail-log backup). Varia grays PRIMARY's rows while the database is online or
 offline, with the reason under the grid ("A file of the PRIMARY filegroup restores only offline, which takes the whole database out of use and, without a tail-log backup, loses the changes since the last log backup: restore the database with Restore Database, which backs up the tail of the log first."), and the preflight refuses them (`NOT_SUPPORTED`);
 they restore only into a database already restoring. Restore Database restores PRIMARY with its tail-log backup first.
 
@@ -1078,7 +1078,7 @@ permission it granted, 15138, 15421, 15183 and 15284), in a read-only database, 
 (ALTER ANY USER).
 
 SSMS deletes the login and says afterwards that its users are left orphaned; Varia says it first: "Deleting a login does not delete the database users mapped to it. They are left orphaned: they keep their permissions but no login can use them."
-It offers "Also delete the database users mapped to this login" (unchecked), greyed with its reason when no user is mapped, every
+It offers "Also delete the database users mapped to this login" (unchecked), grayed with its reason when no user is mapped, every
 listed user is kept, more are mapped than it lists, or the connection cannot count the login's sessions (without VIEW
 SERVER STATE a session would fail the login's DROP after its users were gone). SSMS's note shows only where a user may be
 left orphaned. With the option, Delete drops each user it may in its database, then the login in master; the steps name
@@ -1092,7 +1092,7 @@ Activity Monitor can end them), the databases it owns (15174), its SQL Server Ag
 endpoints and availability groups it owns (15141) and the server permissions it granted to others (15173); the service
 that runs as a Windows login is a note, with the info icon. OK still runs, and the backend refuses any of these before a
 statement runs. A Windows group's members sign in under their own SIDs, so a group counts no sessions. The
-protected-principal rules grey OK with their reason, drawn as an error (sa, the login this connection uses, SQL Server's
+protected-principal rules gray OK with their reason, drawn as an error (sa, the login this connection uses, SQL Server's
 own logins, the permissions); Script Action still works and runs nothing. Varia's other connections that sign in as the
 login are named as warnings: their pools' sessions fail the DROP until they are disconnected, and Activity Monitor neither
 shows nor ends Varia's own sessions. The execute needs the login it read (its SID and creation time) and reads the login
@@ -1113,7 +1113,7 @@ SQL Server's errors for logins map to the codes below; without ALTER ANY LOGIN, 
 changing a login needs. SQL Server's own logins (`##…##`, trailing spaces ignored as SQL Server ignores them) are
 refused by the backend as system objects, whatever the page asks: the preflight judges the principal the server
 collation finds by the name the catalog holds, and the statement names exactly that principal, so no other spelling
-(a trailing space, a fullwidth `＃`) reaches one of them. A greyed verb's reason (a Windows group's Disable, SQL
+(a trailing space, a fullwidth `＃`) reaches one of them. A grayed verb's reason (a Windows group's Disable, SQL
 Server's own logins) is its hint in the command palette.
 
 ### Unlock
@@ -1132,7 +1132,7 @@ dialog says. Its describe (`unlockLogin`) and its preflight read the login's fac
 `ActionSql.LoginLock`, the only Varia statement that may call `LOGINPROPERTY`: of the login the preflight found, and only
 for `IsLocked`, `BadPasswordCount`, `LockoutTime`, `IsMustChange`, `IsExpired`, `DaysUntilExpiration`, which its own lint checks. Behind another session's open
 change to the login the describe gives up after the read lock timeout (`BLOCKED`); the preflight waits, as the statements
-after it would, until Stop. OK is greyed, with the reason on the page, for a login that does not enforce the password
+after it would, until Stop. OK is grayed, with the reason on the page, for a login that does not enforce the password
 policy ("The login does not enforce the password policy, so it is never locked out."), one that must change its password at its next sign-in, whose policy SQL Server
 will not turn off (15128: "The login must change its password at its next sign-in, so its password policy cannot be turned off. Unlock it by setting a new password."), and one that is not locked out ("The login is not locked out."),
 which the preflight checks again before any statement. Script Action still writes the transaction for a login that is
@@ -1151,9 +1151,9 @@ Its password history was cleared."
 | Turn the password policy and expiration back on | `ALTER LOGIN [login] WITH CHECK_POLICY = ON, CHECK_EXPIRATION = ON;` (when expiration was on) |
 | Commit | the batch is `SET XACT_ABORT ON; BEGIN TRANSACTION;`, both statements, then `COMMIT TRANSACTION;` |
 
-✓ allowed, ○ shown greyed and refused, – not offered.
+✓ allowed, ○ shown grayed and refused, – not offered.
 
-| Subtype | Disable | Enable | Unlock | Rename | Delete | Why greyed |
+| Subtype | Disable | Enable | Unlock | Rename | Delete | Why grayed |
 | --- | --- | --- | --- | --- | --- | --- |
 | `sa` | ✓ | ✓ | ✓ | ✓ | ○ | The sa login cannot be deleted. |
 | `system` | ○ | ○ | ○ | ○ | ○ | This login belongs to SQL Server and cannot be changed. |
@@ -1204,13 +1204,13 @@ General, Server Roles, User Mapping, Securables, Status (Securables: see [Secura
 SQL Server, Managed Instance; its target is the server.
 
 - **General**: Login name; Windows authentication (DOMAIN\name) or SQL Server authentication (the default when the server
-  runs on Linux) with Password, Confirm password, Specify old password (greyed: Login Properties only), Enforce password
-  policy, Enforce password expiration and User must change password at next login, each greyed unless the one before it
+  runs on Linux) with Password, Confirm password, Specify old password (grayed: Login Properties only), Enforce password
+  policy, Enforce password expiration and User must change password at next login, each grayed unless the one before it
   is checked (SQL Server refuses MUST_CHANGE without CHECK_EXPIRATION, 15099, and CHECK_EXPIRATION without CHECK_POLICY,
   15122); Default database and Default language (`<default>`: no DEFAULT_LANGUAGE clause). A note says when the server
   takes Windows authentication only, and when this login may lack ALTER ANY LOGIN. A blank password needs the password policy on.
   The other kinds and Map to Credential are below.
-- **Server Roles**: every server role, public checked and greyed (every login is a member).
+- **Server Roles**: every server role, public checked and grayed (every login is a member).
 - **User Mapping**: the grid "Users mapped to this login:" (Map, Database, User, Default Schema), one row per database New Login
   listed, virtualized; a database that is not online, not open to this login, or read-only (set READ_ONLY, a log-shipping
   standby or a database snapshot, where CREATE USER would fail after CREATE LOGIN had run) shows its state chip (or NO ACCESS,
@@ -1218,7 +1218,7 @@ SQL Server, Managed Instance; its target is the server.
   follows a rename, on unmapped rows too, but a blank one stays blank: a blank User shows and sends the login name, and a blank
   Default Schema leaves the clause out (typing the name after checking Map never sets one). The … button (and Alt+Down) opens Select Schema, the database's schemas. Below it,
   "Guest account enabled for:" the selected database (read-only, as in SSMS) and "Database role membership for:" it: public
-  checked and greyed, the others enabled once its row is mapped. The keys are the grid's: arrows, Home/End, Page Up/Down,
+  checked and grayed, the others enabled once its row is mapped. The keys are the grid's: arrows, Home/End, Page Up/Down,
   Space toggles Map, F2 or Enter or typing edits User or Default Schema, Enter or Tab commits, Escape ends the edit only.
   Selecting a database reads its roles, schemas and guest state once (`actions.describe` with dialog `loginDatabaseRoles`,
   on the action's read connection, inside the database through sp_executesql; a newer selection cancels a read still
@@ -1248,7 +1248,7 @@ General lists the kinds the server offers (`newLoginAuthEngines` in logins.ts, w
   runs fails CREATE LOGIN with 15151, which is `NOT_FOUND` with SQL Server's text and "Check that the certificate still exists in
   master." (or the asymmetric key); nothing is created.
   Such a login has no Default database or Default language (SMO writes neither, and `FROM CERTIFICATE … WITH DEFAULT_DATABASE` is a
-  syntax error, 102), so both are greyed, and it cannot connect ("A login mapped to a certificate or an asymmetric key cannot connect to SQL Server: it is used for code signing."). Its users have no default schema
+  syntax error, 102), so both are grayed, and it cannot connect ("A login mapped to a certificate or an asymmetric key cannot connect to SQL Server: it is used for code signing."). Its users have no default schema
   (SQL Server answers 15259, probed), so User Mapping keeps Default Schema blank and closed ("A user mapped to a certificate or an asymmetric key has no default schema.").
 - **Map to Credential**: the box enables the server's credentials (`sys.credentials`, at most 1,024) and **Add**, which appends the one chosen
   to **Mapped Credentials** (Credential, Provider: the EKM provider of a credential that has one); **Remove** takes the selected row
@@ -1256,7 +1256,7 @@ General lists the kinds the server offers (`newLoginAuthEngines` in logins.ts, w
   `ALTER LOGIN … ADD CREDENTIAL` after Deny and Disable and before the server roles, in the grid's order; a credential that fails
   leaves the login created, and the message says "Not every credential was mapped.". A credential that is gone (15151, "does not exist or
   you do not have permission") is `NOT_FOUND` with "Check that the credential still exists. Mapping or removing a credential also
-  needs ALTER ANY CREDENTIAL.", in New Login and Login Properties alike. Map to Credential is greyed for Microsoft Entra logins
+  needs ALTER ANY CREDENTIAL.", in New Login and Login Properties alike. Map to Credential is grayed for Microsoft Entra logins
   ("A Microsoft Entra login cannot be mapped to a credential here."): Managed Instance's ALTER LOGIN for them takes no credential, and SQL Server's is unverified.
 - **Managed Instance**: New Login opens on SQL Server authentication, offers SQL Server and Microsoft Entra logins only, and hides
   the password policy options, which its CREATE LOGIN does not take ("Azure SQL Managed Instance takes no password policy options when it creates a login. Set them in Login Properties afterwards."); a blank password
@@ -1336,7 +1336,7 @@ ring buffer rather than awaited for a fixed time. Developers' servers never run 
 Properties on any login (SQL Server's own and sa included, as in SSMS) opens "Login Properties - <name>", a modal dialog with New Login's pages
 General, Server Roles, User Mapping, Securables, Status on the existing login. Its action is `loginProperties` (a kind action of logins), on
 SQL Server, Managed Instance (its ALTER LOGIN on Managed Instance is unverified). SQL Server's own logins open but OK
-is greyed: "This login belongs to SQL Server and cannot be changed."
+is grayed: "This login belongs to SQL Server and cannot be changed."
 
 Its describe (`actions.describe` with dialog `loginProperties`) reads, in master on the describe's connection: the login's facts
 (as Disable reads them), its default database and language and the server roles it is a member of, a SQL Server login's
@@ -1345,7 +1345,7 @@ Delete's per-database scan (at most 4,096 databases within 20 s). A database the
 User and cannot be mapped until it is selected ("This database was not read yet. Select it to read its user and roles."): selecting a database reads it with the
 login (`loginDatabaseRoles` with `login`), answering the user mapped to it there and that user's database roles.
 A database not read yet is muted in the grid, and its cell says why through `aria-describedby`. SQL Server's own logins say on
-every page why they never change, and every page's controls are greyed.
+every page why they never change, and every page's controls are grayed.
 
 - **General**: Login name and its authentication read-only; Password and Confirm password blank ("Leave blank to keep the current password."
   SSMS fills them with a fake value); Specify old password and Old password (checked already when the login is this connection's
@@ -1357,14 +1357,14 @@ every page why they never change, and every page's controls are greyed.
   or key login's certificate or key in its list, and a note names a Windows group or a Microsoft Entra group, which the radios do
   not. Map to Credential and Mapped Credentials list the credentials mapped to the login (`sys.server_principal_credentials`) and
   change them: OK removes, then maps, after Connect and Enabled and before the server roles (`credentialsDrop`, `credentialsAdd`),
-  greyed for a Microsoft Entra login. A certificate or key login's users never get a default schema ("A user mapped to a certificate or an asymmetric key has no default schema.").
-- **Server Roles**: the login's memberships checked; public checked and greyed.
+  grayed for a Microsoft Entra login. A certificate or key login's users never get a default schema ("A user mapped to a certificate or an asymmetric key has no default schema.").
+- **Server Roles**: the login's memberships checked; public checked and grayed.
 - **User Mapping**: New Login's grid with the mapped users filled in. Unchecking Map unmaps (DROP USER; Script and the steps
   warn "Drops the user [user] in [database]."), a new user name renames, and the database owner's dbo cannot change
   ("The login owns this database, so its user is dbo, which cannot be unmapped or renamed here.").
 - **Status**: Permission to connect to database engine, Login (Enabled, Disabled) and "Login is locked out", checked while the
   login is locked out and enabled then to clear it, which needs a new password ("Type a new password to unlock the login."), or to
-  check it again. Deny and Disabled are greyed for the login this connection uses, and Disabled for a Windows group, with the
+  check it again. Deny and Disabled are grayed for the login this connection uses, and Disabled for a Windows group, with the
   reason beside them. Opened from Unlock's hand-off (Login is locked out cleared), the dialog puts focus in Password, whose
   first note then says a new password unlocks the login.
 
@@ -1424,7 +1424,7 @@ the chosen types) or The server '<server>'. The types, in Select Object Types' o
 
 The page offers those of a type's permissions that the server's `sys.fn_builtin_permissions` lists too, so an older server never
 sees a newer one, and a permission keyword reaches SQL only from this table. `CONNECT SQL`
-on the server shows greyed with the Status page's choice ("Set on the Status page (Permission to connect to database engine)."), and the Securables page never sends it.
+on the server shows grayed with the Status page's choice ("Set on the Status page (Permission to connect to database engine)."), and the Securables page never sends it.
 Fixed server roles and public are not securables (SQL Server answers 15151), so Add Objects lists only user-defined server roles.
 It lists at most 1,024 objects per type, by name ("Only the first 1,024 objects of each type are listed.").
 Remove takes a securable off the list and drops its unsent changes; it revokes nothing (clear its boxes to revoke).
@@ -1533,8 +1533,8 @@ Failures come back as values in the result. Retryable ones can succeed when trie
 | `executeTotal` | 2 | Actions running at once in total |
 | `registered` | 128 | Requests the backend tracks; more fail with `BUSY` |
 | `cancelIds` | 16 | Request ids per cancellation |
-| `tombstones` | 64 | Cancelled request ids remembered for requests that have not arrived yet |
-| `tombstoneMs` | 60,000 | How long a cancelled request id is remembered, in ms |
+| `tombstones` | 64 | Canceled request ids remembered for requests that have not arrived yet |
+| `tombstoneMs` | 60,000 | How long a canceled request id is remembered, in ms |
 | `dependents` | 100 | Dependents listed per kind of dependent; more set `dependentsTruncated` |
 | `messageChars` | 2,048 | Characters in an error message |
 | `infoMessages` | 32 | Informational messages an action returns |

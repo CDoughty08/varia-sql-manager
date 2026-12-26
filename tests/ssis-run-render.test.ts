@@ -1631,8 +1631,8 @@ it('focuses the first control in use of a page without rows, once it is read and
 
 it('shows what is off, on its way or picked: dimmed, or outlined where a theme leaves no colours', () => {
   const css = (selector: string, at: string[] = []) => Object.fromEntries(stylesheetRules().filter(rule => rule.at.join() === at.join() && rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
-  expect(css('.document-frame[data-ssis-reading] :is(.ssis-page, .document-facts)').opacity).toBe('.5')
-  expect(css('.ssis-filters :is(input, select):disabled').opacity).toBe('.5')
+  expect(css('.document-frame[data-ssis-reading] .ssis-page, .document-frame[data-ssis-reading] .document-facts').opacity).toBe('.5')
+  expect(css('.ssis-filters input:disabled, .ssis-filters select:disabled').opacity).toBe('.5')
   const forced = ['@media (forced-colors: active)'], off = ':is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]'
   // As dim as the disabled buttons beside them, but for the focus ring one can have.
   expect(css(`${off}, ${off}:hover`)).toMatchObject({ opacity: css('button:disabled').opacity, cursor: 'default' })

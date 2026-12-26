@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createDockview, type DockviewApi, type SerializedDockview } from 'dockview-react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computeReturnLocation } from '../src/renderer/src/dock/dock-chrome'
 import { arrangeDock, dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockPane } from '../src/renderer/src/dock/dock-sizes'
 import type { Rect } from '../src/renderer/src/docking-guides'
@@ -143,6 +143,22 @@ describe('dock pane sizes', () => {
     after(694)
     after(1440)
     expect(widths()).toEqual([220, 888, 332])
+  })
+
+  it('lays the dock out once for each new size, and not again for what Dockview reports of it', () => {
+    const api = dock(beside), layout = vi.spyOn(api, 'layout'), sized = vi.spyOn(api, 'toJSON')
+    const calls = (work: () => void) => { layout.mockClear(); sized.mockClear(); work(); return [layout.mock.calls.length, sized.mock.calls.length] }
+    fitDock(api)
+    // Wide, squeezed and below the least widths; the new height goes with the width.
+    for (const width of [1400, 1200, 833, 694, 1440]) {
+      expect(calls(() => fitDock(api, width, 600)), `at ${width}`).toEqual([1, 1])
+      expect([api.width, api.height]).toEqual([width, 600])
+      expect(calls(() => fitDock(api)), `reported at ${width}`).toEqual([0, 0])
+    }
+    // Dockview laid it out first, and no least width changes with it.
+    api.layout(1300, 600)
+    expect(calls(() => fitDock(api))).toEqual([0, 1])
+    expect(boxes(api).properties!.width).toBe(332)
   })
 
   it('gives a pane that only made way for another its own width back, but not one whose own line was dragged', () => {

@@ -91,7 +91,7 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
   (remembered)").
 - **The Comparison submenu (N7).** `output.comparison`, declared in `src/shared/commands/menus.ts` like `output.filter`,
   is placed only in the grid menu (`output.context`, `when: outputGridComparison`) as **Comparison**, access key N, which
-  Transpose leaves free there (comparisons cannot be transposed); no other letter of "Comparison" is free. The catalogue
+  Transpose leaves free there (comparisons cannot be transposed); no other letter of "Comparison" is free. The catalog
   test checks keys without a menu's `when`, so `keylessItems['output.context']` gains it. It holds the comparison commands, with access keys of their own:
   - Go to Next Difference (N), Go to Previous Difference (P), Go to Possible Match (M);
   - Show Change Details (D), Compare Values in Tab (V);

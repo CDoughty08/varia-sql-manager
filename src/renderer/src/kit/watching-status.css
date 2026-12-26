@@ -1,6 +1,6 @@
 .watching-status .state-chip-trigger { flex-shrink: 1; min-width: 0; }
 .state-chip-popover.watching-popover { width: 470px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: var(--varia-space-3) var(--varia-space-4); overflow-wrap: anywhere; }
-.watching-popover :is(p, h2, h3) { margin: 0; }
+.watching-popover p, .watching-popover h2, .watching-popover h3 { margin: 0; }
 .watching-popover h2 { margin-block-end: var(--varia-space-1); font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; }
 .watching-popover h3 { display: flex; align-items: center; gap: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); padding-block: var(--varia-space-3) var(--varia-space-1); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
 .watching-workload { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--varia-space-1); padding-block: var(--varia-space-1); }

@@ -74,7 +74,7 @@ describe('Connect dialog v2 form', () => {
     // A folder's name keeps its line: why it was refused goes on the next one.
     expect(['.connect-folder-form', '.connect-folder-rename'].map(form => valueOf(form, 'flex-wrap'))).toEqual(['wrap', 'wrap'])
     // Every note a line can show is stacked there unseen, so the line is as tall as the tallest in a narrow form too.
-    expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > :where(span), .connect-note-space > :where(p), .connect-note-space > :where(div)', 'grid-area')]).toEqual(['grid', '1 / 1'])
     expect([valueOf('.connect-note-space > [data-note]::before', 'content'), valueOf('.connect-note-space > [data-note]::before', 'visibility')]).toEqual(['attr(data-note)', 'hidden'])
     // One drawn with an icon or as a pill takes as much more there as it does when shown.
     expect(valueOf('.connect-note-space > [data-drawn="icon"]', 'padding-inline-start')).toBe('calc(16px + var(--varia-space-1))')

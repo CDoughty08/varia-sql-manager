@@ -60,6 +60,8 @@ describe('monitoring pages', () => {
     expect(icon('xdl')).toBe(icon('deadlocks'))
     expect((['deadlocks.recent', 'deadlocks.openFile', 'queryStore.open', 'activity.open', 'ssis.allOperations'] as const).map(id => commandDescriptor(id).icon))
       .toEqual([icon('deadlocks'), icon('xdl'), icon('queryStore'), icon('activityMonitor'), icon('ssisOperations')])
+    // Their empty views too: the SSIS pages never draw Activity Monitor's.
+    expect(sources.filter(({ file, text }) => /^ssis(?:-studio)?\//.test(file) && text.includes(`icon="${icon('activityMonitor')}"`)).map(({ file }) => file)).toEqual([])
   })
   it('read the same chart tooltip, whatever the chart sits in', () => {
     expect([declared('.live-chart-tip', 'font-size'), declared('.live-chart-tip', 'line-height')]).toEqual(['var(--varia-size-xs)', 'var(--varia-line-xs)'])

@@ -450,7 +450,7 @@ from start to exit:
 - **Keep CI fast.** docs/ci.md's "Rules for keeping CI lean" holds the timer, race, stress and budget rules
   (`within()`, no `setTimeout` loops, `Unreachable.Source`, `VARIA_TEST_SLOW_MS=500`, `node scripts/offline-stress.mjs`
   before pushing an offline timing check, about a second between racing timers). Beyond those:
-  - Each smoke shard and live group has a 360 s budget (`shardBudgetSeconds` in `scripts/smoke-shards.mjs`,
+  - Each smoke shard and live group has a budget (`shardBudgetSeconds` in `scripts/smoke-shards.mjs`,
     `LiveGroups.BudgetSeconds`); exceeding it fails `tests/ci-workflow.test.ts` or the offline .NET checks. Before adding
     a smoke suite, check whether an existing launch can take the checks; split any suite over about 90 s.
   - Make a bound on a wait that returns as soon as its condition holds generous, and keep tight bounds for what the check

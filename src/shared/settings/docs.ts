@@ -27,8 +27,8 @@ function notes(def: SettingDef): string {
   if (def.hint) parts.push(`Shown after the field: ${def.hint}.`)
   if (def.title) parts.push(`Named "${def.title}" outside its section.`)
   if (def.hidden) parts.push('Not shown in Options.')
-  if (def.disabledWhen) parts.push(`Greyed while ${code(def.disabledWhen)} is True.`)
-  if (def.enabledBy) parts.push(`Greyed while ${code(def.enabledBy)} is False.`)
+  if (def.disabledWhen) parts.push(`Grayed while ${code(def.disabledWhen)} is True.`)
+  if (def.enabledBy) parts.push(`Grayed while ${code(def.enabledBy)} is False.`)
   return parts.join(' ')
 }
 const breadcrumb = (page: SettingPage) => pagePath(page.id).map(node => node.title).join(' › ')

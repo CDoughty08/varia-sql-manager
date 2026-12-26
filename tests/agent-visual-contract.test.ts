@@ -10,13 +10,13 @@ afterEach(() => { document.body.innerHTML = '' })
 
 /** `:is()` counts its most specific argument, which `specificity` leaves out. */
 const rankOf = (selector: string) => specificity(selector.replace(/:is\(([^()]*)\)/g, (_, inner: string) => selectorParts(inner).sort((a, b) => compare(specificity(a), specificity(b))).at(-1)!.replace(/^(?=[a-z])/, ' ')))
-/** The value that wins at the top level for a property on an element drawn by `html`; `:has()`, which happy-dom reads only in part, is left out. */
-function winner(html: string, target: string, property: string): string | undefined {
+/** The value that wins at the top level, and inside the at-rules named, for a property on an element drawn by `html`; `:has()`, which happy-dom reads only in part, is left out. */
+function winner(html: string, target: string, property: string, within: readonly string[] = []): string | undefined {
   document.body.innerHTML = html
   const element = document.querySelector(target)!
   let best: { value: string; rank: [number, number, number] } | undefined
   for (const rule of rules) {
-    if (rule.at.length) continue
+    if (!rule.at.every(at => within.includes(at))) continue
     const declared = rule.declarations.filter(item => item.property === property).at(-1)
     if (!declared) continue
     for (const part of selectorParts(rule.selector)) {
@@ -106,6 +106,13 @@ describe('The popovers of the job monitors and documents', () => {
     expect(rules.filter(rule => rule.selector === '.document-crumbs ol::before').flatMap(rule => rule.declarations)).toContainEqual({ property: 'width', value: '0' })
     // What follows takes the room they leave.
     expect(winner(path, 'h1', 'inset-inline-start')).toBe('calc(-1 * var(--document-path-gap, 0px))')
+  })
+  it('puts Execute Package\'s state under the title where a narrow document has no room beside it, after a path or not', () => {
+    const narrow = ['@container (640px < width <= 960px)'], title = '<h1 class="document-title"></h1><span class="ssis-exec-state"></span></div>'
+    const path = '<div class="document-heading"><nav class="document-crumbs"></nav>'
+    for (const heading of ['<div class="document-heading">', path]) expect(winner(heading + title, '.ssis-exec-state', 'position', narrow), heading).toBe('absolute')
+    // Wider, it stands after the path like everything that follows one.
+    expect(winner(path + title, '.ssis-exec-state', 'position')).toBe('relative')
   })
   it('cuts the path inside its own box in every document', () => {
     expect(winner('<div class="document-heading"><nav class="document-crumbs"></nav></div>', 'nav', 'overflow')).toBe('hidden')

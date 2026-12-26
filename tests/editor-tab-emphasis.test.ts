@@ -195,7 +195,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(hovered).not.toBeNull()
       const [hoverFill, hoverText] = hovered!.slice(1).map(token => token.replace('-', '.')) as [string, string], hoverOpacity = Number(hovered![3]) * 100
       // On a pinned or hovered tab, whose fill is not the strip's, the session number takes the name's color.
-      expect(styles).toMatch(/\.query-tab:not\(\.active\):is\(\[data-pinned\], :hover\) :is\(\.tab-sid, \.tab-multi-summary\) \{ color: inherit; \}/)
+      expect(styles).toMatch(/\.query-tab:not\(\.active\):is\(\[data-pinned\], :hover\) \.tab-sid, \.query-tab:not\(\.active\):is\(\[data-pinned\], :hover\) \.tab-multi-summary \{ color: inherit; \}/)
       for (const theme of [resolveBuiltin('dark'), resolveBuiltin('light')]) {
         const color = (token: string) => hexColor((theme.colors as Record<string, string>)[token])
         const strip = color('documentTabs.background')

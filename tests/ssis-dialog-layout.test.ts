@@ -381,11 +381,11 @@ it('gives up a project card\'s version and the Variables filters before a name o
   // the filters', and no more than that.
   const name = '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name'
   expect(rules.filter(rule => rule.selector.includes('.ssis-dock-pkg-name') && rule.declarations.some(item => item.property === 'display' && item.value === 'none')).map(rule => rule.selector)).toEqual([
-    `${name}.is-front`, hidesTitle[0]!.selector, '.ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > :is([data-icon], .ssis-pill.neutral)'
+    `${name}.is-front`, hidesTitle[0]!.selector, '.ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-pill.neutral'
   ])
   const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 960px)')
   expect(placed.find(rule => rule.selector === name)?.declarations).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'width', value: '0' }), expect.objectContaining({ property: 'min-width', value: '100%' })]))
-  expect(placed.find(rule => rule.selector.endsWith(':is([data-icon], .ssis-dock-title)'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
+  expect(placed.find(rule => rule.selector.endsWith(' > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-dock-title'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
   // Then Save is an icon, and in a pane docked at the side the filters have their own row, reached after the buttons above it.
   expect(rules.find(rule => rule.at[0] === '@container ssis-variables (width < 630px)' && rule.selector.endsWith('.reserved-label'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
   const narrow = rules.filter(rule => rule.at[0] === '@container ssis-variables (width < 480px)')
