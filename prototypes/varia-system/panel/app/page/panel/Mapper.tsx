@@ -57,7 +57,7 @@ export default function Mapper({ id, label, rows, mapping, incoming, known, wait
         <span role="gridcell">{row.name}</span>
         <span role="gridcell" className="mapper-type">{row.column?.type}</span>
         {editing?.name === row.name ? <span role="gridcell" className="mapper-cell">
-          <Combo id={`${id}-edit`} inCell named label={`Column that fills ${row.name}`} value={editing.text} onType={text => setEditing({ ...editing, text })}
+          <Combo id={`${id}-edit`} inCell draft={editing.text !== row.from} named label={`Column that fills ${row.name}`} value={editing.text} onType={text => setEditing({ ...editing, text })}
             source={(text, after, signal) => listOf([...incoming.map(item => ({ value: item.name, detail: item.type })), ...row.column ? [{ value: byName }, { value: nothing }] : []])(text, after, signal)}
             onPick={item => set(row, item.value === byName && !incoming.some(column => column.name === byName) ? undefined : item.value === nothing && !incoming.some(column => column.name === nothing) ? '' : item.value)}
             onDone={how => { if ((how === 'enter' || how === 'left') && editing.text !== row.from) set(row, editing.text.trim()); back.current = how !== 'left'; setEditing(undefined) }} />
@@ -73,7 +73,7 @@ export default function Mapper({ id, label, rows, mapping, incoming, known, wait
     {state.failed && (state.failed.why === 'gone' ? <p className="mapper-note" role="status">{state.failed.message}{known ? ' These are the columns as they were last read.' : ''}</p> : <InlineError message={state.failed.message} copy={false} />)}
     {unused.length > 0 && <p className="mapper-note">Not used: {unused.join(', ')}</p>}
     {!known && <div className="mapper-add">
-      <input className="property-input" type="text" aria-label={`Name of a column for ${label}`} placeholder="Or type the name of a column" maxLength={400} value={extra} onChange={event => setExtra(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExtra() } }} />
+      <input className="property-input" data-draft={extra ? true : undefined} type="text" aria-label={`Name of a column for ${label}`} placeholder="Or type the name of a column" maxLength={400} value={extra} onChange={event => setExtra(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExtra() } }} />
       <button type="button" aria-label={`Add the column to ${label}`} onClick={addExtra}><Icon name="add" />Add</button>
     </div>}
   </div>

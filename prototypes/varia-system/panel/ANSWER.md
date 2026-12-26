@@ -45,6 +45,7 @@ run the tests with your own SQL Server.
 - Checking C#. The box takes any text and shows no error.
 - The *Check*, *Button* and *Sample* methods, a sample view, a tree, fields made from an answer, and a *part*.
 - A mapping with C# in one column. All of the mapping can be a variable or C#, not a single row of it.
+- Views, and tables in another database than that of the connection. Such a name is refused.
 - What to do with extra incoming columns, foreign keys and triggers under Replace, and the warnings that go with them.
 - Limits on memory and on what the process of an extension may reach. It is only ended when it takes more than 20
   seconds or sends more than 8 MB.

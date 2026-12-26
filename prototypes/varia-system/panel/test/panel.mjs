@@ -33,7 +33,7 @@ async function fillLabels({ hands: { reach, press, type, retype, find } }) {
   await type('R')
   await reach('switch', 'Cut after each label')
   await press('Space')
-  await reach('textbox', 'Greeting')
+  same(await (await reach('textbox', 'Greeting')).inputValue(), 'Vi ses på Øya')
   await retype('Takk')
   await reach('textbox', 'Template')
   await type('[1]')
@@ -82,6 +82,22 @@ await runCases({
     same(changes, 10)
     while (await redo.getAttribute('aria-disabled') !== 'true') await press('ControlOrMeta+y')
     await savedAs(filled)
+  }),
+
+  'undo takes back the typing in a cell before it takes back a change': () => using('labels', {}, async ({ hands: { reach, press, type, retype, find } }) => {
+    await reach('button', 'Refresh the columns of What is printed where')
+    await press('Enter')
+    await reach('textbox', 'Copies')
+    await retype('4')
+    await reach('gridcell', /^Name: filled by Name/)
+    await press('ArrowDown', 'Enter')
+    await type('re')
+    const cell = find('combobox', 'Column that fills Street')
+    for (let times = 0; await cell.inputValue() !== ''; times++) { check(times < 5, 'The typing stayed.'); await press('ControlOrMeta+z') }
+    await press('Escape')
+    await savedAs({ Copies: fixed('4') })
+    await press('ControlOrMeta+z')
+    await savedAs({})
   }),
 
   'every control has a role and a name': () => using('labels', {}, async ({ page, hands: { reach, press, find } }) => {

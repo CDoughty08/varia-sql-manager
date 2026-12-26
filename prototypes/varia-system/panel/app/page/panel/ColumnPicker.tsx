@@ -13,6 +13,6 @@ export default function ColumnPicker({ id, label, chosen, offered, aria, onChang
       // The button is gone in a moment, and the keyboard would start again at the top of the page.
       root.current?.querySelector<HTMLElement>('input')?.focus()
     }}>{name}<Icon name="close" /></button>)}
-    <Combo id={id} value={text} label={label} source={listOf(offered.filter(item => !chosen.includes(item.value)))} placeholder="Add a column" aria={aria} onType={setText} onPick={item => add(item.value)} onDone={how => { if (how === 'enter' || how === 'left') add(text) }} />
+    <Combo id={id} value={text} draft={text !== ''} label={label} source={listOf(offered.filter(item => !chosen.includes(item.value)))} placeholder="Add a column" aria={aria} onType={setText} onPick={item => add(item.value)} onDone={how => { if (how === 'enter' || how === 'left') add(text) }} />
   </div>
 }

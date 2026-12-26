@@ -31,7 +31,7 @@ Task Drop(string name) => Run("master", $"IF DB_ID(N'{name}') IS NOT NULL BEGIN 
 if (args[0] == "make")
 {
     // The name, the mark and the age limit are those of the live checks (ScratchDatabase.cs), so they also sweep one that stayed behind.
-    var name = $"VariaScratch_{DateTime.UtcNow:yyyyMMddHHmmss}_{RandomNumberGenerator.GetHexString(8, lowercase: true)}_panel";
+    var name = $"VariaScratch_{DateTime.UtcNow:yyyyMMddHHmmss}_{RandomNumberGenerator.GetHexString(8, lowercase: true)}";
     await Run("master", $"CREATE DATABASE [{name}]; ALTER DATABASE [{name}] SET RECOVERY SIMPLE;");
     try
     {
@@ -39,17 +39,17 @@ if (args[0] == "make")
             EXEC sys.sp_addextendedproperty @name = N'varia.scratch', @value = N'1';
             CREATE TABLE dbo.Orders (OrderId int IDENTITY(1, 1) NOT NULL PRIMARY KEY, OrderNo nvarchar(20) NOT NULL UNIQUE, CustomerId int NOT NULL, Amount decimal(12, 2) NOT NULL,
                 Region nvarchar(40) NULL, LoadedAt datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME(), AmountWithTax AS Amount * 1.25, Version rowversion);
-            CREATE TABLE dbo.[Order lines, 2026] (OrderNo nvarchar(20) NOT NULL, [Line no.] int NOT NULL, Amount decimal(12, 2) NULL);
+            CREATE TABLE dbo.[Ordrelinjer på Øya, 2026] (OrderNo nvarchar(20) NOT NULL, [Line no.] int NOT NULL, Amount decimal(12, 2) NULL);
             """);
         if (args.Length > 1) await Run(name, "SET NOCOUNT ON; DECLARE @n int = 1, @sql nvarchar(200); WHILE @n <= @count BEGIN SET @sql = CONCAT(N'CREATE TABLE dbo.Extra_', FORMAT(@n, '00000'), N' (Id int NOT NULL);'); EXEC (@sql); SET @n += 1; END", ("@count", int.Parse(args[1])));
     }
     catch { await Drop(name); throw; }
     Console.WriteLine(name);
 }
-else if (!Regex.IsMatch(args[1], "^VariaScratch_[0-9]{14}_[0-9a-f]{8}_panel$")) throw new InvalidOperationException("That is not a scratch database of this proof.");
+else if (!Regex.IsMatch(args[1], "^VariaScratch_[0-9]{14}_[0-9a-f]{8}$")) throw new InvalidOperationException("That is not a scratch database of this proof.");
 else if (args[0] == "drop") await Drop(args[1]);
 else if (args[0] == "run")
 {
-    await Run(args[1], await Console.In.ReadToEndAsync(), ("@rows", Environment.GetEnvironmentVariable("VARIA_PANEL_ROWS") ?? "[]"));
+    await Run(args[1], await new StreamReader(Console.OpenStandardInput()).ReadToEndAsync(), ("@rows", Environment.GetEnvironmentVariable("VARIA_PANEL_ROWS") ?? "[]"));
     Console.WriteLine(await Run(args[1], "SELECT OrderNo, CustomerId, Amount, Region FROM dbo.Orders ORDER BY OrderNo FOR JSON PATH, INCLUDE_NULL_VALUES;"));
 }

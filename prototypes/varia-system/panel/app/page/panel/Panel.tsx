@@ -51,8 +51,9 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     if (!again && now.answers[key]) return
     setAsking(all => ({ ...all, [key]: { busy: true } }))
     const answer = await ask<{ items: readonly TargetColumn[]; missing?: string | null }>(setting.describe.method, draftOf(now), new AbortController().signal)
-    if (answer.ok) setAnswers(all => ({ ...all, [key]: { for: asked, items: answer.result.items } }))
-    setAsking(all => ({ ...all, [key]: answer.ok ? {} : { failed: answer } }))
+    const missing = answer.ok ? answer.result.missing : undefined
+    if (answer.ok && !missing) setAnswers(all => ({ ...all, [key]: { for: asked, items: answer.result.items } }))
+    setAsking(all => ({ ...all, [key]: missing ? { failed: { why: 'missing', message: `${step.settings.find(item => item.id === missing)?.label ?? missing} has no value that can be used.` } } : answer.ok ? {} : { failed: answer } }))
   }, [step])
   /** A new value is settled. Columns that depend on it are read, as when somebody connects. */
   const settled = (id: string) => setTimeout(() => { for (const setting of step.settings) if (setting.describe?.reads.includes(id)) void describe(setting, false) })
@@ -72,7 +73,8 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const keyDown = (event: KeyboardEvent) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return
     const key = event.key.toLowerCase(), undo = key === 'z' && !event.shiftKey, redo = key === 'y' || key === 'z' && event.shiftKey
-    if (!undo && !redo) return
+    // A text that is not a value yet is taken back by the field itself.
+    if (!undo && !redo || (event.target as HTMLElement).closest('[data-draft]')) return
     event.preventDefault(); event.stopPropagation()
     if (undo) history.undo(); else history.redo()
   }

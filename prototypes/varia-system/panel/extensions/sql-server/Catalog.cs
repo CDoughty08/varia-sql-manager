@@ -16,7 +16,7 @@ internal static class Catalog
         """;
 
     private const string ColumnsSql = """
-        SELECT c.name, TYPE_NAME(c.system_type_id), TYPE_NAME(c.user_type_id), c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed, c.generated_always_type, d.definition, ty.is_user_defined
+        SELECT c.name, TYPE_NAME(c.system_type_id), TYPE_NAME(c.user_type_id), c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed, c.generated_always_type, d.definition, ty.is_user_defined, c.default_object_id
         FROM sys.columns AS c JOIN sys.types AS ty ON ty.user_type_id = c.user_type_id
         LEFT JOIN sys.default_constraints AS d ON d.object_id = c.default_object_id
         WHERE c.object_id = OBJECT_ID(@table, N'U') ORDER BY c.column_id;
@@ -49,7 +49,8 @@ internal static class Catalog
         {
             var name = reader.GetString(0);
             var type = TypeOf(reader);
-            var whenEmpty = !reader.IsDBNull(10) ? $"its default, {reader.GetString(10)}" : reader.GetBoolean(6) ? "NULL" : null;
+            // Without the right to see definitions, a login still sees that there is a default.
+            var whenEmpty = !reader.IsDBNull(10) ? $"its default, {reader.GetString(10)}" : reader.GetInt32(12) != 0 ? "its default" : reader.GetBoolean(6) ? "NULL" : null;
             found.Add(
                 reader.GetBoolean(8) ? new(name, type, Closed: "The table works it out")
                 : reader.GetByte(9) != 0 || type == "timestamp" ? new(name, type, Closed: "The server fills it")

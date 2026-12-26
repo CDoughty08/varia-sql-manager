@@ -11,7 +11,8 @@ internal static class TableName
     /// <summary>One name in brackets.</summary>
     public static string Bracket(string name) => $"[{name.Replace("]", "]]")}]";
 
-    /// <summary>A typed name with every part in brackets. Anything that is not a name of one to three parts is refused.</summary>
+    /// <summary>A typed name with every part in brackets. Anything else than table or schema.table is refused, because
+    /// the lists read only the database of the connection.</summary>
     public static string Quote(string typed)
     {
         var parts = new List<string>();
@@ -32,7 +33,7 @@ internal static class TableName
             if (part.Length is 0 or > 128) throw Refused(typed);
             parts.Add(Bracket(part.ToString()));
             if (at == typed.Length) break;
-            if (typed[at++] != '.' || parts.Count == 3) throw Refused(typed);
+            if (typed[at++] != '.' || parts.Count == 2) throw Refused(typed);
         }
         return string.Join('.', parts);
     }

@@ -16,7 +16,7 @@ export const steps = { write: 'SqlServer.WriteToSqlServer', labels: 'Parcels.Pri
 const quiet = { MSBUILDDISABLENODEREUSE: '1', DOTNET_CLI_USE_MSBUILD_SERVER: '0', UseSharedCompilation: 'false', DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' }
 function run(program, args, { env = process.env, ...options } = {}) {
   const { status, stdout, stderr, error } = spawnSync(program, args, { cwd: here, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...env, ...quiet }, ...options })
-  if (error || status) throw new Error(`${program} ${args.slice(0, 2).join(' ')} failed: ${error?.message ?? `${stdout}\n${stderr}`}`)
+  if (status !== 0) throw new Error(`${program} ${args.slice(0, 2).join(' ')} failed: ${error?.message ?? `${stdout}\n${stderr}`}`)
   return stdout
 }
 /** Runs one of the small .NET programs of this proof. */

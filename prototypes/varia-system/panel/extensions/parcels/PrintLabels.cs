@@ -18,7 +18,7 @@ public sealed class PrintLabels
     [ShowIf(nameof(Paper), Parcels.Paper.Double, Parcels.Paper.Roll), Label("Cut after each label"), Default(true)]
     public bool Cut { get; set; }
 
-    [Section("Label"), Label("Greeting"), Default("Thank you")]
+    [Section("Label"), Label("Greeting"), Default("Vi ses på Øya")]
     public string? Greeting { get; set; }
 
     [Label("Template"), Code("json"), Needed, Help("The layout of one label.")]

@@ -4,16 +4,19 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Text;
 using System.Text.Json;
 using Panel.Sdk;
 
+// The console of Windows has another encoding than the app.
+var questions = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
 // What the extension prints must not land between the answers.
 var answers = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
 Console.SetOut(Console.Error);
 var extension = new Lazy<Assembly>(() => new ExtensionContext(Path.GetFullPath(args[0])).Load());
 var running = new ConcurrentDictionary<int, CancellationTokenSource>();
 
-while (Console.In.ReadLine() is { } line)
+while (questions.ReadLine() is { } line)
 {
     var request = JsonDocument.Parse(line).RootElement;
     var id = request.GetProperty("id").GetInt32();

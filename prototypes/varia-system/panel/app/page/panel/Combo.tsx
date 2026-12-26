@@ -24,6 +24,8 @@ interface Props {
   readonly aria?: object
   /** Opens at once and takes the focus, for a cell of a grid. */
   readonly inCell?: boolean
+  /** The text is not a value yet, so Ctrl+Z belongs to the field and not to the panel. */
+  readonly draft?: boolean
   readonly onType: (text: string) => void
   readonly onPick: (item: Item) => void
   /** The user is done: picked, pressed Enter, or left with a changed text. */
@@ -31,7 +33,7 @@ interface Props {
 }
 type State = { readonly items: readonly Item[]; readonly next?: string | null; readonly loading: boolean; readonly missing?: string | null; readonly failed?: { readonly why: string; readonly message: string } }
 
-export default function Combo({ id, value, source, label, named, placeholder, aria, inCell, onType, onPick, onDone }: Props) {
+export default function Combo({ id, value, source, label, named, placeholder, aria, inCell, draft, onType, onPick, onDone }: Props) {
   const [open, setOpen] = useState(false), [active, setActive] = useState(-1), [list, draw] = useState<State>({ items: [], loading: false })
   // Two events can come before the next drawing, so what they read is not what is drawn but what is true.
   const now = useRef(list), setList = (state: State) => { now.current = state; draw(state) }
@@ -89,7 +91,7 @@ export default function Combo({ id, value, source, label, named, placeholder, ar
   }
   const describe = list.loading ? 'Loading' : list.missing ? `${list.missing} comes first. It has no fixed value yet.` : list.failed ? '' : list.items.length ? `${list.items.length}${list.next ? ' shown, more follow. Type to search.' : ` found`}` : 'Nothing found'
 
-  return <div className="combo" ref={root} onBlur={event => {
+  return <div className="combo" ref={root} data-draft={draft || undefined} onBlur={event => {
     if (root.current?.contains(event.relatedTarget as Node | null)) return
     if (open) hide()
     if (changed.current || inCell) { changed.current = false; onDone?.('left') }

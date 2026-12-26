@@ -1,7 +1,7 @@
 // The window around the panel. It reads the saved description and the saved step, and hands questions to the process of
 // the extension. It never opens the compiled file itself.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, ipcMain, protocol } from 'electron'
@@ -16,6 +16,21 @@ const { description, step } = start.extensions.map(name => read(`descriptions/${
 const extension = new ExtensionProcess({ host: start.host, file: join(start.project, 'extensions', description.extension, `${description.extension}.dll`), seconds: start.seconds })
 // The tests read how often a process was started.
 globalThis.extension = extension
+
+let latest, saving
+/** Writes the newest state, and never half of it. Windows refuses to replace a file that a scanner has open for a moment. */
+async function save() {
+  while (latest) {
+    const text = latest
+    latest = undefined
+    await writeFile(stepFile + '.new', text)
+    for (let left = 40; ; left--) {
+      try { await rename(stepFile + '.new', stepFile); break } catch (error) { if (!left || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error }
+      await new Promise(done => setTimeout(done, 50))
+    }
+  }
+}
+const saveSoon = saved => { latest = JSON.stringify(saved, null, 2); saving ??= save().catch(error => console.error(`The step was not saved: ${error.message}`)).finally(() => { saving = undefined }) }
 
 const methods = new Set([...step.settings.flatMap(setting => [setting.list, setting.describe?.method]), ...step.views.map(view => view.method)].filter(Boolean))
 const page = 'panel://app/', types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf' }
@@ -49,11 +64,11 @@ async function open() {
     return extension.ask({ id, step: step.id, method, draft: { ...draft, settings }, search })
   })
   ipcMain.on('cancel', (event, id) => { if (trusted(event)) extension.cancel(id) })
-  ipcMain.on('save', (event, saved) => { if (trusted(event)) { writeFileSync(stepFile + '.new', JSON.stringify(saved, null, 2)); renameSync(stepFile + '.new', stepFile) } })
+  ipcMain.on('save', (event, saved) => { if (trusted(event)) saveSoon(saved) })
   await window.loadURL(page)
 }
 
 app.enableSandbox()
 app.setPath('userData', join(start.project, 'browser'))
-app.on('window-all-closed', () => { extension.stop(); app.quit() })
+app.on('window-all-closed', async () => { extension.stop(); await saving; app.quit() })
 app.whenReady().then(open).catch(error => { console.error(error); app.exit(1) })

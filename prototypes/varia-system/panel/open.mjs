@@ -19,7 +19,7 @@ try { options = parseArgs({ options: { server: { type: 'string' }, database: { t
 if (options.help || !steps[options.step]) { console.log(usage); process.exit(options.help ? 0 : 2) }
 
 const repository = resolve(here, '../../..')
-const install = command => { console.log(`Running ${command}`); if (spawnSync(command, { cwd: repository, shell: true, stdio: 'inherit' }).status) process.exit(1) }
+const install = command => { console.log(`Running ${command}`); if (spawnSync(command, { cwd: repository, shell: true, stdio: 'inherit' }).status !== 0) process.exit(1) }
 if (!existsSync(join(repository, 'node_modules/vite'))) install('npm ci --no-audit --no-fund')
 if (!existsSync(join(repository, 'node_modules/electron/path.txt'))) install('node scripts/prepare-electron.mjs --install')
 console.log('Building')

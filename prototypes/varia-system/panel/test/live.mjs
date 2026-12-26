@@ -102,12 +102,30 @@ try {
       // Its columns come without another word, because a picked table is settled.
       await find('gridcell', /^Id: empty, It must get a value/).waitFor()
     }),
+    'a connection that does not exist, or a table in another database, reads no columns': () => using(async ({ page, hands: { reach, press, type } }) => {
+      await reach('combobox', 'Connection')
+      await type('warehous')
+      await reach('combobox', 'Table')
+      await type('master.dbo.Orders')
+      await press('Enter')
+      await page.getByText('Connection has no value that can be used.').waitFor()
+      same(savedStep(folder).described, {})
+      await reach('combobox', 'Connection')
+      await press('End')
+      await type('e')
+      await reach('button', 'Refresh the columns of Column mapping')
+      await press('Enter')
+      await page.getByText('master.dbo.Orders is not the name of a table.', { exact: false }).waitFor()
+      const sql = await page.evaluate(() => window.panel.ask({ id: 100_000, method: 'Sql', draft: { settings: { Table: { written: 'targetTable' }, Mode: { value: 'Add' }, Map: { value: { pairs: [] } } }, described: {}, incoming: [] } }))
+      check(sql.result.text.includes('«Table: targetTable» (\n  «Column mapping: not read yet»'), sql.result.text)
+      same(sql.result.unknown, ['«Table: targetTable»'])
+    }),
     'a table and a column with odd names work': () => using(async ({ hands: { reach, press, type, find } }) => {
       await reach('combobox', 'Connection')
       await type('warehouse')
       await reach('combobox', 'Table')
-      await type('lines, 2026')
-      await find('option', 'dbo.[Order lines, 2026]').waitFor()
+      await type('øya, 2026')
+      await find('option', 'dbo.[Ordrelinjer på Øya, 2026]').waitFor()
       await press('ArrowDown', 'Enter')
       await find('gridcell', /^Line no\.: empty/).waitFor()
     }),
