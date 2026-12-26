@@ -1,0 +1,136 @@
+name: Varia proofs
+
+# The proofs of the Varia system (prototypes/varia-system/README.md), only for pull requests that change that folder. It
+# knows no proof by name: run.mjs reads from each proof.json where a proof runs, in which phases and with which containers.
+# Never make it a required check: a pull request that it skips would wait for it forever.
+on:
+  pull_request:
+    paths:
+      - prototypes/varia-system/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Find the changed proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      phase1: ${{ steps.plan.outputs.phase1 }}
+      phase2: ${{ steps.plan.outputs.phase2 }}
+      phase3: ${{ steps.plan.outputs.phase3 }}
+      phase4: ${{ steps.plan.outputs.phase4 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        run: node prototypes/varia-system/run.mjs --plan
+
+  # A phase starts when the one before has ended, also if it failed: what still can run is worth seeing, and a file that is
+  # missing then is an error of its own.
+  phase1:
+    name: Phase 1, ${{ matrix.proof }} (${{ matrix.system }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.phase1 != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.phase1) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps: &steps
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: ${{ matrix.nodePackages && 'npm' || '' }}
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Install the Node packages and Electron
+        if: matrix.nodePackages
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/prepare-electron.mjs --install
+      - name: Prepare the Electron sandbox and display
+        # As for the smoke tests in ci.yml, which says why.
+        if: matrix.nodePackages && runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          command -v xvfb-run || { sudo apt-get update && sudo apt-get install -y xvfb; }
+      - name: Get the files of earlier phases
+        if: matrix.phase > 1
+        uses: actions/download-artifact@v8
+        with:
+          # No proof has an underscore in its name, so this never finds the files of another one.
+          pattern: varia-proof_${{ matrix.proof }}_*
+          path: artifacts/varia-proofs-in
+          merge-multiple: true
+      - name: Run the proof
+        env:
+          PROOF: ${{ matrix.proof }}
+          PHASE: ${{ matrix.phase }}
+          DISPLAY_NEEDED: ${{ matrix.nodePackages && runner.os == 'Linux' && '1' || '' }}
+        run: |
+          display=()
+          if [ -n "$DISPLAY_NEEDED" ]; then display=(xvfb-run -a -s "-screen 0 1600x1000x24"); fi
+          ${display[@]+"${display[@]}"} node prototypes/varia-system/run.mjs "$PROOF" --phase "$PHASE" --workflow
+      - name: Keep the files for later phases
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: varia-proof_${{ matrix.proof }}_${{ matrix.phase }}_${{ matrix.system }}
+          path: artifacts/varia-proofs-out/
+          if-no-files-found: ignore
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 7
+
+  phase2:
+    name: Phase 2, ${{ matrix.proof }} (${{ matrix.system }})
+    needs: [plan, phase1]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.phase2 != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.phase2) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps: *steps
+
+  phase3:
+    name: Phase 3, ${{ matrix.proof }} (${{ matrix.system }})
+    needs: [plan, phase2]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.phase3 != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.phase3) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps: *steps
+
+  phase4:
+    name: Phase 4, ${{ matrix.proof }} (${{ matrix.system }})
+    needs: [plan, phase3]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.phase4 != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.phase4) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps: *steps

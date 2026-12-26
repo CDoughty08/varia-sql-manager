@@ -1,0 +1,249 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+// @ts-expect-error The runner is plain JavaScript.
+import { answerHeadings, changedProofs, containerArguments, containerVariables, loadProofs, main, maxMinutes, maxPhases, planJobs, readCases, readProof, redactor, runProof } from '../prototypes/varia-system/run.mjs'
+
+// The proofs of the Varia system (prototypes/varia-system/README.md) must cost other pull requests nothing, and must never
+// hide a failure.
+
+const yaml = readFileSync('.github/workflows/varia-proofs.yml', 'utf8')
+const job = (name: string) => yaml.slice(yaml.indexOf(`\n  ${name}:\n`) + 1).split(/\n(?= {2}[\w#])/)[0]
+type Json = Record<string, unknown>
+
+describe('the proof workflow', () => {
+  it('starts only for a pull request that changes the folder of the proofs', () => {
+    expect(yaml.slice(yaml.indexOf('\non:'), yaml.indexOf('\nconcurrency:'))).toBe('\non:\n  pull_request:\n    paths:\n      - prototypes/varia-system/**\n')
+  })
+  it('may only read the repository, and cancels a run that a newer push replaced', () => {
+    expect(yaml).toContain('\npermissions:\n  contents: read\n')
+    expect(yaml.match(/permissions:|secrets\.|: write/g)).toEqual(['permissions:'])
+    expect(yaml.match(/actions\/checkout@/g)).toHaveLength(yaml.match(/persist-credentials: false/g)!.length)
+    expect(yaml).toContain("\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}\n  cancel-in-progress: true\n")
+  })
+  it('knows no proof by name, and neither does ci.yml', () => {
+    for (const name of loadProofs().keys()) expect(yaml).not.toMatch(new RegExp(`\\b${name}\\b`))
+    expect(readFileSync('.github/workflows/ci.yml', 'utf8')).not.toContain('varia-system')
+  })
+  it('has one job for each phase, which waits for the phase before but not for its success', () => {
+    expect(yaml.match(/^ {2}phase\d:$/gm)).toHaveLength(maxPhases)
+    for (let phase = 1; phase <= maxPhases; phase++) {
+      const text = job(`phase${phase}`)
+      expect(text).toContain(phase === 1 ? '\n    needs: plan\n' : `\n    needs: [plan, phase${phase - 1}]\n`)
+      expect(text).toContain(`\n    if: \${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.phase${phase} != '[]' }}\n`)
+      expect(text).toContain(`include: \${{ fromJSON(needs.plan.outputs.phase${phase}) }}\n`)
+      expect(text).toContain('\n    timeout-minutes: ${{ matrix.minutes }}\n')
+      expect(text).toMatch(phase === 1 ? /\n {4}steps: &steps\n/ : /\n {4}steps: \*steps\n?$/)
+      expect(job('plan')).toContain(`phase${phase}: \${{ steps.plan.outputs.phase${phase} }}`)
+    }
+  })
+  it('gives a job only the files of its own proof', () => {
+    expect(yaml).toContain('pattern: varia-proof_${{ matrix.proof }}_*\n')
+    expect(yaml).toContain('name: varia-proof_${{ matrix.proof }}_${{ matrix.phase }}_${{ matrix.system }}\n')
+    expect(() => readProof('with_underscore', minimal())).toThrow(/small letters/)
+  })
+})
+
+const command = (name: string, more: Json = {}) => ({ name, run: ['node', `${name}.mjs`], ...more })
+const minimal = (more: Json = {}): Json => ({ phases: [{ systems: ['windows', 'linux', 'mac'], commands: [command('one')] }], ...more })
+
+describe('proof.json', () => {
+  it('refuses more phases or minutes than the workflow has room for', () => {
+    const phase = { systems: ['linux'], commands: [command('one')] }
+    expect(() => readProof('p', { phases: Array.from({ length: 5 }, (_, i) => ({ ...phase, commands: [command(`c${i}`)] })) })).toThrow('phases has 5 phases, but the workflow has room for 4')
+    expect(() => readProof('p', minimal({ minutes: 301 }))).toThrow(`minutes is 301, but a job may run 1 to ${maxMinutes} minutes`)
+    for (const minutes of [0, 1.5, '30']) expect(() => readProof('p', minimal({ minutes })), String(minutes)).toThrow(/a job may run/)
+    expect(readProof('p', minimal({ minutes: 300 })).minutes).toBe(300)
+    expect(readProof('p', minimal()).minutes).toBe(30)
+  })
+  it('refuses what would otherwise be ignored without a word', () => {
+    const refused = (json: Json, message: RegExp) => expect(() => readProof('p', json, { exists: (name: string) => name === 'other' })).toThrow(message)
+    refused(minimal({ expectedToFial: [] }), /unknown key "expectedToFial"/)
+    refused({}, /at least one phase/)
+    refused(minimal({ uses: ['missing'] }), /"missing", which is not another proof/)
+    refused(minimal({ expectedToFail: [{ command: 'two', systems: ['linux'], heading: 'H' }] }), /"two", which no phase has/)
+    refused(minimal({ expectedToFail: [{ command: 'one', case: 'a', systems: ['linux'], heading: 'H' }] }), /does not have writesCases/)
+    refused(minimal({ byHand: [{ command: 'one', needs: 'luck', heading: 'H' }] }), /must be one of: a quiet PC, a restart, a server, a person/)
+    refused(minimal({ byHand: [{ command: 'one', needs: 'a person', heading: 'H' }], expectedToFail: [{ command: 'one', systems: ['linux'], heading: 'H' }] }), /cannot also be expected to fail/)
+    const linux = (more: Json) => ({ phases: [{ systems: ['linux'], commands: [command('one', more)] }] })
+    refused({ ...linux({}), expectedToFail: [{ command: 'one', systems: ['mac'], heading: 'H' }] }, /names mac, where the command "one" does not run/)
+    refused(linux({ containers: ['db'] }), /"db", which containers does not name/)
+    refused(linux({ systems: ['mac'] }), /runs on mac, but its phase does not/)
+    const db = { name: 'db', image: 'i', ready: ['true'] }
+    refused(minimal({ containers: [db], phases: [{ systems: ['linux', 'mac'], commands: [command('one', { containers: ['db'] })] }] }), /run only on Linux/)
+    refused(minimal({ containers: [{ ...db, testSql: true }] }), /needs the port 1433 and a user/)
+    refused({ phases: [...linux({}).phases, { systems: ['linux'], inputs: ['1/mac/a'], commands: [command('two')] }] }, /no earlier phase 1 runs on mac/)
+    refused({ phases: [...linux({}).phases, { systems: ['linux'], inputs: ['1/linux/../a'], commands: [command('two')] }] }, /not <phase>\/<system>\/<file>/)
+  })
+})
+
+describe('which proofs a change runs', () => {
+  const proofs = new Map([['a', {}], ['b', { uses: ['a'] }], ['c', { uses: ['b'] }], ['d', {}]].map(([name, more]) => [name, readProof(name, minimal(more as Json))]))
+  const changed = (...paths: string[]) => changedProofs(paths, proofs)
+  it('takes the changed proofs and everything that uses them', () => {
+    expect(changed('prototypes/varia-system/a/x/y.cs')).toEqual(['a', 'b', 'c'])
+    expect(changed('prototypes/varia-system/c/ANSWER.md', 'src/main/index.ts')).toEqual(['c'])
+    expect(changed('prototypes/varia-system/removed/proof.json', 'prototypes/results-pane/a/b.html')).toEqual([])
+  })
+  it('takes all of them after a change to what they share, but none for the pages', () => {
+    for (const path of ['prototypes/varia-system/run.mjs', 'prototypes/varia-system/Directory.Build.props', '.github/workflows/varia-proofs.yml']) expect(changed(path), path).toEqual(['a', 'b', 'c', 'd'])
+    expect(changed('prototypes/varia-system/README.md', 'prototypes/varia-system/ANSWER.template.md')).toEqual([])
+  })
+  it('makes one job for each phase and system', () => {
+    const proof = readProof('p', { minutes: 90, nodePackages: true, phases: [{ systems: ['windows', 'mac'], commands: [command('one')] }, { systems: ['linux'], commands: [command('two')] }] })
+    const shared = { proof: 'p', minutes: 90, nodePackages: true }
+    expect(planJobs(['p'], new Map([['p', proof]]))).toEqual([
+      [{ ...shared, phase: 1, system: 'windows', runner: 'windows-latest' }, { ...shared, phase: 1, system: 'mac', runner: 'macos-latest' }],
+      [{ ...shared, phase: 2, system: 'linux', runner: 'ubuntu-24.04' }], [], []
+    ])
+  })
+})
+
+describe('containers', () => {
+  const env = { SA: '{password}', EDITION: 'Developer' }
+  const proof = readProof('p', minimal({ containers: [{ name: 'my-db', image: 'image', env, ports: [1433, 5022], command: ['serve', '{password}'], ready: ['true'], user: 'sa', testSql: true }, { name: 'two', image: 'image', ready: ['true'] }] }))
+  const one = { container: proof.containers[0], dockerName: 'net-my-db', ports: new Map([[1433, 40001], [5022, 40002]]) }
+  it('get their settings, the password where it is asked for, and a name on the shared network', () => {
+    expect(containerArguments(one, 'net', 'secret')).toEqual(['run', '--detach', '--name', 'net-my-db', '--hostname', 'my-db', '--network', 'net', '--network-alias', 'my-db',
+      '--publish', '127.0.0.1:40001:1433', '--publish', '127.0.0.1:40002:5022', '--env', 'SA=secret', '--env', 'EDITION=Developer', 'image', 'serve', 'secret'])
+  })
+  it('are given to a command through variables', () => {
+    expect(containerVariables([one, { container: proof.containers[1], dockerName: 'net-two', ports: new Map() }], 'net', 'secret')).toEqual({
+      VARIA_PROOF_NETWORK: 'net', VARIA_PROOF_MY_DB_HOST: '127.0.0.1', VARIA_PROOF_MY_DB_PORT_1433: '40001', VARIA_PROOF_MY_DB_PORT_5022: '40002', VARIA_PROOF_MY_DB_USER: 'sa',
+      VARIA_PROOF_MY_DB_PASSWORD: 'secret', VARIA_PROOF_MY_DB_CONTAINER: 'net-my-db', VARIA_TEST_SQL_SERVER: '127.0.0.1,40001', VARIA_TEST_SQL_USER: 'sa', VARIA_TEST_SQL_PASSWORD: 'secret',
+      VARIA_PROOF_TWO_HOST: '127.0.0.1', VARIA_PROOF_TWO_USER: '', VARIA_PROOF_TWO_PASSWORD: 'secret', VARIA_PROOF_TWO_CONTAINER: 'net-two'
+    })
+  })
+})
+
+describe('the parts of a result', () => {
+  it('hides every secret, and an empty one changes nothing', () => {
+    expect(redactor(['pw', undefined, ''])('a pw and pw')).toBe('a *** and ***')
+  })
+  it('refuses a file of cases that says nothing', () => {
+    expect(readCases('[{"name":"a","passed":true}]').cases).toHaveLength(1)
+    for (const text of [undefined, '', '{}', '[]', '[{"name":"a"}]', '[{"name":"a","passed":"yes"}]', '[{"name":"a","passed":true},{"name":"a","passed":false}]']) expect(readCases(text).problem, String(text)).toBeTruthy()
+  })
+  it('reads the headings of an answer and whether something is written under them', () => {
+    const filled = (text: string) => Object.fromEntries(answerHeadings(text).map((heading: { text: string; filled: boolean }) => [heading.text, heading.filled]))
+    expect(filled('# A\n\n## B\n<!-- later -->\n\n## C #\ntext\n### D\n')).toEqual({ A: true, B: false, C: true, D: false })
+    expect(filled('## A\n### B\ntext\n## E\n```\n# not one\n```\n')).toEqual({ A: true, B: true, E: true })
+  })
+})
+
+const temporary: string[] = []
+afterAll(() => { for (const path of temporary) rmSync(path, { recursive: true, force: true }) })
+
+/** Runs a proof whose commands are small scripts, as if this computer had the given system. */
+async function run(json: Json, { answer = '', scripts = {}, ...options }: { answer?: string; scripts?: Record<string, string> } & Json = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'varia-proofs-'))
+  temporary.push(root)
+  mkdirSync(join(root, 'p'))
+  writeFileSync(join(root, 'p', 'proof.json'), JSON.stringify(json))
+  writeFileSync(join(root, 'p', 'ANSWER.md'), answer)
+  for (const [name, code] of Object.entries(scripts)) writeFileSync(join(root, 'p', `${name}.mjs`), `import { existsSync, readFileSync, writeFileSync } from 'node:fs'\nconst env = process.env\n${code}`)
+  const printed: string[] = []
+  const { green, lines } = await runProof('p', { root, work: join(root, 'work'), system: 'linux', containersHere: () => false, print: (line: string) => printed.push(line), ...options })
+  return { green, text: printed.join('\n'), states: Object.fromEntries(lines.map((line: { name: string; state: string }) => [line.name, line.state])) }
+}
+const cases = (list: Record<string, boolean>, after = '') => `writeFileSync(env.VARIA_PROOF_CASES, ${JSON.stringify(JSON.stringify(Object.entries(list).map(([name, passed]) => ({ name, passed }))))})\n${after}`
+
+describe('a run', () => {
+  const listed = minimal({ phases: [{ systems: ['linux', 'mac'], commands: [command('one', { writesCases: true })] }], expectedToFail: [{ command: 'one', case: 'bad', systems: ['linux'], heading: 'Why' }] })
+  const answer = '## Why\nBecause.\n'
+  it('is green if exactly the listed cases fail', async () => {
+    const result = await run(listed, { answer, scripts: { one: cases({ good: true, bad: false }) } })
+    expect(result).toMatchObject({ green: true, states: { 'one: good': 'passed', 'one: bad': 'expected' } })
+  })
+  it('is red if another case fails, a listed one passes or is missing, or its heading is missing or empty', async () => {
+    expect(await run(listed, { answer, scripts: { one: cases({ good: false, bad: false }) } })).toMatchObject({ green: false, states: { 'one: good': 'failed', 'one: bad': 'expected' } })
+    expect(await run(listed, { answer, scripts: { one: cases({ bad: true }) } })).toMatchObject({ green: false, states: { 'one: bad': 'wrong' } })
+    expect(await run(listed, { answer, scripts: { one: cases({ good: true }) } })).toMatchObject({ green: false, states: { 'one: bad': 'wrong' } })
+    expect(await run(listed, { answer, system: 'mac', scripts: { one: cases({ bad: false }) } })).toMatchObject({ green: false, states: { 'one: bad': 'failed' } })
+    for (const empty of ['', '## Why\n<!-- todo -->\n## Next\ntext']) {
+      const result = await run(listed, { answer: empty, scripts: { one: cases({ bad: false }) } })
+      expect(result.green).toBe(false)
+      expect(result.text).toContain('heading "Why"')
+    }
+  })
+  it('is red if a command that writes cases ends without them or with an error, whatever it wrote before', async () => {
+    expect(await run(listed, { answer, scripts: { one: '' } })).toMatchObject({ green: false, states: { one: 'wrong' } })
+    expect(await run(listed, { answer, scripts: { one: cases({ bad: false }, 'process.exitCode = 1') } })).toMatchObject({ green: false, states: { one: 'wrong', 'one: bad': 'expected' } })
+  })
+  it('takes a command without cases as one case, but not one that never started', async () => {
+    const expected = minimal({ expectedToFail: [{ command: 'one', systems: ['linux'], heading: 'Why' }] })
+    expect(await run(minimal(), { scripts: { one: '' } })).toMatchObject({ green: true, states: { one: 'passed' } })
+    expect(await run(minimal(), { scripts: { one: 'process.exitCode = 3' } })).toMatchObject({ green: false, states: { one: 'failed' } })
+    expect(await run(expected, { answer, scripts: { one: 'process.exitCode = 3' } })).toMatchObject({ green: true, states: { one: 'expected' } })
+    const missing = { ...expected, phases: [{ systems: ['linux'], commands: [{ name: 'one', run: ['no-such-program-of-varia'] }] }] }
+    expect(await run(missing, { answer })).toMatchObject({ green: false, states: { one: 'wrong' } })
+  })
+  it('hands files to later phases, and names what it leaves out on one computer', async () => {
+    const json = {
+      phases: [
+        { systems: ['linux', 'mac'], commands: [command('make')] },
+        { systems: ['linux'], inputs: ['1/linux/f'], commands: [command('read'), command('mac-only', { systems: ['linux'] })] },
+        { systems: ['linux'], inputs: ['1/linux/f', '1/mac/f'], commands: [command('both')] },
+        { systems: ['mac'], commands: [command('other')] }
+      ]
+    }
+    const scripts = { make: "writeFileSync(env.VARIA_PROOF_OUT + '/f', env.VARIA_PROOF_SYSTEM)", read: "if (readFileSync(env.VARIA_PROOF_FILES + '/1/linux/f', 'utf8') !== 'linux') throw 1", 'mac-only': '' }
+    const result = await run(json, { scripts })
+    expect(result).toMatchObject({ green: true, states: { make: 'passed', read: 'passed', both: 'left out', other: 'left out' } })
+    expect(result.text).toMatch(/both \(missing 1\/mac\/f\)/)
+    expect(result.text).toMatch(/other \(only on mac\)/)
+    // In the workflow the same missing file is an error.
+    expect(await run(json, { scripts, phase: 3, workflow: true })).toMatchObject({ green: false, states: { 'phase 3': 'wrong' } })
+  })
+  it('leaves out what needs containers where there are none, with its cases, but not in the workflow', async () => {
+    const json = {
+      containers: [{ name: 'db', image: 'i', ready: ['true'] }], phases: [{ systems: ['linux'], commands: [command('one', { containers: ['db'], writesCases: true }), command('two')] }],
+      expectedToFail: [{ command: 'one', case: 'bad', systems: ['linux'], heading: 'Why' }]
+    }
+    expect(await run(json, { answer, scripts: { two: '' } })).toMatchObject({ green: true, states: { one: 'left out', 'one: bad': 'left out', two: 'passed' } })
+    expect(await run(json, { answer, scripts: { two: '' }, phase: 1, workflow: true })).toMatchObject({ green: false, states: { one: 'wrong', two: 'passed' } })
+  })
+  it('prints cases by hand as not run here, counts them only with --by-hand, and wants their result', async () => {
+    const json = {
+      phases: [{ systems: ['linux'], commands: [command('time'), command('mixed', { writesCases: true }), command('plain')] }],
+      byHand: [{ command: 'time', needs: 'a quiet PC', heading: 'Time' }, { command: 'mixed', case: 'fast', needs: 'a quiet PC', heading: 'Fast' }, { case: 'verdict', needs: 'a person', heading: 'Verdict' }]
+    }
+    const scripts = { time: "if (env.VARIA_PROOF_BY_HAND !== '1') throw 1", mixed: cases({ fast: false, ends: true }), plain: '' }
+    const answer = '## Time\n1 s\n## Fast\nNo.\n## Verdict\nGood.\n'
+    const normal = await run(json, { answer, scripts })
+    expect(normal).toMatchObject({ green: true, states: { time: 'left out', 'mixed: fast': 'left out', 'mixed: ends': 'passed', plain: 'passed', verdict: 'left out' } })
+    expect(normal.text).toMatch(/not run here +time \(by hand, needs a quiet PC\)/)
+    const byHand = await run(json, { answer, scripts, byHand: true })
+    expect(byHand).toMatchObject({ green: false, states: { time: 'passed', 'mixed: fast': 'failed', 'mixed: ends': 'passed', verdict: 'left out' } })
+    expect(byHand.states).not.toHaveProperty('plain')
+    const without = await run(json, { answer: answer.replace('Good.', ''), scripts })
+    expect(without.green).toBe(false)
+    expect(without.text).toContain('ANSWER.md has nothing under heading "Verdict", the result of the case by hand "verdict"')
+  })
+  it('never prints a password, and shows the values of the own server only to a run by hand', async () => {
+    const json = minimal({ byHand: [{ command: 'hand', needs: 'a server', heading: 'Why' }], phases: [{ systems: ['linux'], commands: [command('one'), command('hand')] }] })
+    const scripts = { one: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}]`)', hand: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}] ${env.VARIA_TEST_SQL_SERVER}`)' }
+    const env = { ...process.env, VARIA_TEST_SQL_PASSWORD: 'my-own-password', VARIA_TEST_SQL_SERVER: 'my-server' }
+    expect((await run(json, { answer, scripts, env })).text).toContain('[undefined]')
+    const { text } = await run(json, { answer, scripts, env, byHand: true })
+    expect(text).toContain('[***] my-server')
+    expect(text).not.toContain('my-own-password')
+  })
+})
+
+describe('the sample', () => {
+  it('shows every part of the form', () => {
+    const hello = loadProofs().get('hello')
+    expect(hello).toMatchObject({ sample: true, nodePackages: true })
+    expect(hello.phases.map((phase: { systems: string[] }) => phase.systems)).toEqual([['windows', 'linux', 'mac'], ['mac'], ['windows']])
+    expect(hello.containers).toHaveLength(2)
+    expect(hello.expectedToFail).toHaveLength(1)
+    expect(hello.byHand).toHaveLength(1)
+  })
+  it('refuses arguments that mean nothing', async () => {
+    for (const args of [[], ['hello', 'x'], ['hello', '--phase', '0'], ['hello', '--workflow'], ['hello', '--what']]) await expect(main(args), args.join(' ')).rejects.toThrow(/Usage/)
+    await expect(main(['no-such-proof'])).rejects.toThrow(/There is no proof "no-such-proof"/)
+    await expect(main(['hello', '--phase', '4'])).rejects.toThrow(/no phase 4/)
+  })
+})
