@@ -38,6 +38,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import App from './App'
 import { drawMonacoIcons } from './core/monaco-icons'
 import { createWorkbench } from './core/workbench'
+import { keepPressTargets } from './editor/press-target'
 import { registerJson } from './languages/json'
 import { registerGoogleSql } from './languages/googlesql'
 import { WorkbenchProvider } from './core/WorkbenchContext'
@@ -64,6 +65,7 @@ export async function start(root: Root): Promise<void> {
   self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
   registerJson(monaco)
   registerGoogleSql(monaco)
+  keepPressTargets(monaco)
   // React renders only after a theme is applied, so the first frame already has its colors, with settings, so the
   // editor's first frame has its font and options, and with the user's shortcuts, so the first key and label follow
   // them; none waits for main longer than its timeout.

@@ -793,6 +793,8 @@ export const editorDocumentKeys = process.platform === 'darwin'
   ? { top: 'Meta+ArrowUp', bottom: 'Meta+ArrowDown' }
   : { top: 'Control+Home', bottom: 'Control+End' }
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
+/** Whether a hint label is drawn at the window point. */
+export const queryHintAt = (page, point) => page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.query-hint-inline'), point)
 export const queryHintSeams = scope => queryHintLabels(scope).evaluateAll(parts => parts.slice(1).map((span, index) => {
   const before = parts[index]
   return {
