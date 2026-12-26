@@ -14,7 +14,7 @@ import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
   gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
-  placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
+  placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -681,7 +681,8 @@ try {
   await page.keyboard.press('Escape')
   await expect(saveDialog).toHaveCount(0)
   allowCopyDone = true
-  await expect(toastStack(page)).toContainText('Overwrote BigQuery table varia-emulator.sales.saved_orders', { timeout: 20000 })
+  // Dismissed, since it would lie over Run Profile below until it went by itself.
+  await seeToast(page, 'Overwrote BigQuery table varia-emulator.sales.saved_orders', { timeout: 20000 })
   console.log('Save to Table passed: WRITE_TRUNCATE confirmation gated OK, Escape mid-copy delivered completion toast.')
 
   step = 'windowed profile'

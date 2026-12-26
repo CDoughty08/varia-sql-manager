@@ -2259,9 +2259,11 @@ try {
   await run('-- varia-fake: sets=W1*100')
   await settled()
   const show = name => resultsToolbar(page).getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name, exact: true })
-  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
   // The toolbar fits the output pane at the window's size (the runners' 1024 px included): nothing in it is clipped.
   expect(await resultsToolbar(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  // A window that narrow folds Show into ⋯, so the checks of its buttons, to the end of Pivot, have a wider one.
+  await resize(Math.max(1280, fullSize[0]), Math.max(800, fullSize[1]))
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
   // The panel takes its width from the grid, which keeps the cell it had in view.
   await gridCell(anyResultGrid(page), 0, 0).click()
   for (let column = 1; column < liveColumns.length; column++) await page.keyboard.press('ArrowRight')
@@ -2367,7 +2369,7 @@ try {
   await expect(columnProfile(page)).toContainText('100 rows')
   // Back to the grid's first rows for the row-size checks below.
   await scroller().evaluate(element => { element.scrollTop = 0 })
-  await resize(...fullSize)
+  await resize(Math.max(1280, fullSize[0]), Math.max(800, fullSize[1]))
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
@@ -2588,6 +2590,7 @@ try {
   await expect(pivoting.getByRole('status').filter({ hasText: 'The column group has 300 distinct values, and a pivot can have at most 256 column groups.' })).toBeVisible()
   await expect(anyResultGrid(page)).toHaveCount(1)
   await pivoting.getByRole('button', { name: 'Close Pivot', exact: true }).click()
+  await resize(...fullSize)
   await run('-- varia-fake: sets=W1*100')
   await settled()
   await expect(anyResultGrid(page)).toHaveCount(1)
@@ -3458,23 +3461,25 @@ try {
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
     return [(await resultsToolbarFit(page)).fold, ...await toolPlaces()]
   }
-  const widths = Array.from({ length: 13 }, (_, at) => 1440 - at * 20), placesAt = async () => { const all = []; for (const width of widths) all.push([width, ...await places(width)]); return all }
+  const placesAt = async (at = Array.from({ length: 13 }, (_, step) => 1440 - step * 20)) => { const all = []; for (const width of at) all.push([width, ...await places(width)]); return all }
+  // Of the widths that fold alike, the narrowest has the least room to spare, so a change that folds a tool shows there.
+  const tightest = all => all.filter(([, fold], at) => all[at + 1]?.[1] !== fold)
   const progressButton = outputPane(page).getByRole('button', { name: 'Output progress', exact: true })
   await run('-- varia-fake: sets=W1*6000 messages=3')
   await expect(progressButton).toHaveCount(0)
-  const still = await placesAt()
+  const still = tightest(await placesAt()), widths = still.map(([width]) => width)
   expect(new Set(still.map(([, fold]) => fold)).size).toBeGreaterThan(1)
   await writeFile(holdSort, '')
   await header('name').hover()
   await sortButton('name').click()
   await expect(progressButton).toBeVisible()
-  expect(await placesAt()).toEqual(still)
+  expect(await placesAt(widths)).toEqual(still)
   await rm(holdSort)
   await expect(progressButton).toHaveCount(0)
   expect(await places(widths[0])).toEqual(still[0].slice(1))
   // So does the label of a tool that is not at its default: showing spaces or pinning a column folds nothing and moves no
   // tool up to its own button, at any of those widths.
-  const chosen = async change => { const all = []; await change(); for (const width of widths) all.push([width, ...await places(width)]); return all }
+  const chosen = async change => { await change(); return placesAt(widths) }
   const upTo = (all, name) => all.map(([width, fold, ...tools]) => { const at = tools.findIndex(tool => tool.startsWith(name)); return [width, fold, tools.length, ...tools.slice(0, Math.max(0, at))] })
   const spaceTool = resultsToolbar(page).getByRole('button', { name: /^White space: / }), columnsTool = resultsToolbar(page).getByRole('button', { name: /^Choose Columns/ })
   const chooseSpace = async mode => { await resize(1440, 900); await spaceTool.click(); await page.getByRole('menu', { name: 'White space', exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${mode}`) }).click(); await expect(spaceTool).toHaveAccessibleName(`White space: ${mode}`) }
@@ -3495,7 +3500,7 @@ try {
   const turnTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
   const throughTransposed = all => { const at = all.findIndex(tool => tool.startsWith('Transposed ')); return all.slice(1, at + 1) }
   let turns = 0
-  for (const width of widths) {
+  for (const width of new Set([1440, 1320, ...widths])) {
     const before = await places(width)
     if (!await turnTool.isVisible()) continue
     const box = await turnTool.boundingBox(), press = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
@@ -3508,17 +3513,18 @@ try {
     expect(await places(width)).toEqual(before)
     turns++
   }
-  expect(turns).toBeGreaterThan(widths.length / 2)
+  // At 1440 and 1320 px at least, it has a button.
+  expect(turns).toBeGreaterThanOrEqual(2)
   await pinName('Unpin')
   expect(await places(widths[0])).toEqual(still[0].slice(1))
   // A run of a million rows that ended with errors has the longest summary: its tools keep their places through the next run too.
   const longest = '-- varia-fake: sets=W1*1203299 messages=3 errors=2'
   await run(longest)
-  const ended = await placesAt()
+  const ended = tightest(await placesAt())
   await writeFile(holdExecute, '')
   await run(longest, { running: true })
   await expect(pivotTool).toBeDisabled()
-  expect(await placesAt()).toEqual(ended)
+  expect(await placesAt(ended.map(([width]) => width))).toEqual(ended)
   await rm(holdExecute)
   await expect(status()).toContainText(/^Completed with errors/)
   await resize(...fullSize)
