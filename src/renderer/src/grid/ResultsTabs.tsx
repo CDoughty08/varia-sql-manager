@@ -595,9 +595,11 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
           </div>
         })}
       </div> : <span className="rt-view-label"><Icon name="git-compare" />Comparison</span>}
-      <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
+      <span className="result-about">
+        <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
+        <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />
+      </span>
       {group?.pivot && selected.key === group.pivot.key && !tab.bare && <PivotMark key={`mark:${group.pivot.key}`} tabId={tabId} entry={selected} name={selectedName} ordinal={group.ordinal} source={distinctName(group.table.entry, tab.sets)} stale={stale} running={running} refocus={refocusView} />}
-      <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />
       <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
     </div>}
     <div className="rt-panel" role="tabpanel" id={id + 'panel'} aria-labelledby={labelledBy}>

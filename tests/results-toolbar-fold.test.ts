@@ -134,9 +134,13 @@ describe('results toolbar in a narrow pane', () => {
     // A name and a filter's words can end in an ellipsis, so they give way before the facts, which are whole or not there.
     for (const selector of ['.rs-caption-toggle[data-named]', '.rs-filters']) expect(Number(value(selector, 'flex')?.split(' ')[1]), selector).toBeGreaterThanOrEqual(1e6)
     expect(['.rs-caption-facts', '.rt-facts'].map(selector => value(selector, 'flex'))).toEqual(['1 1 auto', '1 1 auto'])
-    // Each filter keeps its Remove button and a letter or two, and all of them together no more than half the row.
+    // Each filter keeps its Remove button and a letter or two, and all of them together leave the facts room for a row count or half, unless that cuts the first.
     expect([value('.rs-filters', 'min-width'), value('.rs-filter', 'min-width')]).toEqual([
-      'calc-size(max-content, min(size, var(--rs-filter-places) * 12ch, 50%))', 'calc-size(max-content, min(size, 11ch))'])
+      'calc-size(max-content, min(size, var(--rs-filter-places) * 12ch, max(50%, 100% - 18ch, 11ch)))', 'calc-size(max-content, min(size, 11ch))'])
+    // They and the facts are cut off together, so their least width never pushes the buttons after them out of the row.
+    expect(['flex', 'min-width', 'overflow'].map(property => value('.result-about', property))).toEqual(['1 1 auto', '0', 'hidden'])
+    // The batch is the last fact, so it goes after the filters' words and before the others.
+    expect(value('.rs-caption-batch', 'flex')).toBe('0 1e3 auto')
     // Beside the tabs the count stays against Save when the column count is left out.
     expect(value('.rt-inline-right .rt-facts', 'justify-content')).toBe('flex-end')
   })

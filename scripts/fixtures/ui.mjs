@@ -116,6 +116,8 @@ export const part = {
   resultName: '.rt-name, .rs-caption-name',
   /** A caption's facts: rows and columns, after a named result's number. */
   resultFacts: '.rs-caption-facts',
+  /** A caption's or view row's facts and filters, which are cut off before the buttons after them. */
+  resultAbout: '.result-about',
   resultStack: '.rs-stack',
   resultTabs: '.rt-root',
   /** A live grid's frame (LiveGridPane), which holds the grid and its strips. */
@@ -1299,6 +1301,15 @@ export const captionFits = toggle => toggle.locator('xpath=..').evaluate((captio
   const name = caption.querySelector(selector), style = getComputedStyle(name)
   return { fits: caption.scrollWidth <= caption.clientWidth + 1, ellipsis: style.textOverflow === 'ellipsis' && style.overflow === 'hidden' }
 }, part.resultName)
+/** The buttons after a caption's facts and filters (Update, Save, Close) that would run past its edge at `width` px, by
+ *  name. The width is set for the measurement alone, so no pane has to be dragged to it. */
+export const captionButtonsCut = (toggle, width) => toggle.locator('xpath=..').evaluate((caption, { width, about }) => {
+  caption.style.width = `${width}px`
+  try {
+    const { right } = caption.getBoundingClientRect()
+    return [...caption.querySelectorAll(`${about} ~ button`)].filter(button => button.getBoundingClientRect().right > right + 0.5).map(button => button.getAttribute('aria-label'))
+  } finally { caption.style.width = '' }
+}, { width, about: part.resultAbout })
 /** A caption's facts by the Collapse button that names it ("Result 1 · 20 rows · 2 columns" for a named result). */
 export const resultFacts = toggle => toggle.locator('xpath=..').locator(part.resultFacts)
 /** The views a group can show: its Table (`plan` when the result is a SQL-returned plan set) and its Pivot. */

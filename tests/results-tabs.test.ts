@@ -978,6 +978,9 @@ describe('moving through the results as tabs', () => {
     expect(all('.rt-views')).toHaveLength(1)
     expect(all('.rt-results .rt-inline-right')).toHaveLength(0)
     expect(viewTabs().map(t => t.textContent)).toEqual(['Table'])
+    // The facts and filters share the part of the row that is cut off for want of room; Save comes after it.
+    expect(all('.rt-views > .result-about > :is(.rt-facts, .rs-filters)')).toHaveLength(2)
+    expect(all('.rt-views > .result-about ~ .rt-save')).toHaveLength(1)
     expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Table')
     // Removing the last filter chip collapses .rt-views back to 2-bar mode and rescues focus to Result 1 tab.
     const remove = all<HTMLButtonElement>('.rs-filter-remove')[0]

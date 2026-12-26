@@ -2229,8 +2229,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    A fact without room wraps below the one line drawn, the last first; the empty item before them lets the first wrap too. */
 .result-facts { display: flex; flex-wrap: wrap; height: var(--varia-line-xs); min-width: 0; overflow: hidden; line-height: var(--varia-line-xs); white-space: pre; font-variant-numeric: tabular-nums; }
 .result-facts::before { content: ''; height: var(--varia-line-xs); }
+/* A row's facts and filters are cut off together when it has no room for them, so they never push the buttons after them
+   (Update, Save, Close) out of the row. */
+.result-about { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .rs-caption-facts { flex: 1 1 auto; }
-.rs-caption-batch { flex-shrink: 0; }
+/* The last fact, so the first left out: it gives way after the filters' words and before the other facts. */
+.rs-caption-batch { flex: 0 1e3 auto; }
 .rs-caption-save, .rs-caption-close { flex-shrink: 0; }
 /* An out-of-date Pivot: a warning chip and Update beside it; while it is built again, the state and Cancel. */
 .rs-caption-stale { display: inline-flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
@@ -2241,8 +2245,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rs-caption-action:focus-visible { outline-offset: -2px; }
 /* A filtered result's filters (results PR 4), after its facts: each its words and a Remove button. Their words can end
    in an ellipsis and the facts cannot, so they give way first, down to a letter or two each (--rs-filter-places: the filters,
-   and Clear filters after several). Past half the row the last ones are cut off instead; the grid's menu clears them too. */
-.rs-filters { display: flex; flex: 0 1e6 auto; align-items: center; gap: var(--varia-space-1); min-width: calc-size(max-content, min(size, var(--rs-filter-places) * 12ch, 50%)); overflow: hidden; }
+   and Clear filters after several). Past that they leave the facts room for a row count, or half where that is less, and the
+   last ones are cut off instead, never the first for a fact; the grid's menu clears them too. */
+.rs-filters { display: flex; flex: 0 1e6 auto; align-items: center; gap: var(--varia-space-1); min-width: calc-size(max-content, min(size, var(--rs-filter-places) * 12ch, max(50%, 100% - 18ch, 11ch))); overflow: hidden; }
 .rs-filter { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: calc-size(max-content, min(size, 11ch)); height: 20px; padding: 0 0 0 var(--varia-space-2); border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .rs-filter-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rs-filter-remove { flex-shrink: 0; height: 18px; border-radius: var(--varia-radius-pill); color: inherit; }

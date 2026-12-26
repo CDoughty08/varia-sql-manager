@@ -357,9 +357,11 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
       <span className="rs-caption-name">{name}</span>
     </button>
     {target && <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />}
-    <ResultFacts className="rs-caption-facts" facts={facts} />
-    <FilterChips tabId={tabId} entry={entry} name={spoken} sort={sort} refocus={refocus} />
-    {batch && <span className="rs-caption-batch">{batch}</span>}
+    <span className="result-about">
+      <ResultFacts className="rs-caption-facts" facts={facts} />
+      <FilterChips tabId={tabId} entry={entry} name={spoken} sort={sort} refocus={refocus} />
+      {batch && <ResultFacts className="rs-caption-batch" facts={[batch]} />}
+    </span>
     {pivotOf !== undefined && <PivotMark tabId={tabId} entry={entry} name={name} ordinal={pivotOf} source={pivotSource ?? entryNumber({ number: pivotOf })} stale={!!stale} running={running} refocus={refocus} />}
     {held && <button type="button" className="icon-button rs-caption-save" aria-label={`Save ${spoken} As…`} title={`Save ${spoken} As…`} onClick={save}><Icon name="save-as" /></button>}
     {/* A Table closes its group, its Pivot with it; a comparison made from it stays. There is no undo. */}

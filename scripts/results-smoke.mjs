@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionButtonsCut, captionFits, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -2559,9 +2559,25 @@ try {
   await tickActive('0 (66)', '1 (34)')
   await expect(pivotFilters).toContainText("active = '0'")
   await expect(updatePivot).toHaveCount(0)
+  // The Pivot filtered by two of its own columns, for its caption's width below.
+  const ownFilters = outputPane(page).getByRole('group', { name: 'Filters of Pivot of Result 1', exact: true })
+  await pivotToggle.click()
+  for (const [column, count] of [[0, 1], [1, 2]]) {
+    await cell(0, column, pivoted).click()
+    await cell(0, column, pivoted).click({ button: 'right' })
+    await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
+    await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Filter for Selected Values', exact: true }).click()
+    await expect(ownFilters.getByRole('button', { name: /^Remove filter / })).toHaveCount(count)
+  }
+  await pivotToggle.click()
+  await expect(pivotToggle).toHaveAttribute('aria-expanded', 'false')
   // The filter removed while it is collapsed: marked, and expanding it shows it, so it rebuilds by itself.
   await pivotFilters.getByRole('button', { name: "Remove filter active = '0'", exact: true }).click()
   await expect(updatePivot).toBeVisible()
+  // In a narrow pane its filters are cut off, never Update, Save and Close after them.
+  expect(await captionButtonsCut(pivotToggle, 460)).toEqual([])
+  await ownFilters.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await expect(ownFilters).toHaveCount(0)
   await pivotToggle.click()
   await expect(strip('Pivot of Result 1')).toContainText('Pivot of Result 1: 100 rows in 2 row groups.')
   await expect(strip('Pivot of Result 1')).not.toContainText('Out of date')
@@ -2728,6 +2744,8 @@ try {
   await filterMenu(0, 6, 'Filter for Selected Values')
   await expect(caption).toContainText('34 of 100 rows')
   await expect(filterList).toContainText("active = '1'")
+  // With side panels open a caption can be this narrow: its filter is cut off, and Save and Close stay.
+  expect(await captionButtonsCut(resultToggle(page, 'Result 1'), 200)).toEqual([])
   await filterMenu(0, 7, 'Exclude NULLs')
   await expect(caption).toContainText('27 of 100 rows')
   await expect(filterList).toContainText('score is not NULL')
