@@ -453,6 +453,8 @@ from start to exit:
     a smoke suite, check whether an existing launch can take the checks; split any suite over about 90 s.
   - Make a bound on a wait that returns as soon as its condition holds generous, and keep tight bounds for what the check
     means to time. Never use fixed sleeps or `WAITFOR` delays longer than the behaviour needs.
+  - Bound how much work synchronous code does by its CPU time (`cpuNow()`, `tests/fixtures/cpu-clock.ts`), not the clock,
+    which also counts the time a busy runner gives other processes.
   - Wait for file-bound background work (a vault or library write that outlives its caller) by awaiting the promise its
     owner exposes, such as `whenCancelledWorkDrained()` or the updater's `whenSwept()`, never by polling a flag under `vi.waitFor`.
   - `GC.GetAllocatedBytesForCurrentThread` can read up to one allocation quantum (about 8 KB) high while other suites'

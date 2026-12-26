@@ -8,10 +8,10 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
+import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -61,7 +61,7 @@ try {
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(connectWin, dialog)
 
-  // 1. Tabs is the default; the results toolbar's Tabs turns it off and on, and the setting keeps it.
+  // 1. The toolbar changes this editor's layout and keeps the Options default for other editors.
   await run('-- varia-fake: sets=W1*100,N1*10,W1*20')
   await enlargeOutput(page)
   await expect(resultTabs(page)).toHaveCount(1)
@@ -71,7 +71,7 @@ try {
   await expect(resultsOverflow(page)).toHaveCount(0)
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'false')
-  await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('stacked')
+  expect(await page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(3)
   // Every group of the toolbar fits, its last one (with Tabs) clear of the status after it; report geometry and fonts if not.
@@ -90,7 +90,6 @@ try {
   await searchIn('Cells').click()
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(0)
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2', 'Result 3'])
   await expect(resultTab(page, 'Result 1')).toHaveAttribute('aria-selected', 'true')
@@ -480,16 +479,22 @@ try {
   await expect(poppedTab).toHaveAttribute('title', `${name128} · Result 1`)
   await expect(resultTab(popout, 'Result 2')).toBeVisible()
   // An OS query window has a minimum width. Use the Right split to test narrower toolbars.
-  const popoutWidth = async width => {
-    await application.evaluate(({ BrowserWindow }, width) => {
-      BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank').setContentSize(width, 600)
-    }, width)
-    await expect.poll(() => popout.evaluate(() => innerWidth)).toBe(width)
+  const popoutSize = async (popout, width, height) => {
+    await application.evaluate(({ BrowserWindow }, size) => {
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank').setContentSize(...size)
+    }, [width, height])
+    await expect.poll(() => popout.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
   }
+  const popoutWidth = width => popoutSize(popout, width, 600)
   const measuredWidth = async () => (await outputPane(popout).boundingBox()).width
   const checkWidth = async width => {
-    await sizeOutput(popout, width)
-    await expect.poll(measuredWidth).toBe(width)
+    // A window just widened moves the output beside the editor a frame later; sized before that, its height is taken for its width.
+    await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
+    // The window's own layout can still settle after a drag and undo it, so drag again until the width holds.
+    await expect(async () => {
+      await sizeOutput(popout, width)
+      await expect.poll(measuredWidth, { timeout: 1000 }).toBe(width)
+    }).toPass()
     await expect(hideOutput(popout)).toBeInViewport({ ratio: 1 })
     await expect(outputPosition(popout)).toBeInViewport({ ratio: 1 })
     await expect.poll(async () => (await resultsToolbarFit(popout)).fits).toBe(true)
@@ -650,14 +655,28 @@ try {
   await outputPosition(popout).click()
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'horizontal')
   await expect.poll(async () => Math.round((await outputPane(popout).boundingBox()).height)).toBeCloseTo(120, -1)
+  // These choices follow the query back to its group and through a rerun.
+  const selectedOnly = scope => columnProfile(scope).getByRole('button', { name: 'Selected Columns Only', exact: true })
+  await toggle('Profile').click()
+  await selectedOnly(popout).click()
+  await toggle('Row size').click()
   await dockQueryPopoutBack(popout)
   await expect(resultTab(page, `${name128}, Result 1`)).toBeVisible()
+  await expect(selectedOnly(page)).toHaveAttribute('aria-pressed', 'true')
   console.log('Grouped results checks: popped out, Results shows the same names, and its toolbar folds to the width of the popout with ⋯ opening there.')
 
-  // 11. One pool serves both visible editors. A focused preview keeps its model, displacing the other
-  // until a deliberate Load makes that editor active again.
+  // 11. A second editor keeps its own results controls even when both groups are visible.
   await resizeContent(application, page, 1500, 900)
   await enlargeOutput(page)
+  const tool = name => resultsToolsMenu(page).getByRole('menuitemcheckbox', { name, exact: true })
+  for (const name of ['Results as Tabs', 'Show Spaces and Tabs', 'Sort Text by Bytes']) {
+    await moreResultsTools(page).click()
+    await tool(name).click()
+  }
+  // Custom defaults fit either half of the split, so the window width doesn't clamp the values under test.
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'queryResults.grid.columnProfileWidth': 240, 'queryResults.grid.cellPreviewWidth': 280
+  }))).toMatchObject({ ok: true })
   const largeCell = '-- varia-fake: sets=L2*1'
   await run(largeCell)
   const firstId = await documentTabId(activeDocument(page))
@@ -672,6 +691,40 @@ try {
   await page.keyboard.press('ControlOrMeta+\\')
   await expect(first).toBeVisible()
   await expect(second).toBeVisible()
+  await expect(outputPane(first).locator(part.resultStack)).toBeVisible()
+  await expect(resultTabs(second)).toBeVisible()
+  await expect(selectedOnly(first)).toHaveAttribute('aria-pressed', 'true')
+  await expect(columnProfile(second)).toHaveCount(0)
+  await moreResultsTools(first).click()
+  await expect(tool('Row Size')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Show Spaces and Tabs')).toHaveAttribute('aria-checked', 'true')
+  await expect(tool('Sort Text by Bytes')).toHaveAttribute('aria-checked', 'true')
+  await page.keyboard.press('Escape')
+  await moreResultsTools(second).click()
+  await expect(tool('Row Size')).toHaveAttribute('aria-checked', 'true')
+  await expect(tool('Show Spaces and Tabs')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Sort Text by Bytes')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Profile Selected Columns Only')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Column Profile')).toHaveAttribute('aria-checked', 'false')
+  await tool('Column Profile').click()
+  await expect(selectedOnly(second)).toHaveAttribute('aria-pressed', 'false')
+  const checkWidths = async (panel, name, width) => {
+    const sash = group => panel(group).getByRole('separator', { name, exact: true })
+    await expect(sash(first)).toHaveAttribute('aria-valuenow', String(width))
+    await sash(first).press('ArrowRight')
+    await expect(sash(first)).toHaveAttribute('aria-valuenow', String(width - 16))
+    await expect(sash(second)).toHaveAttribute('aria-valuenow', String(width))
+    await sash(first).dblclick()
+    await expect(sash(first)).toHaveAttribute('aria-valuenow', String(width))
+  }
+  await checkWidths(columnProfile, 'Resize column profile', 240)
+  const closeProfile = group => columnProfile(group).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
+  await closeProfile(first)
+  await expect(columnProfile(first)).toHaveCount(0)
+  await expect(columnProfile(second)).toBeVisible()
+  await closeProfile(second)
+
+  // Both previews still use one pool. A focused preview displaces the other until a deliberate Load.
   const loaded = async group => {
     const preview = cellPreview(group)
     await expect(preview.getByRole('button', { name: 'Pretty', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -685,8 +738,6 @@ try {
     await expect(load).toBeVisible()
     return load
   }
-  // Opening Cell Preview is a shared setting. Select a value in each grid before the first link
-  // opens both drawers. The second must yield its model even if its worker finishes first.
   for (const group of [second, first]) {
     const grid = resultGrid(group), large = gridCell(grid, 0, 0)
     await expect(large).toContainText('<n><n>')
@@ -696,16 +747,72 @@ try {
     await large.hover()
     await expect(large).toHaveAttribute('title', 'Preview cell (Enter)')
   }
+  await gridCell(resultGrid(second), 0, 0).click()
+  await loaded(second)
+  await expect(cellPreview(first)).toHaveCount(0)
   await gridCell(resultGrid(first), 0, 0).click()
   await loaded(first)
   const loadSecond = await paused(second)
+  await checkWidths(cellPreview, 'Resize cell preview', 280)
   await loadSecond.click()
   await loaded(second)
   const resume = await paused(first)
   await resume.click()
   await loaded(first)
   await paused(second)
+  await cellPreview(second).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  await expect(cellPreview(second)).toHaveCount(0)
+  await loaded(first)
   console.log('Cell Preview protects the focused query, pauses its sibling, and loads that cell again on request.')
+
+  // 12. The Messages strip's height is its query's too: beside another query, in its own window and back in a group.
+  await cellPreview(first).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  for (const group of [second, first]) {
+    await editorTextbox(group).focus()
+    await page.keyboard.press('Control+A')
+    await page.keyboard.insertText('-- varia-fake: sets=N1*50 messages=40')
+    await page.keyboard.press('F5')
+    await expect(messagesStrip(group)).toHaveText('Messages · 40 · no errors')
+    if (await messagesStrip(group).getAttribute('aria-expanded') === 'false') await messagesStrip(group).click()
+    await stripValues(group)
+  }
+  const strip = async scope => (await stripSize(scope)).strip
+  const untouched = await strip(second)
+  await dragStrip(first, 20)
+  const chosen = (await stripValues(first)).now
+  expect(chosen).toBeGreaterThan(untouched)
+  expect(await strip(second)).toBe(untouched)
+  // The second is drawn as tabs: its grid keeps its rows of tabs, its header and four rows.
+  await dragStrip(second, 2000)
+  const tabbed = await stripValues(second)
+  expect(tabbed.now).toBe(tabbed.max)
+  await expect(resultTabs(second)).toBeVisible()
+  await expect(gridCell(resultGrid(second), 3, 0)).toBeInViewport({ ratio: 1 })
+  expect(await strip(first)).toBe(chosen)
+  // An empty result needs less room, but the strip leaves its row of tabs to reach the other one.
+  await editorTextbox(second).focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText('-- varia-fake: sets=N1*0,N1*5 messages=41')
+  await page.keyboard.press('F5')
+  await expect(messagesStrip(second)).toHaveText('Messages · 41 · no errors')
+  await messagesSash(second).press('End')
+  await stripValues(second)
+  await expect(resultTab(second, 'Result 2')).toBeInViewport({ ratio: 1 })
+  await editorTextbox(first).focus()
+  const own = await moveQueryToWindow(application, activeDocument(page))
+  own.on('pageerror', error => failures.push(error.message))
+  // A new query window can be too short for a taller strip. This size fits Windows CI's 1024x768 screen, and being the same
+  // everywhere, it leaves the strip the same room on every platform.
+  await popoutSize(own, 900, 660)
+  await enlargeOutput(own)
+  await expect.poll(() => strip(own)).toBe(chosen)
+  await dragStrip(own, 10)
+  expect((await stripValues(own)).now).toBe(chosen + 10)
+  await messagesSash(own).press('ArrowDown')
+  await expect.poll(() => strip(own)).toBe(chosen - 6)
+  await dockQueryPopoutBack(own)
+  await expect.poll(() => strip(editorGroupForDocument(page, { id: firstId }))).toBe(chosen - 6)
+  console.log('Grouped results checks: each query keeps the height of its Messages strip beside another query, in its own window and back in a group.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
 } catch (error) {

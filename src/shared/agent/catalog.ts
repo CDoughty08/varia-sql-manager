@@ -1,5 +1,5 @@
 // SQL Server Agent: msdb's code tables with SSMS's names, the platform gates, the decoding of msdb's integer dates, times
-// and durations, the limits, and the msdb and master procedures the backend may call (docs/agent-plan.md › Catalogue). It
+// and durations, the limits, and the msdb and master procedures the backend may call (docs/sql-server-agent.md › Reference). It
 // is the only declaration of Agent semantics: docs/sql-server-agent.md's reference part is generated from it, and the
 // backend embeds agentCatalogJson() as Agent/agent-catalog.json (a vitest file snapshot keeps that copy in sync), so C#
 // holds no Agent procedure list or bound of its own. Nothing here is registered yet: methods, context keys, commands,
@@ -196,7 +196,7 @@ export interface AgentGate {
   readonly platforms: readonly AgentPlatform[]
   readonly note?: string
 }
-/** One row per feature the platforms differ on (docs/agent-plan.md › Servers and platform gates): the tree, documents and
+/** One row per feature the platforms differ on (docs/sql-server-agent.md › Platform gates): the tree, documents and
  *  menus read these, and nothing hard-codes a platform. AG-1 verifies them, Linux against the CI container and Managed
  *  Instance from Microsoft's documentation. */
 export const agentPlatformGates: { readonly [F in AgentFeature]: AgentGate } = {

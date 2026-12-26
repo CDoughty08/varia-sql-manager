@@ -680,7 +680,7 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   procedure, function, synonym, or table type** shows columns with `PK`/`UK`/`FK`/`IDENTITY` markers, parameters/return
   type, and incoming/outgoing foreign keys; hovering an alias, column, `#temp` table, `@var`, CTE, `@@` global, or
   built-in function shows its resolved schema, type, FK target, or signature.
-- **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, PR #738 discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
+- **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
 - **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build index** / **Refresh index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts.
 - Hover and completion widgets can extend beyond a short query panel within the window; each editor owns its widgets
   across split groups, and menus and dialogs stay above them.
@@ -908,7 +908,7 @@ index ([object-search.md](object-search.md#bigquery)) in the backend's memory th
   identifier (`table`, `view`, `routine`, `model`, `column`, `field`, `cte`, `alias`) inside auto-closed `` `…` ``
   consumes the trailing closing backtick so the caret exits cleanly; accepting a container (`project`, `dataset`) keeps
   the caret inside so `.` chaining continues.
-- **Hover.** 3-level BigQuery hover: hovering a **project** segment shows its PR #738 tier (`Billing`, `★ Starred`, or
+- **Hover.** 3-level BigQuery hover: hovering a **project** segment shows its tier (`Billing`, `★ Starred`, or
   `Discovered`), dataset counts, names-only/memory-cap state, and star/refresh hints; hovering a **dataset** shows its
   location (when known), object counts by kind, and sample objects; hovering a **table** or **view** shows its kind,
   tier, path, rows, size, partitioning, clustering, shards, description, and top-level columns with nested `STRUCT` field

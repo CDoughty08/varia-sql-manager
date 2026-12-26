@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { pullWithRetry } from '../scripts/ci-docker.mjs'
+// @ts-expect-error The workflow entry point is plain JavaScript.
+import { smokeJobs } from '../scripts/ci-result.mjs'
 import { shardBudgetSeconds, shardSuites, smokeSuites, suiteSeconds } from '../scripts/smoke-shards.mjs'
 
 // CI's own contract (docs/ci.md, Layout): validation jobs start together after scope detection, so one run reports every suite it reaches, the
 // smoke suites run in shards that cover test:smoke exactly and stay within their time budget, and every pull request runs
-// every platform in few enough jobs that two runs fit GitHub's concurrency for a public repository. The workflow is plain
+// Linux and Windows (main pushes add macOS) in few enough jobs that two runs fit GitHub's concurrency for a public repository. The workflow is plain
 // YAML in a fixed layout, so its jobs and steps are read by indentation.
 
 interface Step { name: string; id?: string; if?: string; run: string; timeout?: number }
@@ -29,8 +31,9 @@ function jobs(path: string): Map<string, Job> {
       else job.timeout = Number(value)
       continue
     }
-    const axis = /^ {8}(\w+): \[(.*)\]\s*$/.exec(line)
-    if (axis && !step) { job.matrix.set(axis[1], axis[2]); continue }
+    // An axis is a plain list, or a choice by scope whose last alternative is the whole list.
+    const axis = /^ {8}(\w+): (?:\[(.*)\]|\$\{\{ fromJSON\(.* \|\| '\[(.*)\]'\) \}\})\s*$/.exec(line)
+    if (axis && !step) { job.matrix.set(axis[1], axis[2] ?? axis[3]); continue }
     const item = /^ {6}- (.*)$/.exec(line)
     if (item) { step = { name: '', run: '' }; job.steps.push(step); block = undefined }
     const field = /^ {6}(?:- | {2})(name|id|if|run|uses|timeout-minutes): ?(.*)$/.exec(line)
@@ -49,6 +52,7 @@ function jobs(path: string): Map<string, Job> {
 const smoke = (step: Step) => !step.run.includes('--has-suite') && /test:smoke|-smoke\.mjs|smoke-shards\.mjs/.test(step.run)
 const bench = (step: Step) => /npm run bench|check-bench/.test(step.run)
 const runAlways = "needs.scope.outputs.mode == 'full'"
+const matrixSize = (job: Job) => [...job.matrix.values()].reduce((product, axis) => product * axis.split(',').length, 1)
 const liveGroups = Number(/CiGroups = (\d+);/.exec(readFileSync('backend/Varia.Backend.Tests/LiveGroups.cs', 'utf8'))?.[1])
 
 describe('CI workflow', () => {
@@ -71,14 +75,19 @@ describe('CI workflow', () => {
     expect(workflow.get('check')!.steps.find(step => step.run.trim() === 'npm run check')?.id).toBe('check')
     const live = workflow.get('live')!
     expect(live.matrix.get('slot')!.split(', ').map(Number)).toEqual([1, 2])
+    expect(readFileSync('.github/workflows/ci.yml', 'utf8')).toContain("\n        slot: ${{ fromJSON(needs.scope.outputs.dotnet == 'false' && '[1]' || '[1, 2]') }}\n")
     const liveTest = live.steps.find(step => step.id === 'test')!
     expect(liveTest.run).toContain(`--live-group 1/${liveGroups}`)
     expect(liveTest.run).toContain(`ci-live-pair.mjs 2/${liveGroups}@1433 3/${liveGroups}@1434`)
     for (const suite of ['tests/*-live.test.ts', 'kerberos-live']) expect(live.steps.find(step => step.run.includes(suite))?.if).toBe('matrix.slot == 1 && (success() || failure())')
     // BigQuery's emulator checks ride in live slot 1, with no job of their own, against the emulator pinned by digest.
     const emulator = live.steps.find(step => step.run.includes('--bigquery-emulator-live'))!
-    expect(emulator.if?.startsWith('matrix.slot == 1 && (success() || failure())')).toBe(true)
+    expect(emulator.if?.startsWith("matrix.slot == 1 && needs.scope.outputs.dotnet != 'false' && (success() || failure())")).toBe(true)
     expect(live.steps.some(step => step.run.includes('node scripts/ci-docker.mjs start-bigquery --detach'))).toBe(true)
+    // A change the .NET checks cannot see leaves out only them: the live vitest suites and Kerberos above still run, and so
+    // does every job except smoke when it cannot see the change either (scripts/ci-scope.mjs).
+    expect(liveTest.if).toBe("needs.scope.outputs.dotnet != 'false'")
+    expect(live.steps.find(step => step.run.includes('--sql-language-live'))?.if).toContain("needs.scope.outputs.dotnet != 'false'")
     expect(emulator.run).toContain('node scripts/ci-docker.mjs wait-bigquery')
     const dockerScript = readFileSync('scripts/ci-docker.mjs', 'utf8')
     expect(dockerScript).toMatch(/ghcr\.io\/goccy\/bigquery-emulator@sha256:[\da-f]{64}/)
@@ -108,7 +117,11 @@ describe('CI workflow', () => {
     expect(yaml).toContain('options: [none, docs, dialogs, results, tail, all, activity]')
     expect(docs.needs).toBe('scope')
     expect(docs.if).toBe("needs.scope.outputs.mode == 'docs'")
-    expect(docs.steps.map(step => step.run).filter(Boolean)).toEqual(['npm ci --ignore-scripts --no-audit --no-fund', "npx vitest run --exclude tests/backend-sidecar.test.ts --exclude 'tests/*-live.test.ts'"])
+    // Vitest splits the files among the shards, so the matrix must run every shard its command counts, or tests go missing.
+    const shards = docs.matrix.get('shard')!.split(', ').map(Number)
+    expect(shards).toEqual([1, 2, 3])
+    expect(docs.name).toBe(`Documentation checks (\${{ matrix.shard }}/${shards.length})`)
+    expect(docs.steps.map(step => step.run).filter(Boolean)).toEqual(['npm ci --ignore-scripts --no-audit --no-fund', `npx vitest run --exclude tests/backend-sidecar.test.ts --exclude 'tests/*-live.test.ts' --shard \${{ matrix.shard }}/${shards.length}`])
     expect(result.if).toBe('always()')
     expect(result.needs).toBe('[scope, docs, check, live, smoke-linux, smoke-windows, bench-linux, regressions]')
     expect(result.steps.some(step => step.run === 'node scripts/ci-result.mjs')).toBe(true)
@@ -137,6 +150,14 @@ describe('CI workflow', () => {
     const later = linux.slice(first + 1).filter(smoke)
     expect(later.length).toBeGreaterThan(0)
     for (const step of later) expect(step.if, step.name).toMatch(/\(success\(\) \|\| failure\(\)\) && steps\.build\.outcome == 'success' && steps\.display\.outcome == 'success'/)
+  })
+  it('runs the .NET analyzers in the Checks only', () => {
+    const yaml = readFileSync('.github/workflows/ci.yml', 'utf8')
+    for (const [name, lines] of yaml.slice(yaml.indexOf('\njobs:')).split(/\n {2}(?=[a-z][\w-]*:\n)/).slice(1).map(job => [job.slice(0, job.indexOf(':')), job] as const)) {
+      if (!/build:smoke|dotnet build/.test(lines)) continue
+      expect(lines.includes("\n      RunAnalyzers: 'false'\n"), name).toBe(true)
+    }
+    expect(yaml.slice(yaml.indexOf('\n  check:\n'), yaml.indexOf('\n  live:\n'))).not.toContain('RunAnalyzers')
   })
   it("leaves every job room for its timed steps, so a step's own limit is the one that ends it", () => {
     for (const [name, job] of own) {
@@ -171,15 +192,18 @@ describe('CI workflow', () => {
     expect(matrix).toContain("MSSQL_AGENT_ENABLED: 'true'")
     expect(matrix).toContain("VARIA_TEST_SQL_AGENT: '1'")
   })
-  it('runs every platform on every code-changing pull request, drafts included, in at most 12 validation jobs', () => {
+  it('runs Linux and Windows on every code-changing pull request, drafts included, and macOS on main, in at most 12 validation jobs', () => {
     expect([...workflow.values()].map(job => job.if ?? '').filter(condition => /draft/.test(condition))).toEqual([])
-    for (const [name, job] of own) expect(job.if, name).toBe(runAlways)
-    const pullRequest = own.filter(([, job]) => job.if === runAlways)
+    // Smoke sits out only a change that cannot reach it (scripts/ci-scope.mjs).
+    for (const [name, job] of own) expect(job.if, name).toBe(smokeJobs.includes(name) ? runAlways + " && needs.scope.outputs.smoke != 'false'" : runAlways)
+    const pullRequest = own
     const platforms = new Set(pullRequest.flatMap(([, job]) => job.runsOn === '${{ matrix.os }}' ? job.matrix.get('os')!.split(', ') : [job.runsOn!]))
     expect([...platforms].sort()).toEqual(['macos-latest', 'ubuntu-24.04', 'windows-latest'])
+    // Only a pull request leaves macOS out. The main push runs it, and the release gate needs that run's CI result.
+    const excludes = [...readFileSync('.github/workflows/ci.yml', 'utf8').matchAll(/\n {8}exclude:\n((?: {10}.*\n)+)/g)].map(match => match[1])
+    expect(excludes).toEqual(["          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}\n"])
     // Three smoke shards per platform and two live jobs (groups 2/3 & 3/3 side by side) stay well below GitHub's 20-job cap.
-    const size = (job: Job) => [...job.matrix.values()].reduce((product, axis) => product * axis.split(',').length, 1)
-    expect(pullRequest.reduce((sum, [, job]) => sum + size(job), 0)).toBeLessThanOrEqual(12)
+    expect(pullRequest.reduce((sum, [, job]) => sum + matrixSize(job), 0)).toBeLessThanOrEqual(12)
     // Linux repeats at 1024x768 only on main: the Windows shards run those suites at that size on every pull request.
     for (const step of workflow.get('smoke-linux')!.steps.filter(step => /1024x768x24/.test(step.run))) expect(step.if, step.name).toMatch(/github\.event_name == 'push'/)
   })
@@ -235,11 +259,11 @@ describe('CI workflow', () => {
   it('type-checks on Linux in every full run, scopes Windows/macOS Check to OS-sensitive checks, and states its job count truly', () => {
     const yaml = readFileSync('.github/workflows/ci.yml', 'utf8')
     // Windows and macOS skip tsc and electron-vite build and run the OS-sensitive Vitest/.NET scope; Linux proves the full set.
-    expect(yaml).toContain("VARIA_CHECK_SKIP: ${{ matrix.os != 'ubuntu-24.04' && 'typecheck,build' || '' }}")
+    expect(yaml).toContain("VARIA_CHECK_SKIP: ${{ matrix.os != 'ubuntu-24.04' && 'typecheck,build' || '' }}${{ needs.scope.outputs.dotnet == 'false' && ',dotnet' || '' }}\n")
     expect(yaml).toContain("VARIA_CHECK_SCOPE: ${{ matrix.os != 'ubuntu-24.04' && 'os' || '' }}")
     expect(workflow.get('check')!.matrix.get('os')!.split(', ')).toContain('ubuntu-24.04')
-    const size = (job: Job) => [...job.matrix.values()].reduce((product, axis) => product * axis.split(',').length, 1)
-    const count = own.filter(([, job]) => job.if === runAlways).reduce((sum, [, job]) => sum + size(job), 0)
+    // A pull request leaves out the one macOS job.
+    const count = own.reduce((sum, [, job]) => sum + matrixSize(job), 0) - 1
     expect(yaml).toContain(`runs ${count + 2} jobs: ${count} validation jobs plus scope and result.`)
   })
   it('retries transient Docker pulls and surfaces persistent failures', async () => {

@@ -7,7 +7,7 @@ using Varia.Backend.Explorer;
 
 namespace Varia.Backend.Actions;
 
-/// <summary>SQL Server Agent schedules (AG-6c, docs/agent-plan.md › Schedules). The describe <c>agentSchedules</c> on the SQL Server Agent node
+/// <summary>SQL Server Agent schedules (docs/sql-server-agent.md › Schedules document). The describe <c>agentSchedules</c> on the SQL Server Agent node
 /// reads the schedules the login may see with their owners and versions, the jobs, which job uses which (sysadmin) and each job's usual
 /// duration; with a schedule id it reads only that schedule's jobs. The action <c>agentSchedule</c> is the Schedules document's and New ›
 /// Schedule…'s save (<see cref="AgentSql.ScheduleSave"/>); the job document's Schedules section saves with its job

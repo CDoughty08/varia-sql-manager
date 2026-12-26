@@ -269,8 +269,8 @@ keys it uses are listed below.
 | Filter for Duplicate Rows (not in the palette) | `output.filterDuplicateRows` | — | — | — | Always | Query Output context menu › Filter › Filter for Duplicate Rows |
 | Keep Selected Rows (not in the palette) | `output.keepSelectedRows` | — | — | — | Always | Query Output context menu › Filter › Keep Selected Rows |
 | Clear Filters (not in the palette) | `output.clearFilters` | Ctrl+Shift+L (`outputGridFocus`) | Ctrl+Shift+L (`outputGridFocus`) | ⇧⌘L (`outputGridFocus`) | Always | Query Output context menu › Filter › Clear Filters |
-| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | Always; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Characters |
-| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | Always; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Bytes |
+| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Characters |
+| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Bytes |
 | Highlight Rows (not in the palette) | `output.highlightRows` | Ctrl+Shift+H (`outputGridFocus`) | Ctrl+Shift+H (`outputGridFocus`) | ⇧⌘H (`outputGridFocus`) | Always | — |
 | Highlight Rows Yellow (not in the palette) | `output.highlightYellow` | — | — | — | Always | Query Output context menu › Highlight › Yellow |
 | Highlight Rows Green (not in the palette) | `output.highlightGreen` | — | — | — | Always | Query Output context menu › Highlight › Green |
@@ -302,18 +302,18 @@ keys it uses are listed below.
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
 | Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
-| Show Cell Preview | `output.toggleCellPreview` | — | — | — | Always; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
-| Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | Always | Cell preview context menu › Close Cell Preview |
+| Show Cell Preview | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
+| Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | `activeDocumentIsQuery` | Cell preview context menu › Close Cell Preview |
 | Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |
 | Cell Preview: Move to Left (not in the palette) | `output.moveCellPreviewLeft` | — | — | — | Always | Cell preview context menu › Move to Left |
 | Cell Preview: Move to Right (not in the palette) | `output.moveCellPreviewRight` | — | — | — | Always | Cell preview context menu › Move to Right |
-| Show Column Profile | `output.toggleColumnProfile` | — | — | — | Always; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
-| Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | Always | Column profile context menu › Close Column Profile |
-| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | Always; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
+| Show Column Profile | `output.toggleColumnProfile` | — | — | — | `activeDocumentIsQuery`; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
+| Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | `activeDocumentIsQuery` | Column profile context menu › Close Column Profile |
+| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | `activeDocumentIsQuery`; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
 | Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile on Left |
 | Column Profile: Move to Left (not in the palette) | `output.moveProfileLeft` | — | — | — | Always | Column profile context menu › Move to Left |
 | Column Profile: Move to Right (not in the palette) | `output.moveProfileRight` | — | — | — | Always | Column profile context menu › Move to Right |
-| Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | Always; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
+| Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | `activeDocumentIsQuery`; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
 | Next Result | `output.nextResult` | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | ⌃⌥⇟ | `hasResultSets` | — |
 | Previous Result | `output.previousResult` | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | ⌃⌥⇞ | `hasResultSets` | — |
 | Go to Result 1 | `output.goToResult1` | Ctrl+1 (`resultsFocus && multipleResults`) | Ctrl+1 (`resultsFocus && multipleResults`) | ⌘1 (`resultsFocus && multipleResults`) | `hasResults` | — |
@@ -328,7 +328,7 @@ keys it uses are listed below.
 | Next Result View | `output.nextResultView` | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | ⌃⌥⇧⇟ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
-| Show Row Size in Results | `output.toggleRowSize` | — | — | — | Always; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Show Row Size in Results | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
 | Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
@@ -1123,7 +1123,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **N**ew Login… | `explorer.newLogin` | `((explorerNode == 'folder' && explorerFolder == 'logins') \|\| explorerNode == 'login') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Operator… | `agent.newOperator` | `((explorerNode == 'folder' && explorerFolder == 'agentOperators') \|\| explorerNode == 'agentOperator') && !explorerServerLost` |
 | `0_new` | **N**ew Proxy… | `agent.newProxy` | `((explorerNode == 'folder' && (explorerFolder == 'agentProxies' \|\| explorerFolder == 'agentUnassignedProxies')) \|\| explorerNode == 'agentProxySubsystem' \|\| explorerNode == 'agentProxy') && !explorerServerLost` |
-| `0_new` | Add **R**ecommended Alerts… | `agent.addRecommendedAlerts` | `explorerNode == 'folder' && explorerFolder == 'agentAlerts' && agentRole == 'sysadmin' && !explorerServerLost` |
+| `0_new` | Add **R**ecommended Alerts… | `agent.addRecommendedAlerts` | `explorerNode == 'folder' && explorerFolder == 'agentAlerts' && !explorerServerLost` |
 | `0_new` | **A**ttach… | `explorer.attachDatabase` | `explorerActionAttach != '' && explorerNode == 'folder'` |
 | `0_new` | Crea**t**e Catalog… | `explorer.createCatalog` | `explorerNode == 'folder' && explorerFolder == 'integrationServicesCatalogs' && !explorerServerLost` |
 | `0_new` | **C**reate Job Like This… | `agent.createJobLike` | `explorerNode == 'agentJob' && !explorerServerLost` |
@@ -1217,8 +1217,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_security` | **L**ogin… | `explorer.newLoginOnSecurity` | `explorerFolder == 'serverSecurity' && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `1_table` | **T**able… | `explorer.newTable` | `explorerFolder == 'tables'` |
 | `2_agent` | **J**ob… | `agent.newJobOnAgent` | `explorerNode == 'agent' && !explorerServerLost` |
-| `2_agent` | **A**lert… | `agent.newAlertOnAgent` | `explorerNode == 'agent' && agentRole == 'sysadmin' && explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost` |
-| `2_agent` | **O**perator… | `agent.newOperatorOnAgent` | `explorerNode == 'agent' && agentRole == 'sysadmin' && !explorerServerLost` |
+| `2_agent` | **A**lert… | `agent.newAlertOnAgent` | `explorerNode == 'agent' && explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost` |
+| `2_agent` | **O**perator… | `agent.newOperatorOnAgent` | `explorerNode == 'agent' && !explorerServerLost` |
 | `2_agent` | **P**roxy… | `agent.newProxyOnAgent` | `explorerNode == 'agent' && explorerServerEngine == 'box'` |
 | `2_agent` | **S**chedule… | `agent.newSchedule` | `explorerNode == 'agent' && !explorerServerLost` |
 
@@ -1427,8 +1427,8 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid'` |
-| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid'` |
+| `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
+| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
 
@@ -1839,7 +1839,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (261)
+## Context keys (259)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2020,7 +2020,6 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerSelectionModifiable` | boolean | state | The selected Object Explorer node offers Modify: a T-SQL stored procedure, function, or trigger. |
 | `explorerSelectionPeekable` | boolean | state | The selected Object Explorer node is of a kind Peek describes (`peekKinds` in `src/shared/explorer/peek.ts` or `bigQueryPropertyKinds` in `src/shared/bigquery/objects.ts`). |
 | `explorerSelectionDependencies` | boolean | state | The selected Object Explorer node offers View Dependencies (`dependencyKinds` in `src/shared/explorer/dependencies.ts`). |
-| `explorerSelectionAgentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | state | The login's SQL Server Agent role on the server of the selected Object Explorer node, when that node is an Agent node (`agentRoleOf` in `src/shared/agent/profile.ts`): 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' while `agent.profile` is being read, or 'profileFailed' when it failed; '' for any other node. Keep it out of keybinding `when` clauses. |
 | `explorerActionSelectTop` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Select Top 1000 Rows: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerActionRename` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Rename: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerActionDelete` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Delete: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
@@ -2069,7 +2068,6 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
 | `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
 | `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
-| `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |
 | `outputGridBare` | boolean | target | The menu is for a results grid drawn bare (Peek's rows): Pivot, Compare and the close commands are not offered for it. |

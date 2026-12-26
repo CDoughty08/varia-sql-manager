@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -13,6 +13,7 @@ import { testCipher, type SecretCipher } from '../src/main/secret-cipher'
 import { validateRequest } from '../src/main/validation'
 import type { ConnectionInfo, ConnectionOptions } from '../src/shared/contracts'
 import { connectionTargetOptions, type ConnectionCredentialReference } from '../src/shared/connection-targets'
+import { heavyTimeout } from './fixtures/work-meter'
 
 const marker = 'correct-horse-marker'
 const stablePrincipal = 'sid:01020304'
@@ -581,16 +582,26 @@ describe('remembered password requests', () => {
     expect((await savedPasswords.load()).ids).toEqual([other])
   })
   it('warns only about a password it was asked and able to remember, and drops the password of an entry history pruned', async () => {
-    const { request, remembered, savedPasswords } = await setup()
+    const { directory, connections, request, remembered, savedPasswords } = await setup()
     const { settled } = await request('connections.connect', { ...options, authentication: 'windows' }, { remember: true }, () => ({ ok: true, value: info() }))
     expect(settled.ok && (settled.value as ConnectionInfo).historyWarning).toBeUndefined()
     const first = await remembered({ ...options, database: 'db0' })
-    // 30 newer connections push the first out of Recent Connections.
-    for (let index = 1; index <= 30; index++) await remembered({ ...options, database: 'db' + index })
-    const ids = (await savedPasswords.load()).ids
-    expect(ids).toHaveLength(30)
-    expect(ids).not.toContain(first)
-  })
+    const kept = await remembered({ ...options, database: 'kept' })
+    expect((await savedPasswords.load()).ids.sort()).toEqual([first, kept].sort())
+    // Fill Recent Connections to its 30 in one write (30 connects take many flushed writes, too slow on a busy Windows
+    // disk); the next connection then pushes the first out.
+    const { library } = await connections.load()
+    const from = Date.parse(library.profiles.find(profile => profile.id === kept)!.lastConnected!)
+    const recent = library.profiles.filter(profile => profile.id === first || profile.id === kept)
+    const filler = Array.from({ length: 28 }, (_, index) => ({ ...recent[0], id: randomUUID(), options: { ...recent[0].options, database: 'filler' + index }, lastConnected: new Date(from + index + 1).toISOString() }))
+    await writeFile(join(directory, 'connections.json'), JSON.stringify({ ...library, profiles: [...recent, ...filler] }))
+    expect((await connections.load()).library.profiles).toHaveLength(30)
+    const added = await remembered({ ...options, database: 'added' })
+    const { profiles } = (await connections.load()).library
+    expect(profiles).toHaveLength(30)
+    expect(profiles.map(profile => profile.id)).not.toContain(first)
+    expect((await savedPasswords.load()).ids.sort()).toEqual([kept, added].sort())
+  }, heavyTimeout)
   it('keeps a password it cannot decrypt, failing the request as a value', async () => {
     let deny = false
     const real = testCipher()

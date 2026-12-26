@@ -290,8 +290,6 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerNodePinned: target?.kind === 'explorer' && !!target.node?.pinned,
     explorerPinnedFolder: target?.kind === 'explorer' && !!target.node?.pinnedFolder,
     explorerConnectionFolder: target?.kind === 'explorer' && !!target.node?.connectionFolder,
-    // No Agent node is served before AG-1 (docs/agent-plan.md › Object Explorer).
-    agentRole: '',
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),
     outputGridBare: target?.kind === 'output' && target.view === 'grid' && !!target.bare,
@@ -333,6 +331,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
  * for the focused grid's (a Peek card's grid belongs to no query tab).
  */
 export function argsFor(target: MenuTarget): CommandArgs {
+  if (target.kind === 'columnProfile' || target.kind === 'cellPreview') return { tabId: target.tabId }
   // The toolbar’s menu captures its focused entry and check marks when opened.
   if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined

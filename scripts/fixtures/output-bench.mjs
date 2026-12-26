@@ -295,7 +295,7 @@ export async function measureFoldedOutput(page) {
     const jumps = (await simultaneous(page, [id])).flat()
     expect(jumps).toHaveLength(40)
     expect(await checkRail()).toBe(width)
-    // Restore the saved settings before the optional live run reuses the profile.
+    // Restore this query's output before the optional live run.
     await outputPosition(output).click()
     await expect(outputSash(output)).toHaveAttribute('aria-orientation', 'horizontal')
     await toggle('Pivot').click()
@@ -357,10 +357,13 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
   }
   await segment('profiles in two windows')
   for (const id of ids) await execute(page, id, sql)
-  await moreResultsTools(last).click()
-  await resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Column Profile', exact: true }).click()
-  for (const output of outputs) {
+  const openProfile = async output => {
+    await moreResultsTools(output).click()
+    await resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Column Profile', exact: true }).click()
     await expect(columnProfile(output)).toBeVisible()
+  }
+  for (const output of outputs) {
+    await openProfile(output)
     await usable(output)
   }
   const profileSamples = []
@@ -372,6 +375,7 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
     await expect(host(page, one)).toHaveCount(0)
     const fifth = await documentTabId(activeDocument(page))
     await execute(page, fifth, sql)
+    await openProfile(pane(page, fifth))
     await segment('open query window')
     const child = await moveQueryToWindow(app, activeDocument(page))
     // Smoke windows can start hidden. A throttled child takes seconds for the same frames.
@@ -418,8 +422,10 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
     for (const id of ids) await showOutput(host(page, id)).click()
     for (const id of ids) await execute(page, id, sql)
   }
-  await columnProfile(outputs[0]).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
-  await expect(columnProfile(outputs[0])).toHaveCount(0)
+  for (const output of outputs) {
+    await columnProfile(output).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
+    await expect(columnProfile(output)).toHaveCount(0)
+  }
   await settle(page)
   if (stress) {
     await segment('sixteen visible query outputs')

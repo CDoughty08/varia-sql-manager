@@ -9,11 +9,11 @@ import { basename, join, resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-rows.mjs'
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
-import { enlargeOutput, pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
+import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
-  jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
+  jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
@@ -360,7 +360,9 @@ try {
       await expect.poll(loadingInView).toBe(0)
       expect(await rowHeaderAtLeft()).toBe(true)
       expect(await stickyInRows()).toBe(0)
-    }, async () => framesOver((await stats()).frames, 16))
+      // These 12 to 16 frames are too few for a percentile: their p95 is the slowest one, 21 ms on a busy runner. This catches a
+      // frame far slower than that; bench:grid holds the 16 ms limit over 60 jumps (grid.x1.jumpFrameP95Ms).
+    }, async () => framesOver((await stats()).frames, 40))
     const wide = await stats()
     console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}.`)
     expect(wide.nodes).toBeLessThanOrEqual(4000)
@@ -558,7 +560,7 @@ try {
   await expect.poll(async () => (await heights())[1]).toBeGreaterThan(before)
   // Beside a collapsed set the splitter only divides: it has no value, takes no focus, and a drag moves nothing.
   await expect(resultSplitters(page)).toHaveCount(0)
-  const divider = outputPane(page).getByRole('separator')
+  const divider = outputPane(page).locator(part.resultStack).getByRole('separator')
   await expect(divider).toHaveCount(1)
   await expect(divider).not.toHaveAttribute('tabindex', /./)
   const collapsedHeights = await heights(), line = await divider.boundingBox()
@@ -801,7 +803,82 @@ try {
   await enlargeOutput(page)
   console.log('Results checks: at the default split the Messages strip yields to the grids and shows the first error in its line.')
 
-  // 4d. Discard results after execution: while it is on the status bar says so, and its item opens Options on the setting.
+  // 4d. The divider over an open strip: it takes no room, resizes the strip past the 40 % it takes by itself while the grid
+  // keeps its header and four rows, and gives the height back to the strip on a double-click. The height stays with the
+  // query through closing the strip, other views, reruns and a pane too short for it.
+  {
+    const strip = async () => (await stripSize(page)).strip
+    const longLog = '-- varia-fake: sets=N1*50 messages=40'
+    await run(longLog)
+    await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
+    const automatic = await strip()
+    expect((await stripValues(page)).now).toBe(automatic)
+    expect(await messagesStrip(page).evaluate(line => line.offsetTop)).toBe(0)
+    // The divider's 1 px line covers the strip's top border: its 5 px start 2 px above it.
+    expect(await messagesSash(page).evaluate(sash => sash.getBoundingClientRect().top - sash.parentElement.getBoundingClientRect().top)).toBeCloseTo(-2, 1)
+    const logLines = () => messageLines(page).evaluateAll(lines => lines.filter(line => line.textContent.trim()).length)
+    const fewLines = await logLines()
+    await dragStrip(page, 2000)
+    const tall = await stripValues(page)
+    expect(tall.now).toBe(tall.max)
+    expect(tall.now).toBeGreaterThan((await stripSize(page)).view * 0.4 + 16)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
+    expect(await inView(messagesStrip(page))).toBe(true)
+    await expect.poll(logLines).toBeGreaterThan(fewLines)
+    await messagesSash(page).focus()
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(strip).toBe(tall.now - 16)
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect.poll(strip).toBe(tall.now - 64)
+    const chosen = await strip()
+    await messagesStrip(page).click()
+    await expect(messagesSash(page)).toHaveCount(0)
+    await expect.poll(strip).toBeLessThan(tall.min)
+    await messagesStrip(page).click()
+    await expect.poll(strip).toBe(chosen)
+    await outputTab(/^Messages/).click()
+    await outputTab(/^Results/).click()
+    await expect.poll(strip).toBe(chosen)
+    await run(longLog)
+    await expect.poll(strip).toBe(chosen)
+    for (const scheme of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme: scheme, forcedColors: scheme === 'light' ? 'active' : null })
+      await messagesSash(page).focus()
+      await page.screenshot({ path: resolve('artifacts', `results-strip-${scheme === 'light' ? 'contrast' : 'focus'}.png`) })
+    }
+    // High contrast draws the divider in the system's colours.
+    expect(await messagesSash(page).evaluate(sash => getComputedStyle(sash, '::after').backgroundColor)).toBe(await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('i'))
+      probe.style.cssText = 'forced-color-adjust: none; color: Highlight'
+      const color = getComputedStyle(probe).color
+      probe.remove()
+      return color
+    }))
+    await page.emulateMedia({ colorScheme: null, forcedColors: null })
+    // A pane with less room shows less of it, still over a usable grid, and gives the height back with the room.
+    // This much still fits the grid and a few lines: in less, a strip the user did not open in this run closes.
+    await sizeOutput(page, 336)
+    await expect.poll(strip).toBeLessThan(chosen)
+    await stripValues(page)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
+    await enlargeOutput(page)
+    await expect.poll(strip).toBe(chosen)
+    // Several results: the stack may shrink to its tallest set and scroll to the others.
+    await run('-- varia-fake: sets=N1*50,N1*50,N1*50 messages=40')
+    if (await messagesStrip(page).getAttribute('aria-expanded') === 'false') await messagesStrip(page).click()
+    await dragStrip(page, 2000)
+    await stripValues(page)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
+    await messagesSash(page).dblclick()
+    await expect.poll(strip).toBe(automatic)
+    await stripValues(page)
+    // Later runs start with it closed again, as before this step.
+    await messagesStrip(page).click()
+    await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'false')
+    console.log('Results checks: the divider over the Messages strip resizes it by pointer and keyboard, keeps the grid usable, and its height stays with the query.')
+  }
+
+  // 4e. Discard results after execution: while it is on the status bar says so, and its item opens Options on the setting.
   // A run keeps no set, and the Results view says why, with the one step that turns it off; the next run keeps its rows.
   const discardItem = () => statusBar(page).getByRole('button', { name: 'Results discarded', exact: true })
   await expect(discardItem()).toHaveCount(0)
@@ -2172,9 +2249,7 @@ try {
   // The width is one for both sides, and the panel kept its cards through the move.
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await expect(columnProfile(page)).toContainText('100 rows')
-  // Remembered: closed and opened again, it has the width (a width still waiting to be saved when it closes is saved then,
-  // tests/column-profile-panel.test.ts); a double-click on the sash
-  // goes back to 300 px, so later steps see the default.
+  // The query keeps the width when the panel closes. Double-clicking the sash restores the Options default.
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await show('Profile').click()

@@ -155,7 +155,7 @@ export interface ContextInputs {
   readonly resultsWhitespace?: SettingsValues['queryResults.grid.whitespace']
   /** How sorted grids order text (queryResults.grid.sortText); without it, its keys are false. */
   readonly resultsSortText?: SettingsValues['queryResults.grid.sortText']
-  /** Whether the column profile panel and the row-size bar show (queryResults.grid.columnProfile, queryResults.grid.rowSize). */
+  /** Options defaults for the active query's Results controls. */
   readonly resultsColumnProfile?: boolean
   /** queryResults.grid.cellPreview. */
   readonly resultsCellPreview?: boolean
@@ -242,6 +242,9 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     return isConnectionLive(document.connectionId)
   }
   const output = active && isQueryDocument(active) ? inputs.output?.get(active.id) : undefined
+  const grid = inputs.activeWorkspace === 'ssis' ? undefined : output?.grid
+  const resultsWhitespace = grid?.whitespace ?? inputs.resultsWhitespace
+  const resultsSortText = grid?.sortText ?? inputs.resultsSortText
   const activeConnection = active?.connectionId ? connections.find(connection => connection.id === active.connectionId) : undefined
   const rememberedConnection = activeConnection ?? (active?.targetId ? connections.find(connection => connection.targetId === active.targetId) : undefined)
   const designer = active ? inputs.designer?.byDocument[active.id] : undefined, monitor = active ? inputs.activity?.byDocument[active.id] : undefined
@@ -260,10 +263,12 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     ...focus, textInputFocus: focus.editorTextFocus || focus.inputFocus || focus.peekEditorFocus,
     quickInputVisible: inputs.quickInputVisible, activeWorkspace: effectiveWorkspace, ssisStudioEnabled: inputs.ssisStudioEnabled ?? true, ssisSolutionOpen: !!inputs.ssisSolutionOpen, ssisWorkspaceTrusted: !!inputs.ssisWorkspaceTrusted, backendStatus: inputs.backendStatus, backendReady: inputs.backendStatus === 'ready', editorWordWrap: inputs.wordWrap,
     editorWhitespace: !!inputs.whitespace, editorLineNumbers: !!inputs.lineNumbers,
-    resultsWhitespaceSpaces: inputs.resultsWhitespace === 'spaces', resultsWhitespaceAll: inputs.resultsWhitespace === 'all',
-    resultsSortTextChars: inputs.resultsSortText === 'chars', resultsSortTextBytes: inputs.resultsSortText === 'bytes',
-    resultsCellPreview: !!inputs.resultsCellPreview, resultsCellPreviewLeft: inputs.resultsCellPreviewPosition === 'left',
-    resultsColumnProfile: !!inputs.resultsColumnProfile, resultsProfileSelectedOnly: !!inputs.resultsProfileSelectedOnly, resultsProfileLeft: inputs.resultsProfilePosition === 'left', resultsRowSize: !!inputs.resultsRowSize, resultsTabs: inputs.resultsLayout === 'tabs', resultsGridTransposed: !!active && !!inputs.resultsTurned?.[active.id],
+    resultsWhitespaceSpaces: resultsWhitespace === 'spaces', resultsWhitespaceAll: resultsWhitespace === 'all',
+    resultsSortTextChars: resultsSortText === 'chars', resultsSortTextBytes: resultsSortText === 'bytes',
+    resultsCellPreview: grid?.cellPreview ?? !!inputs.resultsCellPreview, resultsCellPreviewLeft: inputs.resultsCellPreviewPosition === 'left',
+    resultsColumnProfile: grid?.columnProfile ?? !!inputs.resultsColumnProfile, resultsProfileLeft: inputs.resultsProfilePosition === 'left',
+    resultsProfileSelectedOnly: grid?.columnProfileSelectedOnly ?? !!inputs.resultsProfileSelectedOnly, resultsRowSize: grid?.rowSize ?? !!inputs.resultsRowSize,
+    resultsTabs: (grid?.layout ?? inputs.resultsLayout) === 'tabs', resultsGridTransposed: !!active && !!inputs.resultsTurned?.[active.id],
     resultsGridComparison: !!active && !!inputs.resultsComparing?.[active.id], comparisonInputsOpen: !!active && !!inputs.resultsComparing?.[active.id]?.inputsOpen,
     comparisonExactText: !!active && !!inputs.comparisonToggles?.[active.id]?.exact, comparisonOneRow: !!active && !!inputs.comparisonToggles?.[active.id]?.oneRow, comparisonChangesOnly: !!active && !!inputs.comparisonToggles?.[active.id]?.changesOnly,
     comparisonRowHasPartner: !!active && !!inputs.comparisonToggles?.[active.id]?.partner,

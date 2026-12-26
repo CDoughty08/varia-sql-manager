@@ -496,7 +496,7 @@ managed identity cache; Azure.Identity credentials), never on disk or IPC.
 - Authority hosts and resources the server names must be on an allowlist (public, US Government and China clouds; SQL
   audiences) before any token is requested. It does not limit which server receives the token: as in SSMS, silent modes (cached MFA, Integrated,
   Managed Identity, Default) send it to the named server with no prompt, so a hostile server could replay it until it
-  expires (60 to 90 minutes). Main does not gate this, by the owner's decision.
+  expires (60 to 90 minutes). Main does not gate this.
 - Every connect and Load databases gives up its open as soon as its token is cancelled, so Stop answers at once.
 
 **Cancellation channels.** Cancellable requests carry a renderer `requestId`; main maps it to its REQUEST frame and a

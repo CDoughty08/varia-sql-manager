@@ -47,6 +47,8 @@ function host(patch: Partial<JobHostDeps> = {}) {
   return { jobs: new ResultsJobHost(deps), ...fake, clipboard, progress, dialog, tick: (ms: number) => { now += ms } }
 }
 const settle = () => new Promise(resolve => setImmediate(resolve))
+/** The fake backend is a real process: on a busy CI runner its first file or event can take longer than expect.poll's default second. */
+const busy = { timeout: 10_000 }
 
 describe('ResultsJobHost copy', () => {
   it('rejects invalid requests and results the renderer does not own', async () => {
@@ -483,10 +485,10 @@ describe('ResultsJobHost over the fake backend', () => {
     await writeFile(join(control, 'hold', 'results.export'), '')
     const request = saveRequest({ resultId: set.resultId, format: 'json' })
     const saving = jobs.save(request)
-    await expect.poll(async () => (await readdir(control)).some(name => name.endsWith('.tmp'))).toBe(true)
+    await expect.poll(async () => (await readdir(control)).some(name => name.endsWith('.tmp')), busy).toBe(true)
     expect(jobs.cancel(request.jobId)).toEqual({ cancelled: true })
     expect(await failure(saving)).toMatchObject({ code: 'CANCELLED' })
-    await expect.poll(async () => (await readdir(control)).filter(name => name.endsWith('.tmp') || name === 'held.json')).toEqual([])
+    await expect.poll(async () => (await readdir(control)).filter(name => name.endsWith('.tmp') || name === 'held.json'), busy).toEqual([])
     expect(existsSync(target)).toBe(false)
   })
   it('removes the temporary file of a save whose backend stopped before it could', async () => {
@@ -496,12 +498,12 @@ describe('ResultsJobHost over the fake backend', () => {
     await mkdir(join(control, 'hold'), { recursive: true })
     await writeFile(join(control, 'hold', 'results.export'), '')
     const saving = jobs.save(saveRequest({ resultId: set.resultId }))
-    await expect.poll(async () => (await readdir(control)).some(name => name.endsWith('.tmp'))).toBe(true)
+    await expect.poll(async () => (await readdir(control)).some(name => name.endsWith('.tmp')), busy).toBe(true)
     // The fake backend exits at once on stdin EOF, as a killed one would, without removing its file.
     const failed = failure(saving)
     await supervisor.restart('manual')
     expect(await failed).toMatchObject({ code: 'BACKEND_LOST' })
-    await expect.poll(async () => (await readdir(control)).filter(name => name.endsWith('.tmp') || name === 'lost.csv')).toEqual([])
+    await expect.poll(async () => (await readdir(control)).filter(name => name.endsWith('.tmp') || name === 'lost.csv'), busy).toEqual([])
   })
   it('streams rows at their rate while the script runs and stops them on cancel', async () => {
     const { supervisor } = await workbench()
@@ -510,7 +512,7 @@ describe('ResultsJobHost over the fake backend', () => {
     const connection = await supervisor.request('connections.connect', { server: 'fake', database: 'master', authentication: 'sql', username: 'sa', password: 'x', trustServerCertificate: true })
     const running = supervisor.request('query.execute', { connectionId: connection.id, sessionId: crypto.randomUUID(), queryId, database: 'master', sql: '-- varia-fake: sets=W1*100000@20000\nSELECT 1', maxRows: 0, timeoutSeconds: 0 },
       { onEvent: event => { events.push(event.type === 'progress' ? 'progress:' + event.results[0].rowsAvailable : event.type) } })
-    await expect.poll(() => events.filter(event => event.startsWith('progress')).length).toBeGreaterThan(2)
+    await expect.poll(() => events.filter(event => event.startsWith('progress')).length, busy).toBeGreaterThan(2)
     await supervisor.request('query.cancel', { queryId })
     const summary = await running
     expect(summary).toMatchObject({ status: 'cancelled', resultSets: [{ state: 'complete', incomplete: true }] })

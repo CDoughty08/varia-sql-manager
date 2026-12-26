@@ -1,4 +1,4 @@
-// Create Job Like This's Changes from source section (AG-6e, docs/agent-ui-rethink.md › Create from…, mock rx-create-from): what usually
+// Create Job Like This's Changes from source section (docs/sql-server-agent.md › New Job and Create Job Like This): what usually
 // differs from the source in one place. Replace across the copy with its preview, the job's name, owner and Enable when saved, each step's
 // key fields (with Edit command and Set it now on Steps), and each source schedule's Share, Copy or Leave out; then what else is copied
 // and what is not. Compare with source is drawn by CopyCompare. JobDocumentService keeps every state; this only draws it.

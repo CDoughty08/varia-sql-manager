@@ -1523,8 +1523,6 @@ internal static class SsisEngineDataFlowChecks
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-tierb-df-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        var alcRefs = new ConcurrentDictionary<string, WeakReference>(StringComparer.Ordinal);
-        ScriptComponentHostHelper.OnAlcUnloadedForTest = (name, wr) => alcRefs[name] = wr;
         try
         {
             var srcDll = Path.Combine(tempDir, "TierBSource.dll");
@@ -1586,37 +1584,46 @@ internal static class SsisEngineDataFlowChecks
                 }
                 """);
 
-            var (res, refs) = await RunScriptPipelineNoInlineAsync(srcDll, xformDll, dstDll, alcRefs);
-            check(res.Succeeded
-                && Equals(res.FinalVariables["User::DestSummary"], "1:ITEM-1|3:ITEM-3")
-                && Equals(res.FinalVariables["User::ScriptErrCount"], 1)
-                && res.Events.Any(e => e.Message.Contains("Consumed 2 rows", StringComparison.Ordinal)),
+            // Two runs side by side, as another suite's lane may run one: each hears only of its own load contexts.
+            var runs = await Task.WhenAll(
+                RunScriptPipelineNoInlineAsync(srcDll, xformDll, dstDll),
+                RunScriptPipelineNoInlineAsync(srcDll, xformDll, dstDll));
+            check(runs.All(run => run.Result.Succeeded
+                && Equals(run.Result.FinalVariables["User::DestSummary"], "1:ITEM-1|3:ITEM-3")
+                && Equals(run.Result.FinalVariables["User::ScriptErrCount"], 1)
+                && run.Result.Events.Any(e => e.Message.Contains("Consumed 2 rows", StringComparison.Ordinal))),
                 "Tier B VariaSourceComponent, VariaTransformComponent (with DirectRowToError), and VariaDestinationComponent execute in-process with variable write-back");
 
-            // Force GC to verify ALL 3 collectible ALCs unload cleanly!
-            for (var attempt = 0; attempt < 15 && refs.Any(w => w.IsAlive); attempt++)
+            var names = runs.Select(run => string.Join(",", run.Unloaded.Select(alc => alc.Name).Order(StringComparer.Ordinal))).ToArray();
+            check(names.All(own => own == "ScriptDst,ScriptSrc,ScriptXform"),
+                "Each of two Script Component runs side by side reports the 3 load contexts it unloaded and none of the other's: " + string.Join(" | ", names));
+
+            // Force GC to verify ALL 3 collectible ALCs of each run unload cleanly!
+            var refs = runs.SelectMany(run => run.Unloaded).ToArray();
+            for (var attempt = 0; attempt < 15 && refs.Any(alc => alc.Ref.IsAlive); attempt++)
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
             }
-            check(refs.Count == 3 && refs.All(w => !w.IsAlive),
-                "All 3 Tier B Script Component collectible ALCs (Source, Transform, Destination) unload cleanly (WeakReference.IsAlive == false)");
+            var alive = refs.Where(alc => alc.Ref.IsAlive).Select(alc => alc.Name).ToArray();
+            check(alive.Length == 0,
+                "All 3 Tier B Script Component collectible ALCs (Source, Transform, Destination) unload cleanly (WeakReference.IsAlive == false); still alive: "
+                + (alive.Length == 0 ? "none" : string.Join(", ", alive)));
         }
         finally
         {
-            ScriptComponentHostHelper.OnAlcUnloadedForTest = null;
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static async Task<(EngineExecutionResult Result, List<WeakReference> Refs)> RunScriptPipelineNoInlineAsync(
+    private static async Task<(EngineExecutionResult Result, (string Name, WeakReference Ref)[] Unloaded)> RunScriptPipelineNoInlineAsync(
         string srcDll,
         string xformDll,
-        string dstDll,
-        ConcurrentDictionary<string, WeakReference> alcRefs)
+        string dstDll)
     {
+        var unloaded = new ConcurrentQueue<(string Name, WeakReference Ref)>();
         var pkg = new DtsxPackage
         {
             ObjectName = "TierBDataFlowPkg",
@@ -1684,8 +1691,9 @@ internal static class SsisEngineDataFlowChecks
                 "ScriptDst" => dstDll,
                 _ => null,
             },
+            ScriptComponentUnloadHook = (name, alc) => unloaded.Enqueue((name, alc)),
         });
-        return (res, alcRefs.Values.ToList());
+        return (res, unloaded.ToArray());
     }
 
     // -------------------------------------------------------------------------

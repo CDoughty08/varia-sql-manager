@@ -389,3 +389,9 @@ Teams can adopt SSIS Studio alongside Visual Studio SSDT, `DTExec`, and `SSISDB`
 | On-Demand COM Validate Package (`Executable.Validate`) | Full (`Varia.SsisHost` / Remote) | Via Remote Windows Host | Via Remote Windows Host |
 | Local / Remote / Hybrid Execution, Subset Run, Live Data Viewers & Parallel Gantt | Full (Local Win, `.NET`, Remote, Hybrid) | Full (`.NET`, Remote, Hybrid) | Full (`.NET`, Remote, Hybrid) |
 | Dynamic 3rd-Party Installed Extensions Discovery & Runtime Component Icons | Full (`Varia.SsisHost` / Remote) | Via Remote Windows Host | Via Remote Windows Host |
+
+## Not built yet
+
+- A 32-bit Windows host for legacy ACE/Excel drivers and extensions that install only as x86. The host is x64 only.
+- Scale-out worker pools that route portable packages to Linux, macOS or container workers and Windows-only ones to
+  Windows hosts. A run uses one local, remote or hybrid target.

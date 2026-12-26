@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { freq, noEndDate, subday, type AgentScheduleTiming } from '../src/shared/agent/schedule'
 import { timelineClock, timelineInputs, timelineLimits, timelineModel, timelineText, usualText, type TimelineJobInput } from '../src/shared/agent/timeline'
 import type { AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
+import { cpuNow } from './fixtures/cpu-clock'
 
 // Sunday 2026-11-22 14:30, server time (the mock's now).
 const now = { date: 20261122, time: 143000 }
@@ -79,9 +80,9 @@ describe('the Schedules Timeline', () => {
   it('sweeps many long, frequent jobs quickly, and says when it stopped checking', () => {
     // 20 jobs every 10 seconds, each usually running an hour: every run overlaps every other job's, the worst case for the sweep.
     const busy = Array.from({ length: 20 }, (_, index) => job(`Q${index}`, `Busy ${index}`, { usualSeconds: 3_600 }, { freqSubdayType: subday.seconds, freqSubdayInterval: 10, activeStartTime: 0 }, index + 100))
-    const began = performance.now()
+    const began = cpuNow()
     const model = timelineModel({ now, seconds: 86_400, jobs: busy })
-    expect(performance.now() - began).toBeLessThan(1_500)
+    expect(cpuNow() - began).toBeLessThan(1_500)
     expect(model.rows.every(row => row.runs.every(run => run.overlap))).toBe(true)
     expect(model.overlaps).toHaveLength(timelineLimits.notes)
     // Past the check budget the sweep stops and the Timeline says so.

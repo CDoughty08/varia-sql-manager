@@ -32,7 +32,8 @@ internal sealed class QueryStoreService : IDisposable
     public const int GlobalLimit = 6;
     public const int MaxRegistered = 128;
     public TimeSpan ReadBudget { get; set; } = TimeSpan.FromSeconds(30);
-    internal Func<DateTimeOffset> Clock { get; set; } = static () => DateTimeOffset.UtcNow;
+    /// <summary>Set by the live checks to measure the windows from a chosen time in place of the server's.</summary>
+    internal Func<DateTimeOffset>? Clock { get; set; }
 
     public QueryStoreService(IQueryStoreHost host, ExplorerCatalog? explorer = null)
     {
@@ -121,8 +122,8 @@ internal sealed class QueryStoreService : IDisposable
             var result = args.Operation switch
             {
                 "overview" => await ReadOverviewAsync(connection, args, exp.Band, supportsWaitStats, source.Token),
-                "ranked" => await ReadRankedAsync(connection, args, metric, supportsWaitStats, Clock(), source.Token),
-                "detail" => await ReadDetailAsync(connection, args, metric, supportsWaitStats, Clock(), source.Token),
+                "ranked" => await ReadRankedAsync(connection, args, metric, supportsWaitStats, await NowAsync(connection, source.Token), source.Token),
+                "detail" => await ReadDetailAsync(connection, args, metric, supportsWaitStats, await NowAsync(connection, source.Token), source.Token),
                 "planXml" => await ReadPlanXmlAsync(connection, args, source.Token),
                 _ => throw Invalid("operation.")
             };
@@ -147,6 +148,15 @@ internal sealed class QueryStoreService : IDisposable
             if (acquiredConn) connGate.Release();
             running.Unregister(args.RequestId, entry);
         }
+    }
+
+    private async Task<DateTimeOffset> NowAsync(SqlConnection connection, CancellationToken token)
+    {
+        if (Clock is { } clock) return clock();
+        await using var command = connection.CreateCommand();
+        command.CommandTimeout = 0;
+        command.CommandText = QueryStoreSql.ServerTimeSql;
+        return (DateTimeOffset)(await command.ExecuteScalarAsync(token))!;
     }
 
     private static async Task<QueryStoreQueryResult> ReadOverviewAsync(SqlConnection connection, QueryStoreQueryArgs args, int band, bool supportsWaitStats, CancellationToken token)
@@ -230,13 +240,13 @@ internal sealed class QueryStoreService : IDisposable
         if (view == "regressed")
         {
             var (endUtc, recentStartUtc, histStartUtc) = QueryStoreSql.RegressedBounds(args.Window, nowUtc);
-            cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = endUtc });
+            cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = endUtc + QueryStoreSql.EndSlack });
             cmd.Parameters.Add(new SqlParameter("@recent_start_utc", SqlDbType.DateTimeOffset) { Value = recentStartUtc });
             cmd.Parameters.Add(new SqlParameter("@hist_start_utc", SqlDbType.DateTimeOffset) { Value = histStartUtc });
         }
         else
         {
-            cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = nowUtc });
+            cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = nowUtc + QueryStoreSql.EndSlack });
             cmd.Parameters.Add(new SqlParameter("@start_utc", SqlDbType.DateTimeOffset) { Value = nowUtc.AddMinutes(-minutes) });
         }
         if (trackedFilter == TrackedFilterKind.QueryId)
@@ -284,7 +294,7 @@ internal sealed class QueryStoreService : IDisposable
         cmd.CommandText = QueryStoreSql.DetailSql(metric, statistic, supportsWaitStats);
         cmd.Parameters.Add(new SqlParameter("@query_id", SqlDbType.BigInt) { Value = args.QueryId!.Value });
         cmd.Parameters.Add(new SqlParameter("@start_utc", SqlDbType.DateTimeOffset) { Value = startUtc });
-        cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = nowUtc });
+        cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = nowUtc + QueryStoreSql.EndSlack });
 
         await using var reader = await cmd.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token))

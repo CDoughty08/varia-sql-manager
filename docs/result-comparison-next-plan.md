@@ -2352,9 +2352,8 @@ In flight as of 2026-11-22. After each merges, open comparison branches merge ma
   - New commands and keys are engine-neutral except C4 (Q4).
 - **Connect in an OS window** has merged: `DialogWindow`, `popouts.ts` and `popout-windows.ts` hold its `connect` kind
   and `dialogWindowBounds`, which C4's kind builds on.
-- **SQL Server Agent** (docs/agent-plan.md, 0.11.0; AG-6b, AG-6c, AG-7 and AG-8b have merged, and its later lanes are in
-  flight) does not touch the results pipeline, but shares files with the comparison lanes. Both sides only append to
-  them:
+- **SQL Server Agent** ([sql-server-agent.md](sql-server-agent.md)) has shipped. It does not touch the results pipeline, but
+  shares files with the comparison lanes, which only append to them:
   - menus and keys: the commands catalogue, `menus.ts`, `tests/command-catalog.test.ts`, `context-keys.ts` and
     `core/contextkeys.ts` (as AG-7 did), against C2's submenu and every lane's commands;
   - documents: `documents.ts`, `EditorArea.tsx` and `services/files.ts` (as AG-7 did), and `start.tsx` with

@@ -52,8 +52,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Both engines share the same wrapper and the same fixed-height query bar.
     expect(editorAreaSrc).toMatch(/className="document-view query-document">\s*\{bar\}\s*<QuerySplit[^]*?<CrossEngineEditor[^]*?: editor\}\s*<\/QuerySplit>/)
     const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
-    expect(split).toMatch(/\{state\.shown && <div ref=\{sash\} className="output-sash"/)
-    expect(split).toMatch(/\{state\.shown && <div className="query-output-slot">\s*\{visible && <OutputPane/)
+    expect(split).toContain('const shown = useServiceSelector(output, () => output.get(tabId).shown)')
+    expect(split).toMatch(/\{shown && <div ref=\{sash\} className="output-sash"/)
+    expect(split).toMatch(/\{shown && <div className="query-output-slot">\s*\{visible && outputReady && <OutputPane/)
     expect(split).not.toMatch(/\{visible && <div className="query-(?:split|output-slot)/)
     const css = read('src', 'renderer', 'src', 'styles.css')
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)

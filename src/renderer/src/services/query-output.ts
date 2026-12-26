@@ -1,3 +1,4 @@
+import type { SettingsValues } from '../../../shared/settings/catalog'
 import { focusWindowOf } from '../core/focus'
 import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
@@ -27,7 +28,16 @@ interface Sources {
   finish?(id: string, queryId: string, show: () => void, revision: () => number): void
 }
 
+export type GridFlag = 'cellPreview' | 'columnProfile' | 'columnProfileSelectedOnly' | 'rowSize'
+export type GridSetting = GridFlag | 'layout' | 'whitespace' | 'sortText' | 'columnProfileWidth' | 'cellPreviewWidth'
+export type GridSettingValue<K extends GridSetting> = SettingsValues[`queryResults.grid.${K}`]
+type GridSettings = { [K in GridSetting]: GridSettingValue<K> }
+
 export interface OutputSnapshot {
+  /** Only explicit choices are kept. Untouched settings continue to follow Options. */
+  readonly grid?: Readonly<Partial<GridSettings>>
+  /** The height the user gave the open Messages strip, kept whole when a short pane shows less of it. Undefined sizes it automatically. */
+  readonly stripHeight?: number
   readonly shown: boolean
   readonly position: OutputPosition
   readonly available: readonly OutputViewName[]
@@ -35,6 +45,10 @@ export interface OutputSnapshot {
   readonly visible: boolean
   readonly unread: boolean
   readonly error: boolean
+}
+
+export function gridSetting<K extends GridSetting>(state: OutputSnapshot, settings: SettingsValues, key: K): GridSettingValue<K> {
+  return state.grid?.[key] ?? settings[`queryResults.grid.${key}`]
 }
 
 const initial: OutputSnapshot = { shown: false, position: 'below', available: [], visible: false, unread: false, error: false }
@@ -78,6 +92,24 @@ export class QueryOutputService extends SnapshotStore<number> {
     return slot
   }
   split(id: string) { return this.slot(id)?.split }
+  setGridSetting<K extends GridSetting>(id: string, key: K, value: GridSettings[K] | undefined): void {
+    const slot = this.slot(id)
+    if (!slot || slot.state.grid?.[key] === value) return
+    const grid: Partial<GridSettings> = { ...slot.state.grid }
+    if (value === undefined) delete grid[key]
+    else grid[key] = value
+    slot.state = { ...slot.state, grid }
+    if (key === 'cellPreview' && value === false) this.sources!.results.clearPreview(id)
+    if (key === 'sortText') this.sources!.results.resort(id)
+    if (key === 'layout') this.sources!.results.refreshContext()
+    this.publish(this.getSnapshot() + 1)
+  }
+  setStripHeight(id: string, stripHeight: number | undefined): void {
+    const slot = this.slot(id)
+    if (!slot || slot.state.stripHeight === stripHeight) return
+    slot.state = { ...slot.state, stripHeight }
+    this.publish(this.getSnapshot() + 1)
+  }
   private selected(id: string, slot: Slot): boolean {
     const { editorGroups, panes } = this.sources!
     const group = editorGroups?.groupOf(id)
@@ -176,7 +208,7 @@ export class QueryOutputService extends SnapshotStore<number> {
     if (!unchanged) {
       slot.selected = selected
       slot.popped = popped
-      slot.state = { visible, shown, view, position, unread, error, available }
+      slot.state = { ...before, visible, shown, view, position, unread, error, available }
       this.publish(this.getSnapshot() + 1)
     }
     // Clear an obsolete manual selection in the model too. A later statistics sample

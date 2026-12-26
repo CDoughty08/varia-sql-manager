@@ -62,10 +62,10 @@ export interface PivotSnapshot {
 }
 
 type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'discard' | 'sortOf' | 'holdView' | 'notify' | 'copyingEntry' | 'operations'> & Partial<Pick<ResultsService, 'viewState' | 'panelRequests'>>
-/** How the window lays results out (queryResults.grid.layout) and whether the Results panel shows, for whether a Pivot is shown. Without one no Pivot follows its
+/** How each query lays results out (queryResults.grid.layout) and whether the Results panel shows, for whether a Pivot is shown. Without one no Pivot follows its
  *  Table's filters by itself (the checks that do not ask for it). */
 export interface PivotFollowHost {
-  layout(): ResultsLayout
+  layout(tabId: string): ResultsLayout
   /** Whether this tab's Results panel is on screen in its own window. */
   resultsShowing(tabId: string): boolean
   /** Called when either changes. */
@@ -470,7 +470,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     const current = this.results.sortOf(tabId, build.source)?.view
     if (!group || tab.queryId !== build.queryId || group.pivot?.key !== build.replaces || this.results.copyingEntry(tabId) === build.replaces
       || (current !== build.auto.view && filtersIdentity(current?.filters ?? []) !== build.auto.filters)
-      || !pivotShown(tab, group, this.follow!.layout(), this.results.viewState?.(tabId).collapsed ?? new Set<EntryKey>(), this.follow!.resultsShowing(tabId))) {
+      || !pivotShown(tab, group, this.follow!.layout(tabId), this.results.viewState?.(tabId).collapsed ?? new Set<EntryKey>(), this.follow!.resultsShowing(tabId))) {
       this.abandon(tabId, build)
     }
   }
@@ -661,7 +661,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
 
   /** Every group's Pivot that follows its Table's filters: see `followGroup`. */
   private followAll(): void {
-    const layout = this.follow!.layout(), snapshot = this.results.getSnapshot()
+    const snapshot = this.results.getSnapshot()
     for (const [tabId, tried] of this.tried) {
       const tab = snapshot[tabId]
       if (!tab) { this.tried.delete(tabId); continue }
@@ -669,6 +669,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     }
     for (const [tabId, tab] of Object.entries(snapshot)) {
       if (tab.bare || !tab.groups.some(group => group.pivot)) continue
+      const layout = this.follow!.layout(tabId)
       const showing = this.follow!.resultsShowing(tabId), collapsed = this.results.viewState?.(tabId).collapsed ?? new Set<EntryKey>()
       for (const group of tab.groups) this.followGroup(tabId, tab, group, layout, collapsed, showing)
     }

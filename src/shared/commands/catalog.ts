@@ -1797,9 +1797,11 @@ export const commandCatalog = {
   },
   // The results toolbar's Sort text by choices (queryResults.grid.sortText); each goes back to Value when it is already on.
   'output.sortTextByChars': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Sort Text by Length in Characters', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'len', 'characters', 'text', 'grid'], toggled: 'resultsSortTextChars', menus: [{ menu: 'output.tools', group: '4_text', order: 3, title: 'Sort Text by Characters', mnemonic: 'r' }], providers: both
   },
   'output.sortTextByBytes': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Sort Text by Length in Bytes', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'datalength', 'bytes', 'text', 'binary', 'grid'], toggled: 'resultsSortTextBytes', menus: [{ menu: 'output.tools', group: '4_text', order: 4, title: 'Sort Text by Bytes', mnemonic: 'y' }], providers: both
   },
   // Highlights (results PR 8): the selected rows of a grid whose result has every row take a colour, kept on each row by its
@@ -1963,10 +1965,12 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid' && !outputGridBare" }]
   },
   'output.toggleCellPreview': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Show Cell Preview', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
     toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview' }]
   },
   'output.closeCellPreview': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Close Cell Preview', category: 'Query', icon: 'close', keywords: ['preview', 'cell', 'close', 'hide', 'panel'], providers: both, palette: false,
     menus: [{ menu: 'output.preview.context', group: 'z_close', order: 1, mnemonic: 'c' }]
   },
@@ -1984,17 +1988,20 @@ export const commandCatalog = {
   },
   // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile', mnemonic: 'f' }]
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile', mnemonic: 'f' }]
   },
   // The column profile's Close button and its menu's Close Column Profile: a plain command, never drawn checked, as the toggle is.
   'output.closeColumnProfile': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Close Column Profile', category: 'Query', icon: 'close', keywords: ['profile', 'close', 'hide', 'panel'], providers: both, palette: false,
     menus: [{ menu: 'output.profile.context', group: 'z_close', order: 1, mnemonic: 'c' }]
   },
   // The column profile's Selected Columns Only button (queryResults.grid.columnProfileSelectedOnly); Ctrl+hover on the panel
   // (gestures.ts output.profilePeekHover) shows the other list while held.
   'output.toggleProfileSelectedColumns': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Column Profile: Selected Columns Only', category: 'Query', icon: 'filter', keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek', 'stats'], providers: both, methods: ['results.profile'],
     toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
   },
@@ -2014,6 +2021,7 @@ export const commandCatalog = {
   },
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Show Results as Tabs', category: 'Query', icon: 'window', keywords: ['tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
     toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 11, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
   },
@@ -2084,8 +2092,9 @@ export const commandCatalog = {
     unavailableHint: 'Show results as tabs, with results to go to.', keybindings: [{ key: 'mod+shift+o' }], menus: [{ menu: 'window', group: '1_panes', order: 12, mnemonic: 'g' }, { menu: 'output.tools', group: '1_layout', order: 2, mnemonic: 'g' }]
   },
   'output.toggleRowSize': {
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
-    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
+    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
   },
   // Exports every in-memory result set of the query run as worksheets in a single native Excel (.xlsx) workbook.
   'output.exportAllExcel': {
@@ -2224,7 +2233,7 @@ export const commandCatalog = {
     title: 'Copy Plan Property Values', category: 'Query', palette: false,
     menus: [{ menu: 'plan.properties.context', group: '1_copy', order: 2, title: 'Copy Value', mnemonic: 'v' }]
   },
-  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio-plan.md, PR 2A).
+  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio.md).
   'ssisStudio.openSolution': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Open SSIS Solution / Project…', category: 'Integration Services', icon: 'ssis-solution',
@@ -2484,7 +2493,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 'p', when: "ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'connection'" }]
   },
-  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
+  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio.md).
   'ssisCanvas.undo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Undo Canvas Change', category: 'Integration Services', icon: 'discard',
@@ -2715,7 +2724,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 't', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
   },
-  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
+  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio.md).
   // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
   // and window.close on Linux; dedicated SSIS search shortcuts are mod+shift+f and shift+f12 on ssisOnlyWorkspace.
   'ssis.findInSolution': {
@@ -2738,7 +2747,7 @@ export const commandCatalog = {
       { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection'" }
     ]
   },
-  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).
+  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio.md).
   'ssisCanvas.saveAsBlueprint': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Save Selection as SSIS Blueprint…', category: 'Integration Services', icon: 'layers',
@@ -2773,7 +2782,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 5, title: 'Promote to Shared Script…', mnemonic: 'm', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
   },
-  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio-phase6-7-plan.md, PR 7B).
+  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio.md).
   'ssisCanvas.attachDataViewer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Attach Data Viewer to Path', category: 'Integration Services', icon: 'eye',
@@ -2790,7 +2799,7 @@ export const commandCatalog = {
     unavailableHint: 'Focus a live Data Viewer grid to search buffered rows.',
     keybindings: [{ key: 'mod+f', when: 'outputGridFocus' }]
   },
-  // SSIS Studio Semantic Git Diff (docs/ssis-studio-phase6-7-plan.md, PR 7E).
+  // SSIS Studio Semantic Git Diff (docs/ssis-studio.md).
   'ssisStudio.compareGitDiff': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Compare with Git HEAD / Branch / PR…', category: 'Integration Services', icon: 'git-compare',

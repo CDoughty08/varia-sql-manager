@@ -12,10 +12,13 @@ the Measurements below with the new baseline.
   tested), every push to main and manual runs. Newer PR and main pushes cancel their earlier runs; manual runs always
   finish (tags run release.yml, not CI). The repository is public, so minutes cost nothing, but GitHub runs only 20 of its jobs at once (5 on
   macOS).
-- **Jobs.** A scope job classifies the complete change, then the 12 validation jobs start together, and a final
-  `CI result` job checks their outcomes. Each validation job builds what it needs, so one failure hides nothing and the
+- **Jobs.** A scope job classifies the complete change, then the validation jobs start together (11 on a PR,
+  12 on main), and a final `CI result` job checks their outcomes. Each validation job builds what it needs, so one failure hides nothing and the
   run takes as long as its longest job:
-  - `npm run check` on Linux, Windows and macOS.
+  - `npm run check` on Linux and Windows, plus macOS on main pushes and full manual runs. PRs leave macOS out for now:
+    GitHub cancels a macOS job no runner picks up in 15 minutes, which failed the required check without running anything.
+    The release gate needs a passing `CI result` on the tagged commit, so the main push is the macOS check before a
+    release ([release-notes.md](release-notes.md)). To bring macOS back to PRs, delete the matrix's `exclude`.
   - The live .NET checks on Linux in two jobs (`slot: [1, 2]`): slot 1 runs `--live-group 1/3`, `tests/*-live.test.ts`,
     the SQL language service live suite against the container, Kerberos, and BigQuery against its emulator
     (`--bigquery-emulator-live`, the image pinned by digest: about 2 s of checks after the pull on a developer machine).
@@ -25,8 +28,8 @@ the Measurements below with the new baseline.
     missing SQL configuration fails loudly instead of silently skipping live slices; the pinned BigQuery emulator is
     started only in the shard that owns `connections-smoke.mjs`) and three on Windows (`scripts/smoke-shards.mjs`, which
     splits `test:smoke` by each platform's times in its `suiteSeconds`). The other BigQuery suites (results, Explorer,
-    Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS skips the PR smoke
-    shards to keep the 1-macOS-job-per-PR budget; a compact macOS UI smoke check runs inside macOS packaging (`package.yml`).
+    Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS has no smoke
+    shards, to save its few runner slots; a compact macOS UI smoke check runs inside macOS packaging (`package.yml`).
   - Nothing in CI contacts a real BigQuery project: the real-project checks are local and opt-in (docs/testing.md).
   - The Linux benchmarks (`bench`, `bench:e2e -- --live`, `bench:grid -- --live`, and `bench:startup` under xvfb, with floors enforced).
 - **Report-only work stays off PRs.** Linux's 1024x768 repeats of the scripting and results suites (Windows runners'
@@ -64,8 +67,9 @@ the Measurements below with the new baseline.
   placement in short panels and at viewport edges. `language-diagnostics-smoke.mjs` runs in the regular shards (rendered
   squiggles, messages, issue navigation, foreground scheduling with preserved markers, stale-result cleanup); the SQL
   language live suite validates real syntax and binding issues, qualified joined completions and diagnostic cache
-  refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout in its own launch because
-  `results-smoke.mjs` is near the split guideline; the other results suites pin the Stacked layout by setting.
+  refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout, and the output each query
+  keeps across groups and query windows, in its own launch because `results-smoke.mjs` is near the split guideline; the
+  other results suites pin the Stacked layout by setting.
   `query-popout-smoke.mjs` covers OS query popout editing, Dockview splits, Cross-Engine auto-stacking, popped-out
   Results coordination, and each query's cost, safety and Run Mode prompts in its own window in one fast stubbed
   launch beside `popout-smoke.mjs` and `hot-exit-smoke.mjs`.
@@ -104,7 +108,9 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `scripts/ci-scope.mjs` sends a PR whose changes are limited to `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`
   and any file under `docs/` or `prototypes/` (Markdown, images, mockups, theme schema and examples) through a Linux
   documentation lane: `npm ci --ignore-scripts` (no Electron download), then source-only vitest, which keeps the
-  generated-document (theme schema included), README and published-changelog assertions. It skips .NET, typechecking,
+  generated-document (theme schema included), README and published-changelog assertions. Vitest runs in three shards
+  (`--shard`), each a job of its own with 5 minutes: one run needs about 6 on a fast 4 vCPU runner and up to half as much
+  again on a slow one, a shard an estimated 2 to 3. The lane skips .NET, typechecking,
   production builds, SQL services, smoke and benchmarks. Nothing builds, typechecks or packages those folders, and
   `tests/ci-scope.test.ts` fails if a build, typecheck, test or package config starts reading them. Anything else
   (`release-notes/*.json`, scripts, workflows, build resources, tests, dependencies) runs full CI.
@@ -126,17 +132,39 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   commit (excluding `Manual CI result`), and—for stable tags without a prerelease suffix—that the tagged commit is an
   ancestor of `main` (`scripts/release-gate.mjs`).
 
+## Changes that need only part of a full run
+
+`partsForPaths` in `scripts/ci-scope.mjs` leaves a part of a PR's full run out when every changed path is on a list of paths
+that cannot reach it. Documentation paths count as reaching neither part.
+
+| Every changed path is | Left out | Still runs |
+| --- | --- | --- |
+| The app's TypeScript, vitest and smoke files, or their `.ts` and `.mjs` fixtures | The .NET checks: the offline suites in both `Check` jobs, the three live groups, the SQL language service and the BigQuery emulator | Everything else. The Release backend is still built, and vitest, the live vitest suites, Kerberos, smoke and the benchmarks start it |
+| A `tests/*.test.ts` file or a .NET test project | The six smoke jobs | Both `Check` jobs, the live checks, and the benchmarks, several of which run `Varia.Backend.Tests` |
+
+- The lists name what is safe to leave out, so a new or unknown path runs everything. So do `package.json`, workflows,
+  scripts outside the smoke suites, and data files under `tests/fixtures/`, which both languages read.
+- `tests/ci-scope.test.ts` fails when a .NET project includes or reads a TypeScript source the list calls safe, or a smoke
+  suite loads a test file.
+- Like the documentation lane, this applies to PRs only. Main pushes and manual full runs run everything, and a PR whose
+  diff cannot be read does too. `CI result` accepts a skipped job only when the scope job said the change does not need it.
+
 ## Measurements
 
 - **Queueing, not jobs, sets the wall time.** In the 2026-11-07 baseline (50 runs) a busy PR's CI took 25.4 min median
   while its longest job took 10; the median job waited 16 min for a runner (up to 50). Several agent sessions push at
   once, so every job and slot-minute a push adds delays every other run. **Removing whole jobs beats shaving steps.**
 - Packaging runs only for PRs that touch it: packaging every PR had caught nothing CI missed in 232 runs.
-- Main on 2026-11-11 (3 runs, `--workflow ci.yml --workflow release.yml --branch main`): CI 10.8 min wall, 47 Linux +
-  26 Windows + 5 macOS runner-minutes; packaging 14.1 min, 3 + 14 + 4. That was before the fourth Windows smoke shard,
-  which adds one job's setup and `build:smoke` (a few Windows runner-minutes); the next baseline replaces these figures.
-- In `npm run check` on CI the critical path is the vitest chain on Linux, which shares 3 or 4 vCPUs with the .NET chain;
-  speeding up vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking, the
+- Baseline, 2026-12-24 (25 successful runs, `--workflow ci.yml`): 11.9 min wall, 67 Linux + 39 Windows + 9 macOS
+  runner-minutes. PR jobs, p50/p90 min: Benchmarks 10.5/13.1, Smoke Windows 10.5/11.9 and Linux 9.7/11.2, Check Linux
+  9.7/13.7 and Windows 8.1/9.5, Live 8.8/9.7 and 7.8/8.9. Packaging takes 14.1 min: 3 + 14 + 4 runner-minutes.
+- One run's job times say little: the same job took 30% longer on one runner than on another the same day. To compare two
+  `npm run check` layouts, run both at once on one Linux machine, each under `taskset` on 4 CPUs of its own with
+  `CI=true`, then swap the CPUs. Starting vitest beside the .NET lanes rather than after tsc took 454 against 477 s and
+  365 against 382 s that way.
+- The benchmarks' setup (`build:smoke` and the ReadyToRun publish) takes about 2 min side by side, 3 one after the other.
+- In `npm run check` on CI the critical path on Linux is vitest, which shares 4 vCPUs with the .NET chain; speeding up
+  vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking, the
   electron-vite build and the pure-managed suites, it is the .NET chain: the Release build, then the offline checks (134
   to 279 s with the current weights in December 2026).
 - Most of an offline .NET run used to be waiting, not work (`VARIA_TEST_SLOW_MS=300` found about 64 s of 75.6 s in
@@ -145,11 +173,12 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 ## Mechanisms in place
 
 - `scripts/check.mjs` runs tsc, the electron-vite build, vitest, and the .NET build followed by the offline checks and the
-  Release-backend vitest files as concurrent lanes: all at once with 8 or more CPUs, two chains side by side on CI's 3 and
-  4 vCPU runners (all at once starved macOS until time-bounded tests failed). On CI runners with fewer than 8 CPUs,
+  Release-backend vitest files as concurrent lanes: all at once with 8 or more CPUs, vitest beside one chain of the rest on
+  CI's 3 and 4 vCPU runners (all at once starved macOS until time-bounded tests failed). On CI runners with fewer than 8 CPUs,
   `VITEST_MAX_WORKERS` is capped (`Math.ceil(cpus / 2)`, capped below `cpus`) so vitest and the .NET lanes do not
-  oversubscribe the runner. The electron-vite build runs after the .NET chain, not after vitest. Windows and macOS `Check`
-  skip tsc and electron-vite build (`VARIA_CHECK_SKIP=typecheck,build`) and run the OS-sensitive scope (`VARIA_CHECK_SCOPE=os`):
+  oversubscribe the runner. The type check and the electron-vite build run after
+  the .NET lanes, not before vitest, as vitest is the longest lane. Windows and macOS `Check`
+  skip tsc and electron-vite build (`VARIA_CHECK_SKIP=typecheck,build`; `dotnet` leaves the offline .NET suites out) and run the OS-sensitive scope (`VARIA_CHECK_SCOPE=os`):
   all OS/main/FS/scripts/process/sidecar Vitest files (`scripts/vitest-scope.mjs`) and all OS/FS/ICU/process/crypto/network
   offline .NET suites (`OfflineSuites.PureManaged` + packed pass run on Linux and locally). Linux `Check` runs 100% of every
   Vitest file, offline .NET suite, packed pass, tsc and electron-vite build. A check stopped by the step timeout prints what
@@ -182,6 +211,10 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `scripts/fixtures/explorer-tree.mjs` (`findExplorerRow`) checks rendered rows synchronously and scans virtualized overflowed
   trees immediately instead of waiting 2 s before scrolling, saving over 5 runner-minutes per PR in `object-actions-smoke`
   and `explorer-smoke`.
+- The .NET analyzers run in `Check` only. The live, smoke and benchmark jobs set `RunAnalyzers=false`, which MSBuild reads
+  from the environment: each builds the same sources again only to run them.
+- `bench-linux` publishes its ReadyToRun backend beside `build:smoke`, from a git worktree of its own, because two builds
+  cannot share one tree's `obj` folders.
 - `npm run build:smoke` prepares Electron in parallel with the Release backend and electron-vite builds
   (`scripts/check.mjs --build`).
 - Linux jobs that need SQL Server (`live`, `smoke-linux`, `bench-linux`) start the Docker pull and container boot detached
@@ -211,9 +244,8 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 Savings are estimates checked against CI logs. "Owner" marks changes that contradict a rule
 in CLAUDE.md, which the owner decides.
 
-1. **Refresh `suiteSeconds` after the `explorer-tree.mjs` fix and consider consolidating tiny smoke suites** (S). With
-   the 2 s pre-scroll wait removed, `object-actions-smoke` and `explorer-smoke` drop sharply; re-measure via CI logs and
-   rebalance `scripts/smoke-shards.mjs`. Merging sibling 5–12 s suites removes ~3–5 s of Electron cold-start/close per merge.
+1. **Consolidate tiny smoke suites** (S). Merging sibling 5–12 s suites removes ~3–5 s of Electron cold-start/close per
+   merge.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Shorten the heaviest OS-scope suites** (S to M each). On macOS and Windows the offline checks are on Check's
@@ -227,8 +259,8 @@ in CLAUDE.md, which the owner decides.
    copies failed on these, so until they are fixed a stress run counts only failures outside them. TsqlFormatter:
    R2-SF7, R2-SF10a, R2-SF10b, R3-SF5a, R3-SF5b, R3-Adv8, R3-MF6 and "PR1001 Perf3". TsqlCompletion: "20 ScriptDom +
    IndexLookup completions" and "200 repeated SELECT INTO #r statements stay bounded". StatementScope: "perf bq".
-   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: "an idle TRUNCATE a reader
-   blocks backs off" and a 20 s wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
+   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: a 20 s
+   wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
    and a "Sequence contains no elements" crash in `Status`. BigQuerySession: "a plain close while the tab's job runs
    leaves the job and its session". ActivityAction: "Too many live views". Earlier runs also failed BigQueryIndex's
    "Wave 2 indexes ready starred project before slow sibling finishes listing".
@@ -240,7 +272,7 @@ Considered and rejected (do not re-propose without new numbers):
   throttle of non-pooled opens: under `offline-stress.mjs`, 5 to 7 of 15 copies crashed with "Timeout attempting to open
   the connection". The checks assert only that the failure is retryable, which both forms are.
 - **One shard per OS.** Makes 12 to 13 min jobs and smoke the critical path; three shards per platform keep every shard
-  within the 420-second shard budget (about 1,215 s on Linux, 1,197 s on Windows).
+  within the 480-second shard budget (about 1,363 s on Linux, 1,349 s on Windows).
 - **Build once and fan out artifacts.** Needs `needs:` and adds 1 to 3 min of serial wall time before the smoke shards,
   the critical path, to save about 2 runner-min.
 - **Caching `node_modules` or the Electron download.** `npm ci` from the npm cache takes 4 to 8 s on Linux; the 637 MB tree
@@ -249,7 +281,8 @@ Considered and rejected (do not re-propose without new numbers):
   documentation lane keeps them.
 - **Folding bench-linux into Check ubuntu.** `services:` cannot be conditional on a matrix that includes Windows and
   macOS, and the fold saves at most 1 runner-min.
-- **Path-filtering the live or smoke jobs.** A safe filter (anything under `src/`) skipped 0 of 40 recent PRs.
+- **Skipping smoke for changes to one side of the app.** Smoke starts the real app on the real backend, so any product
+  change can reach it. Only test-only changes leave it out (above).
 - **SQL Server 2017 and 2019 in the live job.** CI already runs every live suite on 2022, the low-privilege index checks
   included. Each further version is another job and SQL container on every push (setup plus about 23 s for the container,
   then the suites), past the 12-job budget, for SQL that changes in few PRs. They run weekly on main and by hand instead: on GitHub through
@@ -258,8 +291,8 @@ Considered and rejected (do not re-propose without new numbers):
 
 ## Rules for keeping CI lean
 
-- **Budget per push across all workflows.** A code-changing PR push starts at most 12 validation jobs, 1 of them macOS,
-  plus the two short Linux scope and result jobs, which do not overlap their validation jobs (`tests/ci-workflow.test.ts`),
+- **Budget per push across all workflows.** A code-changing PR push starts at most 12 validation jobs, none of them macOS
+  for now, plus the two short Linux scope and result jobs, which do not overlap their validation jobs (`tests/ci-workflow.test.ts`),
   plus at most 3 packaging jobs, only when it changes packaging (`tests/release-workflow.test.ts`). A PR over 3,000
   changed files may skip Release builds silently: run them by hand (`workflow_dispatch`) when it touches packaging.
 - **Audit gate.** Dependency audits run in their own workflow (`audit.yml`: one job that audits npm's lockfile via
@@ -308,7 +341,7 @@ Considered and rejected (do not re-propose without new numbers):
   smoke. A check more than 10 s slower on Windows usually runs out a timeout.
 - **Keep the tables current.** After adding or changing a smoke or live suite, copy its CI seconds (each shard's
   summary, each `Live suite name: n s` line) into `suiteSeconds` (Linux and Windows) or `LiveGroups.Suites`. Both budget
-  checks trust those tables: each smoke shard has 420 s (`shardBudgetSeconds`) and each live group has 360 s
+  checks trust those tables: each smoke shard has 480 s (`shardBudgetSeconds`) and each live group has 360 s
   (`LiveGroups.BudgetSeconds`), and the per-suite watchdog (four times the weight, at least 300 s) rises with a weight.
   When a run skipped a suite (no SQL endpoint), keep its existing weight.
 - **Write down the numbers.** A CI change records before and after numbers from `scripts/ci-timings.mjs`

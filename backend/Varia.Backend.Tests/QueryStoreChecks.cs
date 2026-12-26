@@ -142,6 +142,8 @@ static class QueryStoreChecks
 
         var planProblems = QueryStoreSql.Lint(QueryStoreSql.PlanXmlSql, supportsWaitStats: false);
         if (planProblems.Count > 0) lintFailures.Add("planXml: " + string.Join(", ", planProblems));
+        var timeProblems = QueryStoreSql.Lint(QueryStoreSql.ServerTimeSql, supportsWaitStats: false);
+        if (timeProblems.Count > 0) lintFailures.Add("serverTime: " + string.Join(", ", timeProblems));
 
         // ActionService preflight and state checks must also stay free of CatalogSql.Builtins and HAS_PERMS_BY_NAME.
         foreach (var (name, stmt) in new[] { ("QueryStorePreflightSql", ActionService.QueryStorePreflightSql), ("QueryStoreStateCheckSql", ActionService.QueryStoreStateCheckSql) })
