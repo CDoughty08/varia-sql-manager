@@ -61,6 +61,7 @@ Fixes for 495 problems found by going through every screen in Varia, big and sma
 
 #### Query editor
 
+- **Clicks that did nothing:** A click in the editor just after pasting, or while hints were updating, could leave the cursor where it was\. It now moves to where you clicked\.
 - **Losing the cursor:** Dragging a divider, using the Plan menu, unlocking a tab and committing or rolling back all took the keyboard away from the query\. They no longer do\.
 - **Knowing what Execute will run:** The query bar has a filled label when only part of the query will run\. If there is no room for it, Execute gets an amber ring\. With queries side by side, each one shows its own selection\.
 - **Run time included the wait for your answer:** The clock now starts when the query is sent, not while a safety or cost question is open\.

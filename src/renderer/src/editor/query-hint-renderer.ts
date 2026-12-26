@@ -9,7 +9,7 @@ import { googleSqlLanguageId } from '../languages/googlesql'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, wrappedCells, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { hideContentHover } from './content-hover'
-import { queryHintTag, queryHintViews } from './query-hint-target'
+import { inlineHintSelector, queryHintTag, queryHintViews } from './query-hint-target'
 
 export interface QueryHintView extends Disposable {
   readonly rendered: number
@@ -189,7 +189,7 @@ export function renderQueryHints(
 
   // Hovering injected text must never ask the SQL hover provider about the adjacent identifier.
   const guard = (event: MouseEvent) => {
-    const node = (event.target as Element | null)?.closest?.<HTMLElement>('.query-hint-inline, .query-hint-gap, .query-hint-row')
+    const node = (event.target as Element | null)?.closest?.<HTMLElement>(`${inlineHintSelector}, .query-hint-row`)
     if (!node) return
     owner.cancelHover()
     // Capturing the pointer here means the pinned Monaco controller cannot see the pointer leave

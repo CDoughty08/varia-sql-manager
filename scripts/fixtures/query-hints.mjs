@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorDocumentKeys, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, planCanvas, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, planCanvas, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintAt, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice, toasts
 } from './ui.mjs'
@@ -112,6 +112,7 @@ export async function checkQueryHintEditor(page, mod) {
   await expect(queryHintActions(page)).toHaveCount(0)
   await pasteScript(page, mod, copied)
   await dispose(page)
+  await checkPressBeforePaint(page)
   await checkAlignedMultiple(page, mod)
   await checkWrappedHintAlignment(page, mod)
   if (process.platform !== 'linux') {
@@ -119,6 +120,38 @@ export async function checkQueryHintEditor(page, mod) {
     await checkHintColumnSelection(page, mod, true)
   }
   console.log('Query hints preserve SQL, selection and scroll and support aligned and compact layouts, inspection and overflow.')
+}
+
+// A hint that arrives between a frame and a press redraws the pressed line. The caret still goes where the user pressed,
+// or beside the hint when it is drawn under the pointer.
+async function checkPressBeforePaint(page) {
+  const press = async (hint, underPointer) => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press(editorDocumentKeys.top)
+    await expect.poll(async () => (await snapshot(page)).selections[0].positionLineNumber).toBe(1)
+    const point = await editorWordPoint(page, 'customer_name')
+    await page.evaluate(item => {
+      window.__variaPress = undefined
+      window.addEventListener('mousedown', event => {
+        const pressed = event.target, mounted = window.__variaQueryHints.mount([item], { align: 'off', maxWidth: 600 })
+        window.addEventListener('mousedown', () => { window.__variaPress = { mounted, redrawn: !pressed.isConnected } }, { once: true })
+      }, { capture: true, once: true })
+    }, hint)
+    await page.mouse.click(point.x, point.y)
+    expect(await page.evaluate(() => window.__variaPress)).toEqual({ mounted: true, redrawn: true })
+    expect(await queryHintAt(page, point)).toBe(underPointer)
+    await expect(editorTextbox(page)).toBeFocused()
+    const [caret] = (await snapshot(page)).selections
+    expect(caret).toMatchObject({ positionLineNumber: 3, selectionStartLineNumber: 3, selectionStartColumn: caret.positionColumn })
+    await page.mouse.move(0, 0)
+    await dispose(page)
+    await expect(queryHintLabels(page)).toHaveCount(0)
+    return caret.positionColumn
+  }
+  const column = await press(anchor(3, 18, 'varchar(64)'), false)
+  expect(column).toBeGreaterThan(5)
+  expect(column).toBeLessThan(18)
+  expect(await press(anchor(3, 5, 'customer name from the original invoice'), true)).toBe(5)
 }
 
 async function checkHintColumnSelection(page, mod, backwards) {
@@ -1465,8 +1498,7 @@ async function checkMappings(page, mod) {
   await pasteScript(page, mod, importSample)
   await page.keyboard.press('Escape')
   await expect(labels(page)).toHaveText([...row, ...row])
-  // A click during layout can leave the caret at the end of Subscribers, which
-  // traces both columns. Move from the end of SELECT into account instead.
+  // From the end of SELECT, Down lands in account.
   await editorTextbox(page).focus()
   await page.keyboard.press(editorDocumentKeys.top)
   await page.keyboard.press('ArrowDown')
@@ -1569,6 +1601,8 @@ async function checkTraceInputs(page, mod) {
   const gross = await editorWordPoint(page, 'gross')
   const customer = await editorWordPoint(page, 'customer_id')
   await page.mouse.click(gross.x, gross.y)
+  // A lost press leaves the caret after Invoices, whose own trace has three highlights.
+  expect((await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: 2 })
   await settings(page, { 'trace.mode': 'always', 'trace.style': null, 'trace.trigger': 'caret' })
   const marks = queryTraceHighlights(page, 'background')
   // The aliased output, two operands and their shared table. The other output stays out of this trace.

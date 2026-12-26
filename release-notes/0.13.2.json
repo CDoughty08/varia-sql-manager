@@ -216,6 +216,12 @@
     {
       "category": "fixed",
       "area": "Query editor",
+      "title": "Clicks that did nothing",
+      "text": "A click in the editor just after pasting, or while hints were updating, could leave the cursor where it was. It now moves to where you clicked."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
       "title": "Losing the cursor",
       "text": "Dragging a divider, using the Plan menu, unlocking a tab and committing or rolling back all took the keyboard away from the query. They no longer do."
     },
