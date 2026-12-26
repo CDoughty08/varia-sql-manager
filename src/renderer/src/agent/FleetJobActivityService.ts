@@ -9,10 +9,10 @@ import type { ActionExecuteResult } from '../../../shared/actions/schema'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
   clampFleetMaxServers, clampFleetPollIntervalMs, computeFleetKpisFromServers, filterFleetRows, fleetBulkUnavailable,
-  fleetJobActivityTitle, fleetLimits, fleetServicePollIntervalMs, groupFleetSelection, isFleetRowDisabled,
+  fleetJobActivityTitle, fleetLimits, fleetScopeId, fleetServicePollIntervalMs, groupFleetSelection, isFleetRowDisabled,
   isFleetRowFailed, isFleetRowRunning, partitionFleetTargets,
   type FleetBulkPlan, type FleetFilterState, type FleetJobRow, type FleetKpis, type FleetOutcomeFilter,
-  type FleetServerState, type FleetServerStatus
+  type FleetServerBulkGroup, type FleetServerState, type FleetServerStatus
 } from '../../../shared/agent/fleet'
 import {
   agentAvailability, agentJobsProbe, agentJobsSource, agentServiceProbe,
@@ -25,6 +25,7 @@ import {
 import { liveProbes } from '../../../shared/live/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows, listFocus } from '../core/focus'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -34,7 +35,7 @@ import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
-import { bulkLine, endBulk, jobActivityText, type BulkLineState, type BulkOwner } from './JobActivityService'
+import { bulkLine, endBulk, jobActivityText, type BulkLineState, type BulkOwner, type SelectedJob } from './JobActivityService'
 import { agentBinding, freshStartEvidence, noStarts, type AgentJobStarts, type StartResult } from './AgentJobStarts'
 import type { SuspendSnapshotService } from './SuspendSnapshotService'
 
@@ -62,6 +63,12 @@ export interface FleetBulkRun {
   readonly stopping: boolean
 }
 
+/** What waits for an answer before anything is sent: a verb on Production servers, or Suspend Jobs' label. The jobs are the ones
+ *  selected when it was asked, so a sample arriving under the dialog cannot change them. */
+export type FleetRequest =
+  | { readonly kind: 'bulk'; readonly verb: AgentBulkVerb; readonly plan: FleetBulkPlan }
+  | { readonly kind: 'suspend'; readonly group: FleetServerBulkGroup; readonly selected: readonly SelectedJob[] }
+
 export interface FleetOverflowServer {
   readonly connectionId: string
   readonly label: string
@@ -83,9 +90,12 @@ export interface FleetJobActivityState {
   readonly selectedRowKeys: readonly string[]
   readonly selectedRows: readonly FleetJobRow[]
   readonly bulk?: FleetBulkRun
-  /** Optional explicit server scope when opened from Object Explorer multi-select; cleared by "Include all". */
+  readonly request?: FleetRequest
+  /** Optional explicit server scope when opened from Object Explorer multi-select (`fleetScopeId`), which its servers' reconnects keep; cleared by "Include all". */
   readonly scopedIds?: readonly string[]
 }
+
+export function focusFleetJobs(id: string): void { listFocus(findInWindows(`[data-agent-fleet="${CSS.escape(id)}"]`))?.focus() }
 
 export interface FleetJobActivityServiceOptions {
   readonly starts?: AgentJobStarts
@@ -124,6 +134,11 @@ interface ServerSlot {
   readSeq: number
   tableVersion?: string
 }
+
+/** A Fleet row as the single-server monitor's verbs take a job. */
+export const fleetSelectedJob = (row: FleetJobRow): SelectedJob => ({
+  id: row.jobId, name: row.name, enabled: row.enabled === 'Yes', status: row.status, lastRun: row.lastRun, owner: row.owner, category: row.category
+})
 
 function countRowStats(rows: readonly FleetJobRow[]): { readonly runningCount: number; readonly failedCount: number; readonly disabledCount: number } {
   let runningCount = 0
@@ -203,6 +218,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   private readonly slots = new Map<string, ServerSlot>()
   private batch?: BulkOwner
   private pending?: { readonly current: () => boolean; invalidated: boolean }
+  private review?: { readonly cancel: () => void; readonly confirm: () => Promise<void> }
   private readonly gridStates = new Map<string, GridViewState>()
   private readonly staggerWaveMs: number
   private rowsRevision = 0
@@ -280,7 +296,11 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   open(options?: { readonly connectionIds?: readonly string[] }): string {
     if (this.disposed) throw new Error('Fleet Job Activity Monitor is not available.')
     const current = this.getSnapshot()
-    const scopedIds = options?.connectionIds?.length ? [...new Set(options.connectionIds)] : undefined
+    const connections = this.options.connections.getSnapshot()
+    const scopedIds = options?.connectionIds?.length ? [...new Set(options.connectionIds.map(id => {
+      const connection = connections.find(item => item.id === id)
+      return connection ? fleetScopeId(connection) : id
+    }))] : undefined
     let documentId = current.documentId
     if (documentId && this.options.documents.get(documentId)) {
       this.options.documents.activate(documentId)
@@ -302,6 +322,14 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   includeAllServers(): void {
     if (!this.getSnapshot().scopedIds) return
     this.publish({ ...this.getSnapshot(), scopedIds: undefined })
+    this.reconcile()
+  }
+
+  /** Main authenticated the two targets as one server: a scope naming the old one names the one that stays. */
+  coalesceScope(from: string, to: string): void {
+    const { scopedIds } = this.getSnapshot()
+    if (!scopedIds?.includes(from)) return
+    this.publish({ ...this.getSnapshot(), scopedIds: [...new Set(scopedIds.map(id => id === from ? to : id))] })
     this.reconcile()
   }
 
@@ -402,6 +430,41 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   bulkUnavailable(verb?: AgentBulkVerb): string | undefined {
     const snap = this.getSnapshot()
     return fleetBulkUnavailable(snap.selectedRows, !!snap.bulk?.running, verb)
+  }
+
+  /** The one server the selected jobs are on, for a verb that works on one server at a time. */
+  selectedServer(): FleetServerBulkGroup | undefined {
+    const { groups } = this.bulkPlan()
+    return groups.length === 1 ? groups[0] : undefined
+  }
+
+  /** The bar's and the row menu's Start, Stop, Enable and Disable: Production servers are asked about first. */
+  async askBulk(verb: AgentBulkVerb): Promise<void> {
+    if (this.bulkUnavailable(verb)) return
+    const rows = [...this.getSnapshot().selectedRows], plan = groupFleetSelection(rows)
+    if (!plan.productionServers.length) return this.runBulk(verb, rows)
+    this.review = this.prepareBulk(verb, rows)
+    this.publish({ ...this.getSnapshot(), request: { kind: 'bulk', verb, plan } })
+  }
+
+  suspendUnavailable(): string | undefined {
+    return this.bulkUnavailable('disable') ?? (this.selectedServer() ? undefined : 'Select jobs from one server to suspend them.')
+  }
+  askSuspend(): void {
+    const group = this.selectedServer()
+    if (!group || this.suspendUnavailable()) return
+    this.publish({ ...this.getSnapshot(), request: { kind: 'suspend', group, selected: group.jobs.map(fleetSelectedJob) } })
+  }
+
+  /** Answers the open request. Confirming a bulk verb runs it; Suspend's own dialog sends its jobs with its label. */
+  closeRequest(confirmed: boolean): void {
+    const { request } = this.getSnapshot(), review = this.review
+    if (!request) return
+    this.review = undefined
+    this.publish({ ...this.getSnapshot(), request: undefined })
+    if (request.kind !== 'bulk') return
+    if (confirmed) void review?.confirm()
+    else review?.cancel()
   }
 
   /**
@@ -1262,6 +1325,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   closed(id: string): void {
     if (this.getSnapshot().documentId !== id) return
     this.pending = undefined
+    this.review = undefined
     this.batch?.starts?.cancel()
     this.batch = undefined
     for (const slot of this.slots.values()) this.disposeSlot(slot)

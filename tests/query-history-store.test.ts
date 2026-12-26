@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,10 +27,9 @@ vi.mock('node:fs/promises', async original => {
 })
 
 import { QueryHistoryKeyStore, queryHistoryKeyFile } from '../src/main/query-history-key'
-import { openHistoryEnvelope, QueryHistoryStore, sealHistoryEnvelope } from '../src/main/query-history-store'
+import { openHistoryEnvelope, QueryHistoryStore as HistoryStore, sealHistoryEnvelope } from '../src/main/query-history-store'
 import { lockedCipher, testCipher } from '../src/main/secret-cipher'
 import { queryHistoryLimits, redactCredentialDdl } from '../src/shared/query-history'
-import { heavyTimeout } from './fixtures/work-meter'
 
 const tempDirs: string[] = []
 async function makeTempDir(): Promise<string> {
@@ -38,10 +38,29 @@ async function makeTempDir(): Promise<string> {
   return dir
 }
 
+const openStores: QueryHistoryStore[] = []
+/**
+ * The store, refusing work once its test has ended and its folder is no longer listed: a test that timed out keeps
+ * running, and its next write would land in the folder being removed.
+ */
+class QueryHistoryStore extends HistoryStore {
+  constructor(...args: ConstructorParameters<typeof HistoryStore>) {
+    super(...args)
+    openStores.push(this)
+    const [dir] = args, own = this as unknown as { serial<T>(task: () => Promise<T>): Promise<T> }, serial = own.serial.bind(this)
+    own.serial = task => tempDirs.some(root => dir.startsWith(root)) ? serial(task) : Promise.reject(new Error('This store\'s test has ended.'))
+  }
+
+  /** Waits for the operations already queued. */
+  idle(): Promise<void> { return (this as unknown as { queue: Promise<void> }).queue }
+}
+
 afterEach(async () => {
   fsHook.beforeOpen = undefined
   fsHook.beforeLstat = undefined
-  await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+  const ended = tempDirs.splice(0)
+  await Promise.all(openStores.splice(0).map(store => store.idle()))
+  await Promise.all(ended.map(dir => rm(dir, { recursive: true, force: true })))
 })
 
 describe('credential-bearing DDL redaction', () => {
@@ -814,22 +833,18 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     const root = await makeTempDir()
     const keyPath = join(root, queryHistoryKeyFile)
     const historyDir = join(root, 'query-history')
-    let clock = 1_700_000_000_000
-    const storeA = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
-      now: () => (clock += 1000)
-    })
-    // Each record is a flushed write, slow beside a build on a Windows runner: just past the cap of 100, with a long limit.
-    for (let i = 0; i < 105; i++) {
-      await storeA.record({
-        sqlText: `SELECT ${i} AS row_num;`,
-        dialect: 'sqlserver',
-        server: 'SQL-A',
-        status: 'succeeded',
-        durationMs: 5
-      })
-    }
+    const storeA = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), { now: () => 1_700_000_000_000 })
+    const newest = (await storeA.record({ sqlText: 'SELECT 0 AS row_num;', dialect: 'sqlserver', server: 'SQL-A', status: 'succeeded', durationMs: 5 }))!
     await storeA.flush()
-    expect((await storeA.status()).entryCount).toBe(105)
+    // 149 older entries go straight to disk: recording each one syncs its file, which took a busy Windows runner's disk 20 s.
+    const key = await new QueryHistoryKeyStore(keyPath, testCipher()).key()
+    if (key.kind !== 'key') throw new Error('expected encrypted key')
+    const entries = [newest, ...Array.from({ length: 149 }, (_, i) => ({ ...newest, id: randomUUID(), executedAt: newest.executedAt - 1000 * (i + 1) }))]
+    await Promise.all(entries.slice(1).map(entry => writeFile(join(historyDir, 'entries', `${entry.id}.bin`), sealHistoryEnvelope(Buffer.from('SELECT 0 AS row_num;'), key.key, entry.id))))
+    await writeFile(join(historyDir, 'index.bin'), sealHistoryEnvelope(Buffer.from(JSON.stringify({ version: 1, epoch: 1, entries })), key.key, 'index'))
+    const seeded = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    expect((await seeded.status()).entryCount).toBe(150)
+    expect((await seeded.get(entries[149]!.id))?.sqlText).toBe('SELECT 0 AS row_num;')
 
     // Store B lowers maxEntries before initialization: keyStore is NOT touched during configure(),
     // then status() and list() immediately enforce the 100-entry cap on load and delete evicted blobs.
@@ -844,10 +859,10 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     expect(st.maxEntries).toBe(100)
     const listed = await storeB.list()
     expect(listed.total).toBe(100)
-    expect(listed.entries).toHaveLength(100)
+    expect(listed.entries.map(entry => entry.id)).toEqual(entries.slice(0, 100).map(entry => entry.id))
     const filesOnDisk = await readdir(join(historyDir, 'entries'))
-    expect(filesOnDisk).toHaveLength(100)
-  }, heavyTimeout)
+    expect(filesOnDisk.sort()).toEqual(entries.slice(0, 100).map(entry => `${entry.id}.bin`).sort())
+  })
 
   it('replays encrypted journal frames across restarts without flush and compacts cleanly on flush', async () => {
     const root = await makeTempDir()

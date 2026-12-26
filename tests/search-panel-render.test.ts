@@ -7,12 +7,14 @@ import type { ObjectSearchHit } from '../src/shared/explorer/search'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { hitKey, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
-import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow } from '../src/renderer/src/search/SearchPanel'
+import { hitKey, mergeAnswers, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
+import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow, slowAnswerMs } from '../src/renderer/src/search/SearchPanel'
+import { stylesheetRules } from './fixtures/css-rules'
+import { selectorParts } from './fixtures/css-cascade'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
-afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks() })
+afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks(); vi.useRealTimers() })
 
 const sampleHits: readonly ObjectSearchHit[] = Array.from({ length: 5 }, (_, index) => ({
   object: { kind: 'table', database: 'AppData', schema: 'dbo', name: `Orders_${index}` },
@@ -40,6 +42,29 @@ class FakeSearchStore extends SnapshotStore<ObjectSearchSnapshot> {
   stopColdSearch = vi.fn()
   jumpToHitKey = vi.fn()
   update(next: ObjectSearchSnapshot) { this.publish(next) }
+}
+
+/** A panel over two connected servers whose search document starts empty. */
+function searchPanel() {
+  const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+  cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+  const indexStatus = { state: 'ready' as const, objects: 50, modules: 5, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
+  const asked = { text: 'Orders', scope: 'all' as const, types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true }
+  const objectSearch = new FakeSearchStore({
+    documents: { s1: { ...asked, id: 's1', connectionId: 'c1', text: '' } }, paneFocus: 0,
+    indexes: Object.fromEntries(['c1', 'c2'].map(connectionId => [connectionId, { connectionId, done: 1, total: 1, objects: 50, status: indexStatus }]))
+  })
+  const connections = new SnapshotStore(['c1', 'c2'].map((id, index) => ({
+    id, server: `srv-${index + 1}`, displayName: `srv-${index + 1}`, database: 'master', options: { server: `srv-${index + 1}`, database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false
+  })))
+  const workbench = {
+    objectSearch, explorer: {}, commands: { execute: vi.fn(), reportError: vi.fn() }, platform: 'win32', menuTargets: { register: vi.fn() },
+    theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (color: string | undefined) => color }),
+    connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+    searchDetails: Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+  } as unknown as Workbench
+  const render = (layout: 'tab' | 'pane') => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout }) })) })
+  return { host, objectSearch, asked, indexStatus, render }
 }
 
 describe('SearchPanel render isolation and HitRow memoization', () => {
@@ -307,6 +332,21 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
       (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
     })
     expect(objectSearch.toggleGroup).toHaveBeenCalledWith('s1', 'c2')
+
+    // With the groups open, the first ↓ from the box selects the hit it reaches, as every later arrow does, so its details show.
+    objectSearch.pick.mockImplementation((id: string, index: number) => {
+      const now = objectSearch.getSnapshot()
+      objectSearch.update({ ...now, documents: { ...now.documents, [id]: { ...now.documents[id]!, current: index } } })
+    })
+    await act(async () => {
+      const now = objectSearch.getSnapshot()
+      objectSearch.update({ ...now, documents: { ...now.documents, s1: { ...now.documents.s1!, collapsed: [] } } })
+    })
+    await act(async () => { input.focus() })
+    searchDetails.show.mockClear()
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect([(document.activeElement as HTMLElement).dataset.index, document.activeElement?.getAttribute('aria-selected')]).toEqual(['0', 'true'])
+    expect(searchDetails.show).toHaveBeenLastCalledWith('s1', 'c1', hitA)
   })
 
   it('H37 Round-1 regressions: resets scrollTop across 0-hit EmptyState, avoids insertBefore on focused pinned rows, clears stale pendingFocus, and uses 0-DOM logical scroll anchoring across large insertions', async () => {
@@ -511,7 +551,6 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     // 1. Inline Clear button renders in full tab mode when text is non-empty, matches toggle sizing, clears text, and refocuses input.
     const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
     expect(clearBtn).not.toBeNull()
-    expect(clearBtn?.classList.contains('object-search-toggle')).toBe(true)
 
     // 2. Scroll down past the initial measured window (rows ~0..23 measured at 70 px; rows 24..119 unmeasured at 46 px).
     const listEl = host.querySelector<HTMLElement>('[data-search-hits]')!
@@ -609,5 +648,134 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await act(async () => { objectSearch.setQuery('s1', { scope: 'names' }) })
     expect(checkbox?.disabled).toBe(true)
     expect(host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')?.getAttribute('aria-label')).toBe('Search options')
+
+    // 3. The pane searches the server of the tree's selection: with a second server connected, its summary says which.
+    await act(async () => { objectSearch.setQuery('s1', { asked: { text: 'Sales' } }) })
+    const summary = () => host.querySelector('.object-search-pane-status .object-search-summary')!
+    expect(summary().textContent).toBe('0 results · 1 database')
+    const [first] = connections.getSnapshot(), connect = (servers: ReturnType<typeof connections.getSnapshot>) => (connections as unknown as { publish(servers: unknown): void }).publish(servers)
+    await act(async () => { connect([{ ...first, server: 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', displayName: '' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
+    const server = summary().querySelector('.object-search-scope-server')!
+    expect([server.getAttribute('title'), server.querySelector('.visually-hidden')!.textContent, server.querySelector('.middle-ellipsis')!.getAttribute('aria-hidden')]).toEqual(['PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', 'PROD-SQLCLUSTER-EU-WEST-01', 'true'])
+    expect(summary().querySelector('.object-search-scope-summary')!.textContent).toBe(' · 0 results · 1 database')
+    expect((summary() as HTMLElement).style.getPropertyValue('--kept-end')).toBe('8')
+    await act(async () => { connect([{ ...first, displayName: 'Staging warehouse' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
+    expect([summary().textContent, summary().querySelector('.object-search-scope-server')!.getAttribute('title')]).toEqual(['Staging warehouse · 0 results · 1 database', 'Staging warehouse\nsrv-1'])
+    // A custom name reads from its start, so only its end is cut.
+    expect(summary().querySelector('.middle-ellipsis')).toBeNull()
+    // What is wrong with the query is no server's.
+    const answered = objectSearch.getSnapshot().documents.s1!.result!
+    await act(async () => { objectSearch.setQuery('s1', { result: { ...answered, problem: 'The regular expression is not valid.' } }) })
+    expect(summary().textContent).toBe('The regular expression is not valid.')
+    await act(async () => { objectSearch.setQuery('s1', { result: answered }) })
+    // Two hosts of one name in two domains: the whole address, or neither could be told from the other.
+    await act(async () => { connect([{ ...first, server: 'db01.east.contoso.com', displayName: '' }, { ...first, id: 'c2', server: 'db01.west.contoso.com', displayName: '' }]) })
+    expect(summary().textContent).toBe('db01.east.contoso.com · 0 results · 1 database')
+  })
+
+  it('opens Object Explorer\'s band with the first answer, or after a second to say it is searching', async () => {
+    vi.useFakeTimers()
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    await render('pane')
+    const open = () => [!!host.querySelector('.object-search-pane-filters'), !!host.querySelector('[data-search-hits]')], put = (patch: object) => act(async () => { objectSearch.setQuery('s1', patch as Record<string, unknown>) })
+    const answer = { asked, requestId: undefined, result: { hits: sampleHits, total: 5, partial: false, elapsedMs: 1, index: indexStatus } }
+    await put({ text: 'Orders' })
+    await put({ requestId: 'r1' })
+    expect(open()).toEqual([false, false])
+    await put(answer)
+    expect(open()).toEqual([true, true])
+    await put({ text: '', result: undefined })
+    expect(open()).toEqual([false, false])
+    await put({ text: 'Orders', requestId: 'r2' })
+    await act(async () => { vi.advanceTimersByTime(slowAnswerMs - 1) })
+    expect(open()[0]).toBe(false)
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(open()[0]).toBe(true)
+    expect(host.querySelector('.object-search-pane-status [role="status"]')!.textContent).toBe('srv-1 · Searching…')
+    // Another server selected in the tree: the band stays open, its filters the same elements, at the height it had.
+    await put(answer)
+    const band = host.querySelector<HTMLElement>('.object-search')!, filters = host.querySelector('.object-search-pane-filters')
+    let tall = 300
+    Object.defineProperty(band, 'offsetHeight', { configurable: true, get: () => tall })
+    const other = { connectionId: 'c2', result: undefined, asked: undefined, requestId: 'r3' }
+    await put(other)
+    tall = 120
+    await put({ requestId: 'r4' })
+    expect([open(), host.querySelector('.object-search-pane-filters') === filters, band.style.height]).toEqual([[true, true], true, '300px'])
+    await put({ ...answer, connectionId: 'c2' })
+    expect([open(), band.style.height]).toEqual([[true, true], ''])
+    // A band sized with its splitter keeps that size; one that showed an error stays open while it is asked again.
+    await act(async () => { objectSearch.update({ ...objectSearch.getSnapshot(), paneSize: 0.4 }) })
+    await put(other)
+    expect([open()[0], band.style.height, band.hasAttribute('data-sized')]).toEqual([true, '40%', true])
+    await put({ requestId: undefined, error: 'The search failed.' })
+    await put({ requestId: 'r5', error: undefined })
+    expect([open()[0], host.querySelector('.object-search-pane-filters') === filters]).toEqual([true, true])
+    // Emptied, it closes, and the next text waits for its first answer again.
+    await put({ text: '', requestId: undefined })
+    await put({ text: 'Orders', requestId: 'r6' })
+    expect([open()[0], band.style.height]).toEqual([false, ''])
+    // The status line keeps its room while it is empty, so the button after it stays at the row's end.
+    expect(stylesheetRules().filter(({ selector, declarations }) => /object-search-summary:empty$/.test(selector) && declarations.some(({ property }) => property === 'display'))).toEqual([])
+  })
+
+  it('draws the focus ring around the whole row, as its fill, not around the option inside it', () => {
+    const declared = (selector: string, property: string) => stylesheetRules().filter(rule => rule.at.length === 0 && selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations).filter(value => value.property === property).map(({ value }) => value)
+    const row = '.object-search-hit:has(> .object-search-open:focus-visible)'
+    expect([declared('.object-search-open:focus-visible', 'outline'), declared(row, 'outline'), declared(row, 'outline-offset')]).toEqual([['none'], ['2px solid var(--varia-focusBorder)'], ['-2px']])
+  })
+
+  it('says once, on the box, that a regular expression searched on every server is not valid', async () => {
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    const problem = 'The regular expression is not valid.', invalid = { hits: [], total: 0, partial: false, elapsedMs: 1, index: indexStatus, problem }
+    const servers = ['c1', 'c2'].map((connectionId, index) => ({ connectionId, label: `srv-${index + 1}`, result: invalid }))
+    await render('tab')
+    const input = () => host.querySelector('[data-object-search-focus]')!, put = (patch: object) => act(async () => { objectSearch.setQuery('s1', patch as Record<string, unknown>) })
+    await put({ text: '([', regex: true, allServers: true, asked: { ...asked, text: '([', regex: true }, servers, result: invalid })
+    expect(host.textContent!.split(problem)).toHaveLength(2)
+    expect([host.querySelectorAll('[data-group-head]').length, input().getAttribute('aria-invalid')]).toEqual([0, 'true'])
+    // Nor while another server has yet to answer.
+    await put({ servers: [servers[0], { connectionId: 'c2', label: 'srv-2', pending: true }] })
+    expect(host.querySelector('.object-search-summary')!.textContent).toBe(problem)
+    // Corrected, the text is not marked for the last answer: while its search is on its way, and when that fails.
+    await put({ text: 'Orders', requestId: 'r2' })
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
+    await put({ requestId: undefined, error: 'No server is connected.' })
+    expect([input().hasAttribute('aria-invalid'), host.querySelector('.object-search-summary')!.textContent]).toEqual([false, 'No server is connected.'])
+    await put({ text: '([', error: undefined })
+    expect(input().getAttribute('aria-invalid')).toBe('true')
+    // Nor is the same text once it is no longer a regular expression.
+    await put({ regex: false })
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
+    await put({ regex: true })
+    const right = { ...invalid, problem: undefined }
+    await put({ text: 'x', asked: { ...asked, text: 'x', regex: true }, servers: servers.map(server => ({ ...server, result: right })), result: right })
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
+  })
+
+  it('keeps every server\'s group when a valid regular expression took too long on one, and does not call the box invalid', async () => {
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    const problem = 'The regular expression took too long on one definition.', slow = { hits: [], total: 0, partial: true, elapsedMs: 1, index: indexStatus, problem, timedOut: true as const }
+    const query = { text: '(a+)+$', regex: true }, put = (patch: object) => act(async () => { objectSearch.setQuery('s1', patch as Record<string, unknown>) })
+    const first = { connectionId: 'c1', label: 'srv-1', result: slow }, invalid = () => host.querySelector('[data-object-search-focus]')!.hasAttribute('aria-invalid')
+    const notes = () => [...host.querySelectorAll('.object-search-group-note')].map(note => note.textContent), summary = () => host.querySelector('.object-search-summary')!.textContent
+    await render('tab')
+    const search = (second: object) => {
+      const servers = [first, { connectionId: 'c2', label: 'srv-2', ...second }]
+      return put({ ...query, allServers: true, asked: { ...asked, ...query }, servers, result: mergeAnswers(servers) })
+    }
+    await search({ error: 'The connection was lost.' })
+    expect([notes(), invalid()]).toEqual([[problem, 'The connection was lost.'], false])
+    expect(summary()).toContain('srv-1 could not be searched · srv-2 could not be searched')
+    await search({ pending: true })
+    expect([notes(), invalid()]).toEqual([[problem, 'searching…'], false])
+    expect(summary()).toContain('srv-1 could not be searched · srv-2 searching…')
+    // Nor does a server without a match hide it behind "No objects match".
+    await search({ result: { ...slow, partial: false, problem: undefined, timedOut: undefined } })
+    expect([notes(), invalid()]).toEqual([[problem, '0 results'], false])
+    // One server, in Object Explorer's band: said of that server.
+    await put({ allServers: false, servers: undefined, result: slow })
+    await render('pane')
+    expect([summary(), invalid()]).toEqual([`srv-1 · ${problem}`, false])
   })
 })

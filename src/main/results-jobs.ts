@@ -40,7 +40,7 @@ export const jobSentences = {
   closedBeforeSave: 'These results were closed before they could be saved.',
   invalid: 'The results request was invalid.',
   copyTooLarge: `The selection is too large to copy (more than ${wire.jobs.copyBytes / 1024 / 1024} MB). Use Save Results As instead.`,
-  copyCancelled: 'The copy was cancelled.',
+  copyCancelled: 'The copy was canceled.',
   saveTooLarge: `These rows are too large to save (over ${localTableLimits.saveBytes / 1024 / 1024} MB).`,
   /** EXPORT_FAILED tokens; the backend never sends a path or an OS message, so the sentence names only the file. */
   exportFailed: (token: string, fileName: string): string => 'Could not save the results: ' + (({

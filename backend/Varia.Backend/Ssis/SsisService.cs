@@ -146,7 +146,7 @@ internal sealed class SsisService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return Failed(SsisErrors.Create(catalog, "TIMEOUT", SsisErrors.Timeout(catalog)));
         }
         finally { running.Unregister(args.RequestId, entry); }
@@ -196,7 +196,7 @@ internal sealed class SsisService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return Failed(SsisErrors.Create(catalog, "TIMEOUT", "Reading the server took longer than " + Options.Budget.TotalSeconds.ToString("0", CultureInfo.InvariantCulture) + " seconds. Try again."));
         }
         finally { running.Unregister(args.RequestId, entry); }
@@ -307,7 +307,7 @@ internal sealed class SsisService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return Failed(SsisErrors.Create(catalog, "TIMEOUT", SsisErrors.Timeout(catalog)));
         }
         finally { running.Unregister(args.RequestId, entry); }
@@ -519,7 +519,7 @@ internal sealed class SsisService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return Failed(SsisErrors.Create(catalog, "TIMEOUT", SsisErrors.Timeout(catalog)));
         }
         finally { running.Unregister(args.RequestId, entry); }

@@ -1,7 +1,7 @@
 // Shares Pixi WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
 import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle } from 'pixi.js'
 import type { PlanStatement } from '../../../shared/plans'
-import { svgIcons, iconStroke } from '../../../shared/icons'
+import { svgIcons, iconStroke, type SvgIconId } from '../../../shared/icons'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import {
   PixiCanvasHost,
@@ -15,16 +15,26 @@ import {
 } from '../core/pixi-canvas'
 import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
+import { SpatialIndex, card, fit, fittedIndex, intersects, resizeCamera, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
-export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string }
+export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string; overview: string }
 export interface HoveredOperator { id: string; anchor: Rect }
+/** `small`: the canvas has no room for the minimap. `whole`: all of the plan is in view, so there is nowhere to go. */
+export type MinimapState = 'shown' | 'small' | 'whole'
 export interface CanvasOptions {
-  root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: Camera; colors: CanvasColors
-  select(id: string): void; cameraChanged(camera: Camera): void; failed(): void
+  root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
+  select(id: string): void
+  /** `resized`: the pane's size or a new layout moved the camera, not the person. */
+  cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
+  /** The graph is on screen for the first time. */
+  drawn?(): void
   hover(operator: HoveredOperator | undefined): void
+  /** Whether there is a minimap to use, told after drawing whenever it changes and whatever the setting says. */
+  minimapChanged?(state: MinimapState): void
+  /** True while the person is using the minimap, which then stays although the whole plan came into view. */
+  minimapInUse?(): boolean
   minimap?: boolean; rowFlow?: boolean; collapsed?: ReadonlySet<string>; matchedIds?: ReadonlySet<string>
 }
 const hoverDelayMs = 180
@@ -41,9 +51,15 @@ const sameFilter = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> |
 }
 const quantizeEdgeWidth = (width: number) => Math.round(width * 4) / 4
 const sameColors = (a: CanvasColors, b: CanvasColors) =>
-  a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning
+  a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning && a.overview === b.overview
 const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, new GraphicsPath(icon.path)]))
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
+/** The smallest canvas that shows the minimap: in a smaller one it covers operators. */
+export const minimapRoom = { width: 400, height: 160 } as const
+/** An operator in the minimap: at its own scale, but never too small to see. */
+const overviewBlock = { width: 6, height: 4 } as const
+/** Its largest block, in a card's proportions: a few operators stretched over the whole map would outshine the plan. */
+const largestOverviewBlock = { width: 24, height: 8 } as const
 export class PlanCanvas {
   private readonly host: PixiCanvasHost
   private world?: Container
@@ -62,6 +78,7 @@ export class PlanCanvas {
   private overviewCamera?: Graphics
   private overviewCells: { x: number; y: number }[]
   private overviewDirty = true
+  private minimapState?: MinimapState
   private edgesDirty = true
   private cardsDirty = true
   private lodEdgesDirty = true
@@ -70,6 +87,7 @@ export class PlanCanvas {
   private lodMatchedDirty = true
   private overlayDirty = true
   private lastOverlayLowZoom = false
+  private lastOverlayPixel = 1
   private edgeWidths: number[] = []
   private edgeColors: string[] = []
   private edgeAlphas: number[] = []
@@ -87,12 +105,14 @@ export class PlanCanvas {
   private edgeIndex: SpatialIndex<PlacedEdge>
   private placed: Map<string, PlacedNode>
   private edgesByChild: Map<string, PlacedEdge[]>
-  private camera: Camera
+  private camera: PlanCamera
   // An explicit camera, even one equal to the default, replaces the initial Fit.
   private cameraRequested: boolean
+  private sizeChanged = false
   private selected = ''
   private readonly pointers = new Map<number, { x: number; y: number; type: string }>()
   private dragMoved = false
+  private announced = false
   private hovered?: PlacedNode
   private hoverDelay?: ReturnType<typeof setTimeout>
   private hoverExit?: ReturnType<typeof setTimeout>
@@ -165,7 +185,16 @@ export class PlanCanvas {
         this.overview = undefined
         this.overviewCamera = undefined
       },
-      onBeforeResize: () => this.dismissHover(),
+      onBeforeResize: (width, height) => {
+        this.dismissHover()
+        this.sizeChanged = width !== this.width || height !== this.height
+        if (!this.sizeChanged || this.camera.fitted !== undefined) return
+        const camera = resizeCamera(this.camera, this.host, width, height)
+        if (camera === this.camera) return
+        this.camera = camera
+        this.options.cameraChanged({ ...camera }, true)
+      },
+      onResize: (width, height) => { if (this.sizeChanged && width > 1 && height > 1 && this.camera.fitted !== undefined) { this.refit(); this.host.requestRehydrate() } },
       onInitialized: () => { if (!this.cameraRequested) this.fit() },
       onSuspend: () => { this.dismissHover(); this.clearInteractiveZoom() },
       onDraw: () => this.draw(),
@@ -183,25 +212,25 @@ export class PlanCanvas {
     this.host.setLiveTelemetry(this.liveRunning || this.activeNodes.length > 0)
   }
   /** Public camera hook for linked viewers. Values are copied and invalid cameras are ignored. */
-  setCamera(camera: Camera, notify = true): void {
+  setCamera(camera: PlanCamera, notify = true): void {
     if (this.moveCamera(camera, notify)) {
       this.cameraRequested = true
       this.host.requestRehydrate()
     }
   }
   /** Fit, zoom and reveal derive the camera from the measured viewport, so before initialization they do not count as requests. */
-  private moveCamera(camera: Camera, notify = true): boolean {
+  private moveCamera(camera: PlanCamera, notify = true, resized?: true): boolean {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return false
-    if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.scale === camera.scale) return true
+    if (this.camera.x === camera.x && this.camera.y === camera.y && this.camera.scale === camera.scale && sameFit(this.camera.fitted, camera.fitted)) return true
     this.dismissHover()
     this.camera = { ...camera, scale: Math.max(0.00001, Math.min(3, camera.scale)) }
-    if (notify) this.options.cameraChanged({ ...this.camera })
+    if (notify) { if (resized) this.options.cameraChanged({ ...this.camera }, resized); else this.options.cameraChanged({ ...this.camera }) }
     this.invalidate()
     return true
   }
-  getCamera(): Camera { return { ...this.camera } }
+  getCamera(): PlanCamera { return { ...this.camera } }
   /** Apply a linked viewer's camera without echoing it back to the host or fitting over it during initialization. */
-  restoreCamera(camera: Camera): void {
+  restoreCamera(camera: PlanCamera): void {
     if (Number.isFinite(camera.scale) && camera.scale > 0 && camera.scale !== this.camera.scale) this.markInteractiveZoom()
     this.setCamera(camera, false)
   }
@@ -228,12 +257,13 @@ export class PlanCanvas {
     this.zoomInteractive = false
   }
   private isDimmed(id: string | undefined): boolean { return this.matchedIds !== undefined && (!id || !this.matchedIds.has(id)) }
-  pan(x: number, y: number): void { this.setCamera({ ...this.camera, x: this.camera.x + x, y: this.camera.y + y }) }
+  /** Leaves out `fitted`: once moved by hand, the plan is no longer fitted again when its pane is resized. */
+  pan(x: number, y: number): void { this.setCamera({ x: this.camera.x + x, y: this.camera.y + y, scale: this.camera.scale }) }
   navigateMinimap(x: number, y: number): void {
     const bounds = this.options.layout.bounds
     const worldX = bounds.x + Math.max(0, Math.min(1, x / minimapSize.width)) * bounds.width
     const worldY = bounds.y + Math.max(0, Math.min(1, y / minimapSize.height)) * bounds.height
-    this.moveCamera({ ...this.camera, x: this.width / 2 - worldX * this.camera.scale, y: this.height / 2 - worldY * this.camera.scale })
+    this.moveCamera({ scale: this.camera.scale, x: this.width / 2 - worldX * this.camera.scale, y: this.height / 2 - worldY * this.camera.scale })
   }
   preferences(minimap: boolean, flow: boolean, collapsed: ReadonlySet<string>): void {
     const flowChanged = Boolean(this.options.rowFlow) !== Boolean(flow)
@@ -247,10 +277,18 @@ export class PlanCanvas {
     }
     this.invalidate()
   }
-  fit(statement?: number): void {
-    const bounds = statement === undefined ? this.options.layout.bounds : this.options.layout.statements[statement] ?? this.options.layout.bounds
-    this.moveCamera(fit(bounds, this.width, this.height))
+  fit(statement?: number, resized?: true): void {
+    this.fitTo(statement, resized)
     this.host.requestRehydrate()
+  }
+  private fitTo(statement?: number, resized?: true): void {
+    const entry = statement === undefined ? undefined : this.options.statements[statement], bounds = statement === undefined ? undefined : this.options.layout.statements[statement]
+    this.moveCamera({ ...fit(bounds ?? this.options.layout.bounds, this.width, this.height), fitted: entry && bounds ? { id: entry.id, text: entry.text } : 'batch' }, true, resized)
+  }
+  /** A live plan or an edited document can put the fitted statement elsewhere, also while no canvas shows it. When it is gone, the whole batch is what is left to fit. */
+  private refit(): void {
+    const { fitted } = this.camera, statement = typeof fitted === 'object' ? fittedIndex(fitted, this.options.statements) : -1
+    this.fitTo(statement < 0 ? undefined : statement, true)
   }
   zoom(factor: number): void {
     this.moveCamera(zoomAt(this.camera, this.width / 2, this.height / 2, factor))
@@ -320,7 +358,7 @@ export class PlanCanvas {
     }
     this.invalidate()
   }
-  /** Swaps layout and statements in place, preserving the WebGL context, camera and selection. */
+  /** Swaps layout and statements in place, preserving the WebGL context and selection. A fitted plan is fitted again; a camera moved by hand stays. */
   setLayout(layout: PlanLayout, statements: readonly PlanStatement[]): void {
     this.options.layout = layout
     this.options.statements = statements
@@ -339,6 +377,7 @@ export class PlanCanvas {
       if (next && next.x === this.hovered.x && next.y === this.hovered.y && next.width === this.hovered.width && next.height === this.hovered.height) this.hovered = next
       else this.dismissHover()
     }
+    if (this.camera.fitted !== undefined && this.width > 1 && this.height > 1) this.refit()
     this.invalidate()
   }
   private buildOverview(layout: PlanLayout): { x: number; y: number }[] {
@@ -357,7 +396,7 @@ export class PlanCanvas {
     if (event.ctrlKey || event.metaKey) {
       if (event.deltaY !== 0) this.markInteractiveZoom()
       this.setCamera(zoomAt(this.camera, event.clientX - bounds.left, event.clientY - bounds.top, Math.exp(-event.deltaY * multiplier * 0.005)))
-    } else this.setCamera({ ...this.camera, x: this.camera.x - (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * multiplier, y: this.camera.y - (event.shiftKey ? 0 : event.deltaY) * multiplier })
+    } else this.pan(-(event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * multiplier, -(event.shiftKey ? 0 : event.deltaY) * multiplier)
   }
   private down = (event: PointerEvent) => {
     if (event.button !== 0 && event.button !== 1) return
@@ -387,10 +426,10 @@ export class PlanCanvas {
       // Keep the world point under the fingers' midpoint as the gesture pans and scales.
       const camera = zoomAt(this.camera, (pointer.x + other.x) / 2 - bounds.left, (pointer.y + other.y) / 2 - bounds.top, after / before)
       if (after !== before) this.markInteractiveZoom()
-      this.setCamera({ ...camera, x: camera.x + dx / 2, y: camera.y + dy / 2 })
+      this.setCamera({ scale: camera.scale, x: camera.x + dx / 2, y: camera.y + dy / 2 })
     } else {
       if (Math.abs(dx) + Math.abs(dy) > 2) this.dragMoved = true
-      if (this.dragMoved) this.setCamera({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy })
+      if (this.dragMoved) this.pan(dx, dy)
     }
     pointer.x = x
     pointer.y = y
@@ -549,6 +588,9 @@ export class PlanCanvas {
     this.drawBatchedEdges(this.edges, this.options.layout.edges, colors, true)
     this.edgesDirty = false
   }
+  private drawIcon(target: Graphics, icon: SvgIconId, x: number, y: number, color: string): void {
+    target.context.save().translate(x, y).path(iconPaths.get(icon)!).stroke({ color, width: iconStroke, alpha: 1 }).restore()
+  }
   private rebuildCards(colors: CanvasColors): void {
     if (!this.cards || !this.cardIcons) return
     this.cards.clear()
@@ -577,7 +619,8 @@ export class PlanCanvas {
       if (costBar > 0) {
         costBars.push({ x: placed.x + 4, y: placed.y + placed.height - 3, width: Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100)) })
       }
-      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: 1 }).restore()
+      this.drawIcon(this.cardIcons, operatorIcon(node.physicalOp, node.logicalOp), placed.x + 8, placed.y + 7, colors.text)
+      if (hasWarning) this.drawIcon(this.cardIcons, 'plan-warning', placed.x + placed.width - 24, placed.y + 7, colors.warning)
     }
     if (normalCards.length > 0 || warningCards.length > 0) {
       for (const placed of normalCards) this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
@@ -627,7 +670,8 @@ export class PlanCanvas {
       if (costBar > 0) {
         costBars.push({ x: placed.x + 4, y: placed.y + placed.height - 3, width: Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100)) })
       }
-      this.matchedIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: 1 }).restore()
+      this.drawIcon(this.matchedIcons, operatorIcon(node.physicalOp, node.logicalOp), placed.x + 8, placed.y + 7, colors.text)
+      if (node.warnings.length > 0) this.drawIcon(this.matchedIcons, 'plan-warning', placed.x + placed.width - 24, placed.y + 7, colors.warning)
     }
     if (edges.length > 0) this.drawBatchedEdges(this.matchedEdges, edges, colors, false)
     if (accentCards.length > 0 || warningCards.length > 0) {
@@ -696,7 +740,7 @@ export class PlanCanvas {
     }
     this.lodMatchedDirty = false
   }
-  private rebuildOverlay(colors: CanvasColors, lowZoom: boolean): void {
+  private rebuildOverlay(colors: CanvasColors, lowZoom: boolean, pixel: number): void {
     if (!this.overlay) return
     this.overlay.clear()
     const highlighted = new Set<PlacedNode>()
@@ -704,14 +748,18 @@ export class PlanCanvas {
       const selected = this.placed.get(this.selected)
       if (selected) highlighted.add(selected)
     }
-    if (this.hovered) highlighted.add(this.hovered)
     for (const node of this.activeNodes) highlighted.add(node)
-    for (const placed of highlighted) {
-      if (lowZoom) this.overlay.rect(placed.x, placed.y, placed.width, placed.height).stroke({ color: colors.accent, width: 2 })
-      else this.overlay.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).stroke({ color: colors.accent, width: 2 })
+    // Around the card, whose own border keeps the warning color.
+    const outline = (placed: PlacedNode, gap: number, stroke: { color: string; width: number }) => {
+      const inset = gap * pixel, x = placed.x - inset, y = placed.y - inset, width = placed.width + 2 * inset, height = placed.height + 2 * inset
+      if (lowZoom) this.overlay!.rect(x, y, width, height)
+      else this.overlay!.roundRect(x, y, width, height, radii.sm.px + inset)
+      this.overlay!.stroke({ color: stroke.color, width: stroke.width * pixel })
     }
+    for (const placed of highlighted) outline(placed, 1.5, { color: colors.accent, width: 2 })
+    if (this.hovered && !highlighted.has(this.hovered)) outline(this.hovered, 1, { color: colors.muted, width: 1 })
     this.overlayDirty = false
-    this.lastOverlayLowZoom = lowZoom
+    this.lastOverlayLowZoom = lowZoom; this.lastOverlayPixel = pixel
   }
   private draw(): void {
     const app = this.app
@@ -752,7 +800,9 @@ export class PlanCanvas {
       if (this.cardsDirty) this.rebuildCards(colors)
       if (filtering && this.matchedDirty) this.rebuildMatched(colors)
     }
-    if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom) this.rebuildOverlay(colors, lowZoom)
+    // Outlines keep their screen size below 100%, where a thinner one would fall on the card's own border. Under the low-zoom limit they shrink with the cards.
+    const pixel = 1 / Math.max(lowZoomThreshold, Math.min(1, this.camera.scale))
+    if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom || this.lastOverlayPixel !== pixel) this.rebuildOverlay(colors, lowZoom, pixel)
     const pool = this.pool
     pool.begin()
     const label = (key: string, text: string, x: number, y: number, muted = false, alpha = 1) => {
@@ -787,7 +837,7 @@ export class PlanCanvas {
       for (const placed of this.index.query(area)) {
         const node = this.options.statements[placed.statement]?.nodes[placed.index]
         if (!node) continue
-        const labelWidth = placed.width - 38
+        const labelWidth = placed.width - 38 - (node.warnings.length ? 20 : 0)
         const alpha = this.isDimmed(placed.id) ? dimmedAlpha : 1
         label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 7, false, alpha)
         if (this.camera.scale >= 0.55) {
@@ -802,23 +852,41 @@ export class PlanCanvas {
     }
     // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus only when no live contexts remain.
     if (this.pool.end()) clearPixiTexturePoolIfIdle()
-    const showOverview = !!this.options.minimap && this.width >= 240 && this.height >= 160
+    const plan = this.options.layout.bounds
+    const whole = plan.x >= area.x && plan.y >= area.y && plan.x + plan.width <= area.x + area.width && plan.y + plan.height <= area.y + area.height
+    const minimapState = this.width < minimapRoom.width || this.height < minimapRoom.height ? 'small' : whole && !this.options.minimapInUse?.() ? 'whole' : 'shown'
+    const showOverview = !!this.options.minimap && minimapState === 'shown'
     this.overview.visible = this.overviewCamera.visible = showOverview
     if (showOverview) {
       const { width, height, margin } = minimapSize, x = this.width - width - margin, y = this.height - height - margin
       this.overview.position.set(x, y); this.overviewCamera.position.set(x, y)
       if (this.overviewDirty) {
         this.overview.clear().rect(0, 0, width, height).fill(colors.background).stroke({ color: colors.border, width: 1 })
-        for (const cell of this.overviewCells) this.overview.rect(cell.x, cell.y, 2, 2).fill(colors.muted)
+        const { bounds } = this.options.layout, scaleX = width / bounds.width, scaleY = height / bounds.height
+        // Blocks shrink in a large plan, down to 2 px, so its layers and rows stay apart as long as they can: neighbors are at least `room` + 1 px apart on the 2 px grid.
+        const block = (own: number, gap: number, least: number, most: number) => {
+          const room = 2 * Math.floor((own + gap) / 2) - 1
+          return Math.min(most, Math.max(2, Math.min(room, Math.max(least, Math.round(own)))))
+        }
+        const blockWidth = block(card.width * scaleX, card.layerGap * scaleX, overviewBlock.width, largestOverviewBlock.width), blockHeight = block(card.height * scaleY, card.nodeGap * scaleY, overviewBlock.height, largestOverviewBlock.height)
+        // A block smaller than its card's place in the map is in the middle of that place.
+        const insetX = Math.max(0, Math.round((card.width * scaleX - blockWidth) / 2)), insetY = Math.max(0, Math.round((card.height * scaleY - blockHeight) / 2))
+        for (const cell of this.overviewCells) this.overview.rect(Math.max(1, Math.min(width - 1 - blockWidth, cell.x + insetX)), Math.max(1, Math.min(height - 1 - blockHeight, cell.y + insetY)), blockWidth, blockHeight)
+        // Opaque, because a block kept off the map's edge can cover part of its neighbor.
+        if (this.overviewCells.length) this.overview.fill(colors.overview)
         this.overviewDirty = false
       }
       const bounds = this.options.layout.bounds
       const left = Math.max(0, Math.min(width, (area.x - bounds.x) / bounds.width * width)), top = Math.max(0, Math.min(height, (area.y - bounds.y) / bounds.height * height))
       const right = Math.max(0, Math.min(width, (area.x + area.width - bounds.x) / bounds.width * width)), bottom = Math.max(0, Math.min(height, (area.y + area.height - bounds.y) / bounds.height * height))
-      this.overviewCamera.clear().rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top)).stroke({ color: colors.accent, width: 2 })
+      this.overviewCamera.clear()
+      // A frame around everything says nothing.
+      if (left > 0 || top > 0 || right < width || bottom < height) this.overviewCamera.rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top)).stroke({ color: colors.accent, width: 2 })
     }
     app.render()
     prunePixiTextCache(app)
+    if (this.minimapState !== minimapState) { this.minimapState = minimapState; this.options.minimapChanged?.(minimapState) }
+    if (!this.announced) { this.announced = true; this.options.drawn?.() }
   }
   dispose(): void {
     this.dismissHover()

@@ -174,12 +174,16 @@ internal static class BigQueryJobHistoryChecks
         check(script.Cells.Length == columns.Count && script.Cells[Col("state")].Text == "Done" && script.Cells[Col("jobId")].Text == "▸ script_1" && script.Cells[Col("job")].Text == "script_1"
             && script.Cells[Col("cost")].Text is { Length: > 0 } && script.Cells[Col("children")].Text == "2" && script.Cells[Col("mine")].Text == "1",
             "a row has the catalogue's columns: state label, the job id with its script marker, its plain id, the cost and the children");
-        check(hidden.Cells[Col("sql")].Text == "Details hidden by BigQuery" && hidden.Cells[Col("hidden")].Text == "1" && hidden.Cells[Col("mine")].Text == "0" && hidden.Cells[Col("cost")].Text is null,
+        check(hidden.Cells[Col("sql")].Text == "Details hidden by BigQuery" && hidden.Cells[Col("hidden")].Text == "1" && hidden.Cells[Col("mine")].Text == "0" && hidden.Cells[Col("cost")].Text == "",
             "another user's hidden job says so in place of its SQL; without prices no cost is written");
         check(child.Cells[Col("parent")].Text == "script_1" && child.Cells[Col("jobId")].Text == "    ↳ script_1_child"
             && BigQueryJobsSampler.Row(items["failed_1"], now, true, true, "", null).Cells[Col("tone")].Text == "error"
             && BigQueryJobsSampler.Row(items["failed_1"], now, true, true, "", null).Cells[Col("error")].Text!.StartsWith("notFound: ", StringComparison.Ordinal),
             "a child names its parent, and a failed job its error with its reason and the error tone");
+        var load = BigQueryJobsSampler.Row(items["script_1"] with { Type = "load", State = "pending", Statement = null, Started = null, Ended = null }, now, true, true, "", null);
+        check(load.Cells[Col("statement")] == LiveCell.Blank && load.Cells[Col("duration")] == LiveCell.Blank && load.Cells[Col("error")] == LiveCell.Blank && LiveCell.Compare(LiveCell.Blank, LiveCell.Of("")) < 0
+            && load.Cells[..Col("job")].All(cell => !cell.IsNull) && load.Cells[Col("parent")].IsNull,
+            "what a job does not have is an empty cell that sorts as NULL, never the word");
     }
 
     /// <summary>The probe's idle interval applies while the last sample held nothing open, never below the load guard's.</summary>

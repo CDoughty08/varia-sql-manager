@@ -34,6 +34,23 @@ describe('UI alignment', () => {
     for (const selector of ['.ssis-pill', '.ssis-tree-tag']) expect(rule(selector)).toContain('line-height: var(--varia-line-xs);')
   })
 
+  // The count is "…" until the list arrives, and in a narrow window the tray's buttons follow it directly.
+  it('keeps the connection tray count as wide while it loads', () => {
+    expect(rule('.ssis-conn-count')).toContain('min-width: calc(2ch + 2 * var(--varia-space-1)); justify-content: center; padding-inline: var(--varia-space-1);')
+  })
+
+  // The row's buttons lie over it, and covered the top and bottom of the focus ring and the right-click outline.
+  it('keeps a Solution Explorer row outline clear of its buttons', () => {
+    expect(rule('.ssis-tree-row:focus-visible')).toContain('outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px;')
+    expect(rule('.ssis-tree-acts')).toContain('top: 1px; bottom: 1px;')
+  })
+
+  // The controls beside a changed statement's name are fixed in width, so the name gave way down to one letter.
+  it('keeps a changed statement readable in a narrow code comparison', () => {
+    expect(css).toMatch(/@container ssis-code-diff \(width < 800px\) \{[^@]*\.ssis-diff-monaco-title \{ flex: 1 1 0; min-width: min\(180px, 100%\);/)
+    expect(rule('.ssis-diff-monaco-bar')).toContain('flex-wrap: wrap;')
+  })
+
   // A placeholder or value wider than its field ended mid-letter (SSIS search boxes, the Shortcuts search, New Database paths).
   it('ends overflowing input text with an ellipsis', () => {
     expect(rule('input')).toContain('text-overflow: ellipsis;')
@@ -74,9 +91,40 @@ describe('UI alignment', () => {
     expect(rule('.rs-splitter, .table-designer-splitter')).toContain('center / 100% 1px no-repeat')
   })
 
-  // At 460 px the About window cut off Copy Version Details and the Version details line.
+  // Its content is 579 px tall with the title bar and footer, and one line of it may wrap in a wider font.
   it('makes the About window tall enough for its content', () => {
-    expect(dialogWindowKinds.about.height).toBeGreaterThanOrEqual(530)
+    expect(dialogWindowKinds.about.height).toBeGreaterThanOrEqual(599)
+  })
+
+  // The box was 20 px shorter without a progress bar, so the links below jumped as a download started and ended.
+  it('keeps the About update box and its button in place while an update downloads', () => {
+    expect(rule('.about-update:has(> .about-update-action)')).toContain('min-height: 128px;')
+    // The dialog's column would otherwise squeeze a long error to that height, with its button outside the box.
+    expect(rule('.about-update')).toMatch(/flex: none;.*flex-direction: column; gap: var\(--varia-space-3\);/)
+    expect(rule('.about-update-action')).toContain('margin-top: auto;')
+    expect(rule('.about-progress')).toContain('flex: none;')
+  })
+
+  it('colors the status bar and its dot by what the backend\'s notice says', () => {
+    expect(rule('.status-dot.warning')).toContain('background: var(--varia-warningForeground);')
+    expect(rule('.status-dot.error')).toContain('background: var(--varia-errorForeground);')
+    expect(rule('.status-bar[data-state="warning"]')).toContain('background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground);')
+  })
+
+  // A notice makes the backend's segment a button with an icon, both wider than the plain segment with its dot.
+  it('gives the backend segment the same place with a notice as without', () => {
+    expect(rule('.state-chip-trigger')).toMatch(/padding: 0 var\(--varia-space-1\);/)
+    expect(rule('.status-bar > .backend-status.state-chip-trigger')).toContain('margin-inline: calc(-1 * var(--varia-space-1));')
+    // The 12 px icon and its 2 px gap take as much as the 6 px dot and the plain segment's 8 px.
+    expect(rule('.status-dot, .dirty-dot')).toContain('flex: 0 0 6px;')
+    expect(rule('.status-bar > .backend-status')).toContain('gap: 8px;')
+    expect(rule('.state-chip-trigger .codicon')).toContain('font-size: var(--varia-glyph-sm);')
+    expect(rule('.status-bar > .backend-status.notice')).toContain('gap: var(--varia-space-0);')
+    // Without its word the chip takes the plain segment's 10 px (2 + 6 + 2), and its own edge, focus ring included, ends 3 px short of the 6 px gap's end.
+    expect(rule('.status-bar > .backend-status.compact')).toContain('padding: 0 2px;')
+    expect(rule('.status-bar > .backend-status.state-chip-trigger.compact')).toContain('padding: 0 var(--varia-space-0); margin-inline: -3px;')
+    expect(rule('.status-bar > .status-environment + .backend-status.state-chip-trigger.compact')).toContain('margin-inline-start: 5px;')
+    expect(rule('.status-bar > .backend-status.compact + .query-status')).toContain('margin-left: 6px;')
   })
 
   // Buttons default to nowrap, so the target's description widened the menu and drew a horizontal scrollbar.
@@ -85,19 +133,23 @@ describe('UI alignment', () => {
     expect(rule('.ssis-port-target-menu')).toContain('overflow-x: hidden;')
   })
 
-  it('lays property-grid Options pages out like the form pages', () => {
-    expect(rule('.options-dialog .options-list')).toContain('padding: 0 20px 18px;')
-    expect(rule('.options-dialog .options-list .options-category')).toContain('border-bottom: 1px solid var(--varia-dialog-separatorBackground);')
-    expect(rule('.options-dialog .options-list .options-row')).toContain('min(268px, 44%)')
-  })
-
   // A title that wrapped pushed its tile's value, or its card's description, below its neighbours'.
-  it('reserves two lines for tile captions and start card titles', () => {
+  it('reserves two lines for tile captions and lines up the parts of start cards', () => {
     expect(rule('.activity-tile .tile-caption-text')).toContain('min-height: calc(2 * var(--varia-line-xs));')
     expect(rule('.activity-tile .tile-caption')).toContain('align-items: flex-start;')
     // A long path in an SSIS dialog's error or intro must wrap, not scroll the dialog sideways.
     for (const selector of ['.connect-error', '.ssis-modal-body .field-note']) expect(rule(selector)).toContain('overflow-wrap: anywhere;')
-    expect(rule('.ssis-start-card-title')).toContain('min-height: calc(2 * var(--varia-line-md));')
+    // The cards share their rows, so a title takes a second line only where one of them wraps.
+    expect(rule('.ssis-start-card')).toMatch(/grid-template-rows: subgrid; grid-row: span 4;/)
+    expect(rule('.ssis-start-card-title')).not.toContain('min-height')
+  })
+
+  // The count covered the end of the key it belongs to, and Properties had its own kind of pane header.
+  it('keeps the saved password count off its icon and gives Properties the shared pane header', () => {
+    expect(rule('.ssis-icon-count')).toContain('top: calc(-1 * var(--varia-space-1)); left: 50%;')
+    const pane = readFileSync(new URL('../src/renderer/src/ssis-studio/properties/SsisPropertiesPane.tsx', import.meta.url), 'utf8')
+    expect(pane).toContain('<div className="explorer-header pane-header"')
+    expect(pane).toContain('<span className="pane-title">Properties</span>')
   })
 
   it('hides toolbar buttons folded into a More actions menu', () => {

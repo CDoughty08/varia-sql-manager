@@ -121,9 +121,10 @@ describe('quick input sessions', () => {
     const { service, view } = controller(), accept = vi.fn()
     service.show(options({ items: [{ id: 'x', label: 'Execute', disabled: true, disabledHint: 'Connect first.' }, { id: 'y', label: 'Other', disabled: true }, { id: 'z', label: 'Fine' }], sort: 'none', onDidAccept: accept }))
     service.accept()
-    expect(view().message).toEqual({ text: 'Connect first.', severity: 'info' })
+    expect(view().message).toEqual({ text: 'Execute · Connect first.', severity: 'info' })
+    // A click on another disabled row makes it the active one, so the reason and the highlight are about the same row.
     service.accept(1)
-    expect(view().message?.text).toBe('“Other” is not available right now.')
+    expect(view()).toMatchObject({ activeIndex: 1, message: { text: '“Other” is not available right now.' } })
     service.move('next')
     expect(view().message).toBeUndefined()
     expect(view().visible).toBe(true)
@@ -208,6 +209,18 @@ describe('quick input sessions', () => {
     service.hide('blur')
     expect(changes).toHaveBeenCalledTimes(2)
     expect(service.visibility.getSnapshot().visible).toBe(false)
+  })
+})
+
+describe('quick input titles', () => {
+  it('name every picker, except quick access, whose box says what it searches', async () => {
+    const { service, view } = controller()
+    service.show(options({ ariaLabel: 'Change Database' }))
+    expect(view().title).toBe('Change Database')
+    service.show(options({ ariaLabel: 'Change Database', title: 'Pick one' }))
+    expect(view().title).toBe('Pick one')
+    service.show(options({ ariaLabel: 'Go to Query', prefix: '' }))
+    expect(view().title).toBeUndefined()
   })
 })
 
@@ -372,8 +385,8 @@ describe('quick input loading', () => {
     const tenants = Array.from({ length: 6000 }, (_, index): DatabaseInfo => ({ name: `tenant_${index}`, isSystem: false, isSnapshot: false }))
     const system = ['master', 'model', 'msdb', 'tempdb'].map((name): DatabaseInfo => ({ name, isSystem: true, isSnapshot: false }))
     const rows = databaseItems([...tenants, { name: 'tenant_snap', isSystem: false, isSnapshot: true }, ...system])
-    expect(rows.slice(0, 5).map(row => [row.label, row.group])).toEqual([['master', 'system databases'], ['model', 'system databases'], ['msdb', 'system databases'], ['tempdb', 'system databases'], ['tenant_0', 'databases']])
-    expect(rows.at(-1)).toMatchObject({ label: 'tenant_snap', group: 'database snapshots' })
+    expect(rows.slice(0, 5).map(row => [row.label, row.group])).toEqual([['master', 'System databases'], ['model', 'System databases'], ['msdb', 'System databases'], ['tempdb', 'System databases'], ['tenant_0', 'Databases']])
+    expect(rows.at(-1)).toMatchObject({ label: 'tenant_snap', group: 'Database snapshots' })
     const { service, labels } = controller()
     service.show(options({ noun: 'databases', items: rows }))
     expect(labels().slice(0, 4)).toEqual(['master', 'model', 'msdb', 'tempdb'])
@@ -434,7 +447,7 @@ describe('quick input filtering', () => {
     const { service, labels, view } = controller()
     service.show(options({ noun: 'commands', items: items('Load Layout', 'Reset Layout', 'Save Layout', 'Zoom'), recentIds: ['Zoom', 'Save Layout', 'gone', 'Zoom'] }))
     expect(labels()).toEqual(['Zoom', 'Save Layout', 'Load Layout', 'Reset Layout'])
-    expect(view().rows.map(row => row.group)).toEqual(['recently used', undefined, 'other commands', undefined])
+    expect(view().rows.map(row => row.group)).toEqual(['Recently used', undefined, 'Other commands', undefined])
     service.filter('layout')
     expect(labels()).toEqual(['Save Layout', 'Load Layout', 'Reset Layout'])
     expect(view().rows.every(row => row.group === undefined)).toBe(true)
@@ -500,19 +513,25 @@ function palette(options: Parameters<typeof workbenchFixture>[0] = {}) {
 
 describe('command palette', () => {
   it('opens on F1 with every palette command, its key, and why it is unavailable', async () => {
-    const { key, view, labels, row, context } = palette()
+    const { key, view, labels, row, context, quickInput } = palette()
     expect(context.getState().quickInputVisible).toBe(false)
     await key('workbench.showCommands')
     expect(view()).toMatchObject({ visible: true, ariaLabel: 'Command Palette', placeholder: 'Type the name of a command to run', prefix: '>', input: { value: '>', selection: 'end' } })
     expect(context.getState().quickInputVisible).toBe(true)
-    expect(labels()).toEqual([...labels()].sort((a, b) => a.localeCompare(b, 'en')))
+    // What can run now comes first, each part by name.
+    const usable = view().rows.filter(row => !row.item.disabled).length, byName = (values: string[]) => [...values].sort((a, b) => a.localeCompare(b, 'en'))
+    expect(usable).toBeGreaterThan(12)
+    expect(view().rows.slice(0, usable).every(row => !row.item.disabled)).toBe(true)
+    expect(labels()).toEqual([...byName(labels().slice(0, usable)), ...byName(labels().slice(usable))])
     expect(labels()).not.toContain('Show All Commands')
     expect(labels()).not.toContain('Close Window')
     expect(row('File: New Query')?.item).toMatchObject({ id: 'file.new', icon: 'new-file', keybinding: { text: 'Ctrl+N', aria: 'Control+N' } })
     expect(row('File: New Query')?.item.disabled).toBeUndefined()
     expect(row('Edit: Comment Selection')?.item.keybinding?.parts).toEqual(['Ctrl+K', 'Ctrl+C'])
     expect(row('Query: Execute')?.item).toMatchObject({ disabled: true, disabledHint: 'Open a query, wait for its running query to finish, and reconnect a lost connection.' })
-    expect(row('Query: Change Connection…')?.item).toMatchObject({ disabled: true, disabledHint: '“Query: Change Connection…” is not available right now.' })
+    expect(row('Query: Change Connection…')?.item).toMatchObject({ disabled: true, disabledHint: undefined })
+    quickInput.accept(view().rows.findIndex(entry => entry.item.label === 'Query: Change Connection…'))
+    expect(view().message?.text).toBe('“Query: Change Connection…” is not available right now.')
     expect(row('Go to Query…')?.item).toMatchObject({ disabled: true, disabledHint: 'No queries are open.', keybinding: { text: 'Ctrl+P' } })
   })
   it('offers Toggle Developer Tools in the palette and in View, as every build does', async () => {
@@ -686,8 +705,8 @@ describe('command palette', () => {
     await key('workbench.showCommands')
     const rows = view().rows
     expect(rows.slice(0, 10).map(row => row.item.id)).toEqual(recent.slice(0, 10))
-    expect(rows.map(row => row.group).filter(Boolean)).toEqual(['recently used', 'other commands'])
-    expect(rows[10].group).toBe('other commands')
+    expect(rows.map(row => row.group).filter(Boolean)).toEqual(['Recently used', 'Other commands'])
+    expect(rows[10].group).toBe('Other commands')
     quickInput.filter('>layout')
     expect(view().rows.map(row => row.item.id)).toEqual(['layout.reset', 'layout.save', 'layout.load'])
     quickInput.filter('>reset layout')
@@ -744,11 +763,11 @@ describe('Search', () => {
     expect(explorer.getSnapshot().rows.nodes.some(node => node?.label === 'dbo.Orders')).toBe(false)
     quickInput.filter('orders')
     // Commands match too (o-r-d-e-r-s from the start of Operations, and spread through Clear Saved Search Indexes and Restore Files and Filegroups), between the queries and the objects.
-    const local = [['open queries', 'Orders report.sql'], ['commands', 'Integration Services: Copy Operations with Headers'], [undefined, 'Object Explorer: Clear Saved Search Indexes'], [undefined, 'Object Explorer: Restore Files and Filegroups…']]
+    const local = [['Open queries', 'Orders report.sql'], ['Commands', 'Integration Services: Copy Operations with Headers'], [undefined, 'Object Explorer: Clear Saved Search Indexes'], [undefined, 'Object Explorer: Restore Files and Filegroups…']]
     // The queries and commands are there at once, with the way to Search Objects; the progress bar runs until the servers answer.
-    expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['objects', seeAllObjects]])
+    expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['Objects', seeAllObjects]])
     expect(view().busy).toBe(true)
-    await landed(() => expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['objects', 'dbo.Orders'], [undefined, seeAllObjects]]))
+    await landed(() => expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['Objects', 'dbo.Orders'], [undefined, seeAllObjects]]))
     // Search Objects' own search: names only, approximately too, a few hits from each server.
     expect(api.explorerSearch.mock.calls.at(-1)![0]).toMatchObject({ text: 'orders', in: 'names', match: 'fuzzy', limit: quickSearchHits })
     expect(view().busy).toBe(false)
@@ -760,10 +779,10 @@ describe('Search', () => {
     expect(objectRow(bigQuery, 'BigQuery')).toEqual({ label: 'orders', description: 'BigQuery › varia-alpha › sales', ranges: [[0, 6]] })
     // New text takes the hits away at once: they answered the text before, and Enter must not reveal one of them.
     quickInput.filter('new query')
-    expect(view().rows[0]).toMatchObject({ group: 'commands', item: { label: 'File: New Query' } })
+    expect(view().rows[0]).toMatchObject({ group: 'Commands', item: { label: 'File: New Query' } })
     expect(labels()).not.toContain('dbo.Orders')
     expect(view().busy).toBe(true)
-    await landed(() => expect(view().rows.filter(row => row.item.group === 'objects').map(row => row.item.label)).toEqual([seeAllObjects]))
+    await landed(() => expect(view().rows.filter(row => row.item.group === 'Objects').map(row => row.item.label)).toEqual([seeAllObjects]))
     quickInput.filter('orders')
     await landed(() => expect(view().rows[4]?.item.label).toBe('dbo.Orders'))
     // Past the commands, to the object.
@@ -980,7 +999,7 @@ describe('server and database pickers', () => {
     await done
     await settle()
     expect(api.databases).toHaveBeenCalledWith('server-a')
-    expect(view().rows.map(row => [row.item.label, row.group])).toEqual([['master', 'system databases'], ['AppData', 'databases'], ['Sales', undefined], ['AppData_snap', 'database snapshots']])
+    expect(view().rows.map(row => [row.item.label, row.group])).toEqual([['master', 'System databases'], ['AppData', 'Databases'], ['Sales', undefined], ['AppData_snap', 'Database snapshots']])
     expect(view().rows[view().activeIndex].item.label).toBe('master')
     quickInput.filter('AppD')
     expect(view().rows.map(row => row.item.label)).toEqual(['AppData', 'AppData_snap'])

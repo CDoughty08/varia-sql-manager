@@ -2,6 +2,7 @@
 // policy options, Map to Credential in New Login and Login Properties, and Search…'s server-side Check Names: main's schemas, the
 // draft helpers and requests (src/renderer/src/dialogs/new-login.ts and login-properties.ts), the General page, and the object dialog
 // service's windowsPrincipal read.
+import { readFileSync } from 'node:fs'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -164,8 +165,8 @@ describe('New Login\'s kinds per server', () => {
     expect((built(of, { auth: 'windows', name: 'D\\u' }) as { login: NewLoginGeneral }).login).toEqual({ auth: 'windows', name: 'D\\u', defaultDatabase: 'master' })
   })
   it('notes how to name an Entra principal and what SQL Server needs first, and that a certificate or key login cannot connect', () => {
-    expect(newLoginKindNotes(model(), { auth: 'entra' })).toEqual([newLoginMessages.entraName, newLoginMessages.entraBox])
-    expect(newLoginKindNotes(managed(), { auth: 'entra' })).toEqual([newLoginMessages.entraName])
+    expect(newLoginKindNotes(model(), { auth: 'entra' })).toEqual([newLoginMessages.entraName, newLoginMessages.entraBox, newLoginMessages.credentialsEntra])
+    expect(newLoginKindNotes(managed(), { auth: 'entra' })).toEqual([newLoginMessages.entraName, newLoginMessages.credentialsEntra])
     expect(newLoginKindNotes(model(), { auth: 'certificate' })).toEqual([newLoginMessages.signingOnly])
     expect(newLoginKindNotes(model({}, { asymmetricKeys: [] }), { auth: 'asymmetricKey' })).toEqual([newLoginMessages.noAsymmetricKeys, newLoginMessages.signingOnly])
     expect(newLoginKindNotes(model(), { auth: 'sql' })).toEqual([])
@@ -212,6 +213,18 @@ const newLoginOpen = (of: NewLoginModel, value: NewLoginDraft, page: OpenObjectD
   id: 1, dialog: 'newLogin', connectionId: 'c', nodeId: 1, target: server, label: 's', title: 'Login - New', server: 's', page, phase: 'ready', model: of, draft: value, secretState: emptySecrets
 })
 
+describe('New Login\'s User Mapping grid', () => {
+  it('keeps room for a scroll bar only once its rows scroll, so fewer fill the grid', () => {
+    const scrolls = (count: number) => {
+      const of = model({}, { databases: Array.from({ length: count }, (_, index) => ({ name: `Db${index}`, state: 0, accessible: true, readOnly: false })) })
+      return render(UserMappingPage, newLoginOpen(of, draft(of, {}), 'userMapping')).includes('data-scrolls="true"')
+    }
+    expect([9, 10].map(scrolls)).toEqual([false, true])
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css.split('\n').filter(line => line.startsWith('.user-mapping') && line.includes('scrollbar-gutter'))).toEqual(['.user-mapping-grid[data-scrolls] > .user-mapping-head, .user-mapping-grid[data-scrolls] > .user-mapping-body { scrollbar-gutter: stable; }'])
+  })
+})
+
 describe('New Login\'s General page', () => {
   it('shows the kinds the server offers, Search… only for Windows, and the policy options only on SQL Server', () => {
     const box = render(NewLoginGeneralPage, newLoginOpen(model(), draft(model(), { auth: 'windows' })))
@@ -226,6 +239,30 @@ describe('New Login\'s General page', () => {
     expect(html).not.toContain('Enforce password policy')
     expect(html).toContain(newLoginMessages.policyManagedInstance)
     expect(html).toContain('<button type="button" disabled="">Search…</button>')
+  })
+  it('keeps room for the longest notes of any kind, so choosing one moves no field', () => {
+    const of = model(), page = (changes: Parameters<typeof draft>[1]) => render(NewLoginGeneralPage, newLoginOpen(of, draft(of, changes)))
+    const reserved = (html: string) => html.match(/<ul class="new-login-hints reserved" aria-hidden="true">.*?<\/ul>/g)
+    const kinds = (['windows', 'sql', 'entra', 'certificate', 'asymmetricKey'] as const).map(auth => page({ auth }))
+    expect(reserved(kinds[0])).toHaveLength(4)
+    for (const html of [...kinds, page({ auth: 'sql', checkPolicy: false })]) expect(reserved(html)).toEqual(reserved(kinds[0]))
+    // The box is always there, dimmed with the password fields of a Windows login, and what only takes room is not in the text.
+    for (const html of kinds) expect(html.match(/<div class="new-login-notes"/g)).toHaveLength(1)
+    expect(kinds.map(html => html.includes('data-idle="true"'))).toEqual([true, false, false, false, false])
+    expect(kinds[1]).not.toContain(`<span>${newLoginMessages.entraBox}</span>`)
+    // Everything that comes and goes with the kind is in the box.
+    const fields = (html: string) => html.replace(/<div class="new-login-notes".*?<\/ul><\/div>/, '').match(/<(?:input|select|p|table)\b/g)
+    for (const html of kinds) expect(fields(html)).toEqual(fields(kinds[0]))
+  })
+  it('has Login Properties\' Old password in the same place, greyed, where the server has the policy options', () => {
+    const page = (of: NewLoginModel) => render(NewLoginGeneralPage, newLoginOpen(of, draft(of, { auth: 'sql' })))
+    expect(page(model())).toContain('<span>Specify old password</span></label><div class="property-row"><label for="login-old-password">Old password</label><input id="login-old-password" type="password" disabled="" value=""/></div><label class="checkbox-label"')
+    expect(page(managed())).not.toContain('login-old-password')
+  })
+  it('shows a default database and language the server no longer lists, as the draft and OK have them', () => {
+    const of = model(), html = render(NewLoginGeneralPage, newLoginOpen(of, draft(of, { auth: 'sql', defaultDatabase: 'Gone', defaultLanguage: 'Klingon' })))
+    for (const value of ['Gone', 'Klingon']) expect(html).toContain(`<option value="${value}" selected="">${value}</option>`)
+    expect(render(NewLoginGeneralPage, newLoginOpen(of, draft(of))).match(/<option[^>]*selected=""[^>]*>/g)).toContain('<option value="master" selected="">')
   })
   it('enables the chosen kind\'s list, greys the defaults for a certificate login, and lists Mapped Credentials with their providers', () => {
     const of = model(), value = draft(of, { auth: 'certificate', credentials: ['Vault'], mapCredential: true })

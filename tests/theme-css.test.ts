@@ -10,6 +10,9 @@ import { liveTones } from '../src/shared/live/catalog'
 const rendererDir = 'src/renderer/src'
 const stylesheet = readFileSync(join(rendererDir, 'styles.css'), 'utf8')
 const css = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '')
+/** Every renderer stylesheet: a component's own file takes its colors from the same registry. */
+const sheets = readdirSync(rendererDir, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.css'))
+const allCss = sheets.map(file => readFileSync(join(rendererDir, file), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '')
 const sources = readdirSync(rendererDir, { recursive: true, encoding: 'utf8' }).filter(file => /\.tsx?$/.test(file) && !file.endsWith('.d.ts'))
   .map(file => ({ file, code: readFileSync(join(rendererDir, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1') }))
 const fontVariables = ['--varia-font-ui', '--varia-font-mono']
@@ -32,12 +35,12 @@ const declarations = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, sele
   const colon = part.indexOf(':')
   return { selector: selector.trim(), property: part.slice(0, colon).trim(), value: part.slice(colon + 1).trim() }
 }))
-const variablesIn = (text: string) => [...text.matchAll(/var\((--varia-[A-Za-z0-9-]+)\)/g)].map(match => match[1])
+// With or without a fallback, which would hide a name that does not exist.
+const variablesIn = (text: string) => [...text.matchAll(/var\(\s*(--varia-[A-Za-z0-9-]+)\s*[,)]/g)].map(match => match[1])
 const keyByVariable = new Map(colorKeys.map(key => [cssVariable(key), key]))
 
 describe('theme tokens in the renderer', () => {
   it('pairs every brace in every renderer stylesheet, so no block left open swallows the rules after it', () => {
-    const sheets = readdirSync(rendererDir, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.css'))
     expect(sheets).toContain('styles.css')
     for (const sheet of sheets) expect(unbalancedBrace(readFileSync(join(rendererDir, sheet), 'utf8')), sheet).toBeUndefined()
     expect(unbalancedBrace('.a { color: red; }\n/* a\ncomment */ @media print {\n  .b { color: blue; }\n.c { color: green; }')).toBe('the block opened on line 3 never closes')
@@ -47,6 +50,14 @@ describe('theme tokens in the renderer', () => {
     expect(stylesheet).not.toMatch(/[\u0000-\u0008\u000e-\u001f]/)
   })
 
+  it('styles a class two components share only once at its base, so neither restyles the other\'s', () => {
+    const rules = new Map<string, number>()
+    for (const { at, selector } of stylesheetRules()) if (!at.length && /^\.[\w-]+$/.test(selector)) rules.set(selector.slice(1), (rules.get(selector.slice(1)) ?? 0) + 1)
+    const users = (name: string) => sources.filter(({ code }) => new RegExp(`[cC]lass(?:Name)?\\b[^\\n]*["'\`\\s]${name}["'\`\\s]`).test(code)).map(({ file }) => file)
+    const shared = [...rules].filter(([, count]) => count > 1).map(([name]) => ({ name, files: users(name) })).filter(({ files }) => files.length > 1)
+    expect(shared).toEqual([])
+    expect(users('ssis-studio-run-bar')).toHaveLength(1)
+  })
   it('keeps color literals out of styles.css and renderer code', () => {
     const found: string[] = []
     for (const { selector, property, value } of declarations) {
@@ -63,7 +74,7 @@ describe('theme tokens in the renderer', () => {
     expect(found, 'Use var(--varia-*) and add a key to src/shared/theme/registry.ts instead:\n' + found.join('\n')).toEqual([])
   })
   it('refers only to registry keys, the font variables and the metric tokens', () => {
-    const unknown = [...variablesIn(css), ...sources.flatMap(({ code }) => variablesIn(code))].filter(name => !keyByVariable.has(name) && !fontVariables.includes(name) && !metricNames.includes(name))
+    const unknown = [...variablesIn(allCss), ...sources.flatMap(({ code }) => variablesIn(code))].filter(name => !keyByVariable.has(name) && !fontVariables.includes(name) && !metricNames.includes(name))
     expect(unknown).toEqual([])
   })
   it('defines only the font stacks and the metric tokens of metrics.ts, never a color key', () => {
@@ -83,7 +94,7 @@ describe('theme tokens in the renderer', () => {
     expect(metricNames.filter(name => keyByVariable.has(name) || fontVariables.includes(name))).toEqual([])
   })
   it('uses every key the registry assigns to CSS, and no others', () => {
-    const used = new Set(variablesIn(css).map(name => keyByVariable.get(name)).filter((key): key is ColorKey => !!key))
+    const used = new Set(variablesIn(allCss).map(name => keyByVariable.get(name)).filter((key): key is ColorKey => !!key))
     const declared = colorKeys.filter(key => colorRegistry[key].consumers.includes('css'))
     expect(declared.filter(key => !used.has(key)), 'keys with consumer css that styles.css never uses').toEqual([])
     expect([...used].filter(key => !colorRegistry[key].consumers.includes('css')), 'keys used by styles.css without consumer css').toEqual([])

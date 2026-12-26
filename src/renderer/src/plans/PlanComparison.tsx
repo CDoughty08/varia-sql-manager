@@ -2,6 +2,8 @@ import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ComparisonNavigation } from './PlanHistoryService'
 import { usePlanReservation } from './usePlanReservation'
 import EmptyState from '../kit/EmptyState'
+import { formatDateClock } from '../kit/format'
+import Summary from '../kit/Summary'
 import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { comparisonChoices, documentInput, snapshotInput, type ComparisonInput } from './comparison-inputs'
@@ -9,11 +11,12 @@ import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
-import type { SourceStatement } from './sources'
+import { runStatusWords } from '../results/status'
+import type { PlanCamera } from './geometry'
+import type { PreparedPlans } from './sources'
 import './comparison.css'
 
-type Prepared = { statements: SourceStatement[]; notices: string[] }
-interface Comparison { runId: string; prepared: [Prepared, Prepared]; pairs: ComparisonIndex[] }
+interface Comparison { runId: string; prepared: [PreparedPlans, PreparedPlans]; pairs: ComparisonIndex[] }
 interface ComparisonControls { readonly linked: boolean; readonly details: boolean; readonly pairing: boolean; readonly statements: boolean; readonly provenance: [boolean, boolean] }
 interface LocalRun { readonly id: string; readonly owner: string; readonly seat?: undefined; readonly navigation: ComparisonNavigation; readonly inputs: [ComparisonInput, ComparisonInput]; readonly scopes: [string, string] }
 const defaultControls: ComparisonControls = { linked: true, details: false, pairing: false, statements: false, provenance: [false, false] }
@@ -27,8 +30,10 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
 /** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialInputs, active: selectedView = true, close }: {
+export default function PlanComparison({ initialInputs, active: selectedView = true, close, documentId }: {
   initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
+  /** The comparison's own tab, when it has one. */
+  documentId?: string
 }) {
   const container = useRef<HTMLElement>(null)
   const [hidden, setHidden] = useState(false)
@@ -92,6 +97,13 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   const rightViewer = useRef<PlanViewerHandle>(null)
   const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
+  /** Shows the other viewer what `side` shows. Only `side` stays fitted: a fitted statement is a place in its own plan. */
+  const followCamera = (side: number, camera: PlanCamera) => {
+    const { x, y, scale } = camera, followed = { x, y, scale }
+    camerasRef.current[side] = camera
+    camerasRef.current[1 - side] = followed
+    viewerRefs[1 - side].current?.restoreCamera(followed)
+  }
   const captureLocal = (id: string): ComparisonInput => {
     if (id === 'initial:0' && initialInputs) return initialInputs[0]
     if (id === 'initial:1' && initialInputs) return initialInputs[1]
@@ -191,10 +203,10 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     const left = load(0)
     void Promise.all([left, scopes[0] === scopes[1] ? left : load(1)]).then(([a, b]) => {
       if (stop.signal.aborted || !seat.reserve([a.statements], [b.statements])) return
-      const label = (source: Prepared, input: ComparisonInput) => ({ ...source,
+      const label = (source: PreparedPlans, input: ComparisonInput) => ({ ...source,
         statements: source.statements.map(statement => ({ ...statement, captureLabel: input.provenance })) })
       const first = label(a, run.inputs[0])
-      const prepared: [Prepared, Prepared] = [first, a === b ? first : label(b, run.inputs[1])]
+      const prepared: [PreparedPlans, PreparedPlans] = [first, a === b ? first : label(b, run.inputs[1])]
       worker = new Worker(new URL('./comparison.worker.ts', import.meta.url), { type: 'module' })
       const failed = () => fail('The comparison worker could not match these plans. Choose inputs and compare again.')
       worker.onerror = failed; worker.onmessageerror = failed
@@ -254,9 +266,9 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     const operators = comparison?.pairs.flatMap(pair => pair.operators) ?? []
     return `${comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0} paired statements · ${operators.filter(op => op.status === 'paired').length} paired operators · ${operators.filter(op => op.status === 'ambiguous').length} ambiguous entries · ${operators.filter(op => op.status === 'left-only' || op.status === 'right-only').length} unmatched entries`
   }, [comparison])
-  return <section ref={container} className="plan-comparison" aria-label="Plan comparison">
+  return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
-      {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
+      {sideNames.map((side, index) => <label key={side}>{side} plan <select className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
         if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
@@ -276,10 +288,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
           const operator = found && comparison?.pairs[found.statement].operators[found.operator]
           setSelected([operator?.left ?? '', operator?.right ?? ''])
           const target = camerasRef.current[side] ?? viewerRefs[side].current?.getCamera()
-          if (target) {
-            camerasRef.current = [target, target]
-            viewerRefs[1 - side].current?.restoreCamera(target)
-          }
+          if (target) followCamera(side, target)
         }
       }} />Link selection, zoom and pan</label>
       <button type="button" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
@@ -290,15 +299,15 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {run && <div className="comparison-provenance">{run.inputs.map((input, side) => <details key={side} open={provenance[side]} onToggle={event => {
       const open = event.currentTarget.open
       if (open !== provenance[side]) configure({ provenance: side === 0 ? [open, provenance[1]] : [provenance[0], open] })
-    }}><summary title={input.provenance}>{sideNames[side]} · {input.snapshot
-      ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${input.snapshot.outcome.status}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
+    }}><Summary title={input.provenance}>{sideNames[side]} · {input.snapshot
+      ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${runStatusWords[input.snapshot.outcome.status]}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
       : input.document
         ? `${input.label} · revision ${input.document.revision} · Capture provenance unavailable`
-        : `${input.label} · ${input.provenance}`}</summary>
+        : `${input.label} · ${input.provenance}`}</Summary>
       <p>{input.provenance}</p>
-      {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {input.snapshot.outcome.status}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
+      {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {runStatusWords[input.snapshot.outcome.status]}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
         <dt>Session</dt><dd>{input.snapshot.outcome.spid ?? 'Unavailable'} · {input.snapshot.outcome.login ?? 'Login unavailable'}</dd>
-        <dt>Ended</dt><dd>{new Date(input.snapshot.outcome.endedAt).toLocaleString()} · {input.snapshot.outcome.elapsedMs === undefined ? 'Elapsed unavailable' : `${input.snapshot.outcome.elapsedMs} ms`}</dd>
+        <dt>Ended</dt><dd>{formatDateClock(input.snapshot.outcome.endedAt)} · {input.snapshot.outcome.elapsedMs === undefined ? 'Elapsed unavailable' : `${input.snapshot.outcome.elapsedMs} ms`}</dd>
         <dt>SQL context</dt><dd>{input.snapshot.context.sqlScope}, line {input.snapshot.context.startLine} · requested database {input.snapshot.context.database} · final database {input.snapshot.outcome.database ?? 'Unavailable'}</dd>
         <dt>Execution error</dt><dd>{input.snapshot.outcome.error ?? 'None reported'}</dd></dl>}
       <button type="button" aria-label={`Open ${sideNames[side].toLowerCase()} comparison XML`} onClick={() => {
@@ -317,7 +326,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {run && !paused && !comparison && !error && <p className="comparison-note" role="status">Preparing comparison…</p>}
     {comparison && run && <>
       <div className="comparison-controls"><span role="status">{counts}</span>
-        <label>Statement pair <select aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
+        <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
           {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pair.status} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
         </select></label>
       </div>
@@ -341,13 +350,14 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
               lastSide.current = index
               const next = comparison.pairs.findIndex(pair => (index === 0 ? pair.left : pair.right) === id)
               if (next >= 0) { setPairIndex(next); setOperatorIndex(-1); setPage(0); setSelected(previous => linked ? ['', ''] : index === 0 ? ['', previous[1]] : [previous[0], '']) }
-            }, cameraChanged: camera => {
-              lastSide.current = index
+            }, cameraChanged: (camera, resized) => {
               camerasRef.current[index] = camera
-              if (linkedRef.current) {
-                camerasRef.current[1 - index] = camera
-                viewerRefs[1 - index].current?.restoreCamera(camera)
-              }
+              if (!resized) lastSide.current = index
+              if (!linkedRef.current) return
+              // Resized panes keep what is in their middle, unless one is fitted: that one alone is fitted again, and the other follows it.
+              // A fitted plan behind its Statement SQL has no graph to fit, so the other pane goes by itself until it is back.
+              const lead = resized ? camerasRef.current.findIndex((entry, side) => entry?.fitted !== undefined && viewerRefs[side].current?.drawsGraph()) : index
+              if (lead >= 0) followCamera(lead, camerasRef.current[lead]!)
             } }} />
       </section>
       })}</div>

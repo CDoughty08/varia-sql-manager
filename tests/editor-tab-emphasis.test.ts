@@ -6,15 +6,17 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultSettings, settingDef, settingDefs, settingKeys } from '../src/shared/settings/catalog'
+import type { EnumSettingDef } from '../src/shared/settings/types'
 import { valueSchema } from '../src/shared/settings/schema'
 import { connectionAccent, connectionPresets } from '../src/shared/theme/connection-colors'
-import { contrast, hexColor } from '../src/shared/theme/color'
+import { alpha, composite, contrast, hexColor } from '../src/shared/theme/color'
 import { parseThemeSource } from '../src/shared/theme/format'
 import { resolveBuiltin, resolveTheme } from '../src/shared/theme/resolve'
 import {
   activeTabEmphasisValues,
   activeTabTitleContrast,
   calmTabAccentSwatches,
+  defaultInactiveTabOpacity,
   defaultTabCustomColor,
   tabEmphasisInputFromSettings,
   tabEmphasisPresentation,
@@ -184,6 +186,37 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       }
     })
 
+    it('keeps the name, session and environment of an inactive tab >= 4.5:1 in the built-in themes, at the default, in every style, and hovered', () => {
+      const opacities = new Set([defaultSettings['textEditor.editorTab.inactiveTabOpacity'], ...Object.values(tabStyleSpecs).map(spec => spec.inactiveOp)])
+      const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
+      expect(Number(/--tab-inactive-opacity: ([\d.]+);/.exec(styles)?.[1])).toBe(defaultInactiveTabOpacity / 100)
+      // A hovered tab's fill, name color and least opacity, as styles.css sets them.
+      const hovered = /\.query-tab:not\(\.active\):hover \{ background: var\(--varia-([\w-]+)\); color: var\(--varia-([\w-]+)\); opacity: max\(([\d.]+), var\(--tab-inactive-opacity\)\)/.exec(styles)
+      expect(hovered).not.toBeNull()
+      const [hoverFill, hoverText] = hovered!.slice(1).map(token => token.replace('-', '.')) as [string, string], hoverOpacity = Number(hovered![3]) * 100
+      // On a pinned or hovered tab, whose fill is not the strip's, the session number takes the name's color.
+      expect(styles).toMatch(/\.query-tab:not\(\.active\):is\(\[data-pinned\], :hover\) \.tab-sid, \.query-tab:not\(\.active\):is\(\[data-pinned\], :hover\) \.tab-multi-summary \{ color: inherit; \}/)
+      for (const theme of [resolveBuiltin('dark'), resolveBuiltin('light')]) {
+        const color = (token: string) => hexColor((theme.colors as Record<string, string>)[token])
+        const strip = color('documentTabs.background')
+        for (const opacity of opacities) {
+          // The whole tab fades over the strip: its text, and the fill below that text.
+          const ratio = (opacity: number, text: string, ...fills: string[]) => {
+            const fill = fills.reduce((below, token) => composite(color(token), below), strip)
+            const faded = (layer: typeof fill) => composite(alpha(layer, opacity), strip)
+            return contrast(faded(composite(color(text), fill)), faded(fill))
+          }
+          const pairs: [string, ...string[]][] = [
+            ['documentTabs.inactiveForeground'],
+            ['list.inactiveSelectionForeground', 'list.inactiveSelectionBackground'],
+            ...['critical', 'info', 'neutral'].map((tone): [string, string] => [`statusPill.${tone}Foreground`, `statusPill.${tone}Background`])
+          ]
+          for (const [text, ...fills] of pairs) expect(ratio(opacity, text, ...fills), `${theme.id} ${text} at ${opacity}%`).toBeGreaterThanOrEqual(4.5)
+          expect(ratio(Math.max(hoverOpacity, opacity), hoverText, hoverFill), `${theme.id} hovered at ${opacity}%`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    })
+
     it('verifies contrast helper math matches pure sRGB 30% blend', () => {
       const dark = resolveBuiltin('dark')
       const base = hexColor(dark.colors['documentTabs.elevatedBackground'])
@@ -237,7 +270,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(defaultSettings['textEditor.editorTab.indicatorThicknessPx']).toBe('2.5')
       expect(defaultSettings['textEditor.editorTab.activeWashOpacity']).toBe(13)
       expect(defaultSettings['textEditor.editorTab.activeFrameOpacity']).toBe(36)
-      expect(defaultSettings['textEditor.editorTab.inactiveTabOpacity']).toBe(74)
+      expect(defaultSettings['textEditor.editorTab.inactiveTabOpacity']).toBe(90)
       expect(defaultSettings['textEditor.editorTab.inactiveConnectionStripeOpacity']).toBe(32)
       expect(defaultSettings['textEditor.editorTab.unfocusedSplitEmphasis']).toBe('muted')
       expect(defaultSettings['textEditor.editorTab.showDialectIcons']).toBe(true)
@@ -359,7 +392,30 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
 
       const cards = host.querySelectorAll('.tab-style-card')
       expect(cards.length).toBe(activeTabEmphasisValues.length)
-      expect(host.querySelector('.tab-style-card[data-tstyle="abCombined"]')?.classList.contains('is-active')).toBe(true)
+      expect(host.querySelector('.tab-style-card[data-value="abCombined"]')?.classList.contains('is-active')).toBe(true)
+
+      // The sample of three servers has three marks, one without a color (tests/control-styles.test.ts: no rule hides one of them).
+      expect([...host.querySelectorAll('.tab-swatch-stack')].map(stack => stack.children.length)).toEqual([3])
+      const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+      // One plain name per style, on its card, in the preview and in the heading of its controls; no codes or raw values.
+      const names = (settingDef('textEditor.editorTab.activeTabEmphasis') as EnumSettingDef).values.map(choice => choice.label)
+      expect([...host.querySelectorAll('.tab-style-card-title')].map(title => title.textContent)).toEqual(names)
+      expect(host.querySelector('.tab-studio-preview-title')?.textContent).toBe('Live Preview — Bottom Bar + Accent Wash · Default')
+      expect(host.textContent).toContain('Customize Bottom Bar + Accent Wash')
+      expect(host.textContent).not.toMatch(/themeAccent|wash: |\([A-E0]\)/)
+      // The focus badges are in the heading, so they take no room from the tabs, which share the strip's width.
+      const badges = () => [...host.querySelectorAll('.tab-studio-split-hdr .status-pill')].map(pill => pill.textContent)
+      expect(badges()).toEqual(['Focused', 'Unfocused'])
+      expect(host.querySelector('.tab-studio-split-grid')!.textContent).not.toMatch(/focused/i)
+      act(() => { host.querySelectorAll<HTMLElement>('.tab-studio-split-group')[1].click() })
+      expect(badges()).toEqual(['Unfocused', 'Focused'])
+      expect(css).toMatch(/\.tab-studio-tabs-row \.dv-tab \{ flex: 1 1 0; min-width: 88px;/)
+      expect(css).toMatch(/\.tab-studio-pinned \{ position: sticky; top: 0;/)
+      // Its rows are the form's rows, so their controls start in the form's column; a short choice is not stretched.
+      for (const key of ['indicatorThicknessPx', 'showDialectIcons', 'dialectIconColoring', 'unfocusedSplitEmphasis']) {
+        expect(host.querySelector(`[data-setting="textEditor.editorTab.${key}"]`)?.closest('.options-form-row > .options-row-controls'), key).not.toBeNull()
+      }
+      expect(css).toContain('.tab-studio-ctrl-row > .segmented { align-self: flex-start; }')
 
       // abCombined exposes indicatorColorMode, whereas baseline does not
       expect(host.querySelector('[data-setting="textEditor.editorTab.indicatorColorMode"]')).not.toBeNull()
@@ -385,6 +441,16 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
         ;(swatches[0] as HTMLButtonElement).click()
       })
       expect(onChange).toHaveBeenCalledWith('textEditor.editorTab.indicatorCustomColor', calmTabAccentSwatches[0].hex)
+      act(() => {
+        root.render(createElement(EditorTabOptionsPreview, {
+          draft: { ...customDraft, 'textEditor.editorTab.indicatorCustomColor': calmTabAccentSwatches[1].hex },
+          onChange,
+          onReset,
+          onFocusKey,
+          onHoverKey
+        }))
+      })
+      expect([...host.querySelectorAll('.tab-studio-swatch')].map(swatch => swatch.getAttribute('aria-pressed'))).toEqual(calmTabAccentSwatches.map((_, index) => String(index === 1)))
 
       const invalidHexDraft = {
         ...customDraft,
@@ -442,7 +508,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(tabStyleSpecs.baseline.controls).toEqual(['inactiveOp', 'stripePct'])
     })
 
-    it('renders EditorTabOptionsPreview AND preserves the Status Bar PropertyGrid rows on textEditor.editorTabAndStatusBar in OptionsDialog', () => {
+    it('renders EditorTabOptionsPreview AND keeps the Status Bar rows below it, each setting once, on textEditor.editorTabAndStatusBar in OptionsDialog', () => {
       const fx = workbenchFixture({ platform: 'win32' })
       const workbench = testWorkbench(fx)
       const shortcuts = createFakeShortcutsService()
@@ -458,6 +524,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(host.querySelectorAll('.tab-style-card').length).toBe(7)
       expect(host.textContent).toContain('Include database name')
       expect(host.querySelector('[data-setting="textEditor.statusBar.showDatabase"]')).not.toBeNull()
+      expect(host.querySelectorAll('input[data-setting="textEditor.editorTab.showDialectIcons"]')).toHaveLength(1)
     })
   })
 })

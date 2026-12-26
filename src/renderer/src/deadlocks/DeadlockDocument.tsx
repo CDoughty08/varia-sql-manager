@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react'
 import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
 import { deadlockLimits } from '../../../shared/deadlocks/schema'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { measureShownEditor } from '../editor/shown-editor'
 import InlineError from '../kit/InlineError'
+import Segmented from '../kit/Segmented'
 import DeadlockViewer from './DeadlockViewer'
 
 /**
@@ -11,10 +13,13 @@ import DeadlockViewer from './DeadlockViewer'
  */
 export default function DeadlockDocument({
   documentId,
+  place,
   source,
   onSource
 }: {
   readonly documentId: string
+  /** The editor group whose editor shows the XML source. */
+  readonly place?: string
   readonly source: boolean
   readonly onSource: (value: boolean) => void
 }) {
@@ -38,6 +43,8 @@ export default function DeadlockDocument({
       subscription.dispose()
     }
   }, [documents, documentId, model])
+
+  useLayoutEffect(() => { if (source) measureShownEditor(documents.editorOf?.(documentId)) }, [source, documents, documentId, place])
 
   const tooLarge = useMemo(() => {
     if (!model || documents.isFilling(documentId)) return false
@@ -65,25 +72,17 @@ export default function DeadlockDocument({
     if (parsed?.ok && deadlockIndex >= deadlockCount) setDeadlockIndex(0)
   }, [parsed, deadlockIndex, deadlockCount])
 
+  const viewId = useId()
   return <>
     <div className="plan-document-tools" role="group" aria-label="Deadlock graph document views">
-      <button
-        type="button"
-        aria-pressed={!source && !tooLarge}
-        disabled={tooLarge || documents.isFilling(documentId)}
-        title={tooLarge ? 'Deadlock XML exceeds the 4 MiB graph viewer limit; showing XML source.' : undefined}
-        onClick={() => {
-          if (!documents.isFilling(documentId)) setVersion(model?.getVersionId() ?? 0)
-          onSource(false)
-        }}>
-        Graph
-      </button>
-      <button
-        type="button"
-        aria-pressed={source || tooLarge}
-        onClick={() => onSource(true)}>
-        XML source
-      </button>
+      <Segmented id={viewId} label="View" manual value={source || tooLarge ? 'xml' : 'graph'} onChange={view => {
+        if (view === 'graph' && !documents.isFilling(documentId)) setVersion(model?.getVersionId() ?? 0)
+        onSource(view === 'xml')
+      }} segments={[
+        { value: 'graph', label: 'Graph', disabled: tooLarge || documents.isFilling(documentId),
+          title: tooLarge ? 'Deadlock XML exceeds the 4 MiB graph viewer limit; showing XML source.' : undefined },
+        { value: 'xml', label: 'XML source' }
+      ]} />
       {!source && !tooLarge && deadlockCount > 1 && (
         <label className="deadlock-list-picker">
           <span>Deadlock</span>

@@ -312,8 +312,17 @@ export function credentialSaveProblems(save: CredentialSave, create: boolean): s
 export interface SecretFacts { readonly secret: 'empty' | 'set'; readonly matches: boolean; readonly wellFormed: boolean; readonly tooLong: boolean }
 export const emptySecretFacts: SecretFacts = { secret: 'empty', matches: true, wellFormed: true, tooLong: false }
 
-export interface AgentProxyProblem { readonly field: AgentProxyField; readonly severity: 'error' | 'warning'; readonly message: string }
-export interface CredentialProblem { readonly field: CredentialField; readonly severity: 'error' | 'warning'; readonly message: string }
+export interface AgentProxyProblem {
+  readonly field: AgentProxyField
+  readonly severity: 'error' | 'warning'
+  readonly message: string
+  /** The empty field of a new proxy, or of the credential created with it, that it is about (required.ts). */
+  readonly required?: string
+  /** The new credential's own field, which shows it instead of the Credential field. */
+  readonly part?: NewCredentialPart
+}
+export type NewCredentialPart = 'newName' | 'newIdentity' | 'newSecret' | 'newConfirm'
+export interface CredentialProblem { readonly field: CredentialField; readonly severity: 'error' | 'warning'; readonly message: string; /** The empty field of a new object it is about (required.ts). */ readonly required?: string }
 
 export const agentProxyText = {
   nameRequired: 'The proxy needs a name.',
@@ -364,12 +373,13 @@ export const credentialText = {
   scriptSecret: 'Script writes <secret> in place of the password: replace it before running the script.'
 } as const
 
-/** A secret field's problems, on `field`: required, confirmed, well formed and within its bound. */
-function secretProblems<F extends string>(field: F, secrets: SecretFacts): { field: F; severity: 'error'; message: string }[] {
-  if (secrets.secret === 'empty') return [{ field, severity: 'error', message: credentialText.secretRequired }]
+/** A secret field's problems, on `field`: required, confirmed, well formed and within its bound. A password starts empty and is confirmed
+ *  after it is typed, whatever it is for, so both are said once their field was left. */
+function secretProblems<F extends string>(field: F, secrets: SecretFacts): { field: F; severity: 'error'; message: string; required?: 'secret' | 'confirm' }[] {
+  if (secrets.secret === 'empty') return [{ field, severity: 'error', message: credentialText.secretRequired, required: 'secret' }]
   if (secrets.tooLong) return [{ field, severity: 'error', message: credentialText.secretTooLong }]
   if (!secrets.wellFormed) return [{ field, severity: 'error', message: credentialText.secretBroken }]
-  if (!secrets.matches) return [{ field, severity: 'error', message: credentialText.secretMismatch }]
+  if (!secrets.matches) return [{ field, severity: 'error', message: credentialText.secretMismatch, required: 'confirm' }]
   return []
 }
 /** DOMAIN\user, or user@domain: what a Windows identity looks like. */
@@ -379,18 +389,19 @@ const windowsIdentity = (identity: string) => /^[^\\\s]+\\[^\\]+$/.test(identity
  *  description (Save cannot send those), and a warning when the proxy is active to no subsystem. */
 export function agentProxyProblems(model: AgentProxyDocumentModel, draft: AgentProxyDraft, secrets: SecretFacts = emptySecretFacts): AgentProxyProblem[] {
   const problems: AgentProxyProblem[] = []
-  if (!draft.name.trim()) problems.push({ field: 'name', severity: 'error', message: agentProxyText.nameRequired })
+  const required = (key: string) => model.proxy ? {} : { required: key }
+  if (!draft.name.trim()) problems.push({ field: 'name', severity: 'error', message: agentProxyText.nameRequired, ...required('name') })
   if (draft.description.length > agentLimits.descriptionChars) problems.push({ field: 'description', severity: 'error', message: agentProxyText.descriptionTooLong })
   if (draft.credentialMode === 'existing') {
-    if (!draft.credential) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.credentialRequired })
+    if (!draft.credential) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.credentialRequired, ...required('credential') })
   } else {
     if (!model.canCreateCredential) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.noCredentialRight })
     const name = draft.newCredentialName.trim()
-    if (!name) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.newCredentialName })
-    else if (model.credentials.some(credential => credential.name.toLowerCase() === name.toLowerCase())) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.newCredentialTaken })
-    if (!draft.newCredentialIdentity.trim()) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.newCredentialIdentity })
-    else if (draft.newCredentialIdentity.length > agentLimits.credentialIdentityChars) problems.push({ field: 'credential', severity: 'error', message: credentialText.identityTooLong })
-    problems.push(...secretProblems('credential' as const, secrets))
+    if (!name) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.newCredentialName, required: 'newName', part: 'newName' })
+    else if (model.credentials.some(credential => credential.name.toLowerCase() === name.toLowerCase())) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.newCredentialTaken, part: 'newName' })
+    if (!draft.newCredentialIdentity.trim()) problems.push({ field: 'credential', severity: 'error', message: agentProxyText.newCredentialIdentity, required: 'newIdentity', part: 'newIdentity' })
+    else if (draft.newCredentialIdentity.length > agentLimits.credentialIdentityChars) problems.push({ field: 'credential', severity: 'error', message: credentialText.identityTooLong, part: 'newIdentity' })
+    problems.push(...secretProblems('credential' as const, secrets).map(problem => ({ ...problem, part: problem.required === 'confirm' ? 'newConfirm' as const : 'newSecret' as const })))
   }
   if (draft.subsystems.length === 0) problems.push({ field: 'subsystems', severity: 'warning', message: agentProxyText.noSubsystem })
   if (draft.principals.length > agentLimits.proxyPrincipals) problems.push({ field: 'principals', severity: 'error', message: agentProxyText.tooManyPrincipals })
@@ -400,9 +411,9 @@ export function agentProxyProblems(model: AgentProxyDocumentModel, draft: AgentP
  *  the platform refuses one. An existing credential's are checked only with "Change identity and password". */
 export function credentialProblems(model: CredentialDocumentModel, draft: CredentialDraft, secrets: SecretFacts = emptySecretFacts): CredentialProblem[] {
   const problems: CredentialProblem[] = []
-  if (!model.credential && !draft.name.trim()) problems.push({ field: 'name', severity: 'error', message: credentialText.nameRequired })
+  if (!model.credential && !draft.name.trim()) problems.push({ field: 'name', severity: 'error', message: credentialText.nameRequired, required: 'name' })
   if (model.credential && !draft.change) return problems
-  if (!draft.identity.trim()) problems.push({ field: 'identity', severity: 'error', message: credentialText.identityRequired })
+  if (!draft.identity.trim()) problems.push({ field: 'identity', severity: 'error', message: credentialText.identityRequired, ...model.credential ? {} : { required: 'identity' } })
   else if (draft.identity.length > agentLimits.credentialIdentityChars) problems.push({ field: 'identity', severity: 'error', message: credentialText.identityTooLong })
   else if (model.platform === 'managedInstance' && windowsIdentity(draft.identity)) problems.push({ field: 'identity', severity: 'error', message: credentialText.windowsIdentityManagedInstance })
   problems.push(...secretProblems('secret' as const, secrets))
@@ -420,7 +431,7 @@ export type AgentProxyCommandId = 'agent.newProxy' | 'agent.newProxyOnAgent' | '
 export interface AgentProxyCommandEntry {
   readonly title: string
   readonly category: 'SQL Server Agent' | 'Object Explorer'
-  readonly icon: 'add' | 'save' | 'refresh' | 'agent-proxy' | 'key'
+  readonly icon: 'add' | 'save' | 'refresh' | 'key'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -442,13 +453,13 @@ const serverEngines = "(explorerServerEngine == 'box' || explorerServerEngine ==
 export function agentProxyCommandEntries(): { readonly [K in AgentProxyCommandId]: AgentProxyCommandEntry } {
   return {
     'agent.newProxy': {
-      title: 'New Proxy…', category: 'SQL Server Agent', icon: 'agent-proxy', keywords: ['agent', 'proxy', 'create', 'credential', 'cmdexec', 'powershell', 'sqlserveragent'],
+      title: 'New Proxy…', category: 'SQL Server Agent', icon: 'add', keywords: ['agent', 'proxy', 'create', 'credential', 'cmdexec', 'powershell', 'sqlserveragent'],
       precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to a SQL Server where you are sysadmin first.',
       menus: [{ menu: 'explorer.context', group: '0_new', order: 1, mnemonic: 'n', when: `${proxyNodes} && !explorerServerLost` }]
     },
     // The same document as New Proxy…: a command of its own because macOS context menus show placements by command id.
     'agent.newProxyOnAgent': {
-      title: 'Proxy…', category: 'SQL Server Agent', icon: 'agent-proxy', keywords: ['agent', 'proxy', 'create'], palette: false,
+      title: 'Proxy…', category: 'SQL Server Agent', icon: 'add', keywords: ['agent', 'proxy', 'create'], palette: false,
       precondition: "backendReady && explorerSelectionKind == 'agent'", unavailableHint: 'Select SQL Server Agent in Object Explorer.',
       menus: [{ menu: 'explorer.new', group: '2_agent', order: 4, mnemonic: 'p', when: "explorerNode == 'agent' && explorerServerEngine == 'box'" }]
     },

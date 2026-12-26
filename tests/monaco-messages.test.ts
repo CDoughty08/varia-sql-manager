@@ -8,7 +8,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { focusFacts } from '../src/renderer/src/core/contextkeys'
 import { windows } from '../src/renderer/src/core/windows'
 import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
-import MessagesView from '../src/renderer/src/results/MessagesView'
+import MessagesView, { logKeepsPx } from '../src/renderer/src/results/MessagesView'
+import { stylesheetRules } from './fixtures/css-rules'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
 import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
@@ -16,6 +17,10 @@ import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// Monaco's own option defaults and line breaker, which its typings leave out.
+const monacoInternal = (path: string) => import(/* @vite-ignore */ `monaco-editor/editor/common/${path}`)
+const { EditorOptions } = await monacoInternal('config/editorOptions.js')
 
 const cleanups = new Set<() => void>()
 afterEach(() => {
@@ -79,7 +84,6 @@ function createFakeMonaco() {
     private fixedHeight?: number
     get scrollHeight() { return this.fixedHeight ?? Math.max(800, (this.model?.getLineCount() ?? 0) * 19 + 20) }
     set scrollHeight(value: number) { this.fixedHeight = value }
-    revealedLines: number[] = []
     focused = false
     disposed = false
     lastOptions: Record<string, unknown> = {}
@@ -125,7 +129,6 @@ function createFakeMonaco() {
       this.scrollTop = value
       this.notifyScroll(false)
     }
-    revealLineNearTop(line: number) { this.revealedLines.push(line) }
     getVisibleRanges() { return this.visibleRanges }
     getSelection() { return this.selection }
     setSelection(range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) {
@@ -245,6 +248,7 @@ function createFakeMonaco() {
 
   const monaco = {
     editor: {
+      EditorOptions,
       create(container: HTMLElement, options: Record<string, unknown>) {
         const instance = new FakeEditor(container, options)
         editors.push(instance)
@@ -309,7 +313,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     return { f, fake, workbench }
   }
 
-  it('renders large message logs in Monaco, applies red error decorations, supports incremental streaming appends, and virtualizes Go to line', () => {
+  it('renders large message logs in Monaco, applies red error decorations, supports incremental streaming appends, and virtualizes Go to line', async () => {
     const { f, fake, workbench } = setupMonacoWorkbench()
     document.documentElement.style.setProperty('--varia-errorForeground', 'rgb(220, 60, 60)')
     cleanups.add(() => document.documentElement.style.removeProperty('--varia-errorForeground'))
@@ -342,6 +346,19 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const editor = fake.editors[0]
     const model = fake.models[0]
     expect(editor.lastOptions).toMatchObject({ readOnly: true, lineNumbers: 'off', wordWrap: 'on', contextmenu: false })
+    // A sentence wraps at a space, never inside a price; Japanese still wraps after its punctuation.
+    const { MonospaceLineBreaksComputerFactory } = await monacoInternal('viewModel/monospaceLineBreaksComputer.js')
+    const wrapped = (text: string, column: number): string[] => {
+      const { wordWrapBreakBeforeCharacters: before, wordWrapBreakAfterCharacters: after } = editor.lastOptions
+      const computer = new MonospaceLineBreaksComputerFactory(before, after).createLineBreaksComputer(
+        { getLineContent: () => text, getLineInjectedText: () => null }, { typicalFullwidthCharacterWidth: 2, typicalHalfwidthCharacterWidth: 1 }, 4, column, 0, 'normal', false, true)
+      computer.addRequest(1, null)
+      const ends: number[] = computer.finalize()[0]?.breakOffsets ?? [text.length]
+      return ends.map((end, index) => text.slice(ends[index - 1] ?? 0, end))
+    }
+    expect(wrapped('estimates at $6.25 per TiB.', 17)).toEqual(['estimates at ', '$6.25 per TiB.'])
+    expect(wrapped('dbo.a_very_long_name', 10)).toEqual(['dbo.a_very', '_long_name'])
+    expect(wrapped('ｱｱｱ、ｱｱｱｱ', 6)[0]).toBe('ｱｱｱ、')
     expect(model.getValue()).toBe('Batch 1 started\nMsg 8134, Level 16, State 1, Line 2\nDivide by zero error encountered.\nOff-screen filler')
 
     // Red error decoration covers both lines of the error with gutter accent & overview ruler marker,
@@ -642,12 +659,13 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     }
     finish('first')
     const full = render()
-    expect(full.revealedLines).toEqual([])
+    expect(full.getScrollTop()).toBe(0)
     full.emitScroll(6, 18, 100)
     full.setSelection({ startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: 8 })
     const strip = render('strip')
     expect(full.disposed).toBe(true)
-    expect(strip.revealedLines).toEqual([30])
+    // The error's heading (line 30) is the strip's first line, so the text under it is in view as well.
+    expect(strip.getScrollTop()).toBe(29 * 19)
     expect(outputTarget(strip.domNode)?.selectedText).toBe('')
     strip.emitScroll(39, 51, 730)
     strip.setSelection({ startLineNumber: 44, startColumn: 1, endLineNumber: 44, endColumn: 8 })
@@ -655,7 +673,6 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(back.getScrollTop()).toBe(100)
     expect(outputTarget(back.domNode)?.selectedText).toBe('Line 10')
     const reopened = render('strip')
-    expect(reopened.revealedLines).toEqual([])
     expect(reopened.getScrollTop()).toBe(730)
     expect(outputTarget(reopened.domNode)?.selectedText).toBe('Line 44')
 
@@ -668,7 +685,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const fresh = render()
     expect(fresh.getScrollTop()).toBe(0)
     expect(outputTarget(fresh.domNode)?.selectedText).toBe('')
-    expect(render('strip').revealedLines).toEqual([30])
+    expect(render('strip').getScrollTop()).toBe(29 * 19)
   })
 
   it('disposes Monaco models cleanly on hide (Close Results / pane switch), re-execute, tab switch, and unmount', () => {
@@ -1133,6 +1150,13 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(multiFacts.find(el => el.textContent === '1 failed')?.getAttribute('data-tone')).toBe('error')
     expect(multiFacts.find(el => el.textContent === '6/7 succeeded')?.hasAttribute('data-tone')).toBe(false)
     expect(multiFacts.find(el => el.textContent?.includes('processed'))?.hasAttribute('data-tone')).toBe(false)
+
+    // One room for the log, whoever asks: the editor's least height, the default, open details and the splitter.
+    const css = stylesheetRules(), declared = (selector: string, property: string) => css.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    expect(declared('.messages-editor-host, .messages-job-dock', '--dock-log')).toBe('clamp(56px, 25%, 96px)')
+    expect([declared('.messages-editor-host', 'min-height'), declared('.messages-job-dock', 'max-height'), declared('.messages-job-dock:has(.bq-job-details)', 'max-height')])
+      .toEqual(['var(--dock-log)', 'max(58%, min(152px, 100% - var(--dock-log)))', 'calc(100% - var(--dock-log))'])
+    expect([100, 221, 300, 900].map(logKeepsPx)).toEqual([56, 56, 75, 96])
 
     // Keyboard resize on the dock splitter exposes valid ARIA bounds (valuemin <= valuenow <= valuemax), adjusts dock height, and resets on Home.
     const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!

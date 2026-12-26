@@ -38,7 +38,7 @@ export interface SsisStartPageProps {
 interface ReadinessCard {
   readonly id: string
   readonly title: string
-  readonly state: 'ready' | 'standby' | 'info'
+  readonly state: 'standby' | 'info'
   readonly detail: string
 }
 
@@ -48,8 +48,8 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
     {
       id: 'dotnet-sdk',
       title: '.NET 11 SDK (MSBuild)',
-      state: 'ready',
-      detail: 'Clean-Git .ispac packaging and compiling C# script projects work cross-platform without Visual Studio or VSTA.'
+      state: 'info',
+      detail: 'Not checked by Varia. A build outside Varia uses it to pack .ispac files and compile C# script projects, without Visual Studio or VSTA.'
     },
     {
       id: 'ssis-host',
@@ -62,9 +62,9 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
     {
       id: 'ssis-runtime',
       title: 'SQL 2019–2025 SSIS Runtime',
-      state: isWindows ? 'ready' : 'info',
+      state: 'info',
       detail: isWindows
-        ? 'ManagedDTS v15.0–v17.0 is auto-detected when a project opens for full COM validation and local package execution.'
+        ? 'Not checked yet: Varia looks for ManagedDTS v15.0–v17.0 when you validate or run a package on this computer.'
         : 'Configure an SSIS reference assembly folder to compile C# Script Tasks and Script Components off Windows.'
     }
   ]
@@ -269,7 +269,7 @@ export default function StartPage({
       </div>}
 
       <section className="ssis-start-actions" aria-label="Get started actions">
-        <button type="button" className="ssis-start-card" onClick={onOpenSolution}>
+        <button type="button" className="ssis-start-card" data-empty-focus onClick={onOpenSolution}>
           <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="folder-opened" /></span>
           <span className="ssis-start-card-title">{addMode ? 'Open Another Solution' : 'Open Solution / Project'}</span>
           <span className="ssis-start-card-desc">Open a Visual Studio <code>.sln</code>, <code>.slnx</code>, or <code>.dtproj</code>. Encrypted projects auto-unlock via your OS credential store.</span>

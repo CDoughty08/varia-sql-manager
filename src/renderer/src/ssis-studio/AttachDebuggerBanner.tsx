@@ -1,16 +1,29 @@
 // Calm Pro Pause-at-Start attach-debugger chip + pinned floating popover (Tier 2 zero-shift feedback).
-// Surfaces BOTH Varia.SsisHost (net48) PID and optional Tier B .NET Script Proxy PID
+// Surfaces BOTH the PID of the process the run is in (Varia.SsisHost or Varia.Ssis.Runner) and optional Tier B .NET Script Proxy PID
 // with Copy PID, Resume Execution, and Stop actions.
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Icon from '../Icon'
+import ReservedLabel from '../kit/ReservedLabel'
 import StateChipPopover from '../kit/StateChipPopover'
+import type { SsisExecutionTargetKind } from '../../../shared/ssis-studio/portability'
+import { ssisRunStatusLabels } from '../../../shared/ssis-studio/execution'
+import { allRunStatusLabels } from './run-status-labels'
+import { overflowLastLabel } from './ToolbarOverflow'
+
+/** The process a run pauses in. A Hybrid Split pauses in the local .NET runner, which sends single tasks to the remote host. */
+function pausedProcess(kind: SsisExecutionTargetKind | undefined, band: string | undefined): { readonly name: string; readonly detail: string } {
+  if (kind === 'localCrossPlatform' || kind === 'hybridSplit') return { name: 'Varia.Ssis.Runner', detail: '.NET' }
+  const detail = `net48${band ? ` · ${band}` : ''}`
+  return { name: 'Varia.SsisHost', detail: kind === 'remoteWindows' ? `${detail}, on the remote host` : detail }
+}
 
 export interface AttachDebuggerBannerProps {
   readonly runId: string
   readonly ssisHostPid: number
   readonly scriptProxyPid?: number
   readonly targetBand?: string
+  readonly targetKind?: SsisExecutionTargetKind
   readonly message?: string
   readonly busy?: boolean
   readonly onResume: (runId: string) => void
@@ -23,6 +36,7 @@ export default function AttachDebuggerBanner({
   ssisHostPid,
   scriptProxyPid,
   targetBand,
+  targetKind,
   message,
   busy = false,
   onResume,
@@ -59,6 +73,8 @@ export default function AttachDebuggerBanner({
     }
   }, [onCopyPid])
 
+  const process = pausedProcess(targetKind, targetBand)
+
   return <StateChipPopover
     open={open}
     onOpenChange={setOpen}
@@ -67,10 +83,10 @@ export default function AttachDebuggerBanner({
     align="end"
     dismissOnOutsideClick={false}
     dismissOnModal={false}
-    triggerClassName="ui-button ssis-run-btn ssis-attach-chip"
+    triggerClassName="ui-button ssis-run-btn ssis-run-status-chip ssis-attach-chip"
     triggerTitle={message ?? 'Waiting for debugger — attach and click Resume'}
     triggerAriaLabel={`Paused at Start, Host PID ${ssisHostPid}. Toggle debugger attach details.`}
-    triggerContent={<><Icon name="debug-pause" /><span>{`Paused · PID ${ssisHostPid}`}</span></>}
+    triggerContent={<><Icon name="debug-pause" /><span {...overflowLastLabel}><ReservedLabel text={ssisRunStatusLabels.paused} options={allRunStatusLabels} /></span></>}
     popoverClassName="ssis-attach-banner"
     popoverRole="status"
     popoverAriaLive="polite"
@@ -88,13 +104,13 @@ export default function AttachDebuggerBanner({
 
     <div className="ssis-attach-pids">
       <span className="ssis-attach-pid-group">
-        <span className="ssis-attach-pid-label">Varia.SsisHost (net48{targetBand ? ` · ${targetBand}` : ''}):</span>
+        <span className="ssis-attach-pid-label">{process.name} ({process.detail}):</span>
         <code className="ssis-attach-pid-code" data-testid="ssis-host-pid">{ssisHostPid}</code>
         <button
           type="button"
           className="ui-button ssis-attach-copy-btn"
           data-control-variant="secondary"
-          title="Copy Varia.SsisHost PID for Visual Studio, Rider, or VS Code attach"
+          title={`Copy ${process.name} PID for Visual Studio, Rider, or VS Code attach`}
           onClick={() => { void copyPid(ssisHostPid, 'host') }}
         >
           <Icon name={copiedKind === 'host' ? 'check' : 'copy'} />

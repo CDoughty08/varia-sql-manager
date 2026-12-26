@@ -278,7 +278,7 @@ describe('live event schemas', () => {
     expect(ok(liveEndSchema, { ended: 'failed', code: 'NO_SUCH_CODE', message: 'Stopped.', ticks: 0, elapsedMs: 0 })).toBe(false)
     for (const value of [
       { ended: 'cancelled', kept: [3], ticks: 2, elapsedMs: 5 }, { ended: 'failed', ticks: 0, elapsedMs: 0 }, { ended: 'failed', code: 'BACKEND_ERROR', ticks: 0, elapsedMs: 0 },
-      { ended: 'cancelled', code: 'CANCELLED', message: 'Cancelled.', ticks: 0, elapsedMs: 0 }, { ended: 'paused', ticks: 0, elapsedMs: 0 },
+      { ended: 'cancelled', code: 'CANCELLED', message: 'Canceled.', ticks: 0, elapsedMs: 0 }, { ended: 'paused', ticks: 0, elapsedMs: 0 },
       { ended: 'sourceEnded', kept: Array.from({ length: 65 }, (_, index) => index + 1), ticks: 0, elapsedMs: 0 }
     ]) expect(ok(liveEndSchema, value), JSON.stringify(value).slice(0, 60)).toBe(false)
     expect(ok(liveUpdateResultSchema, { applied: true, probes: [{ probe: 'debug.synthetic.table', intervalMs: 1000, effectiveIntervalMs: 2000, paused: false }] })).toBe(true)

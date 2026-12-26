@@ -1,5 +1,6 @@
 import type { BackendConnectionHandle } from '../../../shared/connection-targets'
 import type { VariaApi } from '../../../shared/contracts'
+import type { CloseRunningJob } from '../../../shared/sessions'
 import { isQueryDocument, type QueryDocument } from '../documents'
 import type { DisconnectPromptService } from '../disconnect/DisconnectPromptService'
 import type { ConnectionTargetService } from './connection-targets'
@@ -12,11 +13,13 @@ import type { QueryService } from './queries'
 export interface DisconnectWorkbenchOptions {
   readonly connectionTargets: ConnectionTargetService
   readonly documents: Pick<DocumentService, 'getSnapshot' | 'revision' | 'runTask' | 'connectionBusy' | 'endSession'>
-  readonly queries: Pick<QueryService, 'getSnapshot' | 'isRunning' | 'prepareSessions' | 'cancelPreparedSessions' | 'sessionNote'> & Partial<Pick<QueryService, 'failedAborts' | 'executionVersion'>>
+  readonly queries: Pick<QueryService, 'getSnapshot' | 'isRunning' | 'prepareSessions' | 'cancelPreparedSessions' | 'sessionNote'> & Partial<Pick<QueryService, 'isGated' | 'runsJob' | 'failedAborts' | 'executionVersion'>>
   readonly files: Pick<FileService, 'prepareQueryClose' | 'validateQueryClose'>
   readonly longRuns: Pick<LongRunService, 'disconnectRefusal'>
   readonly prompts: DisconnectPromptService
   readonly api: Pick<VariaApi, 'disconnect'>
+  /** queryExecution.bigQuery.closeRunningJob: a remembered answer about running BigQuery jobs. */
+  readonly closeRunningJob?: () => CloseRunningJob
   /** Persistence's exact-target detach: clear live fields, retain target/database/attach intent, notify custom owners. */
   readonly detached: (targetId: string, handle: BackendConnectionHandle) => void
   /** Local close without another session RPC; all reviewed models are validated before the first closes. */
@@ -35,7 +38,7 @@ export function createDisconnectCoordinator(options: DisconnectWorkbenchOptions)
         return {
           id: document.id, name: document.name, targetId: (document as QueryDocument & { readonly targetId?: string }).targetId,
           connectionId: document.connectionId, database: document.database, revision: documents.revision(document.id),
-          dirty: document.dirty, query: isQueryDocument(document), running: queries.isRunning(document.id),
+          dirty: document.dirty, query: isQueryDocument(document), running: queries.isRunning(document.id), unsent: queries.isGated?.(document.id) ?? false, job: queries.runsJob?.(document.id) ?? false,
           ...document.multiMode ? { multiMode: document.multiMode } : {},
           ...document.multiTargets ? { multiTargets: document.multiTargets } : {},
           ...runningConnectionIds ? { runningConnectionIds } : {},
@@ -46,7 +49,7 @@ export function createDisconnectCoordinator(options: DisconnectWorkbenchOptions)
     busy: () => documents.getSnapshot().busy,
     runTask: action => documents.runTask(action),
     refusal: (_targetId, handle) => longRuns.disconnectRefusal(handle.id) ?? documents.connectionBusy(handle.id),
-    confirm: request => prompts.request(request),
+    confirm: request => { const jobs = options.closeRunningJob?.() ?? 'ask'; return prompts.request(jobs === 'ask' ? request : { ...request, jobs }) },
     prepareClose: ids => files.prepareQueryClose(ids),
     validateClose: plan => files.validateQueryClose(plan),
     prepareSessions: ids => queries.prepareSessions('disconnect', ids),

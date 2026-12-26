@@ -180,6 +180,12 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       }))
     })
 
+    // The tabs follow Options' Editor Tab settings, as SQL Workbench's do.
+    const area = host.querySelector<HTMLElement>('.editor-groups')!
+    expect(area.dataset.tabStyle).toBe('abCombined')
+    await act(async () => { await f.workbench.settings.update({ 'textEditor.editorTab.activeTabEmphasis': 'leftBar' }) })
+    expect(area.dataset.tabStyle).toBe('leftBar')
+
     // 0 tabs -> watermark visible.
     expect(host.querySelector('[data-watermark="ssis"]')).not.toBeNull()
 
@@ -277,6 +283,17 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(f.store.getSnapshot().documents[0].pinned).toBe(true)
     expect(decoyFocusSpy).not.toHaveBeenCalled()
     expect(ssisFocusSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks the tab of a running document and lets you pin it meanwhile', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Load.dtsx', { busy: true })])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter }) })) })
+    const pin = host.querySelector<HTMLButtonElement>('[data-tab-id="pkg-1"] .tab-pin')!
+    expect(host.querySelector('[data-tab-id="pkg-1"] .tab-running')).not.toBeNull()
+    expect(pin.disabled).toBe(false)
+    await act(async () => { pin.click() })
+    expect(f.store.getSnapshot().documents[0].pinned).toBe(true)
   })
 
   it('returns undefined from paneForWindowName("main") when the workspace is inactive and rejects cross-workspace documentDrag', async () => {
@@ -403,6 +420,70 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     })
     expect(f.editorGroups.groupOf('new')?.id).toBe(expected.id)
     expect(controller.popoutCoordinator.ownerOf('new')).toBe(expected.windowId)
+  })
+
+  it('moves the keyboard to the empty area\'s first action when the last tab closes under it, and leaves it alone otherwise', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    f.adapter.renderWatermark = () => createElement('div', { className: 'empty-state' }, createElement('div', { className: 'empty-state-actions' }, createElement('button', { type: 'button' }, 'New query')))
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame))
+    const draw = () => act(async () => { for (let turn = 0; turn < 3; turn++) for (const frame of frames.splice(0)) frame(performance.now()) })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter }) }))
+    })
+    host.querySelector<HTMLElement>('.dv-tab')!.focus()
+    await act(async () => { f.store.set({ documents: [], activeId: '' }) })
+    await draw()
+    expect(document.activeElement?.textContent).toBe('New query')
+    // Closed from elsewhere (another panel has the keyboard): the focus stays there.
+    await act(async () => { f.store.set({ documents: [makeDoc('q2', 'Second.sql')], activeId: 'q2' }) })
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    cleanups.push(() => elsewhere.remove())
+    elsewhere.focus()
+    await act(async () => { f.store.set({ documents: [], activeId: '' }) })
+    await draw()
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
+  it('has one row of tabs in a popout window: its Move window back button stands at the right end of the top right strip', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('q1', 'First.dtsx'), makeDoc('q2', 'Second.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller }) }))
+    })
+    await act(async () => { f.editorGroups.popOut('q1', { wholeGroup: true }) })
+    const record = controller.popoutCoordinator.records[0], page = record.root
+    const handles = () => [...page.querySelectorAll<HTMLElement>('[data-query-popout-drag-handle]')]
+    expect(page.querySelector('.popout-header')).toBeNull()
+    // Its tabs have the style chosen in Options, as the main window's do.
+    await act(async () => { await f.workbench.settings.update({ 'textEditor.editorTab.activeTabEmphasis': 'leftBar', 'textEditor.editorTab.inactiveTabOpacity': 70 }) })
+    const look = (scope: ParentNode, selector: string) => { const { dataset, style } = scope.querySelector<HTMLElement>(selector)!; return [dataset.tabStyle, dataset.unfocusedMode, dataset.focusMode, style.getPropertyValue('--tab-inactive-opacity')] }
+    for (const selector of ['.editor-groups-root', '.editor-groups']) {
+      expect(look(page, selector)).toEqual(look(host, selector))
+      expect(look(page, selector)).toEqual(['leftBar', expect.any(String), expect.any(String), '0.70'])
+    }
+    expect(handles()).toHaveLength(1)
+    const back = handles()[0]
+    expect(back.closest('.dv-tabs-and-actions-container')).not.toBeNull()
+    expect([back.tagName, back.getAttribute('aria-label'), back.getAttribute('draggable')]).toEqual(['BUTTON', 'Move window back into main window', 'true'])
+    expect(back.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('window-return')
+    const { api } = controller.paneFor(record.id)!
+    const box = (left: number) => ({ left, right: left + 400, top: 0, bottom: 600, width: 400, height: 600, x: left, y: 0, toJSON: () => ({}) })
+    page.querySelector<HTMLElement>('.editor-groups-root')!.getBoundingClientRect = () => ({ ...box(0), right: 800, width: 800 })
+    api.getPanel('q1')!.group.element.getBoundingClientRect = () => box(0)
+    // A popout without a size yet gains one with no change of layout.
+    await act(async () => { api.layout(400, 600) })
+    expect(handles()).toHaveLength(0)
+    api.getPanel('q1')!.group.element.getBoundingClientRect = () => box(400)
+    await act(async () => { api.layout(800, 600) })
+    expect(handles()).toHaveLength(1)
+    await act(async () => { handles()[0].click() })
+    expect(controller.popoutCoordinator.records).toHaveLength(0)
+    expect(f.editorGroups.groupOf('q1')!.windowId).toBeUndefined()
   })
 
   it('reports the covered group as hidden only while its sibling is maximized', async () => {
@@ -574,6 +655,186 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(ssisPrepare).toHaveBeenCalledTimes(1)
     expect(sqlCancel).toHaveBeenCalledTimes(1)
     expect(ssisCancel).toHaveBeenCalledTimes(1)
+  })
+
+  describe('closing with a tab\'s X', () => {
+    async function mounted(docs = [makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx')]) {
+      const f = createAdapterFixture('ssis', docs)
+      f.adapter.renderPanel = id => createElement('textarea', { 'data-text': id })
+      cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+      const queued: FrameRequestCallback[] = []
+      const origRaf = window.requestAnimationFrame
+      window.requestAnimationFrame = callback => { queued.push(callback); return queued.length }
+      cleanups.push(() => { window.requestAnimationFrame = origRaf })
+      const mainWindow = windows.add(window)
+      cleanups.push(() => mainWindow.dispose())
+      const controller = new EditorAreaController(f.workbench, f.adapter)
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller }) }))
+      })
+      const draw = () => act(async () => { for (let frame = queued.shift(); frame; frame = queued.shift()) frame(performance.now()) })
+      /** What the mouse does: the press moves the keyboard to the button unless it is prevented. */
+      const press = async (id: string) => {
+        const close = host.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"] .tab-close`)!
+        close.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+        if (close.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) close.focus()
+        await act(async () => { close.click() })
+        await draw()
+      }
+      const text = (id: string) => host.querySelector<HTMLTextAreaElement>(`[data-text="${id}"]`)!
+      return { ...f, controller, press, draw, text }
+    }
+
+    it('leaves the keyboard where it is when another tab closes', async () => {
+      const { press, text, focused } = await mounted()
+      const box = text('a')
+      box.focus()
+      await press('b')
+      expect(document.activeElement).toBe(box)
+      expect(focused).toEqual([])
+    })
+
+    it('leaves the keyboard where it is when a split above, below or beside it closes with its last tab', async () => {
+      const { press, text, focused, editorGroups, controller, store } = await mounted()
+      vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+      const split = async (to: 'down' | 'right') => {
+        if (!store.getSnapshot().documents.some(doc => doc.id === 'b')) await act(async () => { store.set({ documents: [makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx')], activeId: 'a' }) })
+        await act(async () => { editorGroups.split('a', to) })
+        const { api } = controller.paneFor(undefined)!
+        expect(api.groups).toHaveLength(2)
+        text('a').focus()
+        focused.length = 0
+        return api
+      }
+      for (const to of ['down', 'right'] as const) {
+        const api = await split(to)
+        await press('b')
+        expect([api.groups.length, document.activeElement === text('a'), focused], to).toEqual([1, true, []])
+      }
+      // The other tab goes to a window of its own: the keyboard waits here for the user's return.
+      const api = await split('down')
+      await act(async () => { editorGroups.popOut('b') })
+      expect([api.groups.length, document.activeElement === text('a')]).toEqual([1, true])
+    })
+
+    it('hands the keyboard from the closed document to the one shown next', async () => {
+      const { press, text, focused } = await mounted()
+      text('a').focus()
+      await press('a')
+      expect(focused).toEqual(['b'])
+    })
+
+    it('leaves the keyboard outside the editor area when the shown document closes', async () => {
+      const { press, focused } = await mounted()
+      const outside = document.createElement('input')
+      document.body.append(outside)
+      cleanups.push(() => outside.remove())
+      outside.focus()
+      await press('a')
+      expect(document.activeElement).toBe(outside)
+      expect(focused).toEqual([])
+    })
+
+    it('moves the keyboard from a tab to the shown document', async () => {
+      const { press, focused, store } = await mounted([makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx'), makeDoc('c', 'C.dtsx')])
+      const tab = (id: string) => host.querySelector(`[data-tab-id="${id}"]`)!.closest<HTMLElement>('.dv-tab')!
+      tab('a').focus()
+      expect(document.activeElement).toBe(tab('a'))
+      await press('b')
+      expect(focused).toContain('a')
+      tab('a').focus()
+      await press('a')
+      expect(store.getSnapshot().activeId).toBe('c')
+      expect(focused.at(-1)).toBe('c')
+    })
+
+    it('passes the keyboard on from a wrapper around the area, where a press on a divider leaves it', async () => {
+      const { adapter, press, draw, focused, store } = await mounted([makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx'), makeDoc('c', 'C.dtsx')])
+      adapter.renderWatermark = () => createElement('button', { type: 'button', 'data-empty-focus': true }, 'Open')
+      host.tabIndex = -1
+      const wrapper = () => { host.focus(); expect(document.activeElement).toBe(host); focused.length = 0 }
+      // Another tab: the shown document takes it.
+      wrapper()
+      await press('b')
+      expect([store.getSnapshot().activeId, focused.at(-1)]).toEqual(['a', 'a'])
+      wrapper()
+      await press('a')
+      expect([store.getSnapshot().activeId, focused.at(-1)]).toEqual(['c', 'c'])
+      // Closed from a menu, which gives the focus back to where it was.
+      wrapper()
+      await act(async () => { store.set({ documents: [makeDoc('d', 'D.dtsx')], activeId: 'd' }) })
+      await draw()
+      expect(focused.at(-1)).toBe('d')
+      wrapper()
+      await act(async () => { store.set({ documents: [], activeId: '' }) })
+      await draw()
+      expect(document.activeElement?.textContent).toBe('Open')
+    })
+
+    it('keeps to its own window while the active document is in another one', async () => {
+      const { adapter, press, text, focused, controller, editorGroups, store } = await mounted(['a', 'b', 'c', 'd', 'e'].map(id => makeDoc(id, `${id}.dtsx`)))
+      vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+      await act(async () => { editorGroups.popOut('a') })
+      const popout = controller.popoutCoordinator.records[0].window
+      /** The user typed in the popout, then came back to the main window, where nothing had the keyboard or a text did. */
+      const back = async (to?: HTMLElement) => {
+        await act(async () => { controller.activateWindow(controller.popoutCoordinator.records[0].id) })
+        expect(store.getSnapshot().activeId).toBe('a')
+        if (to) to.focus()
+        else (document.activeElement as HTMLElement | null)?.blur()
+        await act(async () => { store.set({ ...store.getSnapshot(), activeId: 'a' }) })
+        vi.mocked(popout.focus).mockClear()
+        focused.length = 0
+      }
+      const shown = () => controller.paneFor(undefined)!.api.activePanel?.id
+      const first = shown()!, others = ['b', 'c', 'd', 'e'].filter(id => id !== first)
+      await back()
+      await press(others[0])
+      expect([store.getSnapshot().activeId, new Set(focused), vi.mocked(popout.focus).mock.calls.length]).toEqual([first, new Set([first]), 0])
+      // The shown one, with its text still focused: the next one there takes over.
+      await back(text(first))
+      await press(first)
+      const second = shown()!
+      expect([others.includes(second), store.getSnapshot().activeId, focused.at(-1), vi.mocked(popout.focus).mock.calls.length]).toEqual([true, second, second, 0])
+      // Closed with a key while its tab has the keyboard: the tab shown next gets it.
+      const tab = (id: string) => host.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)!.closest<HTMLElement>('.dv-tab')!
+      await back(tab(second))
+      await act(async () => { adapter.close(second, 'keybinding') })
+      expect([shown() === second, store.getSnapshot().activeId, document.activeElement, vi.mocked(popout.focus).mock.calls.length]).toEqual([false, shown(), tab(shown()!), 0])
+    })
+
+    it('closes on a middle-click too, with the modifier Shortcuts gives it, and never from the rename box or another button', async () => {
+      const { text, closed, workbench, store } = await mounted([makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx'), makeDoc('c', 'C.dtsx')])
+      const box = text('a')
+      box.focus()
+      const inTab = (id: string, part: string) => host.querySelector<HTMLElement>(`[data-tab-id="${id}"] ${part}`)!
+      /** The press and the release; whether the press would have moved the keyboard to the tab or started autoscroll. */
+      const middle = async (target: HTMLElement, init: MouseEventInit = {}) => {
+        const free = target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, ...init }))
+        await act(async () => { target.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1, ...init })) })
+        return free
+      }
+      expect(await middle(inTab('b', '.tab-name'))).toBe(false)
+      expect(closed).toEqual([{ id: 'b', source: 'toolbar' }])
+      expect(document.activeElement).toBe(box)
+
+      expect(await middle(inTab('c', '.tab-name'), { button: 2 })).toBe(true)
+      const rename = document.createElement('input')
+      rename.className = 'tab-rename'
+      inTab('c', '.tab-title').append(rename)
+      expect(await middle(rename)).toBe(true)
+      expect(closed).toHaveLength(1)
+
+      workbench.gestures.setModifiers({ 'documentTabs.close': 'mod' })
+      expect(await middle(inTab('c', '.tab-name'))).toBe(false)
+      expect(closed).toHaveLength(1)
+      await act(async () => { store.set({ ...store.getSnapshot(), busy: true }) })
+      await middle(inTab('c', '.tab-name'), { ctrlKey: true })
+      expect(closed).toHaveLength(1)
+      await act(async () => { store.set({ ...store.getSnapshot(), busy: false }) })
+      await middle(inTab('c', '.tab-name'), { ctrlKey: true })
+      expect(closed.map(entry => entry.id)).toEqual(['b', 'c'])
+    })
   })
 
   it('stamps explicit workspace on DockingGuides layer and preserves focus when an aria-modal dialog is open', async () => {

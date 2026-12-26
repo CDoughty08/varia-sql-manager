@@ -5,7 +5,7 @@ import { effectiveRules } from '../src/shared/commands/effective'
 import { bridgeRules, defaultRules, nativeChordPrefixes, platforms, primaryRule, workbenchRules, type Platform, type ResolvedRule } from '../src/shared/commands/keybindings'
 import { buildMenuModel, menuAccelerator, type MenuEntry } from '../src/shared/commands/menus'
 import { shortcutSchemes } from '../src/shared/commands/schemes'
-import { customScope, scopeOfWhen, scopeWhen, shortcutScope, shortcutScopes } from '../src/shared/commands/scopes'
+import { customScope, queryOutputScope, scopeOfWhen, scopeWhen, shortcutScope, shortcutScopes } from '../src/shared/commands/scopes'
 import { emptyShortcutFile, shortcutFileSchema, type ShortcutBinding, type ShortcutFile } from '../src/shared/commands/shortcut-schema'
 import { evaluateWhen } from '../src/shared/commands/when'
 import { whenProblems } from '../src/shared/commands/context-keys'
@@ -31,7 +31,11 @@ describe('scope presets', () => {
   })
   it('name the scope of a catalogue rule, or Custom when its clause is no preset', () => {
     const scopes = new Map(defaultRules('win32').map(rule => [`${rule.command} ${rule.chords.join(' ')}`, scopeOfWhen(rule.whenSource).id]))
-    expect(scopes.get('query.execute f5')).toBe('queryEditor')
+    expect(scopes.get('query.execute ctrl+enter')).toBe('queryEditor')
+    // F5's second rule works in the query's output, which has a name but is no scope to choose.
+    expect(scopes.get('query.execute f5')).toBe('queryOutput')
+    expect(shortcutScopes).not.toContain(queryOutputScope)
+    expect(queryOutputScope.rank).toBeLessThan(shortcutScope('global').rank)
     expect(scopes.get('output.saveResultsAs ctrl+s')).toBe('resultsGrid')
     expect(scopes.get('explorer.refresh f5')).toBe('objectExplorer')
     expect(scopes.get('file.close delete')).toBe('documentTabs')
@@ -51,12 +55,12 @@ describe('effective rules', () => {
     expect(shortcutSchemes.map(scheme => scheme.id)).toEqual(['default'])
     expect(findConflicts(effective.rules, platform)).toEqual([])
   })
-  it('remove a default by command and key, and add user shortcuts that labels and menus show first', () => {
+  it('remove a default by command and key wherever it works, and add user shortcuts that labels and menus show first', () => {
     const user = file([{ command: 'query.execute', key: 'f5', remove: true }, { command: 'query.execute', key: 'mod+shift+e', scope: 'queryEditor' }])
     for (const platform of platforms) {
       const { rules, userRules, removed, problems } = effectiveRules(platform, user)
       expect(problems, platform).toEqual([])
-      expect(removed.map(rule => rule.chords.join(' ')), platform).toEqual(['f5'])
+      expect(removed.map(rule => rule.chords.join(' ')), platform).toEqual(['f5', 'f5'])
       expect(userRules.map(rule => [rule.chords[0], rule.whenSource]), platform).toEqual([[platform === 'darwin' ? 'shift+meta+e' : 'ctrl+shift+e', 'editorFocus || queryBarFocus']])
       expect(rules.some(rule => rule.command === 'query.execute' && rule.chords[0] === 'f5'), platform).toBe(false)
       expect(primaryRule('query.execute', platform, rules)).toBe(userRules[0])
@@ -69,6 +73,51 @@ describe('effective rules', () => {
     expect(execute(buildMenuModel('query', 'win32'))?.accelerator).toBe('F5')
     expect(execute(buildMenuModel('query', 'win32', rules))?.accelerator).toBe('Ctrl+Shift+E')
     expect(dispatch(rules, 'f5', editor)).toBeUndefined()
+  })
+  it('remove a key in one scope alone when the removal names it', () => {
+    for (const platform of platforms) for (const [scope, inEditor, inOutput] of [['queryOutput', 'query.execute', undefined], ['queryEditor', undefined, 'query.execute']] as const) {
+      const user = file([{ command: 'query.execute', key: 'f5', scope, remove: true }])
+      expect(shortcutFileSchema.safeParse(user).success).toBe(true)
+      const { rules, problems } = effectiveRules(platform, user)
+      expect(problems).toEqual([])
+      expect([dispatch(rules, 'f5', editor, platform), dispatch(rules, 'f5', grid, platform)], `${platform} ${scope}`).toEqual([inEditor, inOutput])
+    }
+    expect(effectiveRules('win32', file([{ command: 'query.execute', key: 'f5', scope: 'messages', remove: true }])).problems).toMatchObject([{ code: 'unmatched' }])
+    // Only an addition's scope is limited to the presets.
+    expect(shortcutFileSchema.safeParse(file([{ command: 'query.execute', key: 'f5', scope: 'queryOutput' }])).success).toBe(false)
+  })
+  it('keep a stored F5 working in the output, whatever its scope, over the output\'s own', () => {
+    const others = ['ssis.refreshOperations', 'agent.refreshJobs', 'agent.refreshFleetJobs', 'bigquery.refreshJobs', 'ssis.refreshProperties', 'peek.refresh'] as const
+    const freed = [...others, 'activity.refresh' as const].map(command => ({ command, key: 'f5', remove: true as const }))
+    const stored: ShortcutBinding[][] = [[...freed, { command: 'file.new', key: 'f5', scope: 'resultsGrid' }], [...freed.slice(0, -1), { command: 'file.new', key: 'f5' }]]
+    for (const platform of platforms) for (const bindings of stored) {
+      const { rules, problems } = effectiveRules(platform, file(bindings))
+      expect(problems, platform).toEqual([])
+      expect([dispatch(rules, 'f5', editor, platform), dispatch(rules, 'f5', grid, platform)], platform).toEqual(['query.execute', 'file.new'])
+      expect(findConflicts(rules, platform).every(conflict => conflict.kind === 'shadow')).toBe(true)
+    }
+    // One that gave the grid Execute's F5 itself is still the user's, not a problem.
+    const own = effectiveRules('win32', file([...freed, { command: 'query.execute', key: 'f5', scope: 'resultsGrid' }]))
+    expect([own.problems, own.userRules.length]).toEqual([[], 1])
+  })
+  it('keep an F5 saved before the Fleet monitor had one, which could not name it', () => {
+    const removals = (['ssis.refreshOperations', 'agent.refreshJobs', 'bigquery.refreshJobs', 'ssis.refreshProperties', 'peek.refresh'] as const).map(command => ({ command, key: 'f5', remove: true as const }))
+    const own = { command: 'view.toggleResultsPane', key: 'f5' } as const
+    const fleetHasF5 = (rules: readonly ResolvedRule[]) => rules.some(rule => rule.command === 'agent.refreshFleetJobs' && rule.chords[0] === 'f5')
+    for (const platform of platforms) {
+      const { rules, userRules, problems } = effectiveRules(platform, file([...removals, own]))
+      expect(problems, platform).toEqual([])
+      expect(userRules.map(rule => rule.command), platform).toEqual(['view.toggleResultsPane'])
+      expect([dispatch(rules, 'f5', editor, platform), dispatch(rules, 'f5', grid, platform)], platform).toEqual(['query.execute', 'view.toggleResultsPane'])
+      expect(fleetHasF5(rules), platform).toBe(false)
+      expect(findConflicts(rules, platform).every(conflict => conflict.kind === 'shadow'), platform).toBe(true)
+      // Without a shortcut that needs the key, the monitor keeps its own.
+      expect(fleetHasF5(effectiveRules(platform, file(removals)).rules), platform).toBe(true)
+      expect(fleetHasF5(effectiveRules(platform, file([...removals, { ...own, scope: 'queryEditor' }])).rules), platform).toBe(true)
+      // The older monitor's F5 is back: the shortcut conflicts, and neither monitor gives way.
+      const restored = effectiveRules(platform, file([...removals.filter(removal => removal.command !== 'agent.refreshJobs'), own]))
+      expect([restored.problems.map(problem => problem.code), fleetHasF5(restored.rules)], platform).toEqual([['conflict'], true])
+    }
   })
   it('apply a removal without a platform where its default exists, and stay quiet where it does not', () => {
     const user = file([{ command: 'file.close', key: 'ctrl+f4', remove: true }])

@@ -6,8 +6,9 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import JobSchedules from '../src/renderer/src/agent/JobSchedules'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
-import { scheduleJobNames } from '../src/renderer/src/agent/SchedulesService'
+import { scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
@@ -15,7 +16,7 @@ import type { AgentScheduleRecord, AgentSchedulesModel } from '../src/shared/act
 import { freq, noEndDate, subday } from '../src/shared/agent/schedule'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -55,6 +56,69 @@ describe('The Schedules grid', () => {
     expect(box()?.disabled).toBe(false)
   })
 
+  it.each([false, true])('opened for a schedule by its name goes to that schedule once read, unless the user has pressed something (%s)', async pressed => {
+    const places: (() => void)[] = [], drawn = () => { act(() => { places.splice(0).forEach(place => place()) }) }
+    const fixture = workbenchFixture({ placeFocus: place => { places.push(place) } })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    let land = () => {}
+    const reading = new Promise<void>(resolve => { land = resolve })
+    fixture.api.describeObject.mockImplementation(async () => { await reading; return { ok: true, value: { agentSchedules: { ...model, schedules: [record(1, 'Nightly', 'sa'), ...model.schedules] }, elapsedMs: 1 } as ActionDescribeResult } })
+    const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { fixture.schedules.open('c1', false, 'Off'); await settle() })
+    drawn()
+    const box = host.querySelector('input[type="search"]')
+    expect(document.activeElement).toBe(box)
+    const input = pressed ? vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1) : undefined
+    await act(async () => { land(); await settle() })
+    input?.mockRestore()
+    drawn()
+    expect(host.querySelector('button[aria-current]')?.textContent).toContain('Off')
+    expect(document.activeElement).toBe(pressed ? box : host.querySelector('button[aria-current]'))
+    // Read already: at once, from anywhere.
+    await act(async () => { fixture.schedules.open('c1', false, 'Nightly'); await settle() })
+    drawn()
+    expect(document.activeElement?.textContent).toContain('Nightly')
+  })
+
+  it('says that no schedule matches, and Clear filters shows them all and returns to the filter box', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: model, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { await settle(); fixture.schedules.setFilter(id, 'nothing like it'); fixture.schedules.setView(id, 'disabled'); await settle() })
+    expect(host.querySelector('.empty-state')?.textContent).toContain('No schedules match the filters')
+    expect(host.textContent).not.toContain(schedulesText.unusedNote)
+    // An empty Unused view says what it counts in its one message, not in a line of its own under it.
+    await act(async () => { fixture.schedules.setView(id, 'unused'); await settle() })
+    expect(host.querySelector('.empty-state-detail')?.textContent).toContain(schedulesText.unusedNote)
+    expect(host.querySelector('.agent-schedules-note')).toBeNull()
+    const clear = [...host.querySelectorAll<HTMLButtonElement>('.empty-state button')].find(button => button.textContent === 'Clear filters')!
+    await act(async () => { clear.click(); await settle() })
+    const box = host.querySelector<HTMLInputElement>('input[type="search"]')!
+    expect(box.value).toBe('')
+    expect(document.activeElement).toBe(box)
+    expect(host.querySelector('[role="radio"][aria-checked="true"][data-value="all"]')).not.toBeNull()
+    expect(host.querySelectorAll('table.agent-table tbody tr')).toHaveLength(1)
+  })
+
   it('renders DocumentFrame header, Next Run column, ResizableSplit detail sash, and ScheduleEditor summary/cards', async () => {
     const enabledModel: AgentSchedulesModel = {
       ...model,
@@ -81,7 +145,7 @@ describe('The Schedules grid', () => {
     // DocumentFrame header & body (no .document-content outer scroller)
     expect(host.querySelector('.document-frame > .document-header .document-title')?.textContent).toBe('Schedules')
     expect(host.querySelector('.document-frame > .document-content')).toBeNull()
-    expect(host.querySelector('.document-frame > .document-header')?.textContent).toContain('2 shared')
+    expect(host.querySelector('.document-frame > .document-header')?.textContent).toContain('2 schedules')
     expect(host.querySelectorAll('.document-header [role="radiogroup"] [role="radio"]').length).toBe(2)
 
     // Grid columns include Next Run & tabular Jobs
@@ -102,6 +166,25 @@ describe('The Schedules grid', () => {
     expect(editor.firstElementChild?.className).toContain('agent-schedule-sentence')
     expect(editor.querySelector('[aria-label="Next 5 runs"]')).not.toBeNull()
     expect(editor.querySelector('[aria-label="Jobs using it"]')).not.toBeNull()
+
+    // The header says what is under way, beside the count, which stays.
+    const progress = () => host.querySelector('.document-header .document-progress')!.textContent
+    const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    let saved: () => void = () => {}, read: () => void = () => {}
+    fixture.api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) }))
+    expect(progress()).toBe('')
+    let toggled: Promise<unknown> = Promise.resolve()
+    await act(async () => { toggled = fixture.schedules.setEnabled(id, 1, false); await settle() })
+    expect(progress()).toBe(schedulesText.busy.toggling)
+    expect(host.querySelector('.document-header [role="status"]')?.textContent).toBe(schedulesText.busy.toggling)
+    expect(host.querySelector('.document-header')?.textContent).toContain('2 schedules')
+    await act(async () => { saved(); await toggled; await settle() })
+    expect(progress()).toBe('')
+    fixture.api.describeObject.mockImplementationOnce(() => new Promise(resolve => { read = () => resolve({ ok: true, value: { agentSchedules: enabledModel, elapsedMs: 1 } as ActionDescribeResult }) }))
+    await act(async () => { fixture.schedules.refresh(id); await settle() })
+    expect(progress()).toBe(schedulesText.reading)
+    await act(async () => { read(); await settle() })
+    expect(progress()).toBe('')
   })
 
   it('names the jobs that use each schedule, and warns once a shared schedule is edited, with Save as new schedule', async () => {
@@ -141,6 +224,14 @@ describe('The Schedules grid', () => {
     const save = () => [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-detail-actions button')].at(-1)!
     expect(banner()).toBeNull()
     expect(save().textContent).toBe('Save')
+    // The button keeps room for the words this schedule can show; the name gets the rest, and what is cut of it is in its tooltip.
+    expect(save().dataset.reserve).toBe(schedulesText.saveShared(10))
+    const heading = host.querySelector<HTMLElement>('.agent-schedules-detail-title > h3')!
+    expect(heading.title).toBe(heading.textContent)
+    expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-detail-title > h3').flatMap(rule => rule.declarations)).toEqual(expect.arrayContaining([{ property: 'display', value: 'block' }, { property: 'text-overflow', value: 'ellipsis' }]))
+    // So does its row in the list.
+    expect(host.querySelector('.agent-schedules-row[aria-current] > .agent-schedules-row-name')!.closest('td')!.title).toBe(heading.textContent)
+    expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-row-name').flatMap(rule => rule.declarations)).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
     const draft = fixture.schedules.draft(id)!
     await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
     expect(banner()?.textContent).toContain('Shared by 2 jobs. Saving changes when all of them run: ETL – Sales load, Copy of ETL – Sales load.')
@@ -152,6 +243,9 @@ describe('The Schedules grid', () => {
     await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, activeStartTime: 33000 }) })
     expect(banner()).toBeNull()
     expect(save().textContent).toBe('Save · 1 change')
+    // The button draws "Save · 1", so its tooltip says what is counted.
+    expect(save().title.split('\n')[0]).toBe('Save · 1 change')
+    expect(save().dataset.reserve).toBe('Save · 10')
 
     // Save as new schedule: the edits move to a new schedule's draft, and the shared one goes back to its settings as read.
     await act(async () => { fixture.schedules.select(id, '1') })
@@ -162,8 +256,60 @@ describe('The Schedules grid', () => {
     expect(state.selected).toBe('new')
     expect(state.drafts['1']).toBeUndefined()
     expect(state.drafts.new.fields).toMatchObject({ name: 'Nightly 02:00 (copy)', activeStartTime: 33000 })
-    expect(state.notice).toContain('Nightly 02:00 keeps its settings')
+    expect(documentToast(fixture.notifications, id)).toContain('Nightly 02:00 keeps its settings')
     expect(banner()).toBeNull()
+  })
+
+  it('says what Unused counts under the list, so choosing the view moves no row, and keeps a sign of a change that is not read back', async () => {
+    const listed: AgentSchedulesModel = { ...model, sysadmin: true, links: [], schedules: [record(3, 'Off', 'sa')] }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const read = async () => ({ ok: true, value: { agentSchedules: listed, elapsedMs: 1 } as ActionDescribeResult }) as const
+    fixture.api.describeObject.mockImplementation(read)
+    fixture.api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }))
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    const grid = () => host.querySelector('table.agent-schedules-grid')!
+    /** What stands before the grid, from the toolbar on, down each box that holds it. */
+    const above = () => {
+      const found: string[] = []
+      for (let box: Element = grid(); !box.matches('.agent-schedules-doc'); box = box.parentElement!) for (let item = box.previousElementSibling; item; item = item.previousElementSibling) found.push(item.className)
+      return found
+    }
+    const before = above()
+    expect(before).toEqual([expect.stringContaining('agent-schedules-tools')])
+    await act(async () => { fixture.schedules.setView(id, 'unused') })
+    const note = [...host.querySelectorAll('p')].filter(item => item.textContent === schedulesText.unusedNote)
+    expect(note).toHaveLength(1)
+    expect(grid().compareDocumentPosition(note[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(above()).toEqual(before)
+
+    // The switch went through and its read did not: the header keeps saying so once the notification is dismissed, and until a read lands.
+    const pill = () => host.querySelector('.document-heading > .status-pill')?.textContent
+    expect(pill()).toBe('1 schedule')
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: false, code: 'SQL_ERROR', error: 'The read timed out.' }) as never)
+    await act(async () => { await fixture.schedules.setEnabled(id, 3, true) })
+    expect(documentToast(fixture.notifications, id)).toContain(`${schedulesText.savedUnread} The read timed out.`)
+    const toast = fixture.notifications.getSnapshot().visible.at(-1)!
+    expect(toast.actions?.map(action => action.label)).toEqual(['Refresh'])
+    await act(async () => { fixture.notifications.dismiss(toast.id) })
+    expect(pill()).toBe(schedulesText.unreadLabel)
+    // A Refresh that fails too says why and leaves the sign; one that lands takes it away.
+    await act(async () => { fixture.schedules.refresh(id) })
+    await settle()
+    expect(pill()).toBe(schedulesText.unreadLabel)
+    fixture.api.describeObject.mockImplementation(read)
+    await act(async () => { fixture.notifications.run(fixture.notifications.getSnapshot().visible.at(-1)!.id, fixture.notifications.getSnapshot().visible.at(-1)!.actions![0]!) })
+    await settle()
+    expect(pill()).toBe('1 schedule')
   })
 
   it('tags a shared schedule from its Jobs count below sysadmin before its jobs are read, and says when none of them are yours', async () => {

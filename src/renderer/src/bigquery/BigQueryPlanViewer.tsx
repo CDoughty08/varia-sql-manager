@@ -7,12 +7,12 @@ import {
   type BigQueryJobPlan, type BigQueryPlanStage, type BigQueryTimelineSample
 } from '../../../shared/bigquery/plan'
 import type { VariaApi } from '../../../shared/contracts'
-import { chartCategorical } from '../../../shared/theme/charts'
+import { cssVariable } from '../../../shared/theme/registry'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
-import { ZoomButton, ZoomStore } from '../kit/GraphZoom'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { ChartView, type ChartSeries } from '../live/ChartView'
@@ -44,11 +44,15 @@ export interface BigQueryPlanViewerProps {
 const fallbackColors: BigQueryPlanCanvasColors = bigQueryPlanCanvasColors(resolveBuiltin('dark').colors)
 const fallbackPalette = resolveBuiltin('dark').colors
 
-const timelineSeries: readonly ChartSeries[] = [
-  { index: 0, label: 'Active units', color: chartCategorical[0], style: 'area' },
-  { index: 1, label: 'Pending units', color: chartCategorical[2], style: 'line' },
-  { index: 2, label: 'Completed units', color: chartCategorical[1], style: 'line' }
+// Pending and completed units take the two series colors the phases above the chart leave free (theme/charts.ts).
+const [activeColor, pendingColor, completedColor] = ['charts.blue', 'charts.yellow', 'charts.gray'] as const
+export const timelineSeries: readonly ChartSeries[] = [
+  { index: 0, label: 'Active units', color: activeColor, style: 'area' },
+  { index: 1, label: 'Pending units', color: pendingColor, style: 'line' },
+  { index: 2, label: 'Completed units', color: completedColor, style: 'line' }
 ]
+/** The line a statistic names: the header is the chart's key while the chart shows. */
+const LineKey = ({ index }: { readonly index: number }) => <i className="bq-timeline-key" style={{ background: `var(${cssVariable(timelineSeries[index].color)})` }} aria-hidden="true" />
 
 /** Docked ChartView Slot Timeline rendering BigQuery's timeline[] samples over elapsed time. */
 function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readonly BigQueryTimelineSample[]; readonly totalSlotMs?: number }) {
@@ -128,9 +132,9 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
         <strong>Slot Timeline</strong>
       </button>
       <div className="bq-plan-timeline-stats">
-        <span>Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
-        <span>Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
-        <span>Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
+        <span>{!collapsed && <LineKey index={0} />}Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
+        <span>{!collapsed && <LineKey index={1} />}Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
+        <span>{!collapsed && <LineKey index={2} />}Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
         <span>Slot time: <strong>{formatSlotTime(totalSlotMs ?? built.maxSlotMs)}</strong></span>
         <span>Last sample: <strong>{formatPlanMs(built.lastSampleMs)}</strong></span>
       </div>
@@ -152,7 +156,7 @@ function StageInspector({ stage, stageMap, onJumpStage }: {
 }) {
   if (!stage) {
     return <aside className="bq-plan-inspector" aria-label="Stage inspector">
-      <div className="bq-plan-inspector-empty">Select a stage on the canvas to inspect its timing, shuffle, and steps.</div>
+      <EmptyState icon="list-tree" title="No stage selected" detail="Select a stage on the canvas to see its timing, shuffle and steps." />
     </aside>
   }
 
@@ -472,10 +476,8 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       </div>
 
       <div className="bq-plan-controls">
-        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
-        <ZoomButton store={zoomStore} disabled={!showCanvas} onReset={() => canvasRef.current?.actualSize()} />
-        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
-        <button type="button" className="icon-button" aria-label="Fit plan to view" title="Fit to view" disabled={!showCanvas} onClick={() => canvasRef.current?.fit()}><Icon name="screen-full" /></button>
+        <ZoomControls store={zoomStore} disabled={!showCanvas} onZoom={factor => canvasRef.current?.zoom(factor)}
+          onReset={() => canvasRef.current?.actualSize()} onFit={() => canvasRef.current?.fit()} />
         <button type="button" className="icon-button" aria-label="Reload query plan" disabled={!!initialPlan && !connectionId}
           title={initialPlan && !connectionId ? statementPlanHelp : 'Reload query plan'}
           onClick={() => setReloadSeq(n => n + 1)}><Icon name="refresh" /></button>

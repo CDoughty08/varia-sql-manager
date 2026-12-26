@@ -6,6 +6,7 @@ import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } 
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import { copyStatus, copyText, errorDetailsText, type CopyRecord } from './format'
+import { keepToastsClear } from './toast-clearance'
 
 // A minimized popout can still own input after focus passes to another application. Prefer main, then a
 // visible workbench popout. A dialog is never a host, even when it is the only focused window.
@@ -68,7 +69,7 @@ export const toastSeverities: Readonly<Record<ToastSeverity, { readonly icon: Ic
 }
 const mainClipboard: Clipboard = text => typeof window !== 'undefined' && window.varia ? window.varia.writeClipboardText(text) : Promise.resolve({ ok: false })
 
-function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toast; notifications: Notifications; writeClipboard: Clipboard; leave: (element: HTMLElement | null) => void }) {
+function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toast; notifications: Notifications; writeClipboard: Clipboard; leave: (element: HTMLElement | null, acted?: boolean) => void }) {
   const [copied, setCopied] = useState<CopyRecord>()
   const box = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => box.current ? toast.onMount?.(box.current) : undefined, [toast.onMount])
@@ -78,7 +79,7 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
   const messageId = useId()
   const countId = useId()
   const severity = toastSeverities[toast.severity]
-  const details = toast.report && toast.severity === 'error' ? errorDetailsText({ ...toast.report, message: toast.message }) : undefined
+  const details = toast.report && toast.severity === 'error' ? errorDetailsText({ ...toast.report, message: toast.full ?? toast.message }) : undefined
   // Focus leaves a dismissed toast for its neighbour, or for where it came from, before the toast goes.
   const dismiss = () => { leave(box.current); notifications.dismiss(toast.id) }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -99,9 +100,9 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
     onFocus={() => notifications.hold(toast.id, true)} onBlur={blur}>
     <Icon name={severity.icon} className="toast-icon" />
     <div className="toast-body">
-      <p id={messageId} className="toast-message">{toast.message}</p>
+      <p id={messageId} className="toast-message" data-whole={toast.whole ? '' : undefined} title={toast.whole ? undefined : toast.full}>{toast.whole ? toast.full ?? toast.message : toast.message}</p>
       {(!!toast.actions?.length || details !== undefined) && <div className="toast-actions">
-        {toast.actions?.map(action => <button key={action.label} type="button" onClick={() => { leave(box.current); notifications.run(toast.id, action) }}>{action.label}</button>)}
+        {toast.actions?.map(action => <button key={action.label} type="button" onClick={() => { leave(box.current, true); notifications.run(toast.id, action) }}>{action.label}</button>)}
         {details !== undefined && <button type="button" onClick={() => { void copyText(writeClipboard, details).then(setCopied) }}>Copy details</button>}
         {details !== undefined && <span className="toast-status" role="status">{copyStatus(copied, details)}</span>}
       </div>}
@@ -137,7 +138,7 @@ interface Props {
 }
 
 /**
- * The toast stack, above the status bar at the bottom right: up to three toasts, newest last, and two live regions that
+ * The toast stack, above the status bar at the bottom right, and clear of a popover open there (toast-clearance.ts): up to three toasts, newest last, and two live regions that
  * read each new toast once (errors at once, the rest politely). With more than one toast, a header above them counts
  * them all (shown and waiting) and offers Clear all; a repeated notice shows how many times it came (a count badge) instead of stacking copies. It never takes focus by itself; Notifications: Focus
  * Notifications moves focus to the newest toast, and Escape there dismisses it.
@@ -154,11 +155,12 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
     const current = owner.activeElement
     if (!previous || !current || current === owner.body || current.closest('.toast-stack')) focusFallback?.()
   }
-  const leave = (element: HTMLElement | null) => {
+  // An action (Undo, Reload) is about the work the focus came from, so it goes back there past any other toast.
+  const leave = (element: HTMLElement | null, acted = false) => {
     const active = element?.ownerDocument.activeElement
     if (!element || !isNode(active) || !element.contains(active)) return
     // The header and the waiting count are neighbours too, but focus belongs on a toast.
-    const sibling = [element.nextElementSibling, element.previousElementSibling].find(node => node?.classList.contains('toast')) as HTMLElement | undefined
+    const sibling = acted ? undefined : [element.nextElementSibling, element.previousElementSibling].find(node => node?.classList.contains('toast')) as HTMLElement | undefined
     if (sibling) sibling.focus()
     else returnFocus(element.ownerDocument)
   }
@@ -191,6 +193,7 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
   })
   const total = snapshot.visible.length + snapshot.queued
   const showStack = !snapshot.tucked && snapshot.visible.length > 0
+  useLayoutEffect(() => showStack && stack.current ? keepToastsClear(stack.current) : undefined, [showStack])
   return <div className="toast-layer">
     {showStack && <section ref={stack} className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
       {total > 1 && <div ref={header} className="toast-stack-header">

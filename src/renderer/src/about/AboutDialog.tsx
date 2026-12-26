@@ -9,6 +9,7 @@ import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import InlineError from '../kit/InlineError'
 import { copyStatus, copyText, type CopyRecord } from '../kit/format'
+import Summary from '../kit/Summary'
 import { trapFocus } from '../trap-focus'
 import { aboutUpdate, platformName, versionDetails, type AboutUpdateCommand } from './about'
 
@@ -53,7 +54,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
           {update.percent !== undefined && <span style={{ width: `${update.percent}%` }} />}
         </div>}
         {(action || update.busy) && <button type="button" className="about-update-action" aria-disabled={!action || !actionEnabled || undefined}
-          onClick={() => { if (action && actionEnabled) void run(action.command) }}>{action?.label ?? 'Update in progress'}<Icon name={action?.command === 'help.openDownloads' ? 'link-external' : 'chevron-right'} /></button>}
+          onClick={() => { if (action && actionEnabled) void run(action.command) }}>{action?.label ?? 'Update in progress'}{action && <Icon name={action.command === 'help.openDownloads' ? 'link-external' : 'chevron-right'} />}</button>}
       </section>
       <div className="about-links">
         <button type="button" onClick={() => { void run('help.releaseNotes') }}>Release Notes<Icon name="chevron-right" /></button>
@@ -63,7 +64,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
         <button type="button" onClick={() => { void run('help.viewThirdPartyNotices') }}>Third-Party Notices<Icon name="link-external" /></button>
       </div>
       <div className="about-copy"><button type="button" onClick={() => { void copyText(window.varia.writeClipboardText, details).then(setCopied) }}><Icon name="copy" />Copy Version Details</button><span role="status">{copyStatus(copied, details)}</span></div>
-      <details className="about-details"><summary>Version details</summary><pre>{details}</pre></details>
+      <details className="about-details"><Summary>Version details</Summary><pre>{details}</pre></details>
       {error && <InlineError message={error} copy={false} />}
     </div>
     <DialogFooter trailing={<button type="button" autoFocus onClick={close}>Done</button>} />

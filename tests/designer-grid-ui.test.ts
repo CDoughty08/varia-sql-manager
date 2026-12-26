@@ -8,9 +8,11 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import TableDesigner from '../src/renderer/src/designer/TableDesigner'
 import { TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
-import { tablePropertySpecs } from '../src/shared/designer/catalog'
+import { designerStrings, tablePropertySpecs } from '../src/shared/designer/catalog'
+import { keptDesignerText } from '../src/shared/designer/kept'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
+import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -95,6 +97,79 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     expect(state().rows.map(r => r.name)).toEqual(['Id', 'Title'])
   })
 
+  it('says a stopped save in a warning and a failed one in an error, as notifications that go with the next edit', async () => {
+    const { fixture, id, state } = await mountDesigner(['Id'])
+    type Reply = Awaited<ReturnType<typeof fixture.api.executeObjectAction>>
+    const answered = (code: 'CANCELLED' | 'SQL_ERROR'): Reply => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code, message: 'No.', retryable: true } } })
+    const save = async (reply: Reply) => {
+      fixture.api.executeObjectAction.mockResolvedValueOnce(reply)
+      await act(async () => { const saving = fixture.designers.save(id); fixture.designers.answerName(id, 'Orders'); await saving })
+    }
+    const shown = () => fixture.notifications.getSnapshot().visible.map(({ severity, message, autoHide, report }) => ({ severity, message, autoHide, code: report?.code }))
+    // Also when the backend could not confirm in time that SQL Server ended it: that one waits to be read.
+    for (const [reply, message, autoHide] of [[answered('CANCELLED'), `dbo.Orders: ${designerStrings.stopped}`, true], [{ ok: false, error: 'Canceled.', code: 'CANCELLED' }, `dbo.Orders: ${designerStrings.stoppedUnknown}`, false]] as const) {
+      await save(reply)
+      expect(shown()).toEqual([{ severity: 'warning', message, autoHide, code: 'CANCELLED' }])
+      await save(answered('SQL_ERROR'))
+      expect(shown()).toEqual([{ severity: 'error', message: 'dbo.Orders: No.', autoHide: false, code: 'SQL_ERROR' }])
+    }
+    await act(async () => { fixture.designers.setCell(id, 0, 'name', 'OrderId') })
+    expect([shown(), state().error]).toEqual([[], undefined])
+  })
+
+  it('shows a running save, Stop and why a created table is read-only on the toolbar, with nothing added above the grid', async () => {
+    const { fixture, id } = await mountDesigner(['Id'])
+    const parts = () => [...host.querySelector('.table-designer')!.children].map(element => element.className)
+    const toolbar = host.querySelector('.table-designer-toolbar')!
+    const button = (text: string) => [...toolbar.querySelectorAll('button')].find(item => item.textContent === text)
+    const status = toolbar.querySelector('[role="status"]')!
+    const still = ['table-designer-toolbar', 'table-designer-main']
+    expect([parts(), status.textContent, button('Stop')]).toEqual([still, '', undefined])
+    let answer!: (reply: Awaited<ReturnType<typeof fixture.api.executeObjectAction>>) => void
+    fixture.api.executeObjectAction.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    let saving!: Promise<boolean>
+    await act(async () => { saving = fixture.designers.save(id); fixture.designers.answerName(id, 'Orders'); await settled() })
+    expect([parts(), status.textContent, !!button('Stop')]).toEqual([still, designerStrings.savingStatus, true])
+    await act(async () => { answer({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }); await saving })
+    expect([parts(), status.textContent, button('Stop')]).toEqual([still, '', undefined])
+    expect(fixture.notifications.getSnapshot().visible).toMatchObject([{ severity: 'success', message: designerStrings.saved('dbo.Orders') }])
+    await act(async () => { button(designerStrings.savedChip)!.click() })
+    expect(document.querySelector('.state-chip-popover')?.textContent).toBe(designerStrings.savedDetail('dbo.Orders'))
+  })
+
+  it('says on the toolbar that a kept design waits for its server, and names each design that is ready once it connects', async () => {
+    const { fixture, id } = await mountDesigner(['Id'])
+    const targetId = '00000000-0000-4000-8000-000000000077', handle = '00000000-0000-4000-8000-000000000102'
+    const kept = ['Orders', 'Items'].map(name => {
+      fixture.designers.setTableProperty(id, 'tableName', name)
+      return fixture.designers.reopenKept({ name, state: fixture.documents.keepCustom(id)!, targetId }).id
+    })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(TableDesigner, { documentId: kept[0] }) })) })
+    const chip = () => [...host.querySelectorAll<HTMLButtonElement>('.table-designer-toolbar button')].find(item => item.textContent === designerStrings.restoredChip)
+    await act(async () => { chip()!.click() })
+    expect(document.querySelector('.state-chip-popover')?.textContent).toBe(keptDesignerText.restored(fixture.designers.get(kept[0])!.server))
+    await act(async () => {
+      const attempt = fixture.connections.beginConnect(connectionOptions, 1, targetId)!
+      fixture.connections.accept(connectionInfo(handle, 1), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt)
+      fixture.targets.attachTarget(targetId, handle, false)
+      await settled()
+    })
+    expect([chip(), document.querySelector('.state-chip-popover')]).toEqual([undefined, null])
+    expect(fixture.notifications.getSnapshot().visible.map(toast => toast.message)).toEqual(['dbo.Orders', 'dbo.Items'].map(keptDesignerText.reconnected))
+  })
+
+  it('says in the grid\'s own place that the database could not be read', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'No access.' })
+    const id = fixture.designers.open(tablesNode)
+    await settled()
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(TableDesigner, { documentId: id }) })) })
+    expect(host.querySelector('.table-designer-top .inline-error-message')?.textContent).toBe('No access.')
+    expect(fixture.notifications.getSnapshot().visible).toEqual([])
+  })
+
   it('renders .designer-grid-head sticky inside .designer-grid-body so headers align with scrolled rows (M21)', async () => {
     await mountDesigner(['Id', 'Name'])
     const body = host.querySelector('.designer-grid-body')
@@ -136,6 +211,12 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     const dbRow = aside.querySelector<HTMLElement>('[data-setting="databaseName"]')?.closest('.options-row')!
     await act(async () => { dbRow.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
     expect(aside.querySelector('.table-designer-description')?.textContent).toBe(tablePropertySpecs.find(s => s.id === 'databaseName')?.description)
+
+    // In a narrow panel the names keep at least 96 px, the values give up the space, and a long name wraps.
+    const rules = stylesheetRules()
+    const declared = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.length === 0).flatMap(rule => rule.declarations)
+    expect(declared('.table-designer-properties .options-row')).toContainEqual({ property: 'grid-template-columns', value: 'minmax(96px, 1fr) minmax(80px, 50%)' })
+    expect(declared('.table-designer-properties .options-row label')).toContainEqual({ property: 'white-space', value: 'normal' })
 
     // Identity Specification parent row in Column Properties has data-parent so .options-row:not([data-parent]):has(:disabled) does not grey it out.
     const identityRow = host.querySelector('.table-designer-column-properties [data-setting="identitySpecification"]')?.closest('.options-row')

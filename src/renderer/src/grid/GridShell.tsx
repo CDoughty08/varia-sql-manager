@@ -3,6 +3,7 @@ import { onUnexpectedError } from '../core/errors'
 import { observeResize } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { ColumnFilterPopover, type ColumnFilterSource, type ColumnFilterTarget } from '../results/ColumnFilterPopover'
+import { heldReason } from '../results/operations'
 import { gridLimits as g } from './constants'
 import { GridView, type GridStatus, type GridViewOptions, type HeaderNotes, type HeaderSortKey } from './GridView'
 import { scrollbarSize } from './scrollbar'
@@ -95,8 +96,8 @@ export interface GridShellProps {
   readonly empty?: string
   /** A note under the rows when nothing failed (a truncation, a highlight, a failed copy), and a button after it that acts on it. */
   /** `quiet`: text that changes often (a load's row count) is no live region, so a screen reader is not read every tick;
-   *  its start and end are announced instead. */
-  readonly strip?: { readonly text: string; readonly error?: boolean; readonly action?: StripAction; readonly lead?: StripLead; readonly quiet?: boolean }
+   *  its start and end are announced instead. `plain`: a fact about the rows, not a warning. */
+  readonly strip?: { readonly text: string; readonly error?: boolean; readonly action?: StripAction; readonly lead?: StripLead; readonly quiet?: boolean; readonly plain?: boolean }
   /** A windowed BigQuery result whose rows BigQuery no longer keeps (a read answered REMOTE_EXPIRED): its strip says so and
    *  offers this (Re-run) in place of Retry, which cannot help; while the re-run runs, `text` says so and the action stops it. */
   /** `shown`: the result is known to have expired without a failed read here (a load or sample said so); `seen` is told
@@ -231,12 +232,13 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
   useEffect(() => { if (expiredSeen) seen?.() }, [expiredSeen, seen])
   const resultCount = update?.resultCount ?? 1, showTypes = update?.showTypes, rowSize = update?.rowSize, headerColumn = update?.headerColumn
   const filtered = funnels?.filtered, filterable = funnels?.filterable, notes = funnels?.notes
+  const holding = !!busy?.held && busy.shown
   const ring = busy?.shown && busy.column !== undefined ? busy.column : undefined, ringPercent = ring === undefined ? undefined : busy?.percent
   useEffect(() => {
     viewRef.current?.update({ resultCount, whitespace, sort, ...showTypes !== undefined ? { showTypes } : {}, ...rowSize !== undefined ? { rowSize } : {}, ...filtered ? { filtered } : {}, ...filterable ? { filterable } : funnels ? { filterable: null } : {}, ...headerColumn !== undefined ? { headerColumn } : {},
-      notes: notes ?? null,
+      notes: notes ?? null, held: holding ? heldReason : null,
       busy: ring === undefined ? null : { column: ring, ...ringPercent === undefined ? {} : { percent: ringPercent } } })
-  }, [resultCount, showTypes, whitespace, sort, rowSize, filtered, filterable, headerColumn, notes, mountKey, gone, ring, ringPercent])
+  }, [resultCount, showTypes, whitespace, sort, rowSize, filtered, filterable, headerColumn, notes, mountKey, gone, ring, ringPercent, holding])
   // A popover opened before the sort or filter began closes: its condition would wait anyway.
   const heldNow = !!busy?.held
   // Marked busy and dimmed only once the operation shows: one quicker than the delay holds clicks off without a flash.
@@ -322,7 +324,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       : !gone && (status.tileError && status.expired || expired?.shown) && expired ? <div className="rg-strip error has-action" role="status"><span className="rg-strip-text">{expired.text ?? expiredText}</span>
         <button type="button" className="rg-strip-action" title={expired.title} aria-keyshortcuts={expired.keys} onClick={expired.run}>{expired.icon && <Icon name={expired.icon} />}{expired.label}</button></div>
       : !gone && status.tileError ? <div className="rg-strip error" role="status">Some rows could not be loaded: {status.tileError} <button onClick={retry}>Retry</button></div>
-        : strip ? <div className={(strip.error ? 'rg-strip error' : 'rg-strip') + (action ? ' has-action' : '')} role={strip.quiet ? undefined : 'status'} title={strip.text}>
+        : strip ? <div className={(strip.error ? 'rg-strip error' : strip.plain ? 'rg-strip plain' : 'rg-strip') + (action ? ' has-action' : '')} role={strip.quiet ? undefined : 'status'} title={strip.text}>
           {action ? <><span className="rg-strip-text">{strip.text}</span>
             <button ref={actionRef} type="button" className="rg-strip-action" title={action.title} aria-keyshortcuts={action.keys} onClick={action.run}
               onFocus={() => { actionFocused.current = true }} onBlur={event => { if (event.relatedTarget || event.currentTarget.isConnected) actionFocused.current = false }}>

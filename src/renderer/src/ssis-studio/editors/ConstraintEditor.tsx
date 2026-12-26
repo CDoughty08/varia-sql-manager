@@ -7,6 +7,7 @@ import {
   type ConstraintEditorConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
+import { constraintScopeId } from '../../../../shared/ssis-studio/expression-scope'
 import {
   ssisConstraintEvalOps,
   ssisConstraintValues,
@@ -53,6 +54,7 @@ export default function ConstraintEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: constraintScopeId(constraint.refId),
       targetLabel: config.objectName || 'Precedence Constraint',
       propertyName: 'Expression',
       initialExpression: config.expression
@@ -184,11 +186,11 @@ export default function ConstraintEditor({
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
     </div>
   </div>
 }

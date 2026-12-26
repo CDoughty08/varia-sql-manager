@@ -172,7 +172,7 @@ describe('remote views', () => {
   })
   it('gives the query\'s messages to the tab, a stop\'s as information and a failure\'s as errors', async () => {
     const said: unknown[] = []
-    const lines = [{ text: 'BigQuery job p:US.job_1.', kind: 'info' as const }, { text: 'The sort or filter was cancelled.', kind: 'error' as const }]
+    const lines = [{ text: 'BigQuery job p:US.job_1.', kind: 'info' as const }, { text: 'The sort or filter was canceled.', kind: 'error' as const }]
     const stopped = remoteFixture({ answer: { ok: true, value: summaryOf([], { status: 'cancelled', messages: lines }) } })
     const views = new RemoteViews({ api: stopped.api, client: stopped.client, estimate: async () => estimate(), messages: (tabId, messages) => said.push([tabId, messages]) })
     await expect(views.view('t1', stopped.source, [{ column: 0, descending: false, mode: 'value' }], [], new AbortController().signal)).rejects.toThrow()
@@ -329,7 +329,7 @@ describe('a windowed grid going away', () => {
     f.service.remoteMessages('t1', [{ text: 'BigQuery job p:US.job_1.', kind: 'info' }])
     expect(f.tab().messages.at(-1)?.text).toBe('BigQuery job p:US.job_1.')
     f.service.release('t1')
-    f.service.remoteMessages('t1', [{ text: 'The sort or filter was cancelled.', kind: 'info' }])
+    f.service.remoteMessages('t1', [{ text: 'The sort or filter was canceled.', kind: 'info' }])
     expect(f.service.getSnapshot().t1).toBeUndefined()
   })
   it('takes a BigQuery value list only while the result is windowed, and a list of its rows only while in memory', () => {

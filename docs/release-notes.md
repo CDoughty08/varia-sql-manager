@@ -25,8 +25,9 @@ the tab releases that selection. State stays only in memory while open and is no
 records explicitly in `src/shared/releases/catalog.ts`. The same bounded, strict schema and Markdown exporter in
 `src/shared/releases/schema.ts` produce public GitHub summaries and the published sections of CHANGELOG.md.
 
-Write the benefit, the behavior a user can see and any material prerequisites or limits. Use short titles and plain
-paragraphs. A change may name an optional `area` (such as Google BigQuery or SQL Server Agent) to group a category's
+Say plainly what was wrong or what is different now, as you would tell a colleague, with any prerequisites or limits.
+Give each change one subject, one to three short sentences and a title that names the thing or the bug, not its benefit.
+A change may name an optional `area` (such as Google BigQuery or SQL Server Agent) to group a category's
 changes under a subheading: changes without one lead the category, then each area in the order it first appears, in the
 reader and in the exported Markdown. A record without areas reads as a flat list, as earlier releases do. A record has no
 fixed number of changes or file size; its exported release body must fit GitHub's 125,000-character limit. Include relevant limits beside the feature or in **Things to know**. Leave implementation details, commit

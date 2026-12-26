@@ -606,14 +606,37 @@ internal static class PeekLiveChecks
                 && map.Rows.Count(row => row[0] as string == database) == 1,
                 "a scratch login peeks with its type, status, server role and its hostile-named user in the scratch database, read without LOGINPROPERTY: " + Facts(peekLogin) + " "
                 + JsonSerializer.Serialize(roles) + " " + JsonSerializer.Serialize(mapping?.Rows.Where(row => row[0] as string == database)));
-            // Out of User mapping's time: every database it would read is unread, and the facts and roles are kept.
-            service.Explorer.Options.PeekMappingBudget = TimeSpan.Zero;
-            PeekResult lateLogin;
-            try { lateLogin = await Peek(service, connectionId, new ObjectRefDto("login", null, null, login), json); }
-            finally { service.Explorer.Options.PeekMappingBudget = null; }
-            check(lateLogin is { Error: null } && lateLogin.Facts["disabled"] is true && lateLogin.Lists?.GetValueOrDefault("serverRoles")?.Rows.Count > 0
-                && lateLogin.Lists?.GetValueOrDefault("userMapping") is { Rows.Count: 0, Unread: > 0 },
-                "a login whose User mapping runs out of time keeps its facts and counts the databases unread: " + JsonSerializer.Serialize(lateLogin.Lists?.GetValueOrDefault("userMapping")?.Unread));
+            // Out of User mapping's time: the database being read then and the rest are unread, none is read after it, and the facts,
+            // the roles and the users read before it are kept. The checks end the time themselves: with a budget of zero its timer
+            // raced the first databases' answers. The scratch login's time ends in the first database; sa's in the one after master,
+            // which always has sa's user.
+            const string readable = "SELECT COUNT(*) FROM sys.databases WHERE state = 0 AND HAS_DBACCESS(name) = 1;";
+            async Task<(PeekResult Peek, List<string> Begun, long Databases)> OutOfTime(string name, Func<List<string>, bool> ends)
+            {
+                for (var attempt = 1; ; attempt++)
+                {
+                    List<string> begun = [];
+                    var before = (await sql(readable, "master")).Scalar;
+                    service.Explorer.Options.TestPeekMapping = (reading, deadline) => { begun.Add(reading); if (ends(begun)) deadline.Cancel(); };
+                    PeekResult peek;
+                    try { peek = await Peek(service, connectionId, new ObjectRefDto("login", null, null, name), json); }
+                    finally { service.Explorer.Options.TestPeekMapping = null; }
+                    // Another run on a shared server may create or drop a database meanwhile: count again.
+                    if ((await sql(readable, "master")).Scalar == before || attempt == 5) return (peek, begun, long.Parse(before!));
+                }
+            }
+            string Late(PeekList? list, List<string> begun, long databases) => JsonSerializer.Serialize(new { list?.Unread, Databases = databases, Begun = begun.Count, Rows = list?.Rows.Select(row => begun.IndexOf((string)row[0]!)) });
+            var (none, noneBegun, noneOf) = await OutOfTime(login, begun => begun.Count == 1);
+            var noneMapped = none.Lists?.GetValueOrDefault("userMapping");
+            check(none is { Error: null } && none.Facts["disabled"] is true && none.Lists?.GetValueOrDefault("serverRoles")?.Rows.Count > 0
+                && noneBegun.Count == 1 && noneMapped is { Rows.Count: 0, Truncated: null } && noneMapped.Unread == noneOf,
+                "a login whose User mapping runs out of time during its first database keeps its facts and roles and counts every database unread: " + Late(noneMapped, noneBegun, noneOf));
+            var sa = (await sql("SELECT name FROM sys.server_principals WHERE sid = 0x01;", "master")).Scalar!;
+            var (some, someBegun, someOf) = await OutOfTime(sa, begun => begun.Count > 1 && begun[^2] == "master");
+            var someMapped = some.Lists?.GetValueOrDefault("userMapping");
+            check(some is { Error: null } && someBegun.Count > 1 && someBegun[^2] == "master" && someMapped is { Truncated: null } && someMapped.Unread == someOf - (someBegun.Count - 1)
+                && someMapped.Rows.Any(row => row is ["master", "dbo", ..]) && !someMapped.Rows.Any(row => row[0] as string == someBegun[^1]),
+                "a login whose User mapping runs out of time during the database after master keeps its user in master and counts that database and the rest unread: " + Late(someMapped, someBegun, someOf));
             var missingLogin = await Peek(service, connectionId, new ObjectRefDto("login", null, null, login + "_gone"), json);
             var missingDatabase = await Peek(service, connectionId, new ObjectRefDto("database", null, null, database + "_gone"), json);
             check(missingLogin is { Error.Code: "NOT_FOUND" } && missingDatabase is { Error.Code: "NOT_FOUND" }, "a missing login and a missing database are NOT_FOUND values");
@@ -673,7 +696,7 @@ internal static class PeekLiveChecks
         }
     }
 
-    /// <summary>A memory-optimized table's facts, in a database of their own. (Its Top rows run through query.execute in a session of
+    /// <summary>A memory-optimized table's facts, in a database of their own. (Its Preview Rows run through query.execute in a session of
     /// their own, under the session's READ COMMITTED, so the explorer pool's READ UNCOMMITTED never reaches them.)</summary>
     private static async Task MemoryOptimizedAsync(Action<bool, string> check, SqlService service, string connectionId, Func<string, string, Task<SqlRun>> sql, JsonSerializerOptions json,
         Func<Task<string>> create)

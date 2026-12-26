@@ -6,7 +6,7 @@ The Activity Monitor's probes, panes, columns, tiles, filters, wait categories a
 `src/shared/activity/catalog.ts`; the backend embeds the same data as `backend/Varia.Backend/Activity/activity-catalog.json`
 and runs constant SQL from `backend/Varia.Backend/Activity/ActivitySql.cs`. A failing query never pauses
 the monitor: each probe fails alone, its panes keep their last data and say why, and the others go on. The Activity
-Monitor document shows the overview's tiles and charts; the grids of its panes arrive in stages (Panes, below), and this
+Monitor document shows the overview's tiles and charts; its panes' grids are under Panes, below. This
 page also covers what its catalogue declares for them and the SQL and rules the backend already has.
 
 ## The document
@@ -15,8 +15,9 @@ Open it with **Tools: Activity Monitor** in the command palette, **View › Acti
 Monitor button, or **Activity Monitor** on a connected server's Object Explorer menu. It monitors the server the menu was opened on, else the active document's server,
 else the server selected in Object Explorer, else the one connected server; with several it asks which, and with none it
 opens the Connect dialog and then the monitor of the new connection. Each connection has one monitor, a tab named
-"{server} - Activity Monitor": opening it again shows that tab. A lost connection is refused until it is reconnected, and
-Reconnect moves the monitor to a new connection to the same server. Nothing in it is saved: File › Save is not offered,
+"Activity Monitor - {server}": opening it again shows that tab. A lost connection is refused until it is reconnected, and
+Reconnect or Reconnect All moves the monitor to a new connection to the same server; the page's own **Reconnect…** button
+leaves the keyboard on the page. Nothing in it is saved: File › Save is not offered,
 and it is neither kept by AutoRecover nor restored with the workspace.
 
 Under the title, a fact line names the server, its version, the login and, on Managed Instance, the kind of server:
@@ -25,7 +26,8 @@ only what the connection reported, nothing a probe has not produced.
 The header says what the monitor is doing ("Live · every 2 s", "Live · slowed to 4 s", "Paused", "Paused while hidden",
 "Stopped · backend unavailable") and how old the data is, then the refresh interval, the chart window (1, 5, 15 or 60
 minutes, 15 by default; charts reach back as far as Environment › Live Data keeps history), what a sample costs on the server (the sum
-of the running probes' last statement times, each listed in its tooltip), and **Pause**, **Refresh Now** and **Split View**,
+of the running probes' last statement times, each listed in its tooltip; a paused or stopped monitor keeps what the
+shown probes last cost, and a dash shows before the first sample), and **Pause**, **Refresh Now** and **Split View**,
 which show only their icons (named in their tooltips) in a document narrower than 1,040 px, so the title and its state
 keep their room in the one header row.
 Pause stops collecting: no SQL runs, the charts keep their history and show a gap, and Resume starts a
@@ -33,11 +35,12 @@ new baseline. A monitor whose tab is not showing pauses by itself after the Live
 interval, window, panes and charts while other tabs show; Tools › Options › Activity Monitor sets what a new one starts
 with, and the tiles' thresholds.
 
-The eight tiles (below) show their value, unit and secondary figures over a sparkline of the window. A tile's button (or a
+The eight tiles (below) show their value, unit and one secondary figure, short enough to read whole, over a sparkline of the window; the
+tooltip and the accessible name have every figure in full. A tile's button (or a
 click on the tile) expands its chart under the tiles; every chart may be expanded at once, each row of charts keeping a
 usable height (the document scrolls when they and the panes do not fit), and the first two
 are expanded on first open. An expanded chart draws the tile's value and its secondary
-series that share its unit, with axes, a crosshair shared by the charts and "View as table": up to 60 samples spread
+series that share its unit, with axes, a crosshair shared by the charts and, in its title row, "View as table" (then "View as chart"): up to 60 samples spread
 across its window, newest first, in a results grid in the plot's place that follows each sample and copies as a result does (Ctrl+Shift+C
 with headers, ⇧⌘C on macOS). A tile
 past a threshold is outlined in its tone with a glyph, and the crossing is announced once. Without the server-state
@@ -45,15 +48,16 @@ permission the document still opens: it says which permission it needs (VIEW SER
 2022, VIEW SERVER STATE before it and on Managed Instance), offers **Copy GRANT statement** when it knows the login
 (quoted as one name, never run by Varia) and **Retry**, and the tiles say "No permission"; the same holds when the
 permission goes while the monitor runs (the overview then stops for good). A sample that fails for another reason
-(blocked, timed out) keeps the tiles' last values, and a note above them gives the reason until a sample succeeds; the
-probe retries by itself. A monitor that stops because none of its probes can run on the server (NOT_SUPPORTED) says the
+(blocked, timed out) keeps the tiles' last values, and the header's Stale chip opens the reason until a sample succeeds; the
+probe retries by itself, or the chip says that it stopped for good and Refresh Now samples it again. Pausing keeps the chip while a shown probe is behind.
+A monitor that stops because none of its probes can run on the server (NOT_SUPPORTED) says the
 server is not covered and offers no Retry; one that stops for the permission shows the permission message, whose Retry
 helps once the GRANT has run.
 
 The panes sit in one slot, or two with Split View: side by side when the document is at least 1,400 px wide, stacked
-below that, each then at least 200 px tall, with a splitter (arrow keys, Home and End). The tiles keep their height and
+below that, with a splitter (arrow keys, Home and End; a double-click resets it) that leaves each at least 142 px (more where high contrast has a thicker scroll bar). The tiles keep their height and
 the expanded charts give way down to a floor, so the panes keep theirs; only a document too short for all of them
-scrolls. Each slot has a tab per pane; choosing in one slot the pane the
+scrolls. Each slot has a tab per pane; tabs and toolbars that do not fit scroll behind arrows, with what is chosen in view, Sessions' filter box and Clear filters never scroll away, and a narrow pane shows the plan and snapshot buttons as icons. In a pane 420 px wide or less the filter box is an icon too, lit while it holds a filter, and opens over the choices while it has the focus. Choosing in one slot the pane the
 other shows swaps them. The Blocking tab counts blocked sessions. A probe that only panes read runs only while one of
 them is shown: no SQL runs for a pane nobody can read.
 
@@ -61,8 +65,8 @@ them is shown: no SQL runs for a pane nobody can read.
 | --- | --- |
 | Sessions | A live grid of sessions with view chips, Show chips, header funnels and a filter box (below). |
 | Blocking | A live grid of the blocking chains, lead blockers first (below). |
-| Resource Waits | A live grid of the wait categories, or By type of the wait types, the most wait time first, with Hide benign waits (below). |
-| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below). |
+| Resource Waits | A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide benign waits (below). |
+| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below). |
 | Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with rank chips (below). |
 | Active Expensive Queries | A live grid of the running requests, the most CPU first (below). |
 | TempDB & Memory | Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below). |
@@ -77,13 +81,18 @@ Sessions shows the sessions probe's rows in a live grid (one row per session, to
 system or departed). It is the results grid with live rows: the same header, whose sort buttons (Shift+click adds a key)
 and funnels on the facet columns ask the backend, which sorts and filters each sample, and the same selection, keys,
 column sizing, Copy (Ctrl+C), Copy with Headers (Ctrl+Shift+C) and Query Output's context menu (Copy, Select All, Save
-Results As, Sort, Filter › Filter Column Values… and Clear Filters, Fit Column, White space). A funnel (or Alt+Down) lists the column's values with their counts from the facets
+Results As, Sort, Filter › Filter Column Values… and Clear Filters, Fit Column, View › Show Spaces and Tabs and Show All White Space). A funnel (or Alt+Down) lists the column's values with their counts from the facets
 and (Blanks), with a search and the results grid action list (Tick all, Untick all, the matches, the selected values); OK filters by the ticked values. The toolbar holds the view chips,
-the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape puts
-back what was sent) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
+the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape clears
+it) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
 backend filters the sample, so the SQL never changes. A status line counts the sessions shown and says what is hidden or
-cut; the pane keeps its last rows, dimmed, with the reason when a sample fails.
+cut; when a sample fails the pane keeps its last rows, dimmed, and its status line says why.
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
+
+A monitor that has stopped (the server was disconnected, the backend was lost, sampling ended) keeps its tiles and charts, says when they were last
+updated and offers **Reconnect…** or **Retry**. Its panes have no grid (each says why in its body, and Stopped in its status line; a focus the grid had goes to the pane's tab), and Pause, Refresh Now, Live Plan, Cached Plan and the row commands are
+disabled, with the reason in their tooltips. Capture Buffer Pool Snapshot and what the Details flyout reads need only the connection: they are disabled
+the same way while the server is disconnected or the backend is lost.
 
 | Command | Id | Windows and Linux | macOS |
 | --- | --- | --- | --- |
@@ -253,7 +262,7 @@ expanded, and the first two are expanded on first open. The **Memory Grants Pend
 | `wait.signal` | Signal wait | ms/s | `msPerSecond` | msPerSecond | Signal wait of every type, per second (CPU pressure). |
 | `wait.<category>` | Wait category | ms/s | `msPerSecond` | msPerSecond | One per wait category (24): wait time less signal wait, per second. |
 
-Resource Waits charts the 5 largest categories, each in its own colour, and the rest as Other; benign waits (Idle) are never charted.
+Resource Waits shows the wait categories in a grid, not a chart, and hides benign waits (Idle) until **Hide benign waits** is off.
 A rate has no value on the first sample, after Resume, after a reconnect, or when SQL Server restarted or its statistics
 were cleared; charts draw a gap there.
 
@@ -536,7 +545,7 @@ Header funnels (or Alt+Down in a cell) list each value with its count, and (Blan
 Several values in one column match any of them; filters on several columns must all match.
 Resource Waits has Hide benign waits (on by default), which leaves out benign wait types and the Idle category.
 
-| Data File I/O chip | Id | Shows |
+| Data File I/O view | Id | Shows |
 | --- | --- | --- |
 | All | `all` | Every file. |
 | Rows | `rows` | Data files (Rows). Without VIEW ANY DEFINITION the server hides file types, so this shows none. |
@@ -739,20 +748,20 @@ It explicitly queries `tempdb.sys.dm_db_file_space_usage`, active net TempDB hol
 the top 30 `sys.dm_os_memory_clerks` rows (counting distinct NUMA nodes, excluding DAC node 64), and is gated off on Azure SQL Database. Buffer pool breakdown
 (`sys.dm_os_buffer_descriptors`) is never polled on a live timer: it runs strictly on explicit user demand via `activity.bufferPoolSnapshot` with `OPTION (MAXDOP 1)`
 within 60 s, returning up to 200 databases while computing pool-wide totals and shares across every cached database in the same scan.
-The confirmation step reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
+**Capture Buffer Pool Snapshot…** asks first, in a dialog. The question reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
 
-The Details flyout is a nonmodal panel beside the monitor, which keeps sampling: the session's identity and state, its
+The Details flyout is a nonmodal panel over the right side of the monitor, which keeps its size and keeps sampling: the session's identity and state, its
 current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,
 Transactions and Locks are card grids: select cells or press Ctrl+A, then Ctrl+C or Ctrl+Shift+C to copy them with their
-headers, as from a results grid; counts sort by value. Refresh reads it again, Copy copies every section as text, and Close (or Escape) cancels a read still running. A section that
+headers, as from a results grid; counts sort by value. Refresh reads it again, Copy copies every section as text, and Close (or Escape anywhere in the monitor) cancels a read still running and returns to the session's row. Tab passes over the controls it covers. A section that
 could not be read says why while the others show; a session that ended, or whose id now belongs to another session,
 says so in place of its sections.
 
 Kill Process asks first. The confirm names the session, its login, host and open transactions, and warns that an open
 transaction rolls back, which can take as long as the work it undoes; Cancel has focus, so Enter never ends a session.
 Kill is disabled, with the reason, when the sessions probe says the login lacks ALTER ANY CONNECTION (`canKill` 0), and
-Kill Process is never offered for one of Varia's own pool sessions. What the backend answers shows above the tiles,
-one sentence per outcome (below), until dismissed; after a kill the monitor samples again at once.
+Kill Process is never offered for one of Varia's own pool sessions. What the backend answers is a notification,
+one sentence per outcome (below); after a kill the monitor samples again at once.
 
 **Details** (`activity.details`) reads the session on the monitor's pool (" - Activity Monitor", READ UNCOMMITTED,
 LOCK_TIMEOUT 1000) under the live gates, within 10 s in all: a lock wait answers BLOCKED and the budget TIMEOUT, as
@@ -819,7 +828,7 @@ The Agent Job cell is a link: a click, or Enter on it, opens the job's document 
 shows the run live. Query Output's menu in the three session panes adds **Open Job** (`activity.openJob`) and **Stop Job**
 (`activity.stopJob`), and the palette has both; they act on the row as Details does. Stop Job is the job menu's guarded
 Stop, run without a confirm as Object Explorer's is (the `stopJob` object action with the job id the program name carries, so a job since replaced under the name is
-refused); its answer shows above the tiles, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
+refused); its answer is a notification, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
 login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy
 includes it.
 
@@ -873,7 +882,7 @@ includes it.
 | `killBudgetMs` | 25,000 | Milliseconds a Kill Process request may take; past it, sessions not yet tried are left alone and reported so |
 | `killMessageChars` | 2,000 | Characters of a Kill outcome's message |
 | `cancelIds` | 16 | Details reads one cancel may name |
-| `cancelTombstones` | 64 | Cancelled Details ids main remembers, so a read cancelled before it was sent is refused |
+| `cancelTombstones` | 64 | Canceled Details ids main remembers, so a read canceled before it was sent is refused |
 | `cancelTombstoneMs` | 60,000 | Milliseconds main remembers them |
 | `sessionId` | 32,767 | The largest session id |
 | `fileLatencyMs` | 10,000 | The largest latency threshold a files filter may carry (`activityMonitor.fileLatency*`) |

@@ -465,7 +465,7 @@ describe('the Compare popover', () => {
     const answer = held<DiffAnswer>()
     vi.mocked(handle(keys[0]).diff).mockReturnValueOnce(answer.promise)
     const comparing = compare.run('t1')
-    // Escape gives the focus back to the grid; Compare… on it again focuses it and opens on the same, running pair.
+    // Escape gives the focus back to the grid; Compare Results… on it again focuses it and opens on the same, running pair.
     compare.close('t1')
     results.focusEntry('t1', keys[1])
     compare.open('t1', keys[1])

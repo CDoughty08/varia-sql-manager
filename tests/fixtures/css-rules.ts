@@ -22,7 +22,8 @@ export function unbalancedBrace(css: string): string | undefined {
   return opened.length ? `the block opened on line ${opened[0]} never closes` : undefined
 }
 
-/** The rules of a stylesheet with their enclosing at-rules; enough for styles.css, which has no braces in strings. */
+/** The rules of a stylesheet with their enclosing at-rules, a nested rule's `&` replaced by the selector around it; enough for
+ *  styles.css, which has no braces in strings and whose rules nest others only instead of declarations of their own. */
 export function cssRules(css: string): CssRule[] {
   const unbalanced = unbalancedBrace(css)
   if (unbalanced) throw new Error(`The stylesheet's braces do not pair: ${unbalanced}.`)
@@ -30,7 +31,8 @@ export function cssRules(css: string): CssRule[] {
   let text = ''
   for (const char of css.replace(/\/\*[\s\S]*?\*\//g, '')) {
     if (char === '{') { preludes.push(text.trim()); text = '' } else if (char === '}') {
-      const selector = preludes.pop() ?? ''
+      const own = preludes.pop() ?? '', around = preludes.at(-1)
+      const selector = own.includes('&') && around ? own.replaceAll('&', around.includes(',') ? `:is(${around})` : around) : own
       if (text.trim()) rules.push({ at: preludes.filter(prelude => prelude.startsWith('@')), selector, declarations: declarationsOf(text) })
       text = ''
     } else text += char

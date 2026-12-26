@@ -24,7 +24,8 @@ const exactContentWidgetPreference = 0 // monaco.editor.ContentWidgetPositionPre
 const belowContentWidgetPreference = 2 // monaco.editor.ContentWidgetPositionPreference.BELOW
 const noInjectedCursorStops = 0 // monaco.editor.InjectedTextCursorStops.None
 const rightOverviewRulerLane = 4 // monaco.editor.OverviewRulerLane.Right
-const minEditorHeightPx = 96
+/** What the log keeps of a pane `height` high beside its jobs (`--dock-log` in styles.css). */
+export const logKeepsPx = (height: number) => Math.min(96, Math.max(56, height * 0.25))
 const minDockHeightPx = 110
 const compactChildDockThreshold = 5
 const fullPaddingBottomPx = 10
@@ -107,6 +108,14 @@ function editorWrapMetrics(instance: MonacoEditor.IStandaloneCodeEditor | undefi
     return { charWidth: 8, viewportColumn: layout.viewportColumn }
   }
   return { charWidth: 8, viewportColumn: 0 }
+}
+
+/** Messages are sentences, so a line breaks at a space, not after a price's decimal point or a name's dot. Monaco's other break
+ *  characters (Chinese and Japanese punctuation) stay; a word longer than the line still breaks. */
+function sentenceWrap(monaco: Workbench['monaco']): Pick<MonacoEditor.IEditorOptions, 'wordWrapBreakAfterCharacters' | 'wordWrapBreakBeforeCharacters'> {
+  const { wordWrapBreakAfterCharacters: after, wordWrapBreakBeforeCharacters: before } = monaco.editor.EditorOptions
+  const words = (characters: string) => characters.replace(/[!-~]/g, '')
+  return { wordWrapBreakAfterCharacters: words(after.defaultValue), wordWrapBreakBeforeCharacters: words(before.defaultValue) }
 }
 
 function sameTargetLabels(a: ReadonlyMap<string, string> | undefined, b: ReadonlyMap<string, string> | undefined): boolean {
@@ -315,7 +324,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
   }, [view])
   const dockRange = useCallback((fallbackMax = 400) => {
     const containerHeight = logElementRef.current?.getBoundingClientRect().height ?? 0
-    const maxHeight = containerHeight > 0 ? Math.max(0, Math.floor(containerHeight - minEditorHeightPx)) : fallbackMax
+    const maxHeight = containerHeight > 0 ? Math.max(0, Math.floor(containerHeight - logKeepsPx(containerHeight))) : fallbackMax
     const minHeight = Math.min(minDockHeightPx, maxHeight)
     return { minHeight, maxHeight }
   }, [])
@@ -627,6 +636,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
         stickyScroll: { enabled: false },
         wordWrap: 'on',
         wrappingIndent: 'none',
+        ...sentenceWrap(workbench.monaco),
         renderWhitespace: 'none',
         renderLineHighlight: 'none',
         guides: { indentation: false, bracketPairs: false, highlightActiveIndentation: false },
@@ -936,7 +946,9 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (firstError && doc.firstErrorLine !== undefined) {
       if (shownError.current !== doc.firstErrorLine) {
         shownError.current = doc.firstErrorLine
-        instance.revealLineNearTop?.(doc.firstErrorLine)
+        // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
+        const top = instance.getTopForLineNumber?.(doc.firstErrorLine)
+        if (top !== undefined) instance.setScrollTop?.(top)
       }
     } else if (atBottom.current && doc.lineCount > 0) {
       const scrollHeight = instance.getScrollHeight?.()
@@ -1006,7 +1018,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     } else if (singleStatus === 'completedWithErrors') {
       facts.push({ text: 'completed with errors', tone: 'warning' })
     } else if (singleStatus === 'cancelled' || singleStatus === 'rolledBack' || singleStatus === 'detached') {
-      facts.push({ text: singleStatus === 'detached' ? 'left running' : singleStatus === 'rolledBack' ? 'rolled back' : 'cancelled', tone: 'warning' })
+      facts.push({ text: singleStatus === 'detached' ? 'left running' : singleStatus === 'rolledBack' ? 'rolled back' : 'canceled', tone: 'warning' })
     }
     if (totalChildTables > 0) facts.push({ text: `${formatCount(totalChildTables)} script ${plural(totalChildTables, 'table')}` })
     if (singleJob?.bytesProcessed !== undefined) facts.push({ text: `${formatBytes(singleJob.bytesProcessed)} processed` })
@@ -1014,7 +1026,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     return { title, facts }
   }, [hasJobs, hasSingleJob, multiJobs, tab.summary?.job, totalChildTables, validFilter, resolvedStatus])
   const dockStyle: CSSProperties | undefined = !dockCollapsed && !firstError && dockHeight !== undefined
-    ? { height: dockHeight, maxHeight: `calc(100% - ${minEditorHeightPx}px)` }
+    ? { height: dockHeight, maxHeight: 'calc(100% - var(--dock-log))' }
     : undefined
 
   const cardProps = (job: BigQueryJobSummary, targetKey?: string) => {

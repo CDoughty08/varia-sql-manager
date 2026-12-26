@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, serverTypeChoice, statusFactsRead, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -53,9 +53,9 @@ try {
   // Connect opens in its own window (or over the main one where it cannot).
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog: connect } = await connectDialogWindow(application)
-  const bigQueryType = connect.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true })
+  const bigQueryType = serverTypeChoice(connect, 'BigQuery')
   await bigQueryType.click()
-  await expect(bigQueryType).toHaveAttribute('aria-pressed', 'true')
+  await expect(bigQueryType).toBeChecked()
   await expect(connect.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await connect.getByLabel('Project', { exact: true }).fill(fake.project)
   await connect.getByLabel('Default dataset', { exact: true }).fill(fake.dataset)
@@ -79,7 +79,7 @@ try {
   await expect(dialog.getByLabel('Sample', { exact: true })).toHaveValue('first')
   await rows.fill('1,000')
   await expect(dialog).toContainText('The first rows are free')
-  await expect(dialog).toContainText('Creates “Sample: 1,000 of 60,000 rows”')
+  await expect(dialog).toContainText('First 1,000 of 60,000 rows')
   await rows.fill('0')
   await expect(dialog.getByRole('button', { name: 'Load', exact: true })).toBeDisabled()
   await expect(dialog).toContainText('Enter a number from 1 to 60,000.')
@@ -98,7 +98,7 @@ try {
   await dialog.getByLabel('Rows', { exact: true }).fill('1,000')
   await dialog.getByLabel('Sample', { exact: true }).selectOption('random')
   await expect(dialog).toContainText('The random sample processes about', { timeout: 20000 })
-  await expect(dialog).toContainText('Creates a sample of up to 1,000 of 60,000 rows')
+  await expect(dialog).toContainText('Up to 1,000 of 60,000 rows')
   await dialog.getByRole('button', { name: 'Load', exact: true }).click()
   const random = resultGrid(page, 'Sample: 400 of 60,000 rows')
   await expect(random).toBeVisible({ timeout: 30000 })
@@ -253,6 +253,20 @@ try {
   await expect(spendChip).toContainText('Today: 0 B')
   await spendDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(spendDialog).toHaveCount(0)
+  // Zoomed in, the spend folds to its icon, still named with the amount, and the project and dataset stay to read.
+  const zoomTo = level => application.evaluate(({ BrowserWindow }, level) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(level), level)
+  const fullWidth = await page.evaluate(() => innerWidth)
+  for (const width of [840, 720, 590, 495, 415]) {
+    const level = Math.log(fullWidth / width) / Math.log(1.2)
+    await zoomTo(level)
+    await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - width), { message: `window zoomed to ${width}px` }).toBeLessThan(3)
+    await expect(spendChip.getByText('Today: 0 B')).toBeHidden()
+    await expect(spendChip).toBeVisible()
+    await expect.poll(() => statusFactsRead(page), { message: `status bar at ${width}px` }).toEqual({ server: true, database: true, chip: false })
+  }
+  await zoomTo(0)
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(fullWidth)
+  await expect(spendChip.getByText('Today: 0 B')).toBeVisible()
 
   // Switch back to windowed so the parameterized result can also be expired and remote Re-run.
   expect((await page.evaluate(() => window.varia.updateSettings({ 'queryResults.bigQuery.residence': 'windowed' }))).ok).toBe(true)
@@ -357,9 +371,9 @@ try {
   await page.keyboard.insertText('SELECT @region, n, s FROM t')
   const paramsChip = page.getByRole('button', { name: /^Parameters \(1\)/ })
   await expect(paramsChip).toBeVisible({ timeout: 20000 })
-  await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 unset)')
   // Wait out the previous job's estimate. Only the preview text should change during the measurement.
-  await expect(queryBar(page).getByRole('status', { name: 'Estimate: Set parameters to estimate' })).toBeVisible()
+  await expect(queryBar(page).getByRole('status', { name: 'Estimate: Set parameters' })).toBeVisible()
   await expect(queryScope(page)).toHaveText('All')
   const paramsBox = await paramsChip.boundingBox()
   const previewModifier = process.platform === 'darwin' ? 'Meta' : 'Control'

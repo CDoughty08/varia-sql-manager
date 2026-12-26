@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentJobSave, agentJobSaveProblems, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobRecord } from '../src/shared/actions/agent-job'
 import type { AgentScheduleRecord } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult, ActionExecuteRequest, ActionExecuteResult, ActionRequest } from '../src/shared/actions/schema'
@@ -12,7 +12,9 @@ import { defaultSchedule } from '../src/shared/agent/schedule'
 import { parseSsisCommand } from '../src/shared/agent/ssis-step'
 import type { AgentJobStepRecord } from '../src/shared/agent/steps'
 import type { ApiResult } from '../src/shared/contracts'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { stylesheetRules } from './fixtures/css-rules'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -121,6 +123,34 @@ describe('Create several: the table', () => {
     expect(cut.table.rows).toHaveLength(createSeveralLimits.rows)
     expect(cut.cut).toBe(4)
   })
+  it('names no number in a button until there is something to add or create', () => {
+    expect([0, 1, 3].map(createSeveralText.pasteAdd)).toEqual(['Add rows', 'Add 1 row', 'Add 3 rows'])
+    expect([0, 1, 3].map(createSeveralText.review)).toEqual(['Review and create', 'Review and create 1 job', 'Review and create 3 jobs'])
+  })
+
+  it('keeps the row lines whole and the Check column in view, with the change mark inside its cell', () => {
+    const value = (selector: string, property: string) =>
+      stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    expect([value('.agent-several-table .agent-several-check', 'position'), value('.agent-several-table .agent-several-check', 'right')]).toEqual(['sticky', '0'])
+    // A sticky cell of a collapsed table leaves its lines behind.
+    expect(value('.agent-several-table', 'border-collapse')).toBe('separate')
+    expect(value('.agent-several-cell[data-changed]', 'box-shadow')).toContain('inset 2px')
+    // Few columns: the lines and the selected row still reach the frame, with Check at its edge.
+    expect(value('.agent-several-scroll > .agent-several-table', 'min-width')).toBe('100%')
+    expect(value('.agent-several-scroll > .agent-several-table > thead .agent-several-check', 'width')).toBe('100%')
+    // The cell bounds what a long message asks for, and nothing its pill: it takes the width the cell gets.
+    expect(value('.agent-several-table > tbody .agent-several-check', 'max-width')).toBe('min(316px, 40cqi)')
+    expect(stylesheetRules().filter(rule => rule.selector.includes('.agent-several') && rule.selector.includes('.status-pill'))).toEqual([])
+    // Over the columns that scroll under it, the pinned cell of the chosen row is opaque and as marked as the rest of the row.
+    expect(value('.agent-several-table tr[aria-selected="true"] > .agent-several-check', 'background')).toBe('linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)), var(--varia-editor-background)')
+    expect(value('.agent-several-table thead .agent-several-check', 'z-index')).toBe('1')
+    expect(value('.agent-several-cell[data-error]', 'box-shadow')).toBe('inset 2px 0 0 var(--varia-errorForeground)')
+    const forced = stylesheetRules().filter(rule => rule.at.join() === '@media (forced-colors: active)')
+    for (const [selector, line] of [['.agent-several-cell', '2px solid Canvas'], ['.agent-several-cell[data-error]', '2px dashed CanvasText'], ['.agent-several-table .agent-several-check', '1px solid CanvasText']] as const) {
+      expect(forced.find(rule => rule.selector === selector)?.declarations, selector).toContainEqual({ property: 'border-left', value: line })
+    }
+  })
+
   it('fills names from a pattern with the row\'s package, database, number and source, skipping created rows', () => {
     const context = contextOf()
     let table = addSeveralRow(addSeveralRow(startSeveral(context)))
@@ -310,7 +340,7 @@ function opened(first = model()) {
 
 describe('Create several: the document', () => {
   it('turns the copy into a table, creates each row on its own with its own result, and enables the created jobs', async () => {
-    const { jobDocuments, documents, executes, answers, jobIds } = opened()
+    const { jobDocuments, documents, executes, answers, jobIds, notifications } = opened()
     const id = jobDocuments.createLike('c1', 'ETL – Load warehouse')
     await settled()
     jobDocuments.createSeveral(id)
@@ -318,7 +348,7 @@ describe('Create several: the document', () => {
     expect(jobDocuments.get(id)?.several).toMatchObject({ phase: 'table', selected: 'r1' })
     jobDocuments.pasteSeveral(id, 'ETL – Load HR\nETL – Load Payroll\nETL – Load warehouse\nETL – Load Finance\n')
     jobDocuments.setSeveralCell(id, 'r1', 'name', 'ETL – Load Ops')
-    expect(jobDocuments.get(id)?.several?.notice).toBeUndefined()
+    expect(documentToast(notifications, id)).toBe(`${createSeveralText.tab} on c1.example: ${createSeveralText.pasted(4, 0)}`)
     const checks = jobDocuments.severalChecks(id)
     expect(checks.get('r4')?.blocking).toEqual([createSeveralText.existingName])
     jobDocuments.reviewSeveral(id)
@@ -338,6 +368,15 @@ describe('Create several: the document', () => {
     expect(several.phase).toBe('done')
     expect(several.skipped).toEqual([{ key: 'r4', reason: createSeveralText.existingName }])
     expect(several.table.rows.map(row => row.result?.state)).toEqual(['created', 'created', 'created', undefined, 'failed'])
+    // A created job that does not open says why until one does, which then has the focus.
+    const focus = vi.spyOn(jobDocuments, 'focus')
+    vi.spyOn(jobDocuments, 'openJob').mockImplementationOnce(() => { throw new Error('Connect to the server first.') }).mockReturnValueOnce('job')
+    jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
+    expect(notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))).toMatchObject({ severity: 'error', autoHide: false, message: expect.stringContaining('Connect to the server first.') })
+    expect(focus).not.toHaveBeenCalled()
+    jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
+    expect(focus.mock.calls).toEqual([['job']])
+    expect(documentToast(notifications, id)).toBeUndefined()
     expect(severalDoneText(several.table, 1)).toBe('Done: 3 jobs created (disabled), 1 failed and rolled back, 1 skipped. Each row was its own transaction.')
     expect(documents.get(id)?.dirty).toBe(true)
     // Enable the created jobs: one list read for their ids, then one enable per job.
@@ -346,7 +385,7 @@ describe('Create several: the document', () => {
     expect(enables.map(request => request.action === 'enable' ? [request.target, request.agentIdentity] : [])).toEqual([
       [{ kind: 'agentJob', name: 'ETL – Load Ops' }, { jobId: jobIds[1] }], [{ kind: 'agentJob', name: 'ETL – Load HR' }, { jobId: jobIds[2] }], [{ kind: 'agentJob', name: 'ETL – Load Payroll' }, { jobId: jobIds[3] }]
     ])
-    expect(jobDocuments.get(id)?.several).toMatchObject({ notice: createSeveralText.enabled(3) })
+    expect(documentToast(notifications, id)).toBe(`${createSeveralText.tab} on c1.example: ${createSeveralText.enabled(3)}`)
     // Back to the table: created rows are locked; the failed and skipped rows stay to fix and retry.
     jobDocuments.severalToTable(id)
     jobDocuments.setSeveralCell(id, 'r1', 'name', 'Changed')
@@ -408,6 +447,26 @@ describe('Create several: the document', () => {
     jobDocuments.removeSeveralRow(id, 'r1')
     expect(jobDocuments.rowLinked(again)).toBe(false)
     expect(jobDocuments.canSave(again)).toBe(true)
+    // The row was checked in the table, so its editor says everything at once, not as each field is left.
+    jobDocuments.updateDraft(again, { name: '' })
+    expect(jobDocuments.problems(again).filter(problem => problem.required)).not.toEqual([])
+    expect(jobDocuments.shownProblems(again)).toEqual(jobDocuments.problems(again))
+  })
+  it('says so when a row is added to or duplicated in a full table, which stays as it is', async () => {
+    const { jobDocuments, notifications } = opened()
+    const id = jobDocuments.createLike('c1', 'ETL – Load warehouse')
+    await settled()
+    jobDocuments.createSeveral(id)
+    while (jobDocuments.get(id)!.several!.table.rows.length < createSeveralLimits.rows) jobDocuments.addSeveralRow(id)
+    const table = jobDocuments.get(id)!.several!.table
+    expect(documentToast(notifications, id)).toBeUndefined()
+    for (const more of [() => jobDocuments.addSeveralRow(id), () => jobDocuments.duplicateSeveralRow(id, 'r1')]) {
+      more()
+      const toast = notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))
+      expect(toast).toMatchObject({ severity: 'warning', message: `${createSeveralText.tab} on c1.example: ${createSeveralText.tooMany}` })
+      expect(jobDocuments.get(id)!.several!.table).toBe(table)
+      notifications.dismissByKey(documentToastKey(id))
+    }
   })
   it('refuses to close while the jobs are being created', async () => {
     const { jobDocuments, api } = opened()

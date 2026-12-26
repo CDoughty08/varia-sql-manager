@@ -5,7 +5,15 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
 /** Counts in en-US grouping, as SSMS shows them. */
 export const formatCount = (value: number): string => Math.max(0, Math.floor(value)).toLocaleString('en-US')
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', roundingMode: 'floor' })
+/** A count for a narrow place whose tooltip has it whole: from 10,000 on as "103K". */
+export const compactCount = (value: number): string => value < 10_000 ? formatCount(value) : compact.format(value)
 export const plural = (count: number, noun: string): string => count === 1 ? noun : noun + 's'
+/** A multi-server run's rows, wherever they are said (its summary, the output toolbar, the status bar): those it returned, else those its statements changed. */
+export function multiRowsText(run: { readonly rowsRead: number; readonly multi?: { readonly targets: readonly { readonly rowsAffected: number }[] } }): string {
+  const affected = run.rowsRead > 0 ? 0 : (run.multi?.targets ?? []).reduce((sum, target) => sum + Math.max(0, target.rowsAffected), 0)
+  return affected > 0 ? `${formatCount(affected)} ${plural(affected, 'row')} affected` : `${formatCount(run.rowsRead)} ${plural(run.rowsRead, 'row')}`
+}
 /** A result caption's row count. A filtered grid counts its view's rows of the base rows the view was built from, not the
  *  set's current count: a view built while the set streamed covers only the rows sealed then, "so far" while more arrive
  *  (it is built again once they are all in). A rebuild that failed, or a set lost mid-stream, keeps the count, not "so far".
@@ -38,34 +46,26 @@ export type StatusKind = 'running' | QueryStatus | 'lost' | 'closed'
  *  'failed' one an error stopped. The output pane's status line and the query status bar start with it. */
 export const statusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, string>> = {
   running: 'Executing query…', completed: 'Query executed successfully.', completedWithErrors: 'Query completed with errors.', failed: 'Query failed.',
-  cancelled: 'Query was cancelled.', timedOut: 'Query timed out.', closed: 'Query executed successfully.',
+  cancelled: 'Query was canceled.', timedOut: 'Query timed out.', closed: 'Query executed successfully.',
   // BigQuery (docs/bigquery.md, Re-attaching to jobs): Leave it running, and a later re-attach taking the job over.
   detached: 'Query left running in BigQuery.', superseded: 'Query was re-attached elsewhere.'
 }
 /** Parse-only wording (`query.parse`, SET PARSEONLY ON): never claims SQL was executed. */
 export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, string>> = {
   running: 'Parsing query…', completed: 'Query parsed successfully.', completedWithErrors: 'Parse completed with errors.', failed: 'Parse failed.',
-  cancelled: 'Parse was cancelled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
-  detached: 'Parse was cancelled.', superseded: 'Parse was cancelled.'
+  cancelled: 'Parse was canceled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
+  detached: 'Parse was canceled.', superseded: 'Parse was canceled.'
 }
-/** The status line: "Executing query… · 00:00:03 · 1,234 rows", with " · 2/3 batches" when the script has several. */
-export function statusSentence(o: { status: StatusKind; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; parseOnly?: boolean }): string {
-  if (o.status === 'lost') return o.parseOnly ? 'The SQL backend stopped while this query was parsing.' : 'The SQL backend stopped while this query was running.'
-  const lead = o.parseOnly ? parseStatusLeads[o.status] : statusLeads[o.status]
-  const text = o.parseOnly
-    ? `${lead} · ${formatElapsed(o.elapsedMs)}`
-    : `${lead} · ${formatElapsed(o.elapsedMs)} · ${formatCount(o.rows)} ${plural(o.rows, 'row')}`
-  return o.totalBatches > 1 ? `${text} · ${o.completedBatches}/${o.totalBatches} batches` : text
-}
+const lostSentence = (parseOnly = false): string => `The SQL backend stopped while this query was ${parseOnly ? 'parsing' : 'running'}.`
 
 /** What the live region says when a run ends. */
 export function completionSentence(status: StatusKind, sets: number, rows: number, parseOnly = false): string {
   if (parseOnly) {
-    if (status === 'lost') return 'The SQL backend stopped while this query was parsing.'
+    if (status === 'lost') return lostSentence(true)
     return parseStatusLeads[status === 'running' ? 'failed' : status]
   }
   if (status === 'completed' || status === 'completedWithErrors') return `${statusLeads[status]} ${formatCount(sets)} result ${plural(sets, 'set')}, ${formatCount(rows)} ${plural(rows, 'row')}.`
-  if (status === 'lost') return 'The SQL backend stopped while this query was running.'
+  if (status === 'lost') return lostSentence()
   return statusLeads[status === 'running' ? 'failed' : status]
 }
 
@@ -80,41 +80,51 @@ export function timeOfDay(completedAt: string | undefined): string {
   return completedAt ? /T(\d\d:\d\d:\d\d)/.exec(completedAt)?.[1] ?? '' : ''
 }
 
+/** When a run ended, for the results head: "at 22:44:51", so it does not read as the hh:mm:ss a running query shows there; '' without a time. */
+export function endedAt(completedAt: string | undefined): string {
+  const time = timeOfDay(completedAt)
+  return time && `at ${time}`
+}
+
 const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
-  running: 'Executing', completed: 'Completed', completedWithErrors: 'Completed with errors', failed: 'Failed', cancelled: 'Cancelled', timedOut: 'Timed out', detached: 'Left running', superseded: 'Re-attached elsewhere'
+  running: 'Executing', completed: 'Completed', completedWithErrors: 'Completed with errors', failed: 'Failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Left running', superseded: 'Re-attached elsewhere'
 }
 const parseOutcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
-  running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Cancelled', timedOut: 'Timed out', detached: 'Cancelled', superseded: 'Cancelled'
+  running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Canceled', superseded: 'Canceled'
+}
+/** A run's status as words inside a line of facts ("Run 3: completed with errors"). The status itself is a code. */
+export const runStatusWords: Readonly<Record<QueryStatus | 'lost', string>> = {
+  completed: 'completed', completedWithErrors: 'completed with errors', failed: 'failed', cancelled: 'canceled', timedOut: 'timed out', detached: 'left running', superseded: 're-attached elsewhere', lost: 'connection lost'
 }
 export type RunTone = 'running' | 'success' | 'warning' | 'error'
 export type RunIcon = 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 'watch'
 const tones: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, readonly [RunTone, RunIcon]>> = {
   running: ['running', 'loading'], completed: ['success', 'pass'], completedWithErrors: ['warning', 'warning'], failed: ['error', 'error'], cancelled: ['warning', 'debug-stop'], timedOut: ['error', 'watch'], detached: ['warning', 'watch'], superseded: ['warning', 'debug-stop']
 }
-/** The results head's one run summary: an outcome, its facts, and SSMS's sentence for the tooltip and screen readers. */
+/** The results head's one run summary: an outcome, its facts, and its tooltip: SSMS's sentence with every fact, as a narrow pane drops them. */
 export interface RunSummary { readonly tone: RunTone; readonly icon: RunIcon; readonly outcome: string; readonly facts: readonly string[]; readonly sentence: string }
 
 /** How a run ended, for a run whose results were closed: what it was before (`closedFrom`), completed when unknown. */
 export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind, 'running' | 'closed'>): Exclude<StatusKind, 'closed'> => status === 'closed' ? closedFrom ?? 'completed' : status
 
 /**
- * "Completed · 204 rows · 0.184 s · 22:44:51" (and "· 2/3 batches" for a script of several): how the run went, its rows,
+ * "Completed · 204 rows · 0.184 s · at 22:44:51" (and "· 2/3 batches" for a script of several): how the run went, its rows,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
 export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
-  const sentence = statusSentence({ status, elapsedMs: o.elapsedMs, rows: o.rows, completedBatches: o.completedBatches, totalBatches: o.totalBatches, parseOnly: o.parseOnly })
-  if (status === 'lost') return { tone: 'error', icon: 'error', outcome: sentence, facts: [], sentence }
+  if (status === 'lost') { const lost = lostSentence(o.parseOnly); return { tone: 'error', icon: 'error', outcome: lost, facts: [], sentence: lost } }
   const running = status === 'running', [tone, icon] = tones[status]
   const facts = o.parseOnly
     ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
     : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
   // A BigQuery job's bytes processed and their on-demand price, beside the row count (docs/bigquery.md, Cost).
   if (!o.parseOnly && o.bytesProcessed !== undefined) facts.splice(1, 0, processedFact(o.bytesProcessed, o.prices !== false))
-  const time = running ? '' : timeOfDay(o.completedAt)
+  const time = running ? '' : endedAt(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
+  const sentence = [(o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
   return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
 }
 
@@ -123,7 +133,7 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
  * errors", as the Messages view's tab names its count), the first error's message (its second line, after SSMS's "Msg …"
  * line) for a closed strip, and whether there is anything but Varia's own row counts and notes to read (`readable`).
  */
-export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly text: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
+export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly errorText: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
   let errors = 0, firstError: string | undefined, readable = false
   for (const entry of messages) {
     if (entry.kind !== 'info') readable = true
@@ -136,7 +146,7 @@ export function messagesSummary(messages: readonly MessageEntry[]): { readonly c
   }
   const errorText = errors === 0 ? 'no errors' : `${formatCount(errors)} ${plural(errors, 'error')}`
   return {
-    count: messages.length, errors, text: `${formatCount(messages.length)} · ${errorText}`, label: `Messages, ${formatCount(messages.length)} ${plural(messages.length, 'message')}, ${errorText}`,
+    count: messages.length, errors, errorText, label: `Messages, ${formatCount(messages.length)} ${plural(messages.length, 'message')}, ${errorText}`,
     ...firstError ? { firstError } : {}, readable
   }
 }

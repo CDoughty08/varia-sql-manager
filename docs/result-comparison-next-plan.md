@@ -90,11 +90,9 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
   Differences draft. The popover shows what it reuses ("Ignoring: server_time
   (remembered)").
 - **The Comparison submenu (N7).** `output.comparison`, declared in `src/shared/commands/menus.ts` like `output.filter`,
-  is placed only in the grid menu (`output.context`, `when: outputGridComparison`) as **Comparison**, access key S. No
-  letter of "Comparison" is free there: S is Then Sort Descending's, assigned because it has no explicit key. A menu assigns keys over
-  the items it shows, so in a comparison's grid menu Then Sort Descending takes N, which Transpose leaves free there
-  (comparisons cannot be transposed), and it keeps S in other grids. The catalogue test checks keys without a menu's
-  `when`, so `keylessItems['output.context']` gains it. It holds the comparison commands, with access keys of their own:
+  is placed only in the grid menu (`output.context`, `when: outputGridComparison`) as **Comparison**, access key N, which
+  Transpose leaves free there (comparisons cannot be transposed); no other letter of "Comparison" is free. The catalog
+  test checks keys without a menu's `when`, so `keylessItems['output.context']` gains it. It holds the comparison commands, with access keys of their own:
   - Go to Next Difference (N), Go to Previous Difference (P), Go to Possible Match (M);
   - Show Change Details (D), Compare Values in Tab (V);
   - Match Rows By… (R), Ignore Columns… (I), Ignore This Column (T, a checkbox);
@@ -109,15 +107,14 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
     the Ignore button folds there. The other new commands go in a new group after it, `6_compareactions` (group names are lowercase, per
     `tests/command-catalog.test.ts`). It has only
     j, k and q free, and every letter of "Ignore Columns…" is taken, so the new items are keyless (arrows and type-ahead,
-    as Pivot Results… is in the grid menu) except Script Differences as T-SQL… (Q). `keylessItems['output.tools']` gains
+    as Pivot is in the grid menu) except Script Differences as T-SQL… (Q). `keylessItems['output.tools']` gains
     Ignore Columns…, Show Change Details, Compare Values in Tab, Copy as Diff, Save as Diff…, Compare Rows as Shown and
     Update Comparison. Go to Next and Previous Difference stay where the navigation work put them.
   - Toolbar buttons and the palette keep their own entries.
   - `tests/command-catalog.test.ts` (its `keylessItems` for both menus) and `results-smoke.mjs`'s grid-menu steps (their
     clicks, and the top-level Go to Possible Match's `aria-disabled` check) follow the move. That test assigns keys
     without a menu's `when`, so `tests/menus-content.test.ts` gains a comparison grid-menu sample
-    (`fixtures/menus-context.*.txt`), pinning Comparison's S and Then Sort Descending's N, and a comparison's More
-    results tools: keyless means keyless in that static assignment, but menus assign keys at run time among the items
+    (`fixtures/menus-context.*.txt`), pinning Comparison's N, and a comparison's More results tools: keyless means keyless in that static assignment, but menus assign keys at run time among the items
     shown, and a comparison hides Choose Headers…, so there Show Change Details takes its H. Each lane that adds to More
     results tools (C2 to C6, and C5b) updates `results-toolbar-fold.test.ts`'s pinned `output.tools` list.
 - **Engine-neutral.** Commands, context keys and settings declare both providers, except Script Differences (Q4).
@@ -2280,7 +2277,7 @@ would leave out the sort, and "Rows" is already the toolbar's All rows / Changes
 
 ### UX (deferred design)
 
-- Compare… offers a Pivot's other Pivots (built, same run) as candidates, and a Pivot compares only with a Pivot.
+- Compare Results… offers a Pivot's other Pivots (built, same run) as candidates, and a Pivot compares only with a Pivot.
 - Rows match by the Pivots' row groups as a composite key: the shipped Key columns mode, passed by the renderer from each
   Pivot's build settings, ⚷ on those headers.
 - Column groups pair by name ("2025 · Sum of amount"). Figures compare by value: decimal sums exactly, float averages

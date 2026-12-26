@@ -4,20 +4,22 @@
 // and `tempdb.sys.dm_db_task_space_usage`), and top 30 memory clerks (`sys.dm_os_memory_clerks`).
 // Buffer Pool breakdown (`sys.dm_os_buffer_descriptors`) is intentionally NEVER a live tick: it runs strictly as a
 // manual one-shot snapshot (`activity.bufferPoolSnapshot`, OPTION (MAXDOP 1)) after explicit user confirmation.
-import { useMemo } from 'react'
+import { useEffect, useId, useMemo, useRef } from 'react'
 import { activityLimits, probeSpecs, tableSpecs, type ActivityTable } from '../../../../shared/activity/catalog'
-import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
+import { returnFocusTo } from '../../core/focus'
+import { useWorkbench } from '../../core/WorkbenchContext'
 import { LocalGrid } from '../../grid/LocalGrid'
 import Icon from '../../Icon'
-import { Chip, ChipGroup } from '../../kit/Chip'
 import EmptyState from '../../kit/EmptyState'
 import InlineError from '../../kit/InlineError'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
+import { formatClock } from '../../kit/format'
 import { formatCount, plural } from '../../results/status'
 import type { BufferPoolPanel, MonitorState, TempDbMemoryView } from '../ActivityMonitorService'
 import { bufferPoolTable } from '../session-actions'
-import PaneState, { paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.memory'
@@ -27,7 +29,7 @@ export const memoryTableIndex = (table: MemoryLiveTable): number => (probeSpecs[
 const cutForMemory = 'cut to stay inside the memory budget'
 
 export function tempdbSpaceStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'TempDB file space usage cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'TempDB file space usage cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No TempDB data files reported.' : 'No TempDB data files in the last sample.'
   const parts = [`${formatCount(rows)} TempDB ${plural(rows, 'data file')}`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `the ${formatCount(tableSpecs.tempdbSpace.rowCap)} largest files` : cutForMemory)
@@ -35,7 +37,7 @@ export function tempdbSpaceStatus({ rows, truncated, live, waiting, refused }: T
 }
 
 export function tempdbSessionsStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'TempDB session usage cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'TempDB session usage cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No sessions currently holding TempDB space.' : 'No TempDB-using sessions in the last sample.'
   const parts = [`${formatCount(rows)} ${plural(rows, 'session')} using TempDB`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `the top ${formatCount(tableSpecs.tempdbSessions.rowCap)} sessions` : cutForMemory)
@@ -43,19 +45,21 @@ export function tempdbSessionsStatus({ rows, truncated, live, waiting, refused }
 }
 
 export function memoryClerksStatus({ rows, truncated, live, waiting, refused }: TableFacts): string {
-  if (rows === undefined) return refused ? 'Memory clerks cannot be read on this server.' : paneWaitingText[waiting]
+  if (rows === undefined) return refused ? 'Memory clerks cannot be read on this server.' : paneWaitingStatus[waiting]
   if (rows === 0) return live ? 'No memory clerks reported.' : 'No memory clerks in the last sample.'
   const parts = [`Top ${formatCount(rows)} ${plural(rows, 'memory clerk')}`]
   if (truncated) parts.push(truncated === 'rowLimit' ? `capped at ${formatCount(tableSpecs.memoryClerks.rowCap)} clerks` : cutForMemory)
   return parts.join(' · ')
 }
 
+/** The one name of the action, wherever it is offered; its confirm has the same title. */
+export const captureBufferPool = 'Capture Buffer Pool Snapshot…'
+
 export function bufferPoolStatus(panel: BufferPoolPanel): string {
   if (panel.status === 'loading') return 'Capturing manual buffer pool snapshot (OPTION (MAXDOP 1))…'
-  if (panel.status === 'confirm') return 'Confirm manual one-shot scan of sys.dm_os_buffer_descriptors (never polled automatically).'
   if (panel.status === 'failed') return panel.error ?? 'Buffer pool snapshot failed.'
   const result = panel.result
-  if (!result) return 'Manual one-shot snapshot only — click Capture Snapshot to scan sys.dm_os_buffer_descriptors once.'
+  if (!result) return 'No snapshot yet: it is captured only when you ask, never on a timer.'
   const parts = [
     `${formatCount(result.databases.length)} ${plural(result.databases.length, 'database')}`,
     `${result.totalCachedMb.toFixed(2)} MB cached`,
@@ -63,7 +67,7 @@ export function bufferPoolStatus(panel: BufferPoolPanel): string {
     `${result.totalFreeSpaceMb.toFixed(2)} MB free`,
     `captured in ${formatCount(Math.round(result.elapsedMs))} ms`
   ]
-  if (result.capturedAt) parts.push(`at ${new Date(result.capturedAt).toLocaleTimeString()}`)
+  if (result.capturedAt) parts.push(`at ${formatClock(new Date(result.capturedAt))}`)
   if (result.truncated) parts.push(`top ${formatCount(result.databases.length)} databases shown · totals cover the entire buffer pool`)
   return parts.join(' · ')
 }
@@ -112,6 +116,13 @@ export function memoryEmptyNote(table: MemoryLiveTable, facts: TableFacts, probl
   return facts.rows === 0 && facts.live && !problem ? liveViews[table].empty : undefined
 }
 
+const sections = [
+  { value: 'tempdbSpace', label: 'TempDB Files', title: 'Live TempDB data file space breakdown (tempdb.sys.dm_db_file_space_usage)' },
+  { value: 'tempdbSessions', label: 'TempDB Sessions', title: 'Live top TempDB-consuming sessions (tempdb.sys.dm_db_session_space_usage and task space usage)' },
+  { value: 'memoryClerks', label: 'Memory Clerks', title: 'Live top 30 memory clerks (sys.dm_os_memory_clerks)' },
+  { value: 'bufferPool', label: 'Buffer Pool', title: 'Manual one-shot buffer pool snapshot (sys.dm_os_buffer_descriptors, MAXDOP 1 — never polled)' }
+] as const satisfies readonly { readonly value: TempDbMemoryView; readonly label: string; readonly title: string }[]
+
 export default function TempDbMemoryPane({ state, handle, snapshot }: {
   readonly state: MonitorState
   readonly handle: LiveHandle
@@ -121,25 +132,29 @@ export default function TempDbMemoryPane({ state, handle, snapshot }: {
   const view = state.tempdbMemory
   const setView = (next: TempDbMemoryView) => activity.setTempDbMemoryView(state.id, next)
   const bufferPool = state.bufferPool
+  const sectionId = useId()
+  const why = activity.offlineReason(state.id), captureTitle = 'Capture a manual one-shot buffer pool breakdown (sys.dm_os_buffer_descriptors, OPTION (MAXDOP 1))'
+  // The button a snapshot started or was cancelled from may go with it: focus then stays here, on the toolbar's.
+  const capture = useRef<HTMLButtonElement>(null)
+  const status = useRef(bufferPool.status)
+  useEffect(() => {
+    // Showing the pane is not one of those: the focus stays where it is.
+    if (status.current === bufferPool.status) return
+    status.current = bufferPool.status
+    const active = capture.current?.ownerDocument.activeElement
+    if (!active || active === active.ownerDocument.body) returnFocusTo(capture.current, undefined, { raise: false })
+  }, [bufferPool.status])
 
   return <div className="activity-pane-content" data-activity-grid="tempdbMemory">
-    <div className="activity-pane-tools one-row" role="toolbar" aria-label="TempDB and Memory views">
-      <ChipGroup label="Section" dense scroll>
-        <Chip label="TempDB Files" title="Live TempDB data file space breakdown (tempdb.sys.dm_db_file_space_usage)" pressed={view === 'tempdbSpace'} onToggle={() => setView('tempdbSpace')} />
-        <Chip label="TempDB Sessions" title="Live top TempDB-consuming sessions (tempdb.sys.dm_db_session_space_usage and task space usage)" pressed={view === 'tempdbSessions'} onToggle={() => setView('tempdbSessions')} />
-        <Chip label="Memory Clerks" title="Live top 30 memory clerks (sys.dm_os_memory_clerks)" pressed={view === 'memoryClerks'} onToggle={() => setView('memoryClerks')} />
-        <Chip label="Buffer Pool" title="Manual one-shot buffer pool snapshot (sys.dm_os_buffer_descriptors, MAXDOP 1 — never polled)" pressed={view === 'bufferPool'} onToggle={() => setView('bufferPool')} />
-      </ChipGroup>
-      <span className="activity-tools-separator" aria-hidden="true" />
-      {bufferPool.status === 'loading'
-        ? <button type="button" className="activity-tool" onClick={() => activity.cancelBufferPoolSnapshot(state.id)} title="Cancel the running buffer pool snapshot">
-            <Icon name="debug-stop" /><span>Cancel Snapshot</span>
-          </button>
-        : <button type="button" className="activity-tool" onClick={() => { setView('bufferPool'); activity.askBufferPoolSnapshot(state.id) }}
-            title="Capture a manual one-shot buffer pool breakdown (sys.dm_os_buffer_descriptors, OPTION (MAXDOP 1))">
-            <Icon name="database" /><span>{bufferPool.result ? 'Refresh Buffer Pool…' : 'Buffer Pool Snapshot…'}</span>
-          </button>}
-    </div>
+    <PaneTools label="TempDB and Memory views" end={bufferPool.status === 'loading'
+      ? <button ref={capture} type="button" className="activity-tool" onClick={() => activity.cancelBufferPoolSnapshot(state.id)} title="Cancel the running buffer pool snapshot">
+          <Icon name="debug-stop" /><span>Cancel Snapshot</span>
+        </button>
+      : <button ref={capture} type="button" className="activity-tool" disabled={!!why} onClick={() => { setView('bufferPool'); activity.askBufferPoolSnapshot(state.id) }} title={why ? `${captureTitle}\n${why}` : captureTitle}>
+          <Icon name="database" /><span>{captureBufferPool}</span>
+        </button>}>
+      <Segmented id={sectionId} label="Section" value={view} onChange={next => setView(next as TempDbMemoryView)} segments={sections} />
+    </PaneTools>
     {view === 'bufferPool'
       ? <BufferPoolView state={state} />
       : <MemoryLiveView table={view} state={state} handle={handle} snapshot={snapshot} />}
@@ -154,7 +169,7 @@ function MemoryLiveView({ table, state, handle, snapshot }: {
 }) {
   const { activity } = useWorkbench()
   const index = memoryTableIndex(table)
-  const current = handle.table(probe, index)
+  const current = paneTable(handle, snapshot, probe, index)
   const problem = paneProblem(snapshot.probes[probe], index)
   const facts: TableFacts = {
     rows: current?.descriptor.rowsAvailable,
@@ -168,28 +183,21 @@ function MemoryLiveView({ table, state, handle, snapshot }: {
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={memoryEmptyNote(table, facts, problem)}>
       <LiveGridPane key={table} live={handle} probe={probe} table={index} label={spec.label} state={activity.gridState(state.id, table)} />
     </PaneState>
-    <p className="activity-pane-status">{spec.status(facts)}</p>
+    <PaneStatus problem={problem} hasRows={!!current}>{spec.status(facts)}</PaneStatus>
   </>
 }
 
 function BufferPoolView({ state }: { readonly state: MonitorState }) {
   const { activity } = useWorkbench()
+  const why = activity.offlineReason(state.id)
   const panel = state.bufferPool
-  const rawBufferPoolMb = useServiceSelector(activity.facts, snap => snap.byMonitor[state.id]?.status?.bufferPoolMb)
-  const bufferPoolMb = typeof rawBufferPoolMb === 'number' ? rawBufferPoolMb : undefined
   const table = useMemo(() => bufferPoolTable(panel.result?.databases ?? []), [panel.result])
 
   return <>
     <div className="activity-pane-grid" data-activity-buffer-pool={panel.status}>
       {panel.status === 'idle' && <EmptyState icon="database" title="Buffer Pool Snapshot (Manual One-Shot)"
         detail="Reading sys.dm_os_buffer_descriptors scans all buffer pool pages and can briefly contend on large-RAM servers, so Varia never polls it on a live timer. Run a bounded one-shot snapshot with OPTION (MAXDOP 1) only when you need it."
-        actions={[{ label: 'Capture Buffer Pool Snapshot…', run: () => activity.askBufferPoolSnapshot(state.id) }]} />}
-      {panel.status === 'confirm' && <EmptyState icon="warning" title="Run one-shot Buffer Pool Snapshot?"
-        detail={bufferPoolConfirmDetail(bufferPoolMb)}
-        actions={[
-          { label: 'Run Snapshot Now', run: () => { void activity.captureBufferPoolSnapshot(state.id) } },
-          { label: 'Cancel', run: () => activity.cancelBufferPoolConfirm(state.id) }
-        ]} />}
+        actions={[{ label: captureBufferPool, disabled: !!why, title: why, run: () => activity.askBufferPoolSnapshot(state.id) }]} />}
       {panel.status === 'loading' && <EmptyState icon="loading" title="Capturing Buffer Pool Snapshot…"
         detail={`Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) (at most ${bufferPoolBudgetSeconds} s)…`}
         actions={[{ label: 'Cancel', run: () => activity.cancelBufferPoolSnapshot(state.id) }]} />}

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { modifiedPane } from './fixtures/diff-pane'
 import { stylesheetRules } from './fixtures/css-rules'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
@@ -270,6 +271,7 @@ function makeFakeMonaco() {
         createCalls.push({ container: _container, options })
         return {
           createViewModel: () => ({ dispose: () => {} }),
+          getModifiedEditor: () => modifiedPane().editor,
           setModel: () => {},
           updateOptions: () => {},
           layout: layoutSpy,
@@ -334,11 +336,11 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
   it('ExecutionOutputLog observes resize via windowOf(el) and cancels rAF on the originating window', () => {
     const childDoc = document.implementation.createHTMLDocument('Popout')
     const observed: Element[] = []
-    let disconnected = false
+    let disconnected = 0
     class ChildResizeObserver {
       observe(el: Element) { observed.push(el) }
       unobserve() {}
-      disconnect() { disconnected = true }
+      disconnect() { if (observed.length) disconnected++ }
     }
     const raf = vi.fn(() => 42)
     const caf = vi.fn()
@@ -355,6 +357,7 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
       Window: window.Window,
       Event: window.Event,
       CustomEvent: window.CustomEvent,
+      getComputedStyle: window.getComputedStyle.bind(window),
       requestAnimationFrame: raf,
       cancelAnimationFrame: caf
     }
@@ -370,7 +373,9 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
       onClear: () => {}
     }), childDoc.body)
 
-    expect(observed.length).toBe(1)
+    // The log's body, and the toolbar and its buttons, which fold by its width.
+    expect(observed.some(el => el.classList.contains('ssis-exec-output-body'))).toBe(true)
+    expect(observed.some(el => el.classList.contains('ssis-exec-log-toolbar'))).toBe(true)
 
     rerender(createElement(ExecutionOutputLog, {
       status: 'running',
@@ -384,7 +389,7 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
     expect(raf).toHaveBeenCalled()
 
     unmount()
-    expect(disconnected).toBe(true)
+    expect(disconnected).toBeGreaterThanOrEqual(2)
     expect(caf).toHaveBeenCalledWith(42)
   })
 
@@ -655,13 +660,13 @@ describe('SSIS Studio vertical rails, ScriptEditorTab, SemanticDiffView & scoped
     const inspectorSection = host.querySelector<HTMLElement>('section.ssis-diff-inspector-split[aria-label="Semantic changes and property inspector"]')!
     expect(inspectorSection).toBeTruthy()
     const treePane = inspectorSection.querySelector<HTMLElement>('.ssis-diff-tree-pane')!
-    expect(treePane.style.width).toBe('310px')
+    expect(treePane.style.width).toBe('340px')
 
     const treeSash = inspectorSection.querySelector<HTMLElement>('[role="separator"][aria-label="Resize Semantic changes tree"]')!
     expect(treeSash.getAttribute('aria-orientation')).toBe('vertical')
     pressKey(treeSash, 'ArrowRight', true)
-    expect(treePane.style.width).toBe('334px')
-    expect(localStorage.getItem('varia.split.ssis.diff.tree')).toBe('334')
+    expect(treePane.style.width).toBe('364px')
+    expect(localStorage.getItem('varia.split.ssis.diff.tree')).toBe('364')
   })
 
   it('Toolbox, DataFlowToolbox, ColumnLineagePanel, and PortabilityDrawer apply controlled width inline to their <aside>', () => {

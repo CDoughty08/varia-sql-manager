@@ -3,7 +3,7 @@
 // document's view chip, filter box and column value filters, the expanded job whose last run shows in place, the grid's kept
 // state and selection, the tiles' counts, Agent's state from the service probe, and the bulk verbs (Start, Stop, Enable,
 // Disable), which send one AG-2 job verb per selected job, one after another, each with its own result line. Change owner and Attach
-// schedule (AG-3b) first ask for a login or a shared schedule in a form below the bulk bar, then go the same way. Failures are values
+// schedule (AG-3b) first ask for a login or a shared schedule in a form under the list, then go the same way. Failures are values
 // in the snapshot; nothing throws into React.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult } from '../../../shared/actions/schema'
@@ -31,8 +31,11 @@ import type { AgentLongRunSource, ExplorerService } from '../explorer/ExplorerSe
 import { isAgentServiceAction } from '../../../shared/actions/catalog'
 import type { LiveFacet } from '../../../shared/live/schema'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows, listFocus } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
+import { gridLimits } from '../grid/constants'
+import { portBusy } from '../grid/data'
 import { blockRange, type GridSelection } from '../grid/selection'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService, type LiveTable } from '../live/LiveService'
@@ -58,7 +61,13 @@ async function readJobs(table: GridTable, rows: readonly number[]): Promise<Sele
   for (let at = 0; at < rows.length;) {
     let end = at
     while (end + 1 < rows.length && rows[end + 1] === rows[end] + 1) end++
-    const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
+    let window: Awaited<ReturnType<GridTable['handle']['getWindow']>>
+    try { window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false }) } catch (error) {
+      // A full results port has room a moment later, as for the grid's own reads: the jobs are still picked.
+      if (!portBusy(error)) throw error
+      await new Promise(done => setTimeout(done, gridLimits.busyRetryMs))
+      continue
+    }
     if (window.count <= 0 || window.count > end - at + 1) return []
     for (let row = 0; row < window.count; row++) {
       const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
@@ -155,7 +164,8 @@ export interface JobActivityState {
   readonly selected: readonly SelectedJob[]
   /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
   readonly overCap: boolean
-  /** How many rows are selected, to one over Change category's cap: kept here so the bar's count and Change category redraw as it changes. */
+  /** How many rows are selected, to one over Change category's cap. Known at once, where `selected` waits for the rows to be read: the bar's
+   *  count and what is enabled follow this. */
   readonly selectionCount?: number
   readonly bulk?: BulkRun
   readonly form?: BulkForm
@@ -171,14 +181,16 @@ export interface JobActivitySnapshot { readonly documents: Readonly<Record<strin
 /** How the document's view ended by failing (a login msdb refuses, PERMISSION_DENIED; Agent XPs off at open, AGENT_DISABLED). */
 export interface JobActivityEnd { readonly code?: string; readonly message: string; readonly denied: boolean }
 
+export function focusJobActivity(id: string): void { listFocus(findInWindows(`[data-agent-jobs="${CSS.escape(id)}"]`))?.focus() }
+
 export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly starts?: AgentJobStarts
-  /** The Agent node's service verbs (AG-10): Start in the Agent-stopped banner runs explorer.startAgent on this node. */
+  /** The Agent node's service verbs (AG-10): Start Agent on the Agent stopped chip runs explorer.startAgent on this node. */
   readonly explorer?: Pick<ExplorerService, 'agentMenuNode'>
   /** The long-run registry: a start, stop or restart of Agent ending on a monitor's connection reads it again at once (AG-10). */
   readonly longRuns?: AgentLongRunSource
   readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'cancelObjectActions' | 'writeClipboardText' | 'agentProfile'>>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'focusActive'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
@@ -224,12 +236,6 @@ export function listProblems(probe: LiveProbeSnapshot | undefined): { readonly f
   return { ...failure ? { failure } : {}, stale: probe?.state === 'stale' || (probe?.state === 'failing' && list), ...error?.tables?.includes(1) ? { lastRun: error.message } : {} }
 }
 
-/** What the header's pill says in place of the interval while the rows are not current: no access, or Agent unusable. */
-export function pillNote(availability: AgentAvailability, end: JobActivityEnd | undefined): string | undefined {
-  if (end?.denied) return 'No access'
-  return availability === 'stopped' || availability === 'xpsOff' || availability === 'unknown' ? 'Agent unavailable' : undefined
-}
-
 /** A result line's words for one job's verb. */
 export function bulkLine(verb: BulkRunVerb, result: ApiResult<ActionExecuteResult> | undefined, thrown?: unknown): Pick<BulkLine, 'state' | 'message'> {
   if (verb === 'startJob') return startResult(result)
@@ -265,7 +271,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly stopFollowing: () => void
   private readonly handles = new Map<string, LiveHandle>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; picked?: { readonly table: GridTable; readonly rows: readonly number[] } }>()
   private readonly watches = new Map<string, () => void>()
   private readonly drawerAnnouncements = new Map<string, string>()
   private readonly listSampleSeq = new Map<string, number>()
@@ -316,16 +322,16 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (error && !error.tables?.length) return { text: error.code === 'AGENT_DISABLED' ? 'The last run is read once SQL Server Agent can run jobs again.' : `The last run could not be read: ${error.message}`, failed: true }
     return { text: 'Reading the last run…', failed: false }
   }
-  /** What the banner and pill show: a lost connection's last service reading is no news, so they wait (pending) for a live one. */
+  /** What the header shows of Agent's state: a lost connection's last service reading is no news, so they wait (pending) for a live one. */
   shownAvailability(id: string): AgentAvailability { return this.live(id) ? this.availability(id) : 'pending' }
-  /** Whether the Agent-stopped banner offers Start (Agent stopped, its service not Disabled): only then does the monitor follow the
+  /** Whether the header's Agent stopped chip offers Start (Agent stopped, its service not Disabled): only then does the monitor follow the
    *  Agent node's verb, so the tree's and the status's publishes cost a running monitor nothing. */
   startAgentOffered(id: string): boolean {
     const state = this.get(id)
     return !!state && agentBanner(this.shownAvailability(id), state.service, true, state.linux)?.start === true
   }
   /**
-   * What Start Agent in the Agent-stopped banner runs (AG-10): explorer.startAgent on the connection's Agent node (the tree's row, or the
+   * What Start Agent on the Agent stopped chip runs (AG-10): explorer.startAgent on the connection's Agent node (the tree's row, or the
    * object with the same facts), with the monitor's own service reading where the tree has none, and why the verb is greyed (Varia off
    * Windows, a Linux server, Managed Instance, a cluster, a start or stop already running, a Disabled service); undefined without a server.
    */
@@ -597,6 +603,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   viewRunActivity(connectionId: string, jobId: string, jobName: string): string {
     const id = this.open(connectionId)
     this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
+    this.options.documents.focusActive()
     return id
   }
 
@@ -643,6 +650,12 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.setState(id, { expanded: !job || same ? undefined : { id: job.id.toLowerCase(), name: job.name } })
   }
 
+  /** The bar's Last run: the one picked job's, once it is read. */
+  async toggleLastRun(id: string): Promise<void> {
+    const jobs = await this.settledSelection(id)
+    if (jobs.length === 1) this.toggleExpanded(id, jobs[0])
+  }
+
   private setState(id: string, patch: Pick<Partial<JobActivityState>, 'expanded' | 'columnFilters'>): void {
     const before = this.get(id)
     if (!before) return
@@ -678,8 +691,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const state = this.get(id)
     // Past the kept jobs a verb that takes more (Change category) reads the whole selection now, up to its cap.
     if (!entry || !state?.overCap || bulkCap(verb) <= keptCap) return state?.selected ?? []
-    const { table, selection, activeKey } = entry.grid.getSnapshot()
-    if (!table || !selection || activeKey === undefined) return []
+    const { table, selection } = entry.grid.getSnapshot()
+    if (!table || !selection) return []
     const read = entry.read
     try {
       const jobs = await readJobs(table, selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap(verb)))
@@ -699,8 +712,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   selectedCount(id: string, verb?: BulkRunVerb): number {
     const entry = this.grids.get(id)
     if (!entry) return this.get(id)?.selected.length ?? 0
-    const { table, selection, activeKey } = entry.grid.getSnapshot()
-    if (!table || !selection || activeKey === undefined) return 0
+    const { table, selection } = entry.grid.getSnapshot()
+    if (!table || !selection) return 0
     return selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap(verb) + 1).length
   }
 
@@ -709,15 +722,20 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!entry) return
     const snapshot = entry.grid.getSnapshot()
     const table = snapshot.table, selection = snapshot.selection
-    if (!table || !selection || snapshot.activeKey === undefined) {
+    if (!table || !selection) {
       // A read still in flight is for a selection that is gone: it must not bring it back.
       entry.read++
+      entry.picked = undefined
       if (this.get(id)?.selected.length || this.get(id)?.selectionCount) this.patch(id, { selected: [], overCap: false, selectionCount: 0 })
       return
     }
     const selectionCount = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap('changeCategory') + 1).length
     if (this.get(id)?.selectionCount !== selectionCount) this.patch(id, { selectionCount })
     const rows = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, keptCap + 1)
+    // Other rows of the revision already read: the jobs known are not the picked ones, so nothing names or takes them meanwhile. A new
+    // revision keeps them, since the grid keeps the picked jobs through it.
+    if (entry.picked?.table === table && entry.picked.rows.join() !== rows.join() && this.get(id)?.selected.length) this.patch(id, { selected: [], overCap: false })
+    entry.picked = { table, rows }
     const read = ++entry.read
     entry.reading = (async () => {
       const selected = await readJobs(table, rows)
@@ -845,7 +863,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   /** Opens Change owner's or Attach schedule's form for the jobs selected now, and reads what it offers: New Job's describe (whether the login
    *  is sysadmin, and the logins) or the Schedules describe (the shared schedules with their guards, the jobs' versions and, for sysadmin,
    *  which job uses which). A form opened again replaces the last; a read for one replaced or closed is dropped. With `given` it opens for
-   *  those jobs instead of the selection (the Agent overview's Change owner… names the jobs its check found, AG-15). */
+   *  those jobs instead of the selection (the Agent overview's Change Owner… names the jobs its check found, AG-15). */
   async openForm(id: string, verb: AgentBulkFormVerb, given?: readonly SelectedJob[]): Promise<string | undefined> {
     const selection = given ? undefined : await this.settledSelection(id, verb)
     if (selection && !selection.length) return undefined
@@ -1038,6 +1056,10 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return environmentPreset(connection?.environment) === 'Production'
   }
 
+  /** Suspend Jobs…: asks once the picked jobs are read, so the dialog names those and no others. */
+  async askSuspend(id: string): Promise<void> {
+    if ((await this.settledSelection(id)).length && this.canBulk(id, 'disable')) this.setSuspendOpen(id, true)
+  }
   setSuspendOpen(id: string, open: boolean): void {
     const state = this.get(id)
     if (!state || !!state.suspendOpen === open) return

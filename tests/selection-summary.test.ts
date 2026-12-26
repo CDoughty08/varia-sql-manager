@@ -21,7 +21,6 @@ import { ResultsWorkerCore } from '../src/renderer/src/results/worker-core'
 import type { WorkerResponse } from '../src/renderer/src/results/worker-protocol'
 import { workbenchFixture } from './fixtures/workbench'
 import { descriptor as resultDescriptor, summaryOf } from './fixtures/results'
-import { cpuNow } from './fixtures/cpu-clock'
 
 function makeEncodedPage(resultId: number, firstRow: number, wires: readonly WireKind[], rows: PageCell[][]): ArrayBuffer {
   const bytes = encodePage({ resultId, firstRow, columns: wires.map(w => ({ wire: w })), rows })
@@ -131,7 +130,7 @@ describe('Selection summary fast path & math parity', () => {
     expect(sent).toMatchObject([{ t: 'selectionStats' }])
   })
 
-  it('handles NaN/±Infinity, huge LOB digests, and < 2 ms 2,000-cell fast path vs > 2,000 backend dispatch + cancel', () => {
+  it('handles NaN/±Infinity, huge LOB digests, and an in-worker 2,000-cell fast path vs > 2,000 backend dispatch + cancel', () => {
     const columns: ResultColumn[] = [
       { name: 'f', dataType: 'float64', sortKind: 'float', wire: 'text', nullable: true },
       { name: 'lob', dataType: 'nvarchar(max)', sortKind: 'text', wire: 'text', nullable: true }
@@ -161,23 +160,40 @@ describe('Selection summary fast path & math parity', () => {
     expect(mixed.distinct).toBe(6)
     expect(mixed.distinctExact).toBe(false)
 
-    // 2,000 cells (1,000 rows x 2 cols) fast path runs in-worker with zero port roundtrips (best of 3 avoids single CI preemption jitter)
-    let bestElapsedMs = Number.POSITIVE_INFINITY
+    // 2,000 cells (1,000 rows x 2 cols) run in the worker with no port roundtrip. Timed against the least that the answer
+    // needs on this machine, a decode and a set entry per cell, in turn with it: a slow or busy runner slows both. The
+    // summary takes about 1.1 times as long.
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true }), encoder = new TextEncoder()
+    const lobBytes = encoder.encode(lobA), numberBytes = encoder.encode('1.5')
+    const leastWork = () => {
+      const keys = new Set<string>()
+      let sum = 0
+      for (let row = 0; row < 1_000; row++) {
+        const text = decoder.decode(numberBytes.subarray(0))
+        sum += Number(text)
+        keys.add('#' + text)
+        keys.add('0:5000:' + decoder.decode(lobBytes.subarray(0, wire.selectionStats.digestMaxBytes)))
+      }
+      return { sum, distinct: keys.size }
+    }
+    let bestMs = Infinity, leastMs = Infinity
     let fast2k: Extract<WorkerResponse, { type: 'selectionStats' }>['result'] | undefined
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let started = performance.now()
+      expect(leastWork()).toEqual({ sum: 1_500, distinct: 2 })
+      leastMs = Math.min(leastMs, performance.now() - started)
       posted.length = 0
-      const started = cpuNow()
+      started = performance.now()
       core.handle({
         type: 'selectionStats', id: 11 + attempt, key, columns, rowsAvailable: 1_050,
         parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
       })
-      bestElapsedMs = Math.min(bestElapsedMs, cpuNow() - started)
+      bestMs = Math.min(bestMs, performance.now() - started)
       fast2k = (posted.find(m => m.type === 'selectionStats' && m.id === 11 + attempt) as Extract<WorkerResponse, { type: 'selectionStats' }>).result
     }
     expect(sent).toHaveLength(0)
     expect(fast2k!.cells).toBe(wire.selectionStats.fastMaxCells)
-    // Generous: a starved CI runner took 30 ms. That nothing was sent proves the fast path; this catches a much slower one.
-    expect(bestElapsedMs).toBeLessThan(100)
+    expect(bestMs / leastMs, `summary ${bestMs.toFixed(1)} ms, least work ${leastMs.toFixed(1)} ms`).toBeLessThan(3)
 
     // 2,002 cells (1,001 rows x 2 cols) > fastMaxCells dispatches results.selectionStats and cancels cleanly
     core.handle({

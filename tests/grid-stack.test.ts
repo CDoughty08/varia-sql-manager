@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { gridLimits } from '../src/renderer/src/grid/constants'
+import { selectorAlternatives } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
 import { cpuNow } from './fixtures/cpu-clock'
@@ -186,12 +187,28 @@ describe('stacked result sets', () => {
     for (let index = 0; index < 1000; index++) mountedRange(layout, index * step, 600)
     expect((cpuNow() - started) / 1000).toBeLessThan(2)
   })
+  it('draw a cell still being read as a bar while a read is slow, and a failed one as nothing', () => {
+    const rules = stylesheetRules().filter(rule => /\.is-load/.test(rule.selector)), base = rules.find(rule => rule.selector === '.rg-waiting .rg-c.is-load:not(.is-err)::before')!
+    const value = (property: string) => base.declarations.find(item => item.property === property)?.value
+    expect([value('background-color'), value('position')]).toEqual(['var(--varia-skeleton-background)', 'absolute'])
+    // Over the cell's own layers, so a selected or highlighted cell's bar stands out as any other's (theme-contrast.test.ts).
+    for (const layer of ['sel', 'hit', 'hl', 'tint']) expect(value('background-image')).toContain(`linear-gradient(var(--rg-${layer}, transparent)`)
+    expect(rules.find(rule => rule.at.includes('@media (forced-colors: active)') && rule.selector.includes('.is-sel'))?.declarations.map(item => item.value)).toEqual(['HighlightText'])
+    // Only under the view's class: a box in every cell scrolled past makes wide results' frames slow.
+    expect(rules.every(rule => rule.selector.startsWith('.rg-waiting ') && rule.selector.includes(':not(.is-err)'))).toBe(true)
+    expect(rules.some(rule => rule.at.includes('@media (forced-colors: active)') && rule.declarations.some(item => item.property === 'background-color' && item.value === 'CanvasText'))).toBe(true)
+  })
   it('size captions, strips and the type gap in styles.css as the layout counts them', () => {
     const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector && !rule.at.length && rule.declarations.some(item => item.property === property))
       ?.declarations.find(item => item.property === property)?.value
     expect(value('.rs-caption', 'height')).toBe(gridLimits.captionHeight + 'px')
     expect(value('.rs-caption', 'box-sizing')).toBe('border-box')
     expect(value('.rg-ct', 'margin-left')).toBe(gridLimits.typeGap + 'px')
+    // A comparison's marks, whose glyphs and gaps the header's measured width counts.
+    expect([value('.rg-ch.key .rg-cn::before', 'content'), value('.rg-ch.key .rg-cn::before', 'margin-right')]).toEqual(["'⚷' / ''", gridLimits.headerMarkGap + 'px'])
+    expect([value('.rg-ch.chg .rg-cn::after', 'content'), value('.rg-ch.chg .rg-cn::after', 'margin-left')]).toEqual(["'•' / ''", gridLimits.headerMarkGap + 'px'])
+    // A grid that shows no types sizes a header to its name alone, so the empty type takes no room from it.
+    expect(value('.rg-ct:empty', 'margin-left')).toBe('0')
     // The strip: 4 px padding above and below its 16 px line, and its 1 px top border.
     expect(value('.rg-strip', 'padding')).toBe('4px 8px')
     expect(value('.rg-strip', 'font')).toMatch(/\/16px /)
@@ -219,22 +236,21 @@ describe('stacked result sets', () => {
     expect(declared('.rt-tab[data-named]', 'max-width')).toBe('var(--varia-resultTab)')
     expect(declared('.rs-caption-toggle', 'flex-shrink')).toBe('0')
     expect(declared('.rs-caption-toggle', 'max-width')).toBeUndefined()
-    expect(declared('.rs-caption-toggle[data-named]', 'flex')).toBe('0 1 auto')
-    expect(declared('.rs-caption-toggle[data-named]', 'min-width')).toBe('0')
+    // Before its facts, which are drawn whole or not at all, but never below a few letters.
+    expect(declared('.rs-caption-toggle[data-named]', 'flex')).toBe('0 1e6 auto')
+    expect(declared('.rs-caption-toggle[data-named]', 'min-width')).toBe('calc-size(max-content, min(size, 10ch))')
     expect(declared('.rs-caption-toggle[data-named]', 'max-width')).toBe('60%')
   })
   it('keep the results\' focus rings visible: inset where controls touch a clipping edge, and apart from the selected view under forced colours', () => {
     const rules = stylesheetRules()
-    const declared = (selector: string, property: string, forced = false) => rules.filter(rule => rule.selector.split(',').map(part => part.trim()).includes(selector) && (forced ? rule.at.includes('@media (forced-colors: active)') : !rule.at.length))
+    const declared = (selector: string, property: string) => rules.filter(rule => rule.selector.split(',').map(part => part.trim()).includes(selector) && !rule.at.length)
       .flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
     for (const selector of ['.rs-caption-toggle:focus-visible', '.rs-caption-save:focus-visible', '.messages-strip-toggle:focus-visible']) expect(declared(selector, 'outline-offset'), selector).toBe('-2px')
-    // Arrow keys select the view they reach, so the focused view is the selected one: its ring must differ from selection's.
-    const selected = [declared('.output-views button.active', 'outline', true), declared('.output-views button.active', 'outline-offset', true)]
-    const focused = [declared('.output-views button.active:focus-visible', 'outline', true), declared('.output-views button.active:focus-visible', 'outline-offset', true)]
-    expect(selected).toEqual(['2px solid Highlight', '-2px'])
-    expect(focused[0]).toBeDefined()
-    expect(focused).not.toEqual(selected)
-    expect(focused[0]).not.toBe(selected[0])
+    // Arrow keys select the view they reach, so the focused view is the selected one: its ring shows inside selection's fill.
+    const forced = (selector: string) => new Map(rules.filter(rule => rule.at.includes('@media (forced-colors: active)') && selectorAlternatives(rule.selector).includes(selector)).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    const selected = forced('.output-views button.active'), focused = forced('.output-views button.active:focus-visible')
+    expect([selected.get('background'), selected.get('color'), selected.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+    expect([focused.get('outline'), focused.get('outline-offset')]).toEqual(['2px solid HighlightText', '-3px'])
   })
 
   // #349: a stack mounted with a pending reveal has no height for its first layout; a scroll made then is undone by the

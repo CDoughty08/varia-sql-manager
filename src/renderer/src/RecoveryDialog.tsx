@@ -19,7 +19,7 @@ export default function RecoveryDialog() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const chosen = entries.filter(entry => !unselected.has(entry.id)).map(entry => entry.id)
-  const all = chosen.length === entries.length
+  const all = chosen.length === entries.length, some = chosen.length > 0 && !all
   const close = () => {
     if (busy) return
     recovery.closeDialog()
@@ -60,7 +60,7 @@ export default function RecoveryDialog() {
       <p className="field-note" id="recovery-text">Varia SQL Manager closed before these queries were saved. AutoRecover kept the copies below.</p>
       <table className="recovery-grid">
         <thead><tr>
-          <th scope="col"><input type="checkbox" aria-label="Select all queries" checked={all} disabled={busy} onChange={event => { setConfirming(false); setUnselected(event.target.checked ? new Set() : new Set(entries.map(entry => entry.id))) }} /></th>
+          <th scope="col"><input type="checkbox" ref={box => { if (box) box.indeterminate = some }} aria-label="Select all queries" checked={all} disabled={busy} onChange={event => { setConfirming(false); setUnselected(event.target.checked ? new Set() : new Set(entries.map(entry => entry.id))) }} /></th>
           <th scope="col">Name</th><th scope="col">Original file</th><th scope="col">Server and database</th><th scope="col">Saved</th>
         </tr></thead>
         <tbody>{entries.map(entry => {
@@ -74,14 +74,10 @@ export default function RecoveryDialog() {
           </tr>
         })}</tbody>
       </table>
-      {confirming && <div className="recovery-confirm" role="alert">
-        <span>Discard {count}? This cannot be undone.</span>
-        <button type="button" className="primary" disabled={busy} autoFocus onClick={() => void discard()}>Discard</button>
-        <button type="button" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-      </div>}
       {error && <p className="connect-error" role="alert">{error}</p>}
     </div>
     <DialogFooter
+      confirm={confirming ? { message: `Discard ${count}? This cannot be undone.`, keepLabel: 'Cancel', discardLabel: 'Discard', disabled: busy, onKeep: () => setConfirming(false), onDiscard: () => void discard() } : undefined}
       leading={<button type="button" disabled={!chosen.length || busy} onClick={() => { setError(''); setConfirming(true) }}>Discard Selected</button>}
       trailing={<>
         <button className="primary" type="button" autoFocus disabled={!chosen.length || busy} onClick={recover}>Recover Selected</button>

@@ -282,7 +282,7 @@ interface ActiveFlight {
  *   and Search Objects (`explorer.search`), while supporting searching any scriptable object.
  * - BigQuery cost protection: free `bigquery.properties` for views/mviews/routines, and free `estimateOnly` dry run
  *   plus Varia's shared `BigQueryCostService` prompts (`billedGate`) before executing billed BigQuery table DDL queries.
- * - Owns `objectDiff` custom documents: Swap Sides, Open Left/Right in Query, Ignore Whitespace, Side-by-Side/Inline,
+ * - Owns `objectDiff` custom documents: Swap Sides, Open Left/Right in Query, Ignore Whitespace, Inline,
  *   Refresh, Copy Unified Diff, and clean request cancellation on tab close or dispose.
  */
 export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> implements CustomDocumentProvider, Disposable {
@@ -980,7 +980,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     flight.abort.abort()
     if (flight.mode === 'refresh' && view.status === 'ready') {
       this.setView(id, { ...view, refreshing: false })
-      this.o.notifications?.notify({ severity: 'info', message: 'Refresh cancelled — no BigQuery bytes were billed.' })
+      this.o.notifications?.notify({ severity: 'info', message: 'Refresh canceled — no BigQuery bytes were billed.' })
       return
     }
     const leftCandidate = flight.swapped ? initialRight : initialLeft

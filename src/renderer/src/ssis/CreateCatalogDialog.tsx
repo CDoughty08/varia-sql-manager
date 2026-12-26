@@ -47,7 +47,7 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
   const { ssisCatalog } = useWorkbench()
   const [password, setPassword] = useState('')
   const [retyped, setRetyped] = useState('')
-  const form = useRef<HTMLFormElement>(null)
+  const form = useRef<HTMLFormElement>(null), passwordField = useRef<HTMLInputElement>(null), retypeField = useRef<HTMLInputElement>(null)
   useEffect(() => { form.current?.focus() }, [])
   const executing = open.phase === 'executing'
   const editable = open.phase === 'ready' || open.phase === 'failed' || open.phase === 'stopped'
@@ -57,11 +57,21 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
     trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!executing) close() }
   }
+  const submit = () => {
+    if (!fields) return
+    void ssisCatalog.create(password, retyped)
+    // Every refusal goes back to the field it is about, also when OK says the same thing again.
+    const refused = ssisCatalog.current?.problemField
+    const field = refused === 'retype' ? retypeField.current : refused === 'password' ? passwordField.current : null
+    field?.focus()
+    field?.select()
+  }
   const status = open.phase === 'loading' ? 'Reading the server…' : executing ? (open.stopping ? `Stopping… A restore that has started gets up to ${ssisLimits.restoreStopMs / 1000} s more to end; then Create Catalog removes what it created.` : 'Creating the catalog…') : ''
   const steps = open.steps ?? []
-  const describedBy = open.problem ? 'create-catalog-problem' : undefined
+  const invalid = (field: OpenCreateCatalog['problemField']) => open.problemField === field ? { 'aria-invalid': true, 'aria-describedby': 'create-catalog-problem' } : {}
+  const outcome = open.error && <p className={'connect-error create-catalog-outcome' + (open.phase === 'stopped' ? ' info' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>{open.error.message}</p>
   return <div className="modal-backdrop"><form ref={form} className="connection-modal create-catalog-dialog" role="dialog" aria-modal="true" aria-labelledby="create-catalog-title" noValidate tabIndex={-1}
-    onSubmit={event => { event.preventDefault(); if (fields) void ssisCatalog.create(password, retyped) }} onKeyDown={keyDown}>
+    onSubmit={event => { event.preventDefault(); submit() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="create-catalog-title">Create Catalog</h2>
       <button type="button" className="icon-button" aria-label="Close Create Catalog" disabled={executing} onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll">
@@ -81,11 +91,11 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
           <div className="property-row"><label htmlFor="create-catalog-name">Name of the catalog database</label><input id="create-catalog-name" type="text" readOnly value={open.setup.catalog} /></div>
           <p className="field-note">The catalog protects data using encryption. A key is needed for this encryption. Enter a password to protect the encryption key, and save the password in a secure location.</p>
           <div className="property-row"><label htmlFor="create-catalog-password">Password</label>
-            <input id="create-catalog-password" type="password" autoComplete="new-password" spellCheck={false} maxLength={ssisLimits.catalogPassword} value={password}
-              aria-describedby={describedBy} onChange={event => setPassword(event.target.value)} /></div>
+            <input ref={passwordField} id="create-catalog-password" type="password" autoComplete="new-password" spellCheck={false} maxLength={ssisLimits.catalogPassword} value={password}
+              {...invalid('password')} onChange={event => { setPassword(event.target.value); ssisCatalog.clearProblem() }} /></div>
           <div className="property-row"><label htmlFor="create-catalog-retype">Retype Password</label>
-            <input id="create-catalog-retype" type="password" autoComplete="new-password" spellCheck={false} maxLength={ssisLimits.catalogPassword} value={retyped}
-              aria-describedby={describedBy} onChange={event => setRetyped(event.target.value)} /></div>
+            <input ref={retypeField} id="create-catalog-retype" type="password" autoComplete="new-password" spellCheck={false} maxLength={ssisLimits.catalogPassword} value={retyped}
+              {...invalid('retype')} onChange={event => { setRetyped(event.target.value); ssisCatalog.clearProblem() }} /></div>
           <p className="field-note">You can manage the encryption key by creating a backup. If you migrate or move the Integration Services catalog to another SQL Server instance, you can restore the key to regain access to encrypted content.</p>
         </fieldset>
         <section className="property-section create-catalog-plan" aria-labelledby="create-catalog-plan">
@@ -98,14 +108,17 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
           </dl>
         </section>
       </>}
-      {executing && <p className="field-note create-catalog-status" role="status"><Icon name="loading" className="object-dialog-spinner" /> {status}</p>}
-      {open.problem && <p className="connect-error" id="create-catalog-problem" role="alert">{open.problem}</p>}
-      {open.error && <p className={'connect-error' + (open.phase === 'stopped' ? ' info' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>{open.error.message}</p>}
+      {!open.setup && outcome}
     </div>
+    {/* Outside the scroll and in a dialog of one height, so a long answer is in view and moves neither the fields nor OK. */}
+    {open.setup && outcome}
     {/* A window close or Restart refused while Create Catalog runs: the dialog covers the command banner, so it says why
         here, outside the scroll, above Stop. */}
-    {executing && open.refusal && <p className="connect-error create-catalog-refusal" role="alert">{open.refusal}</p>}
-    <DialogFooter trailing={<>
+    {executing && open.refusal && <p className="connect-error create-catalog-outcome" role="alert">{open.refusal}</p>}
+    <DialogFooter status={<span className="create-catalog-status">
+      {executing && <span role="status"><Icon name="loading" className="object-dialog-spinner" /><span>{status}</span></span>}
+      {open.problem && <span id="create-catalog-problem" className="create-catalog-problem" role="alert">{open.problem}</span>}
+    </span>} trailing={<>
       <button className="primary" type="submit" disabled={!fields}>OK</button>
       {executing ? <button type="button" disabled={open.stopping} onClick={() => ssisCatalog.stop()}>Stop</button>
         : <button type="button" onClick={close}>{open.phase === 'disconnected' ? 'Close' : 'Cancel'}</button>}

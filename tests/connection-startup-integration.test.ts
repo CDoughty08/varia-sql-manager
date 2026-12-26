@@ -129,6 +129,39 @@ describe('workbench startup connection owner', () => {
     } finally { value.dispose() }
   })
 
+  it.each(['the automatic pass', 'Reconnect All', 'Reconnect All onto an equal server', 'Connect Folder'] as const)('brings open pages back with the server only when the user asks: %s', async by => {
+    const record = target()
+    // Main may prove the server is another one Explorer already has: its pages move there.
+    const equal = by === 'Reconnect All onto an equal server' ? id(2) : undefined
+    const value = fixture(equal ? [{ ...record, id: equal, resumeWanted: false }] : [])
+    try {
+      value.api.push(readyBackend(1))
+      const authentication = { principal: record.expectedPrincipal!, credential: record.credential }
+      const attempt = value.connections.beginConnect(connectionOptions, 1, record.id)!
+      value.connections.accept({ id: id(40), targetId: record.id, generation: 1, server: 'server.example', database: 'master', serverVersion: '17', authentication }, connectionOptions, record.id, authentication, attempt)
+      const monitor = value.activity.open(id(40)), store = value.queryStore.open(id(40), 'Sales'), deadlocks = value.deadlocks.open(id(40))
+      value.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'exit', connections: 1, queries: 0 } })
+      value.api.push(readyBackend(2))
+      expect(value.queryStore.getSnapshot().documents[store]).toMatchObject({ connectionId: id(40), disconnected: true })
+      value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: equal ?? context!.targetId, generation: 2, server: 'server.example', database: 'master', serverVersion: '17', authentication } }))
+      const moves = new Set<string | undefined>()
+      value.documents.subscribe(() => { moves.add(value.documents.get(store)?.connectionId) })
+      if (by === 'the automatic pass') { await value.settings.load(); value.ready.resolve(); await Promise.resolve() } else if (by !== 'Connect Folder') expect(value.binding.scheduler.reconnectAll(2)).toBe(1)
+      else expect(value.binding.scheduler.reconnectTargets(2, [record.id])).toBe(1)
+      await value.binding.scheduler.whenIdle()
+      expect(value.api.connect).toHaveBeenCalledTimes(1)
+      const back = by !== 'the automatic pass'
+      for (const [page, name] of [[monitor, 'Activity Monitor'], [store, 'Query Store'], [deadlocks, 'Recent Deadlocks']] as const) expect(value.documents.get(page)?.connectionId === id(50), name).toBe(back)
+      if (equal) expect(value.documents.get(monitor)?.targetId).toBe(equal)
+      // In one step: a page left without a connection on the way would clear what it shows.
+      if (back) expect([...moves].filter(connectionId => connectionId !== id(40))).toEqual([id(50)])
+      expect(value.queryStore.getSnapshot().documents[store]).toMatchObject(back ? { connectionId: id(50), disconnected: false } : { connectionId: id(40), disconnected: true })
+      expect(value.deadlocks.get(deadlocks)?.connectionId).toBe(back ? id(50) : id(40))
+      // Opening the page again shows the one that came back, not a second beside it.
+      if (back) expect([value.activity.open(id(50)), value.queryStore.open(id(50), 'Sales'), value.deadlocks.open(id(50))]).toEqual([monitor, store, deadlocks])
+    } finally { value.dispose() }
+  })
+
   it('fails closed for unreadable settings while leaving manual connection readiness independent', async () => {
     const value = fixture()
     try {
@@ -181,7 +214,7 @@ describe('workbench startup connection owner', () => {
       const paused = value.binding.scheduler.beginManual()
       let settled = false
       const active = value.binding.scheduler.whenActiveSettled().then(() => { settled = true })
-      reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+      reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
       await Promise.resolve()
       await Promise.resolve()
       expect(value.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
@@ -194,7 +227,7 @@ describe('workbench startup connection owner', () => {
       await value.binding.scheduler.whenIdle()
       expect(value.api.connect).toHaveBeenCalledTimes(2)
       expect(value.api.execute).not.toHaveBeenCalled()
-    } finally { reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }); drained.resolve({ ok: true, value: { cancelled: 1 } }); value.dispose() }
+    } finally { reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); drained.resolve({ ok: true, value: { cancelled: 1 } }); value.dispose() }
   })
 
   it('defers receipts and queued servers across a busy document task, then attaches every wanted query once', async () => {
@@ -290,7 +323,7 @@ describe('workbench startup connection owner', () => {
       await value.binding.scheduler.whenIdle()
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       expect(value.api.acceptConnectionRequest).not.toHaveBeenCalled()
-    } finally { reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }); value.dispose() }
+    } finally { reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); value.dispose() }
   })
 
   it.each([false, true])('redirects accepted startup work to its canonical target while busy, respecting source removal=%s', async removeSource => {
@@ -397,6 +430,6 @@ describe('workbench startup connection owner', () => {
       expect(value.documents.get(wanted[1])?.connectionId).toBe(id(52))
       expect(value.documents.get(wanted[2])?.connectionId).toBe(id(53))
       expect(value.api.execute).not.toHaveBeenCalled()
-    } finally { first.resolve({ ok: false, error: 'Cancelled.' }); second.resolve({ ok: false, error: 'Cancelled.' }); value.dispose() }
+    } finally { first.resolve({ ok: false, error: 'Canceled.' }); second.resolve({ ok: false, error: 'Canceled.' }); value.dispose() }
   })
 })

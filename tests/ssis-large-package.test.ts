@@ -18,6 +18,9 @@ import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/c
 import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
+import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
+import { ssisNotSavedMessage } from '../src/shared/ssis-studio/package-files'
 import type { SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
 
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
@@ -32,6 +35,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
     zoomToFit() {}
     update() {}
     updateDataFlow() {}
+    setRunActive() {}
     setColors() {}
     setSurface() {}
     dispose() {}
@@ -331,7 +335,42 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     await act(async () => { root.unmount() })
   })
 
-  it('shows Retry and Copy Diagnostics actions on DataFlowView load failure and recovers on Retry', async () => {
+  it('says a native editor save the user declined did not happen, and shows listed connections while another project loads', async () => {
+    const pkgId = '55555555-5555-4555-8555-555555555555', taskId = '{66666666-6666-4666-8666-666666666666}'
+    const { executables: [first], layout } = buildDeepPackageGraph(1)
+    const graph = {
+      packageId: pkgId, packageName: 'Taco', relativePath: 'Taco.dtsx', dtsId: `{${pkgId}}`, refId: 'Package', protectionLevel: 'DontSaveSensitive',
+      packageProperties: { objectName: 'Taco', dtsId: `{${pkgId}}`, protectionLevel: 'DontSaveSensitive', delayValidation: false, disableEventHandlers: false, propertyExpressions: [] },
+      executables: [{ ...first!, id: taskId, dtsId: taskId, refId: 'Package\\Run', objectName: 'Run', kind: 'ExecuteSql', isContainer: false, executables: [] }], precedenceConstraints: [], eventHandlers: [], layout
+    } as SsisPackageGraphDto
+    const snapshot = {
+      workspace: { kind: 'standalone', name: 'Taco.dtsx', displayLocation: 'Taco.dtsx', trusted: true, projects: [], hostState: { supported: true, status: 'standby' } },
+      packageReloadSeqByPackage: {}, extensions: null, extensionsTargetKey: null, extensionsLoading: false, extensionsError: '', winFormsSession: null, executionsByPackage: {},
+      attachedViewersByPackage: {}, liveViewersByPackage: {}, diagnosticsByPackage: {}, executionTargets: { selectedTargetId: 'auto', targets: [] }, perfByPackage: {}, heatMapEnabledByPackage: {},
+      portabilityByPackage: {}, sharedScripts: [], blueprints: [], connectionsByProject: { [pkgId]: [] }, connectionsLoading: true, testResults: {}, testingConnectionIds: [], busy: false
+    }
+    const openWinFormsEditor = vi.fn(async () => ({ supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: { answer: 'cancel' } }))
+    const studio: Record<string, unknown> = { getSnapshot: () => snapshot, subscribe: () => () => {}, loadPackageGraph: async () => graph, openWinFormsEditor, registerActiveDocumentSaveHandler: () => () => {} }
+    const theme = { active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }, connections: readonly never[] = [], panes = {}
+    const notify = vi.fn(), subscribe = () => () => {}
+    const workbench = {
+      platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify, dismissByKey: vi.fn() }, theme: { getSnapshot: () => theme, subscribe }, connections: { getSnapshot: () => connections, subscribe },
+      gestures: { getSnapshot: () => panes, subscribe, onGesture: subscribe }, menuTargets: { register: subscribe }, ssisPanes: { getSnapshot: () => panes, subscribe, location: () => 'grid' },
+      ssisDocuments: { properties: new SsisPropertiesStore(), columnLineage: new ColumnLineageStore() },
+      ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
+    } as unknown as Workbench
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(PackageDesignerTab, { packageId: pkgId, packageName: 'Taco.dtsx' }) })) })
+    expect(container.querySelector('.ssis-conn-tray-empty')?.textContent).not.toContain('Loading')
+
+    await act(async () => { getSsisCanvasController()!.openWinFormsEditor!(taskId); await vi.waitFor(() => expect(openWinFormsEditor).toHaveBeenCalled()) })
+    expect(notify.mock.calls).toEqual([[expect.objectContaining({ severity: 'info', message: ssisNotSavedMessage })]])
+    await act(async () => { root.unmount() })
+  })
+
+  it.each([false, true])('shows Retry and Copy Diagnostics actions on DataFlowView load failure, recovers on Retry and saves against the version it loaded (session store: %s)', async keptInStore => {
     const pkgId = '33333333-3333-4333-8333-333333333333'
     const taskId = '{44444444-4444-4444-8444-444444444444}'
     const dfExec: SsisExecutableDto = {
@@ -392,13 +431,15 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       hasCycles: false,
       cycleComponentIds: [],
       layout: pkgGraph.layout,
-      taskLayout: { nodes: {}, annotations: [] }
+      taskLayout: { nodes: {}, annotations: [] },
+      fileSha256: 'a'.repeat(64)
     }
 
     const loadDfError = Object.assign(new Error('The SSIS Studio backend operation failed.'), { code: 'BACKEND_ERROR' })
     const loadDataFlow = vi.fn<() => Promise<SsisDataFlowGraphDto>>()
       .mockRejectedValueOnce(loadDfError)
       .mockResolvedValueOnce(okDf)
+    const saveDataFlow = vi.fn(async () => ({ saved: true, layoutSaved: true, componentCount: 0, dataFlow: { ...okDf, fileSha256: 'b'.repeat(64) } }))
     const executeCommand = vi.fn().mockResolvedValue(true)
 
     const ssisSnapshot = {
@@ -435,6 +476,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       getSnapshot: () => ssisSnapshot,
       subscribe: () => () => {},
       loadDataFlow,
+      saveDataFlow,
       markDocumentClean: vi.fn(),
       markDocumentDirty: vi.fn(),
       registerActiveDocumentSaveHandler: vi.fn(() => () => {})
@@ -444,6 +486,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
         return vi.fn().mockResolvedValue(undefined)
       }
     })
+    const packages = keptInStore ? new PackageDesignerSessionStore(ssisProxy as never) : undefined
     const workbench = {
       platform: 'win32',
       commands: { execute: executeCommand },
@@ -458,7 +501,8 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       },
       ssisDocuments: {
         properties: new SsisPropertiesStore(),
-        columnLineage: new ColumnLineageStore()
+        columnLineage: new ColumnLineageStore(),
+        packages
       },
       ssisStudio: ssisProxy
     } as unknown as Workbench
@@ -475,6 +519,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
           dataFlowTasks: [dfExec],
           activeTaskId: taskId,
           onSelectTask: vi.fn(),
+          getAuthoritativeSidecar: () => pkgGraph.layout,
           onSidecarLayoutUpdated: vi.fn()
         })
       }))
@@ -507,6 +552,10 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     })
     expect(loadDataFlow).toHaveBeenCalledTimes(2)
     expect(container.querySelector('.ssis-canvas-fallback.is-error')).toBeNull()
+
+    // A save with nothing to compare would replace another program's changes unasked.
+    await act(async () => { getSsisCanvasController()!.save!(); await vi.waitFor(() => expect(saveDataFlow).toHaveBeenCalled()) })
+    expect(saveDataFlow).toHaveBeenCalledWith(expect.objectContaining({ taskId, baseSha256: 'a'.repeat(64) }))
 
     await act(async () => { root.unmount() })
   })

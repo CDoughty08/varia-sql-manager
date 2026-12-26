@@ -12,7 +12,7 @@ queries are data in `src/shared/scripting/catalog.ts`; the backend embeds the sa
 DDL verbs run SMO's Scripter with the listed flag (every other verb flag is off); DML and EXECUTE verbs are SSMS's
 templates, built from one catalog query. SELECT To always includes a scalar function's schema, which SQL Server
 requires in an expression. EXECUTE To names its return code `@RC`, or `@RC1`, `@RC2` and on when a
-parameter has, or under some collation could have, that name (a name built to clash with every one leaves it out). A verb a kind does not support is shown greyed (○) or not offered (–).
+parameter has, or under some collation could have, that name (a name built to clash with every one leaves it out). A verb a kind does not support is shown grayed (○) or not offered (–).
 
 | Verb | Submenu | Mnemonic | Group | Produced by |
 | --- | --- | --- | --- | --- |
@@ -45,12 +45,15 @@ Modify is ALTER To › New Query Editor Window for the kinds marked Mod below.
 A document's Script drawer (the document frame) offers the same destinations as buttons with the same icons, named in the
 last column; each takes the whole script, not the preview.
 
-A request that takes longer than 300 ms shows in the status bar with Cancel (also Object Explorer: Cancel
-Scripting in the palette). At most 4 run at once; a cancelled request, or one whose server disconnects, opens nothing.
+A request that takes longer than 300 ms shows in the status bar with a spinner and Cancel (also Object
+Explorer: Cancel Scripting in the palette), after the connection's text in SQL Workbench and in SSIS Studio. At most 4 run
+at once; a canceled request, or one whose server disconnects, opens nothing.
+A script that comes with warnings, such as parts left out because the login cannot see them, shows them whole in a
+notification that stays until it is dismissed (a long one scrolls); a new warning for the same object replaces it.
 
 ## Object kinds
 
-✓ enabled, ○ shown greyed, – not offered. Columns: C = CREATE, A = ALTER, CoA = CREATE OR ALTER, D = DROP, DC = DROP And
+✓ enabled, ○ shown grayed, – not offered. Columns: C = CREATE, A = ALTER, CoA = CREATE OR ALTER, D = DROP, DC = DROP And
 CREATE, S = SELECT, I = INSERT, U = UPDATE, Del = DELETE, E = EXECUTE, Mod = Modify (ALTER in a new query window).
 
 | Kind | Subtypes | Title | C | A | CoA | D | DC | S | I | U | Del | E | Mod | SMO URN | Preflight |
@@ -187,9 +190,9 @@ invalid one is renamed to `scripting-options.json.invalid-<uuid>.json`, and the 
 | # | Option | Key | Default | Description | SMO |
 | --- | --- | --- | --- | --- | --- |
 | 33 | Match script settings to source | `matchSourceSettings` | True | Scripts for the version, edition and engine type of the object's server. Turn it off to choose them below. | True: `TargetServerVersion`, `TargetDatabaseEngineEdition` and `TargetDatabaseEngineType` follow the server |
-| 34 | Script for database engine edition | `targetEngineEdition` | Microsoft SQL Server Enterprise Edition | The database engine edition the script is for. Used when Match script settings to source is False. Values: `personal` Microsoft SQL Server Personal Edition; `standard` Microsoft SQL Server Standard Edition; `enterprise` Microsoft SQL Server Enterprise Edition; `express` Microsoft SQL Server Express Edition. | `TargetDatabaseEngineEdition` |
-| 35 | Script for database engine type | `targetEngineType` | Stand-alone instance | The database engine type the script is for. Used when Match script settings to source is False. Values: `standalone` Stand-alone instance. | `TargetDatabaseEngineType` |
-| 36 | Script for server version | `targetServerVersion` | SQL Server 2022 | The SQL Server version the script is for; features it lacks cannot be scripted. Used when Match script settings to source is False. Values: `130` SQL Server 2016; `140` SQL Server 2017; `150` SQL Server 2019; `160` SQL Server 2022; `170` SQL Server 2025. | `TargetServerVersion = Version<value>` |
+| 34 | Script for database engine edition | `targetEngineEdition` | Microsoft SQL Server Enterprise Edition | The database engine edition the script is for. Used when Match script settings to source is off. Values: `personal` Microsoft SQL Server Personal Edition; `standard` Microsoft SQL Server Standard Edition; `enterprise` Microsoft SQL Server Enterprise Edition; `express` Microsoft SQL Server Express Edition. | `TargetDatabaseEngineEdition` |
+| 35 | Script for database engine type | `targetEngineType` | Stand-alone instance | The database engine type the script is for. Used when Match script settings to source is off. Values: `standalone` Stand-alone instance. | `TargetDatabaseEngineType` |
+| 36 | Script for server version | `targetServerVersion` | SQL Server 2022 | The SQL Server version the script is for; features it lacks cannot be scripted. Used when Match script settings to source is off. Values: `130` SQL Server 2016; `140` SQL Server 2017; `150` SQL Server 2019; `160` SQL Server 2022; `170` SQL Server 2025. | `TargetServerVersion = Version<value>` |
 
 ## Errors
 
@@ -236,13 +239,12 @@ Failures come back as values in the result. Retryable ones can succeed when trie
 | `gatePerConnection` | 2 | Requests scripting at once per server |
 | `gateTotal` | 4 | Requests scripting at once in total |
 | `registered` | 256 | Requests the backend tracks; more fail with `BUSY` |
-| `tombstones` | 256 | Cancelled request ids remembered for requests that have not arrived yet |
-| `tombstoneMs` | 60,000 | How long a cancelled request id is remembered, in ms |
+| `tombstones` | 256 | Canceled request ids remembered for requests that have not arrived yet |
+| `tombstoneMs` | 60,000 | How long a canceled request id is remembered, in ms |
 | `cancelIds` | 64 | Request ids per cancellation |
 | `rendererJobs` | 4 | Scripting operations a window runs at once |
 | `statusDelayMs` | 300 | Delay before the status bar shows a running script, in ms |
 | `noticeMs` | 4,000 | How long a notice stays in the status bar, in ms |
-| `warningNoticeMs` | 8,000 | How long a warning notice stays, in ms |
 | `warnings` | 8 | Warnings per result |
 | `warningChars` | 512 | Characters in a warning |
 | `messageChars` | 2,048 | Characters in an error message |

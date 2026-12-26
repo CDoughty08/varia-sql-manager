@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectRequest, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
+import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectFollowUp, planConnectRequest, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
 import EnvironmentTag from '../src/renderer/src/EnvironmentTag'
 import { advancedDefaults, advancedToStore, connectionDefaults } from '../src/shared/connections'
 import { connectionPresets } from '../src/shared/theme/connection-colors'
@@ -64,6 +64,41 @@ describe('Connect dialog v2 form', () => {
     expect(rowTitle({ displayName: 'Production Finance Reporting Cluster Primary', server: 'prod-sql-01', database: 'FinanceDW' })).toBe('Production Finance Reporting Cluster Primary\nprod-sql-01 · FinanceDW')
     expect(rowTitle({ displayName: '', server: 'localhost', database: '' })).toBe('localhost')
   })
+  it('keeps a line for each note and room for the scroll bar, so neither moves a field', () => {
+    expect(valueOf('.connect-dialog .connect-note-row', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1))')
+    expect(valueOf('.connect-folder-note', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6)')
+    expect(valueOf('.connect-form-scroll', 'scrollbar-gutter')).toBe('stable')
+    // The account line's icon stays beside its first line rather than taking one of its own.
+    expect([valueOf('.bq-account .field-note', 'flex-wrap'), valueOf('.bq-account .field-note', 'align-items')]).toEqual([undefined, 'flex-start'])
+    expect([valueOf('.bq-account .field-note > [data-icon]', 'flex'), valueOf('.bq-account .field-note > [data-icon]', 'height')]).toEqual(['none', 'calc(var(--varia-size-xs) * 1.6)'])
+    // A folder's name keeps its line: why it was refused goes on the next one.
+    expect(['.connect-folder-form', '.connect-folder-rename'].map(form => valueOf(form, 'flex-wrap'))).toEqual(['wrap', 'wrap'])
+    // Every note a line can show is stacked there unseen, so the line is as tall as the tallest in a narrow form too.
+    expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > :where(span), .connect-note-space > :where(p), .connect-note-space > :where(div)', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([valueOf('.connect-note-space > [data-note]::before', 'content'), valueOf('.connect-note-space > [data-note]::before', 'visibility')]).toEqual(['attr(data-note)', 'hidden'])
+    // One drawn with an icon or as a pill takes as much more there as it does when shown.
+    expect(valueOf('.connect-note-space > [data-drawn="icon"]', 'padding-inline-start')).toBe('calc(16px + var(--varia-space-1))')
+    expect([valueOf('.connect-note-space > [data-drawn="pill"]', 'padding'), valueOf('.connect-note-space > [data-drawn="pill"]', 'font-weight')]).toEqual(['2px 8px 2px 29px', valueOf('.connect-pw-saved', 'font-weight')])
+    expect([valueOf('.connect-pw-saved', 'padding'), valueOf('.connect-pw-saved', 'gap')]).toEqual(['2px 8px', '5px'])
+    // Stacked, the form does not scroll itself: it has the whole side padding again.
+    const side = 'var(--varia-space-4)'
+    expect(valueOf('.connect-form-scroll', 'padding')).toBe(`var(--varia-space-3) calc(${side} - 8px) var(--varia-space-3) ${side}`)
+    expect([valueOf('.connection-modal.connect-dialog.is-stacked .connect-form-scroll', 'padding-inline-end'), valueOf('.connect-form-scroll', 'padding-inline-end', ['@media (max-width: 720px)'])]).toEqual([side, side])
+  })
+  it('gives the header actions a line of their own by the form\'s width, never by which buttons they are', () => {
+    expect(valueOf('.connect-form-header', 'container')).toBe('connect-form-header / inline-size')
+    expect(valueOf('.connect-header-actions', 'flex-basis', ['@container connect-form-header (width < 500px)'])).toBe('100%')
+  })
+  it('scrolls the password panel\'s buttons into view with the panel\'s own edge below them', () => {
+    expect(valueOf('.connect-change-password-actions', 'scroll-margin-bottom')).toBe('calc(var(--varia-space-3) + 1px)')
+    expect(valueOf('.connect-change-password', 'padding')).toBe('var(--varia-space-3)')
+  })
+  it('gives every warning note the warning color, its icon on the first line', () => {
+    expect(valueOf('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
+    const note = '.field-note:is([data-tone="warning"], [data-tone="error"]):has(> [data-icon])', icon = '.field-note:is([data-tone="warning"], [data-tone="error"]) > [data-icon]'
+    expect([valueOf(note, 'display'), valueOf(note, 'align-items'), valueOf(note, 'gap')]).toEqual(['flex', 'flex-start', 'var(--varia-space-1)'])
+    expect([valueOf(icon, 'flex'), valueOf(icon, 'height')]).toEqual(['none', 'calc(var(--varia-size-xs) * 1.6)'])
+  })
   it('keeps one bounded two-pane size, stacking the panes in a narrow window', () => {
     expect(valueOf('.connection-modal.connect-dialog', 'width')).toBe('min(900px, calc(100vw - 40px))')
     expect(valueOf('.connection-modal.connect-dialog', 'height')).toBe('min(730px, calc(100vh - 40px))')
@@ -105,7 +140,7 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-actions', 'grid-column', stacked)).toBe('1')
     // The rows draw their focus ring inside, which the scrolling list would clip, and Browse's Refresh stays beside the
     // source select rather than wrapping under it as a lone, borderless word.
-    expect(valueOf('.connect-sources-pane .connection-choice:focus-visible, .connect-sources-pane .discovered-server:focus-visible', 'outline-offset')).toBe('-2px')
+    expect(valueOf('.connect-sources-pane :is(.connection-choice, .discovered-server, summary):focus-visible', 'outline-offset')).toBe('-2px')
     expect(valueOf('.ui-field:focus-visible, .ui-button:focus-visible', 'outline-offset')).toBe('calc(-1 * var(--varia-space-0))')
     expect(valueOf('.connect-sources-pane .browse-toolbar', 'flex-wrap')).toBeUndefined()
     expect(valueOf('.connect-sources-pane .browse-toolbar select', 'min-width')).toBe('0')
@@ -224,6 +259,9 @@ describe('Connect dialog v2 form', () => {
     expect(planConnectRequest(false, false, 1, { kind: 'monitor' }, blank)).toMatchObject({ action: 'open', options: blank, pendingMonitor: true })
     // Already open + plain Connect button: raises only, never clearing reconnecting or pendingExecute.
     expect(planConnectRequest(true, false, 2, { kind: 'open' }, blank)).toEqual({ action: 'raise' })
+    // Reconnect from the backend's notice leaves the focus with the document, through a dialog opened for it or one already open.
+    expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'open', keepFocus: true })
+    expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true } })
     // Already open + F5 on another tab: emits an incoming request so App waits for ConnectDialog to accept it.
     expect(planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: 'tab-b', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off' }, blank)).toEqual({
       action: 'incoming',
@@ -240,6 +278,19 @@ describe('Connect dialog v2 form', () => {
     expect(busyRequestNotice('execute')).toContain('run the query again')
     expect(busyRequestNotice('monitor')).toContain('open Activity Monitor again')
     expect(busyRequestNotice('reconnect')).toContain('select Reconnect again')
+  })
+  it('opens the SQL SSIS Studio handed over whatever dialog is open, and leaves a dialog that waited for the server to go on', () => {
+    const connection = { id: 'new', targetId: 'target-a' }, plan = (changes: Partial<Parameters<typeof planConnectFollowUp>[0]> = {}) => planConnectFollowUp({ workspace: 'sql', bridge: false, reused: false, connection, ...changes })
+    const elsewhere = { connectionId: 'other', targetId: 'target-b' }, resumed = { connectionId: 'new', targetId: 'target-a' }, waiting = { connectionId: 'lost', targetId: 'target-a' }
+    expect(plan()).toEqual({ focusExplorer: true, document: 'query' })
+    expect(plan({ reused: true })).toEqual({ focusExplorer: true })
+    // A dialog on another server only keeps the focus.
+    expect(plan({ dialog: elsewhere })).toEqual({ focusExplorer: false, document: 'query' })
+    expect(plan({ dialog: { connectionId: 'other' }, connection: { id: 'new' } })).toEqual({ focusExplorer: false, document: 'query' })
+    for (const dialog of [resumed, waiting]) expect(plan({ dialog })).toEqual({ focusExplorer: false })
+    for (const dialog of [elsewhere, resumed, waiting]) for (const workspace of ['sql', 'ssis'] as const) expect(plan({ bridge: true, workspace, dialog })).toEqual({ focusExplorer: false, document: 'bridge' })
+    expect(plan({ bridge: true, reused: true })).toEqual({ focusExplorer: true, document: 'bridge' })
+    expect(plan({ workspace: 'ssis' })).toEqual({ focusExplorer: false })
   })
   it('validates SQL Server Advanced numeric fields before they can enter options', () => {
     expect(validateSqlAdvancedNumber('commandTimeout', '')).toEqual({ ok: true, value: undefined })

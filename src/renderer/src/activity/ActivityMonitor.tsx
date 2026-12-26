@@ -11,31 +11,38 @@ import type { LiveProbeId } from '../../../shared/live/catalog'
 import { chartSeriesColors } from '../../../shared/theme/charts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
+import { onScrollbarSize, scrollbarSize } from '../grid/scrollbar'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
-import { formatInterval } from '../kit/format'
+import { useFocusLost } from '../kit/focus-lost'
+import { formatInterval, staleLabel } from '../kit/format'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
+import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import Tile from '../kit/Tile'
 import { ChartLink, type ChartSeries, type ChartSource } from '../live/ChartView'
-import { LiveChart } from '../live/LiveChart'
+import { ChartTableToggle, LiveChart } from '../live/LiveChart'
 import type { LiveHandle, LiveSnapshot } from '../live/LiveService'
 import { scaledRing, type RingReader } from '../live/ring'
 import { freshness, pillStatus } from '../live/status'
-import { splitLimits, type MonitorState, type PaneSlot } from './ActivityMonitorService'
+import { paneFloor, probeSettings, splitLimits, splitRange, stackedPanes, type MonitorState, type PaneSlot } from './ActivityMonitorService'
+import TabLabel from '../kit/TabLabel'
 import { tileName } from '../kit/Tile'
 import ProcessesPane from './panes/ProcessesPane'
 import { FileIoPane, WaitsPane } from './panes/ResourcePanes'
 import SessionTablePane from './panes/SessionTablePanes'
 import SessionDetails from './SessionDetails'
-import { KillConfirm, KillReportBanner } from './KillConfirm'
+import { skipCovered } from './covered-focus'
+import { BufferPoolConfirm } from './BufferPoolConfirm'
+import { KillConfirm } from './KillConfirm'
 import RecentQueriesPane from './panes/RecentQueriesPane'
 import TempDbMemoryPane from './panes/TempDbMemoryPane'
+import ScrollStrip from '../kit/ScrollStrip'
 import { followPointerDrag } from '../kit/pointer-drag'
-import { chartScaleOf, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type TileReading } from './tiles'
+import { chartScaleOf, gridRows, lateNote, lateProbes, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type LateProbe, type TileReading } from './tiles'
 
 const noHandle = { subscribe: () => () => {}, getSnapshot: () => undefined }
 const activitySettingKeys: readonly string[] = [
@@ -45,17 +52,41 @@ const activitySettingKeys: readonly string[] = [
 ]
 /** Where the panes sit side by side: below it they stack (D-am §3.2). */
 export const sideBySideWidth = 1400
-/** Each stacked pane's least height in split view, so the split never squeezes both panes into one pane's room. */
-export const paneFloor = 200
-/** The splitter's thickness (styles.css .activity-splitter). */
-const splitterSize = 6
 
 /** Leaf status badge so its 1 s clock updates freshness without re-rendering ActivityMonitor or its charts. */
-function ActivityStateBadge({ snapshot }: { readonly snapshot: LiveSnapshot }) {
+function ActivityStateBadge({ documentId, snapshot, shown }: { readonly documentId: string; readonly snapshot: LiveSnapshot; readonly shown: readonly LiveProbeId[] }) {
   const now = useTicker(true)
-  const fresh = freshness(snapshot, now), pill = pillStatus(snapshot)
+  const fresh = freshness(snapshot, now, shown), pill = pillStatus(snapshot), late = fresh.stale ? lateProbes(snapshot, shown) : []
+  // The permission banner says the overview's reason aloud itself.
+  const spoken = monitorNotice(snapshot)?.kind === 'permission' ? late.filter(probe => probe.id !== overviewProbe) : late
   if (!pill) return null
-  return <><LivePill {...pill} /><StaleBadge updatedAt={fresh.updatedAt} stale={fresh.stale} now={now} /></>
+  return <span className="activity-state">
+    <LivePill {...pill} />
+    {fresh.stale ? <StaleChip documentId={documentId} label={staleLabel(fresh.stale.since, now)} late={late} status={snapshot.status} /> : <StaleBadge updatedAt={fresh.updatedAt} now={now} />}
+    {/* Read once, as the reason changes: the chip's own words are a time. */}
+    <span className="visually-hidden" role="status">{spoken.map(probe => `${probe.title}: ${probe.message}`).join(' ')}</span>
+  </span>
+}
+
+/** "Stale since 22:44:03", which opens why: a failed sample moves nothing on the page. It goes by itself once a sample succeeds. */
+function StaleChip({ documentId, label, late, status }: { readonly documentId: string; readonly label: string; readonly late: readonly LateProbe[]; readonly status: LiveSnapshot['status'] }) {
+  const { activity } = useWorkbench()
+  const [open, setOpen] = useState(false)
+  const chip = useFocusLost<HTMLSpanElement>(() => activity.focusView(documentId))
+  return <span ref={chip} className="activity-stale">
+    <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" autoFocusOnKeyboard tabCloses triggerClassName="stale-badge" triggerDataAttributes={{ 'data-stale': '' }}
+      triggerTitle="Show why the data is out of date" triggerContent={<><Icon name="warning" /><span>{label}</span></>}
+      popoverClassName="activity-stale-popover" popoverAriaLabel="Why the data is out of date">
+      <StaleReasons late={late} status={status} onFocusLost={() => activity.focusView(documentId)} />
+    </StateChipPopover>
+  </span>
+}
+function StaleReasons({ late, status, onFocusLost }: { readonly late: readonly LateProbe[]; readonly status: LiveSnapshot['status']; readonly onFocusLost: () => void }) {
+  const box = useFocusLost<HTMLDivElement>(onFocusLost)
+  return <div ref={box}>
+    {late.map(probe => <InlineError key={probe.id} role="status" context={`Activity Monitor: ${probe.title}`} code={probe.code} message={`${probe.title}: ${probe.message}`} copy={!!probe.code} />)}
+    <p className="activity-note">{lateNote(late, status)}</p>
+  </div>
 }
 
 export default function ActivityMonitor({ documentId }: { readonly documentId: string }) {
@@ -73,24 +104,40 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   const handle = useMemo(() => activity.handle(documentId), [activity, documentId, state?.generation]) // eslint-disable-line react-hooks/exhaustive-deps
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noHandle.subscribe, handle?.getSnapshot ?? noHandle.getSnapshot)
   const link = useMemo(() => new ChartLink(), [handle])
+  const stopped = activity.stoppedReason(documentId), paused = state?.paused
   const verbs = useMemo(() => [
-    { command: 'activity.togglePause' as const, args: { tabId: documentId } },
-    { command: 'activity.refresh' as const, args: { tabId: documentId } },
+    { command: 'activity.togglePause' as const, args: { tabId: documentId }, reason: stopped },
+    { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
-  ] as const, [documentId])
+  ] as const, [documentId, stopped, paused])
+  // The way the last Tab went, for the focus it puts under the Details flyout: that one focus, and never a click's.
+  const tabbed = useRef<-1 | 0 | 1>(0)
   if (!state || !handle || !snapshot) return null
+  const shown = probeSettings(state).flatMap(({ probe, paused }) => paused ? [] : [probe])
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A dialog or popover opened from here is outside the page, though its keys bubble here.
+    const own = event.currentTarget.contains(event.target as Node)
+    tabbed.current = own && event.key === 'Tab' ? event.shiftKey ? -1 : 1 : 0
+    if (!own || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !state.details) return
+    event.preventDefault()
+    event.stopPropagation()
+    activity.closeDetails(documentId)
+  }
   const server = connection?.displayName || connection?.server || state.server
   const ring = handle.ring(overviewProbe)
   const readings = tileReadings(ring, settings)
   return <DocumentFrame id={`activity-${documentId}`} title="Activity Monitor" crumbs={[{ label: server, title: connection ? `${connection.server} · ${connection.serverVersion}` : state.server }]}
-    state={<ActivityStateBadge snapshot={snapshot} />}
-    tools={<HeaderTools state={state} snapshot={snapshot} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
-    // The Details flyout sits beside the monitor, which keeps sampling and stays usable (nonmodal).
-    body={<div className="document-body activity-layout">
+    state={<ActivityStateBadge documentId={documentId} snapshot={snapshot} shown={shown} />} onKeyDown={keyDown}
+    tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
+    // The Details flyout lies over the monitor's right side, so nothing under it changes size; the rest stays usable (nonmodal).
+    body={<div className="document-body activity-layout" onPointerDownCapture={() => { tabbed.current = 0 }} onFocus={event => {
+      const way = tabbed.current
+      tabbed.current = 0
+      if (state.details && way) skipCovered(event.target, event.currentTarget, way)
+    }}>
       <div className="document-content">
         <div className="activity-body">
           <Banner snapshot={snapshot} documentId={documentId} login={connection?.login} version={connection?.productVersion ?? connection?.serverVersion} edition={connection?.engineEdition} />
-          <KillReportBanner state={state} />
           <Tiles documentId={documentId} connectionId={tabConnectionId} server={server} state={state} handle={handle} readings={readings} snapshot={snapshot} />
           {state.expanded.length > 0 && <Charts count={state.expanded.length}>
             {state.expanded.map(index => <ExpandedChart key={index} index={index} handle={handle} state={state} link={link} />)}
@@ -99,17 +146,24 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
         </div>
       </div>
       {state.details && <SessionDetails monitorId={documentId} details={state.details} planBusy={!!state.planBusy} />}
+      {state.bufferPoolAsk && <BufferPoolConfirm monitorId={documentId} />}
       {state.kill && <KillConfirm monitorId={documentId} kill={state.kill} />}
     </div>} />
 }
 
 /** The interval picker, the chart window and what sampling costs. */
-function HeaderTools({ state, snapshot }: { readonly state: MonitorState; readonly snapshot: LiveSnapshot }) {
+function HeaderTools({ state, snapshot, shown }: { readonly state: MonitorState; readonly snapshot: LiveSnapshot; readonly shown: readonly LiveProbeId[] }) {
   const { activity } = useWorkbench()
   const running = Object.entries(snapshot.probes).filter(([, probe]) => probe.state !== 'paused' && probe.state !== 'unavailable')
-  const costs = running.filter(([, probe]) => probe.costMs !== undefined)
+  const sampled = running.filter(([, probe]) => probe.costMs !== undefined)
+  // Always there, at one width: paused or stopped it is what the shown probes last cost, which the snapshot keeps, and before
+  // the first sample it is a dash.
+  const costs = sampled.length ? sampled : Object.entries(snapshot.probes).filter(([id, probe]) => (shown as readonly string[]).includes(id) && probe.costMs !== undefined)
   const cost = costs.reduce((sum, [, probe]) => sum + probe.costMs!, 0)
-  const detail = running.map(([id, probe]) => `${probeSpecs[id as keyof typeof probeSpecs]?.title ?? id}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
+  const titled = (id: string) => probeSpecs[id as keyof typeof probeSpecs]?.title ?? id
+  // The interval may have been changed since it last sampled, so a paused probe says its cost alone.
+  const detail = sampled.length ? running.map(([id, probe]) => `${titled(id)}: every ${formatInterval(probe.effectiveIntervalMs)}${probe.costMs === undefined ? '' : `, last ${Math.round(probe.costMs)} ms`}`).join('\n')
+    : costs.map(([id, probe]) => `${titled(id)}: ${Math.round(probe.costMs!)} ms`).join('\n')
   // Two compact pickers (Calm Pro's "Last 15 min"), so the title and its state keep their room in the one header row.
   return <>
     <select className="activity-select" aria-label="Refresh interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
@@ -118,24 +172,27 @@ function HeaderTools({ state, snapshot }: { readonly state: MonitorState; readon
     <select className="activity-select" aria-label="Chart window" value={String(state.windowMinutes)} onChange={event => activity.setWindow(state.id, Number(event.target.value))}>
       {chartWindowsMinutes.map(minutes => <option key={minutes} value={String(minutes)}>Last {formatInterval(minutes * 60_000)}</option>)}
     </select>
-    {costs.length > 0 && <span className="activity-cost" title={`What a sample costs on the server\n${detail}`}>
-      <Icon name="watch" /><span className="visually-hidden">Sample cost </span>{Math.round(cost)} ms
-    </span>}
+    <span className="activity-cost" title={`What a sample costs on the server\n${!costs.length ? 'No sample yet' : sampled.length ? detail : `When it last sampled:\n${detail}`}`}>
+      <Icon name="watch" /><span className="visually-hidden">Sample cost </span><span className="activity-cost-value">{costs.length ? `${Math.round(cost).toLocaleString('en-US')} ms` : '—'}</span>
+    </span>
   </>
 }
 
-/** Why the monitor cannot show the server now, and what to do: one document-level message, never a modal. */
+/** Why the monitor cannot show the server now, and what to do: one document-level message, never a modal. A sample that
+ *  failed is not one of them: the figures stay, and the header's Stale chip says why. */
 function Banner({ snapshot, documentId, login, version, edition }: { readonly snapshot: LiveSnapshot; readonly documentId: string; readonly login?: string; readonly version?: string; readonly edition?: number }) {
   const { activity, commands } = useWorkbench()
   const [copied, setCopied] = useState<boolean>()
   const retry: ErrorAction = { label: 'Retry', run: () => activity.retry(documentId) }
+  // The banner goes away once the server is back: the focus stays with this page.
+  const reconnect: ErrorAction = { label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }
   const notice = monitorNotice(snapshot)
   // Every banner is the kit's InlineError with the same class, so all of them have the same inset in the same box.
   switch (notice?.kind) {
     case undefined: return null
     case 'lost': return <InlineError className="activity-banner" message={notice.message ?? 'The SQL backend stopped, so the monitor stopped with it.'} code={notice.code}
-      actions={[{ label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', undefined, 'toolbar') }]} />
-    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} message="The server was disconnected. Open the Activity Monitor again after connecting." />
+      actions={[reconnect]} />
+    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} icon="debug-disconnect" message="The server was disconnected. Reconnect to it to continue monitoring." actions={[reconnect]} />
     case 'ended': return <InlineError className="activity-banner" message={notice.message} code={notice.code} actions={[retry]} />
     case 'permission': {
       const major = version ? Number.parseInt(version, 10) : undefined, permission = serverStatePermission(Number.isFinite(major) ? major : undefined, edition)
@@ -144,8 +201,6 @@ function Banner({ snapshot, documentId, login, version, edition }: { readonly sn
         {copied !== undefined && <p className="activity-note" role="status">{copied ? 'GRANT statement copied. Varia never runs it.' : 'The statement could not be copied.'}</p>}
       </InlineError>
     }
-    // A failed sample: the tiles keep their last values and the probe retries by itself, so this only says why.
-    case 'failing': return <InlineError className="activity-banner" role="status" code={notice.code} message={notice.message} />
     // A server the monitor does not cover: nothing a Retry could change.
     case 'unavailable': return <InlineError className="activity-banner" role="status" copy={false} message={notice.message} />
   }
@@ -170,7 +225,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
       const hasDeadlocks = tile.secondary.includes('deadlocks') && !!connectionId
       // The caption and figures may be cut in a narrow tile, so the tooltip says the whole tile, as its name does.
       return <div key={tile.caption} className="activity-tile" title={tileName({ ...reading, context })} data-expanded={expanded ? '' : undefined} data-has-deadlocks={hasDeadlocks ? '' : undefined} onClick={event => { if (!(event.target as Element).closest('button')) activity.toggleTile(documentId, index) }}>
-        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} context={context} tone={reading.tone}>
+        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} drawnUnit={reading.drawnUnit} context={context} brief={missing ?? reading.brief} tone={reading.tone}>
           <Sparkline handle={handle} series={tile.series} title={tile.caption} windowMinutes={state.windowMinutes} />
         </Tile>
         {hasDeadlocks && (
@@ -184,7 +239,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
               event.stopPropagation()
               void commands.execute('deadlocks.recent', { connectionId }, 'toolbar')
             }}>
-            <Icon name="graph" />
+            <Icon name="deadlock" />
           </button>
         )}
         <button type="button" className="activity-tile-toggle" aria-pressed={expanded} aria-label={`${tile.caption} chart`} title={expanded ? 'Hide the chart' : 'Show the chart'}
@@ -245,12 +300,16 @@ function ExpandedChart({ index, handle, state, link }: { readonly index: number;
   const series = useMemo<ChartSeries[]>(() => [tile.series, ...tile.secondary.filter(id => chartScaleOf(id).scale.unit === scale.unit && chartScaleOf(id).factor === factor)]
     .map((id, at) => ({ index: seriesIndex(id), label: seriesSpecs[id]!.label, color: chartSeriesColors[at % chartSeriesColors.length], style: at === 0 ? 'area' : 'line' })), [tile, scale.unit, factor])
   const chartWindow = useMemo(() => ({ spanMs: state.windowMinutes * 60_000, end: 'live' as const }), [state.windowMinutes])
+  const [tableShown, setTableShown] = useState(false)
+  const [caption, setCaption] = useState<HTMLElement | null>(null)
   return <div className="activity-chart">
     <div className="activity-chart-head">
-      <h2 className="activity-chart-title">{tile.caption}</h2>
+      <h2 className="activity-chart-title" title={tile.caption}>{tile.caption}</h2>
+      <span ref={setCaption} className="activity-chart-caption" />
+      <ChartTableToggle shown={tableShown} onToggle={() => setTableShown(!tableShown)} />
       <button type="button" className="activity-chart-close" aria-label={`Hide the ${tile.caption} chart`} title="Hide the chart" onClick={() => activity.toggleTile(state.id, index)}><Icon name="close" /></button>
     </div>
-    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} className="activity-chart-plot" />
+    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} tableShown={tableShown} tableToggle={false} captionSlot={caption} className="activity-chart-plot" />
   </div>
 }
 
@@ -259,39 +318,47 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
   const { activity } = useWorkbench()
   const box = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(false)
+  const [height, setHeight] = useState(0)
   useLayoutEffect(() => {
     const element = box.current
     if (!element) return
-    const measure = () => setWide(element.clientWidth >= sideBySideWidth)
+    const measure = () => { setWide(element.clientWidth >= sideBySideWidth); setHeight(element.clientHeight) }
     measure()
     const watch = observeResize(element, measure)
     return () => watch.dispose()
   }, [])
   const orientation = wide ? 'row' : 'column'
-  const blocked = latestValue(ring, 'blockedSessions')
+  const floor = paneFloor(useSyncExternalStore(onScrollbarSize, scrollbarSize))
+  const { minimum, maximum } = splitRange(wide ? undefined : height, floor)
+  const within = (ratio: number) => Math.min(maximum, Math.max(minimum, ratio)), ratio = within(state.splitRatio)
+  // A stopped monitor counts nothing: the ring still holds its last sample.
+  const blocked = snapshot.status === 'ended' || snapshot.status === 'lost' ? 0 : latestValue(ring, 'blockedSessions')
   const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const element = box.current
     if (!element || event.button !== 0) return
     event.preventDefault()
     const bounds = element.getBoundingClientRect()
-    followPointerDrag(event.currentTarget, event.pointerId, moved => activity.setSplitRatio(state.id, wide ? (moved.clientX - bounds.left) / bounds.width : (moved.clientY - bounds.top) / bounds.height))
+    followPointerDrag(event.currentTarget, event.pointerId, moved => activity.setSplitRatio(state.id, within(wide ? (moved.clientX - bounds.left) / bounds.width : (moved.clientY - bounds.top) / bounds.height)))
   }
   const splitterKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === (wide ? 'ArrowLeft' : 'ArrowUp') ? -splitLimits.step : event.key === (wide ? 'ArrowRight' : 'ArrowDown') ? splitLimits.step : undefined
-    const jump = event.key === 'Home' ? splitLimits.minimum : event.key === 'End' ? splitLimits.maximum : undefined
+    const jump = event.key === 'Home' ? minimum : event.key === 'End' ? maximum : undefined
     if (step === undefined && jump === undefined) return
     event.preventDefault()
-    activity.setSplitRatio(state.id, jump ?? state.splitRatio + step!)
+    activity.setSplitRatio(state.id, jump ?? within(ratio + step!))
   }
-  const first = Math.round(state.splitRatio * 1000) / 10
-  // Stacked, each pane keeps its own floor (the panes then need room for two); side by side they share the height.
+  const reset = () => activity.setSplitRatio(state.id, within(splitLimits.default))
+  const first = Math.round(ratio * 1000) / 10
+  // Stacked, each pane keeps its own floor and both together a larger one, which leaves the splitter room to move; side by
+  // side they share the height.
   const style = !state.split ? undefined : wide ? { gridTemplateColumns: `minmax(0, ${first}fr) auto minmax(0, ${100 - first}fr)` }
-    : { gridTemplateRows: `minmax(${paneFloor}px, ${first}fr) auto minmax(${paneFloor}px, ${100 - first}fr)`, minHeight: 2 * paneFloor + splitterSize }
+    : { gridTemplateRows: `minmax(${floor}px, ${first}fr) auto minmax(${floor}px, ${100 - first}fr)`, flexBasis: stackedPanes.comfortable, minHeight: stackedPanes.both }
   return <div ref={box} className="activity-panes" data-orientation={orientation} data-split={state.split ? '' : undefined} style={style}>
     <Pane state={state} slot="primary" blocked={blocked} handle={handle} snapshot={snapshot} />
     {state.split && <>
-      <div className="activity-splitter" role="separator" tabIndex={0} aria-orientation={wide ? 'vertical' : 'horizontal'} aria-label="Resize the panes"
-        aria-valuemin={splitLimits.minimum * 100} aria-valuemax={splitLimits.maximum * 100} aria-valuenow={Math.round(state.splitRatio * 100)} onPointerDown={drag} onKeyDown={splitterKey} />
+      <div className="varia-sash activity-splitter" role="separator" tabIndex={0} aria-orientation={wide ? 'vertical' : 'horizontal'} aria-label="Resize the panes"
+        aria-valuemin={Math.round(minimum * 100)} aria-valuemax={Math.round(maximum * 100)} aria-valuenow={Math.round(ratio * 100)}
+        title="Drag to resize · Double-click to reset" onPointerDown={drag} onKeyDown={splitterKey} onDoubleClick={reset} />
       <Pane state={state} slot="secondary" blocked={blocked} handle={handle} snapshot={snapshot} />
     </>}
   </div>
@@ -315,13 +382,16 @@ function Pane({ state, slot, blocked, handle, snapshot }: { readonly state: Moni
     choose(activityPanes[next], true)
   }
   return <section className="activity-pane" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} data-activity-region={slot}>
-    <div ref={list} className="activity-pane-tabs" role="tablist" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} onKeyDown={keyDown}>
-      {activityPanes.map(pane => <button key={pane} type="button" role="tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
-        tabIndex={pane === current ? 0 : -1} onClick={() => choose(pane, false)}>
-        <span>{paneSpecs[pane].title}</span>
-        {paneSpecs[pane].badge === 'blocked' && blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={String(Math.round(blocked))} title={`${Math.round(blocked)} blocked sessions`} />}
-      </button>)}
-    </div>
+    <ScrollStrip className="activity-pane-tabs" role="group" label={slot === 'primary' ? 'First pane tabs' : 'Second pane tabs'} chosen='[role="tab"][aria-selected="true"]'>
+      <div ref={list} className="activity-pane-tablist" role="tablist" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} onKeyDown={keyDown}>
+        {activityPanes.map(pane => <button key={pane} type="button" role="tab" className="page-tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
+          tabIndex={pane === current ? 0 : -1} onClick={() => choose(pane, false)}>
+          <TabLabel text={paneSpecs[pane].title} />
+          {/* Its room is always there, so blocking that starts or ends moves no tab. */}
+          {paneSpecs[pane].badge === 'blocked' && <span className="activity-tab-count">{blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={blocked > 99 ? '99+' : String(Math.round(blocked))} title={`${Math.round(blocked).toLocaleString('en-US')} blocked sessions`} />}</span>}
+        </button>)}
+      </div>
+    </ScrollStrip>
     <div className="activity-pane-body" role="tabpanel" id={`${base}-panel`} aria-labelledby={`${base}-${current}`}>
       {current === 'processes' && <ProcessesPane state={state} handle={handle} snapshot={snapshot} facts={facts} labelledBy={`${base}-${current}`} />}
       {(current === 'blocking' || current === 'activeQueries') && <SessionTablePane key={current} table={current} state={state} handle={handle} snapshot={snapshot} />}

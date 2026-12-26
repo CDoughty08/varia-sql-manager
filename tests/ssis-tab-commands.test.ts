@@ -115,11 +115,26 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     expect(remainingClose).not.toBeNull()
     expect(host.querySelector('[role="tablist"][aria-label="SSIS documents"]')).not.toBeNull()
 
-    // Close the LAST tab -> 0 tabs left, StartPage watermark renders cleanly with zero stuck tabs.
+    // Close the LAST tab -> 0 tabs left, StartPage watermark renders cleanly with zero stuck tabs, and its first action has the keyboard.
+    const frames: FrameRequestCallback[] = []
+    const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame))
+    cleanups.push(() => requestFrame.mockRestore())
+    const draw = () => act(async () => { for (let frame = frames.shift(); frame; frame = frames.shift()) frame(performance.now()) })
     await act(async () => { remainingClose!.click() })
+    await draw()
     expect(fx.ssisDocuments.getSnapshot().documents).toHaveLength(0)
     expect(host.querySelectorAll('[data-tab-id]').length).toBe(0)
     expect(host.querySelector('[aria-label="SSIS Studio Start Page"]')).not.toBeNull()
+    expect(document.activeElement?.querySelector('.ssis-start-card-title')?.textContent).toBe('Open Solution / Project')
+
+    // With a solution open its overview comes first.
+    const studio = fx.ssisStudio.getSnapshot(), solution = { ...studio.workspace, kind: 'solution' as const, solutionId: 'sol-1', solutionName: 'Contoso', projects: [] }
+    vi.spyOn(fx.ssisStudio, 'getSnapshot').mockReturnValue({ ...studio, workspace: solution, workspaces: [solution] })
+    await act(async () => { fx.ssisDocuments.openOverview('sol-1', 'Overview') })
+    host.querySelector<HTMLElement>('.dv-tab')!.focus()
+    await act(async () => { host.querySelector<HTMLButtonElement>('.tab-close')!.click() })
+    await draw()
+    expect(document.activeElement?.textContent).toBe('Solution Overview')
   })
 
   it('closes an offline SemanticDiffView via file.close even when no SSIS solution is open', async () => {

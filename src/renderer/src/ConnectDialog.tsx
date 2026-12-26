@@ -2,19 +2,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom'
 import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, DatabaseInfo, DiscoveredServer, ErrorDetails, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
-import { changedConnectionDetails, type ConnectionDetailField, type ConnectionDetails } from '../../shared/connection-targets'
+import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
 import { detailsOf, type ConnectionAttempt } from './services/connections'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { liveGeneration } from './services/backend'
 import { isLiveConnection } from './services/connection-availability'
 import { advancedDefaults, advancedToStore, canRememberPassword, connectionDefaults, credentialBinding, rememberedProfile, type ConnectionLibrary, type ConnectionLibraryView, type ConnectionProfile, type ConnectionProfileInput, type ConnectionSaveView, type SecretStorageState } from '../../shared/connections'
-import { bigQueryTargetOptions, connectionTargetOptions, isBigQueryTarget } from '../../shared/connection-targets'
-import { connectionKey } from '../../shared/connections'
-import { connectionDropSlot, connectionFolderMemberKey, groupConnectionsByFolder, type DropEdge } from '../../shared/connection-folders'
+import { bigQueryTargetOptions, connectionTargetOptions } from '../../shared/connection-targets'
+import { connectionKey, matchingAlias, unlabelled } from '../../shared/connections'
+import { connectionDropSlot, connectionFolderMemberKey, connectionFolderNameErrors, groupConnectionsByFolder, type DropEdge } from '../../shared/connection-folders'
 import type { BigQueryConnectionProfile, BigQueryLibraryView, PickedKeyFile } from '../../shared/bigquery-connections'
 import type { ProviderId } from '../../shared/providers'
 import type { BigQueryAuthenticationMode } from '../../shared/auth'
-import { BigQueryAdvanced, BigQueryConnectFields, accountText, bigQueryAdvancedCount, bigQueryAdvancedDraftFrom, bigQueryAdvancedSummary, bigQueryAdvancedValidationError, useBigQueryLists, type BigQueryAdvancedDraft } from './BigQueryConnectFields'
+import { BigQueryAdvanced, BigQueryConnectFields, accountText, bigQueryAdvancedCount, bigQueryAdvancedDraftFrom, bigQueryAdvancedSummary, bigQueryAdvancedValidationError, typedProjectProblem, useBigQueryLists, type BigQueryAdvancedDraft } from './BigQueryConnectFields'
 import { bigQueryCredentialReady, bigQueryDefaults, bigQueryFormOptions, bigQueryReady, bigQueryRowDetail, bigQueryRowText, lastServerType, savedCostPrompt, savedCostThreshold, serverTypeLabels, switchServerType, undoServerType, withAuthentication, withoutCostPreferences, shownCostThreshold, type ServerTypeState, bigQueryFormShape } from './bigquery-connect-form'
 import { connectionPickerColor, connectionPresets } from '../../shared/theme/connection-colors'
 import { dialogWindowKinds } from '../../shared/popouts'
@@ -22,22 +22,30 @@ import Icon from './Icon'
 import DialogFooter from './kit/DialogFooter'
 import InlineError, { type ErrorAction } from './kit/InlineError'
 import { SplitSash } from './kit/ResizableSplit'
+import SearchField from './kit/SearchField'
+import MiddleEllipsis from './kit/MiddleEllipsis'
+import Segmented from './kit/Segmented'
+import TabLabel from './kit/TabLabel'
+import Summary from './kit/Summary'
 import { connectFix } from './connect-fix'
 import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, connectRailLimits, listStep, parseConnectionString, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from './connect-form'
+import { ConnectLabels, entryLabels, labelPlace, type FormBeginning, type FormLabel, type FormLabels } from './connect-labels'
 export type { ConnectIncomingRequest }
 import { EnvironmentField } from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
+import { nameEnds, serverNameParts } from '../../shared/server-name'
 import { entryKey, parseEnvironment, savedEntry } from './services/environments'
 import { trapFocus } from './trap-focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { IntegratedIdentityLookup } from './services/integrated-identity'
 import { authenticationCatalog, authenticationModes, requiresUser, showsIdentity, usesPassword, type AuthenticationMode } from '../../shared/auth'
-import { focusToReturn, returnFocusBeside } from './core/focus'
+import { focusToReturn, isElement, returnFocusBeside } from './core/focus'
 import { observeResize } from './core/windows'
 import SubDialog from './dialogs/SubDialog'
 import { useKeepFocus } from './dialogs/keep-focus'
 import { applySavedDetails } from './services/saved-connection-details'
+import { LoadStatus, noLoadNote, NoteSpace, withIcon, type LoadNote, type RoomFor } from './connect-notes'
 import DialogWindow, { closesDialogWindow, DialogHeading, useDialogWindow } from './popouts/DialogWindow'
 
 /** What Cancel compares: settings and labels (the environment as stored), never the password. */
@@ -54,10 +62,7 @@ const historyNotSaved = 'Connected, but the changed name, color or environment c
 const connectingLabel = 'Connecting…'
 const testConnectionLabel = 'Test Connection'
 const cancelLabel = 'Cancel'
-// The settings' key without the labels, which it never includes: a label the schema refuses (a blank Custom environment)
-// must not hide the server and login from the comparison.
-const settingsKey = (from: ConnectionOptions) => entryKey({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })
-const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([settingsKey(from) ?? null, labels(from, autoReconnect)])
+const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([entryKey(from) ?? null, labels(from, autoReconnect)])
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 function message(error: unknown) { return error instanceof Error ? error.message : 'The operation failed.' }
 /** Whether a drag over the rail is in the empty space under its last list, not a gap between lists. */
@@ -82,7 +87,7 @@ const entryOf = (row: HistoryRow) => 'sql' in row ? row.sql : row.bigQuery
 const memberKeyOf = (row: HistoryRow) => connectionFolderMemberKey({ options: entryOf(row).options })
 const rowTime = (row: HistoryRow) => entryOf(row).lastConnected ?? ''
 const bigQueryShape = bigQueryFormShape
-const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })) } catch { return undefined } }
+const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions(unlabelled(from))) } catch { return undefined } }
 const railStorageKey = 'varia.connect.railWidth'
 function loadRailWidth(dialogWidth: number): number {
   try {
@@ -94,6 +99,8 @@ function loadRailWidth(dialogWidth: number): number {
 function saveRailWidth(width: number): void {
   try { localStorage.setItem(railStorageKey, String(Math.round(width))) } catch {}
 }
+
+const serverTypeSegments = (['sqlserver', 'bigquery'] as const).map(type => ({ value: type, label: serverTypeLabels[type] }))
 
 interface Props {
   initial: ProviderConnectionOptions
@@ -131,7 +138,7 @@ const sections: { title: string; fields: Field[] }[] = [
 export function FailureDetails({ details }: { details: ErrorDetails }) {
   const rows = ([['Error number', details.number], ['Severity', details.class], ['State', details.state], ['Server', details.server]] as const).filter(([, value]) => value !== undefined && value !== '')
   if (!rows.length) return null
-  return <details className="connect-error-details"><summary>Error details</summary><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>
+  return <details className="connect-error-details"><Summary>Error details</Summary><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>
 }
 const storageNotes: Record<NonNullable<SecretStorageState['reason']>, string> = {
   'no-keyring': 'Remember password needs a system keyring (GNOME Keyring or KWallet), and none was detected. On Linux window managers that Chromium does not auto-detect, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6. Passwords are used for this connection only.',
@@ -149,18 +156,35 @@ const userPlaceholders: Partial<Record<AuthenticationMode, string>> = {
   entraMfa: 'user@contoso.com (optional)', entraServicePrincipal: 'Application (client) ID', entraManagedIdentity: 'Client ID (blank: system-assigned)', entraDefault: 'Optional'
 }
 const mfaWaiting = 'Complete the sign-in in your web browser. Waiting up to 3 minutes…'
-const cancelledNotice = 'Connection cancelled.'
-const testCancelledNotice = 'Test cancelled.'
+const cancelledNotice = 'Connection canceled.'
+const testCancelledNotice = 'Test canceled.'
 const settingsDroppedPassword = 'Saved to History. The saved password was for the old settings, so it was forgotten; enter it with Remember password checked and save to keep it.'
 const settingsDroppedPasswordFor = 'Saved to History. The saved password was for the old login settings, so it was forgotten.'
-const saveCancelledNotice = 'Save cancelled. Nothing was saved.'
+const saveCancelledNotice = 'Save canceled. Nothing was saved.'
+const cancelledNotices: readonly string[] = [cancelledNotice, testCancelledNotice, saveCancelledNotice]
 const saveTitle = 'Save settings and labels to History. Opens no session.'
-/** What Save will do with a typed password: check it with the server and remember it, or keep only the settings. */
+/** What Save will do with a typed password: check it with the server and remember it, or keep only the settings. Each fits
+ *  one line under Remember password at the dialog's usual size. */
 const keepsPassword = 'Save checks this password with the server, then remembers it.'
-const dropsPassword = 'Save keeps the settings, not this password. Check Remember password to keep it.'
-const forgetsTyped = 'Save keeps the settings and forgets the saved password; it does not keep this one either.'
+const dropsPassword = 'Save keeps the settings, not this password. Check the box to keep it.'
+const forgetsTyped = 'Save forgets the saved password and does not keep this one.'
+const forgetsSaved = 'Save or Connect forgets the saved password.'
 /** Object Explorer targets that reconnect with the remembered password for this login: Save cannot replace it under them. */
-const inUseNote = 'Save checks this password with the server, then remembers it. If it differs from the saved one, Object Explorer connections that use the saved one will need the new password entered when they next connect.'
+const inUseNote = 'Save remembers it. Connections that use the old one will ask for it.'
+const passwordSaved = 'Password saved (leave empty to keep using)'
+const passwordNotes: readonly RoomFor[] = [keepsPassword, dropsPassword, forgetsTyped, forgetsSaved, inUseNote, [rejectedNotice, 'icon'], [passwordSaved, 'pill']]
+const changeNeeds = { current: 'Enter the current password.', new: 'Enter a new password.', confirm: 'Confirm the new password.', long: 'Password cannot exceed 128 characters.', mismatch: 'The new passwords do not match.' }
+const changeCancelled = 'Password change canceled.'
+const changeNotes: readonly RoomFor[] = [...withIcon(changeNeeds), changeCancelled]
+const folderNameNotes = withIcon(connectionFolderNameErrors)
+const databasesLoading = 'Loading databases…'
+const noDatabases = 'No databases are visible to this login. You can still enter a database name.'
+/** The one Advanced value that is out of range, said above the footer on every tab. */
+const advancedErrorId = 'connect-advanced-error'
+const labelsFrom = ({ displayName, color, environment, readOnly }: FormLabels): FormLabels => ({ displayName, color, environment, readOnly })
+/** What a form begins with; without `autoReconnect` its Reconnect on startup is the saved entry's. */
+const beginSql = (from: ConnectionOptions, autoReconnect?: ConnectionDetails['autoReconnect']): FormBeginning => ({ key: entryKey(from), place: labelPlace(from.server), labels: { ...labelsFrom(from), autoReconnect } })
+const beginBigQuery = (from: BigQueryConnectionOptions, autoReconnect?: ConnectionDetails['autoReconnect']): FormBeginning => ({ key: bigQueryKey(from), place: labelPlace(from.project), labels: { ...labelsFrom(from), autoReconnect } })
 /** The key a Load databases result belongs to: the form without its database and labels. */
 const databasesKey = (from: ConnectionOptions) => JSON.stringify({ ...from, database: '', displayName: '', color: '', environment: '' })
 const trustLabel = 'Trust server certificate and connect'
@@ -177,12 +201,13 @@ const choiceLabels: Record<string, string> = { default: '<default>', tcp: 'TCP/I
  * and switching tabs keeps the field's text and error intact. A command timeout the profile does not set is left empty,
  * showing Tools › Options' Execution time-out.
  */
-function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, error, executionTimeout, locked, onChange, onReset }: {
+function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, shownError, executionTimeout, locked, onChange, onReset }: {
   value: Partial<AdvancedConnectionOptions>
   draft: SqlAdvancedDraft
   edited: Set<string>
   errors: Partial<Record<keyof AdvancedConnectionOptions, string>>
-  error: string
+  /** The field whose error is the one shown above the footer. */
+  shownError?: keyof AdvancedConnectionOptions
   executionTimeout: number
   locked: boolean
   onChange(value: Partial<AdvancedConnectionOptions> | undefined, nextDraft: SqlAdvancedDraft): void
@@ -220,11 +245,7 @@ function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, error, e
 
   return <div className="connect-advanced-panel">
     <div className="connect-advanced-toolbar">
-      <div className="connection-filter-box connect-advanced-filter">
-        <Icon name="search" className="connection-filter-icon" />
-        <input className="ui-field connection-filter" aria-label="Filter advanced properties" placeholder="Filter advanced properties…" value={filter} disabled={locked} onChange={event => setFilter(event.target.value)} />
-        {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear advanced filter" onClick={() => setFilter('')}><Icon name="close" /></button>}
-      </div>
+      <SearchField className="connect-advanced-filter" label="Filter advanced properties" placeholder="Filter advanced properties…" value={filter} disabled={locked} onChange={setFilter} />
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={modifiedOnly} disabled={locked} onClick={() => setModifiedOnly(current => !current)}>Modified ({count})</button>
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked || (count === 0 && Object.keys(invalidDraft).length === 0)} onClick={onReset}>Reset</button>
     </div>
@@ -238,9 +259,9 @@ function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, error, e
           ? <select className="ui-field" id={id} disabled={disabled} value={String(baseDraft[field.key])} onChange={event => edit(field.key, { [field.key]: field.boolean ? event.target.value === 'true' : event.target.value, ...(field.key === 'columnEncryption' && event.target.value === 'false' ? { secureEnclaves: false } : {}) } as Partial<AdvancedConnectionOptions>)}>{(field.boolean ? ['false', 'true'] : field.choices!).map(choice => <option key={choice} value={choice}>{field.boolean ? choice === 'true' ? 'True' : 'False' : choiceLabels[choice] ?? choice}</option>)}</select>
           : <input className="ui-field" id={id} disabled={disabled} type={field.min !== undefined ? 'number' : 'text'} required={field.min !== undefined && field.key !== 'commandTimeout'} min={field.min}
             aria-invalid={!!errors[field.key] || undefined}
-            {...field.key === 'commandTimeout' ? { placeholder: `${executionTimeout} (Tools › Options)`, 'aria-describedby': 'advanced-timeout-note' } : {}} max={field.max} step={field.min !== undefined ? 1 : undefined} maxLength={field.maxLength ?? 128} value={fieldValue} onChange={event => field.min !== undefined ? editNumber(field.key, event.target.value, !!event.target.validity?.badInput) : edit(field.key, { [field.key]: event.target.value } as Partial<AdvancedConnectionOptions>)} />}</div>
+            aria-describedby={[shownError === field.key ? advancedErrorId : '', field.key === 'commandTimeout' ? 'advanced-timeout-note' : ''].filter(Boolean).join(' ') || undefined}
+            placeholder={field.key === 'commandTimeout' ? `${executionTimeout} (Tools › Options)` : undefined} max={field.max} step={field.min !== undefined ? 1 : undefined} maxLength={field.maxLength ?? 128} value={fieldValue} onChange={event => field.min !== undefined ? editNumber(field.key, event.target.value, !!event.target.validity?.badInput) : edit(field.key, { [field.key]: event.target.value } as Partial<AdvancedConnectionOptions>)} />}</div>
       })}</div></fieldset>)}
-    {error && <p className="field-note" role="alert" data-tone="warning">{error}</p>}
     <p className="field-note" id="advanced-timeout-note">Leave Command timeout empty to use Tools › Options › Query Execution › SQL Server › General (default {executionTimeout}s). Timeout 0 means no timeout. Query tabs require an explicit reconnect after a lost session; automatic connection recovery retries apply to metadata connections.</p>
   </div>
 }
@@ -255,6 +276,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const foldersState = useServiceSnapshot(connectionFolders)
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
+  /** Why a new or changed folder name was refused, under its field; `folderError` is about a connection moved to a folder. */
+  const [folderNameError, setFolderNameError] = useState('')
   const [folderError, setFolderError] = useState('')
   const [renamingFolderId, setRenamingFolderId] = useState<string>()
   const [renameFolderName, setRenameFolderName] = useState('')
@@ -287,6 +310,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // A federation configuration whose token file the user has not confirmed yet.
   const [sourcePrompt, setSourcePrompt] = useState<PickedKeyFile>()
   const bigQueryEdited = useRef(false)
+  // Of the settings that do not say which connection this is (`connectionKey`), the ones the user set in this form.
+  const bigQueryOwn = useRef(new Set<'location' | 'maximumBytesBilled'>())
+  // Those settings as the form began, shown again whenever its settings name no other saved entry.
+  const bigQueryBegan = useRef<Pick<BigQueryConnectionOptions, 'location' | 'maximumBytesBilled'>>(bigQuery)
   // The form as editing began; its shape is taken when compared, against the saved choices as they are then.
   const bigQueryBaseline = useRef<{ readonly options: BigQueryConnectionOptions; readonly autoReconnect: ConnectionDetails['autoReconnect'] } | undefined>(undefined)
   // A dialog opened with nothing chosen (no target, the default form) takes the type of the connection used last.
@@ -294,8 +321,6 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const [autoReconnect, setAutoReconnect] = useState(initial.provider === 'bigquery' ? 'inherit' : initialAutoReconnect ?? 'inherit')
   // BigQuery's Reconnect on startup, apart from SQL Server's: switching Server type keeps each type's own.
   const [bigQueryReconnect, setBigQueryReconnect] = useState<ConnectionDetails['autoReconnect']>(initial.provider === 'bigquery' ? initialAutoReconnect ?? 'inherit' : 'inherit')
-  // A target, explicit field edit, Reset or row choice owns this draft. A late library read cannot replace that choice.
-  const reconnectOwned = useRef(!!initialTargetId || initialAutoReconnect !== undefined)
   const [library, setLibrary] = useState<ConnectionLibrary>({ version: 1, profiles: [] })
   // The entries with a remembered password (ids only: the password stays in main), and whether the OS can protect one.
   const [savedIds, setSavedIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -329,7 +354,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // A passed test's report, shown at Connect until the form changes.
   const [tested, setTested] = useState<{ text: string; warning?: string }>()
   const failureBox = useRef<HTMLDivElement>(null)
-  const [notice, setNotice] = useState(initialFailure?.passwordForgotten ? forgottenNotice : initialFailure?.credentialRejected ? rejectedNotice : '')
+  const [said, setSaid] = useState<{ readonly text: string; readonly warning?: boolean }>({ text: initialFailure?.passwordForgotten ? forgottenNotice : initialFailure?.credentialRejected ? rejectedNotice : '', warning: true })
+  const notice = said.text
+  const setNotice = (text: string) => setSaid({ text })
+  /** Something was refused, lost or left to do. */
+  const warn = (text: string) => setSaid({ text, warning: true })
   const [rejectedBindings, setRejectedBindings] = useState<ReadonlySet<string>>(() =>
     initialFailure?.credentialRejected && !initialFailure.passwordForgotten && initial.provider !== 'bigquery'
       ? new Set([credentialBinding(initial)])
@@ -353,16 +382,20 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const [showNewPassword, setShowNewPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [changingPassword, setChangingPassword] = useState(false)
+  /** What the panel's fields still need, in the one line kept for it, or that its change was stopped. */
+  const [changePasswordNote, setChangePasswordNote] = useState<{ readonly field?: 'current' | 'new' | 'confirm'; readonly text: string }>()
   const [changePasswordError, setChangePasswordError] = useState('')
   const [changePasswordDetails, setChangePasswordDetails] = useState<ErrorDetails>()
   const changePasswordRequest = useRef<string | undefined>(undefined)
   const changePasswordBox = useRef<HTMLElement>(null)
+  /** The field a refused or stopped change goes back to. */
+  const passwordFieldAfter = useRef<string>(undefined)
   const changePasswordStopButton = useRef<HTMLButtonElement>(null)
   const [busyNotice, setBusyNotice] = useState('')
   const [lastRemoved, setLastRemoved] = useState<{ kind: 'sql'; profile: ConnectionProfile; hadPassword: boolean; folderId?: string } | { kind: 'bigquery'; profile: BigQueryConnectionProfile; folderId?: string }>()
   const [databases, setDatabases] = useState<DatabaseInfo[]>([])
   const [dbBusy, setDbBusy] = useState(false)
-  const [dbNote, setDbNote] = useState('')
+  const [dbNote, setDbNote] = useState<LoadNote>(noLoadNote)
   // A failed Load databases' details, shown under its note as a failed Connect shows them under its error.
   const [dbDetails, setDbDetails] = useState<ErrorDetails>()
   const [properties, setProperties] = useState<'properties' | 'advanced' | 'string'>('properties')
@@ -371,10 +404,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const [pasteInput, setPasteInput] = useState('')
   // What Cancel or an incoming target switch asks about (Save / Don't Save / Cancel): unsaved edits to a saved entry, or (no target) a new connection.
   const [confirmClose, setConfirmClose] = useState<{ target?: ConnectionProfile; bigQueryTarget?: BigQueryConnectionProfile; type: ProviderId; next: 'close' | ConnectIncomingRequest }>()
-  // The user changed the form since it was opened, chosen, saved or reset; and, of that, Name, Color, Environment or
-  // Reconnect on startup, which Connect then applies to a reused Explorer connection without asking again.
+  // The user changed the form since it was opened, chosen, saved, reset or pointed at another server.
   const edited = useRef(false)
-  const detailFields = useRef(new Set<ConnectionDetailField>())
   // The saved entry the form named, and the form itself, just before the first edit since it was opened, chosen, saved,
   // reset or pointed at another server.
   const editBase = useRef<string | undefined>(undefined)
@@ -407,15 +438,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const dbRequest = useRef(0)
   const browseRequest = useRef(0)
   const dbLoadedKey = useRef('')
-  // The server an inherited Name/Color/Environment describes (a saved profile or the prefilled last connection), or null once the user owns them.
-  const labelServer = useRef<string | null>(sqlInitial.displayName || sqlInitial.color || sqlInitial.environment ? sqlInitial.server : null)
-  const selected = library.profiles.find(profile => profile.id === selectedId)
+  // Which labels are the user's, and what the others follow as the settings change. A target or an explicit preference owns
+  // Reconnect on startup: a late library read cannot replace it.
+  const [labelsOf] = useState(() => new ConnectLabels(beginSql(sqlInitial, initial.provider !== 'bigquery' && (!!initialTargetId || initialAutoReconnect !== undefined) ? initialAutoReconnect ?? 'inherit' : undefined)))
+  const [bigQueryLabelsOf] = useState(() => new ConnectLabels(beginBigQuery(bigQuery, initial.provider === 'bigquery' && (!!initialTargetId || initialAutoReconnect !== undefined) ? initialAutoReconnect ?? 'inherit' : undefined)))
   // The server for which the user set (or cleared) Environment; for any other server the saved entry the form names
   // supplies it, so a typed server keeps its label, and a connect without one keeps the entry's (setsEnvironment).
-  const environmentOwner = useRef<string | null>(null)
-  const ownsEnvironment = () => environmentOwner.current !== null && environmentOwner.current === currentOptions.current.server.trim().toLowerCase()
+  const ownsEnvironment = () => labelsOf.owns('environment', labelPlace(currentOptions.current.server))
   const entryKeys = useMemo(() => new Map(library.profiles.map(profile => [profile.id, entryKey(profile.options)])), [library])
   const entry = useMemo(() => savedEntry(library.profiles, entryKeys, options, selectedId), [library, entryKeys, options, selectedId])
+  // The chosen row, until the settings name another entry: the form then shows that one, and Save or Connect is about it.
+  const selected = entry && entry.id !== selectedId ? undefined : library.profiles.find(profile => profile.id === selectedId)
   const locked = busy || saving || !!testing || changingPassword
   const auth = authenticationCatalog[options.authentication]
   const authReady = !requiresUser(options.authentication) || !!options.username?.trim()
@@ -443,7 +476,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setPersistedRejectedIds(new Set(view.rejectedPasswords ?? []))
     if (view.bigQuery) setBigQueryLibrary(view.bigQuery)
   }
-  const bigQuerySelected = bigQueryLibrary.profiles.find(profile => profile.id === bigQuerySelectedId)
+  // The saved entry the form names: the chosen one, or the one whose project, dataset and credential were typed.
+  const bigQueryMatches = useMemo(() => {
+    const key = bigQueryKey(bigQuery)
+    return key === undefined ? [] : bigQueryLibrary.profiles.filter(profile => bigQueryKey(profile.options) === key)
+  }, [bigQueryLibrary, bigQuery])
+  const bigQueryEntry = matchingAlias(bigQueryMatches, bigQuery, bigQuerySelectedId)
+  const bigQuerySelected = bigQueryEntry && bigQueryEntry.id !== bigQuerySelectedId ? undefined : bigQueryLibrary.profiles.find(profile => profile.id === bigQuerySelectedId)
   const bigQuerySavedCostPrompt = savedCostPrompt(bigQueryLibrary.profiles, bigQuery)
   const bigQuerySavedCostThreshold = savedCostThreshold(bigQueryLibrary.profiles, bigQuery)
   const bigQueryKeyName = bigQuery.keyFile ? pickedKeyName?.keyFile === bigQuery.keyFile ? pickedKeyName.name : bigQueryLibrary.profiles.find(profile => profile.options.keyFile === bigQuery.keyFile)?.keyFileName : undefined
@@ -460,21 +499,21 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const sqlAdvancedErrorEntry = (Object.entries(sqlAdvancedErrors) as [keyof AdvancedConnectionOptions, string][])[0]
   const sqlAdvancedError = sqlAdvancedErrorEntry?.[1] ?? ''
   const bigQueryAdvancedError = useMemo(() => bigQueryAdvancedValidationError(bigQueryAdvancedDraft), [bigQueryAdvancedDraft])
+  const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
   const ready = isBigQuery ? bigQueryReady(bigQuery) && !bigQueryAdvancedError : authReady && !sqlAdvancedError
 
+  /** The open connections: the entries they were made from, and their labels by the settings they were made with. */
   const liveTargets = useMemo(() => {
-    const profileIds = new Set<string>(), sqlKeys = new Set<string>(), bqKeys = new Set<string>()
+    const profileIds = new Set<string>(), labels = new Map<string, FormLabels | undefined>()
     const liveTargetIds = new Set(liveConnections.filter(c => isLiveConnection(c) && c.targetId).map(c => c.targetId!))
     for (const target of connectionTargets) {
       if (!liveTargetIds.has(target.id)) continue
       if (target.credential?.profileId) profileIds.add(target.credential.profileId)
       const k = entryKey(target.options as ProviderConnectionOptions)
-      if (!k) continue
-      if (isBigQueryTarget(target.options)) bqKeys.add(k)
-      else sqlKeys.add(k)
+      if (k && !labels.has(k)) labels.set(k, connections.details(target.id))
     }
-    return { profileIds, sqlKeys, bqKeys }
-  }, [liveConnections, connectionTargets])
+    return { profileIds, labels }
+  }, [connections, liveConnections, connectionTargets])
 
   /** Main forgot every remembered password for these credentials, which SQL Server rejected. */
   function passwordRejected() {
@@ -483,14 +522,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setSavedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
     setPersistedRejectedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
     setRejectedBindings(current => { if (!current.has(binding)) return current; const next = new Set(current); next.delete(binding); return next })
-    setRemember(false); setNotice(forgottenNotice)
+    setRemember(false); warn(forgottenNotice)
   }
   /** Main quarantined this remembered credential without erasing ciphertext (SQL 18456). */
   function credentialQuarantined(target: ConnectionOptions = currentOptions.current) {
     rejections.current++
     const binding = credentialBinding(target)
     setRejectedBindings(current => new Set([...current, binding]))
-    setNotice(rejectedNotice)
+    warn(rejectedNotice)
   }
   function stopChangePassword() {
     const id = changePasswordRequest.current
@@ -502,7 +541,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setChangePasswordPrompt({ code, options: targetOptions, hadSavedPassword: !targetOptions.password && !!savedProfileId, profileId: savedProfileId, targetId })
     setCurrentPasswordInput(''); setNewPasswordInput(''); setConfirmPasswordInput('')
     setShowCurrentPassword(false); setShowNewPassword(false); setShowConfirmPassword(false)
-    setChangePasswordError(''); setChangePasswordDetails(undefined)
+    setChangePasswordNote(undefined); setChangePasswordError(''); setChangePasswordDetails(undefined)
     setTimeout(() => {
       changePasswordBox.current?.scrollIntoView({ block: 'nearest' })
       const selector = !targetOptions.password && !savedProfileId ? '#connect-current-password' : '#connect-new-password'
@@ -514,7 +553,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setChangePasswordPrompt(undefined)
     setCurrentPasswordInput(''); setNewPasswordInput(''); setConfirmPasswordInput('')
     setShowCurrentPassword(false); setShowNewPassword(false); setShowConfirmPassword(false)
-    setChangePasswordError(''); setChangePasswordDetails(undefined)
+    setChangePasswordNote(undefined); setChangePasswordError(''); setChangePasswordDetails(undefined)
     if (restoreFocus) setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('#connect-password')?.focus(), 0)
   }
   // SSMS shows the identity integrated authentication uses: DOMAIN\user on Windows, the ticket's principal elsewhere
@@ -553,7 +592,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return
       const value = unwrap(result)
       showLibrary(value); setStorage(value.passwordStorage); setIdentity(value.windowsIdentity)
-      setNotice(current => [current === forgottenNotice || current === rejectedNotice ? current : '', value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
+      setSaid(current => ({ text: [current.text === forgottenNotice || current.text === rejectedNotice ? current.text : '', value.warning, value.passwordWarning].filter(Boolean).join(' '), warning: true })); setLoaded(true)
       if (fresh.current && !touched.current) setServerType({ type: lastServerType(value.library.profiles, value.bigQuery.profiles) })
     }).catch(reason => { if (alive.current) { setError(message(reason)); setLoaded(true) } })
     return () => {
@@ -599,22 +638,20 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       setBigQuerySelectedId(undefined)
       setBigQueryFolderDraft(undefined)
       setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(nextBq))
-      bigQuerySettled()
+      beginBigQueryForm(nextBq, request.targetId || request.autoReconnect !== undefined ? request.autoReconnect ?? 'inherit' : undefined)
     } else {
       const nextSql: ConnectionOptions = { ...nextOptions, password: '' }
       const nextReconnect = request.autoReconnect ?? 'inherit'
       setServerType({ type: 'sqlserver' })
       setOptions(nextSql)
       setAutoReconnect(nextReconnect)
-      reconnectOwned.current = !!request.targetId || request.autoReconnect !== undefined
       setSelectedId(undefined)
       setSqlFolderDraft(undefined)
       rememberEdited.current = false
       setShowPassword(false)
       setSqlAdvancedDraft({})
       sqlAdvancedEdited.current.clear()
-      labelServer.current = nextOptions.displayName || nextOptions.color || nextOptions.environment ? nextOptions.server : null
-      environmentOwner.current = null
+      labelsOf.begin(beginSql(nextSql, request.targetId || request.autoReconnect !== undefined ? nextReconnect : undefined))
       startAfresh()
       settle(nextSql, nextReconnect)
       setRemember(!!rememberedProfile(library.profiles, savedIds, nextSql))
@@ -641,16 +678,24 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }, [incomingRequest])
 
   useEffect(() => { identityLookup.authenticationChanged(options.authentication) }, [identityLookup, options.authentication])
-  useEffect(() => {
-    if (!entry || ownsEnvironment() || entry.options.environment === currentOptions.current.environment) return
-    setOptions(current => ({ ...current, environment: entry.options.environment }))
-    // Changing the server again drops it, as it drops a label inherited from history.
-    if (entry.options.environment && labelServer.current === null) labelServer.current = entry.options.server
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry?.id, entry?.options.environment, options.server])
-  useEffect(() => {
-    if (!reconnectOwned.current) setAutoReconnect(entry?.autoReconnect ?? 'inherit')
-  }, [entry?.id, entry?.autoReconnect])
+  // After every render, and before it is painted: whatever changed the settings, no label of another connection stays. Settings
+  // no longer in History are still an open connection's, which Connect would reuse: its labels are the ones to show.
+  useLayoutEffect(() => {
+    const key = entryKey(options), recorded = entry ?? (key === undefined ? undefined : library.profiles.find(profile => entryKeys.get(profile.id) === key))
+    const { autoReconnect: reconnect, ...patch } = labelsOf.follow({ ...options, autoReconnect }, { key, place: labelPlace(options.server), entry: entryLabels(entry), recorded: entryLabels(recorded) ?? (key === undefined ? undefined : liveTargets.labels.get(key)), opened: !!initialTarget(options) })
+    if (reconnect) setAutoReconnect(reconnect)
+    if (Object.keys(patch).length) setOptions(current => ({ ...current, ...patch }))
+  })
+  useLayoutEffect(() => {
+    const key = bigQueryKey(bigQuery)
+    const { autoReconnect: reconnect, ...patch } = bigQueryLabelsOf.follow({ ...bigQuery, autoReconnect: bigQueryReconnect }, { key, place: labelPlace(bigQuery.project), entry: entryLabels(bigQueryEntry), recorded: entryLabels(bigQueryEntry ?? bigQueryMatches[0]) ?? (key === undefined ? undefined : liveTargets.labels.get(key)), opened: !!initialBigQueryTarget(bigQuery) })
+    if (reconnect) setBigQueryReconnect(reconnect)
+    // Location and Maximum bytes billed follow the entry too, so what Connect sends is always what the form shows.
+    const { location, maximumBytesBilled } = bigQueryLabelsOf.beganAt(key) ? bigQueryBegan.current : (bigQueryEntry ?? bigQueryMatches[0])?.options ?? bigQueryBegan.current
+    if (!bigQueryOwn.current.has('location') && location !== bigQuery.location) Object.assign(patch, { location })
+    if (!bigQueryOwn.current.has('maximumBytesBilled') && maximumBytesBilled !== bigQuery.maximumBytesBilled) { Object.assign(patch, { maximumBytesBilled }); showBigQueryCap(maximumBytesBilled) }
+    if (Object.keys(patch).length) setBigQuery(current => ({ ...current, ...patch }))
+  })
   // Connect disables the form, so focus moves to Stop, where Escape and Enter still reach the dialog, and back to Connect after.
   useEffect(() => {
     if (busy) stopButton.current?.focus()
@@ -664,9 +709,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     else if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current && !busy) saveButton.current?.focus()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkingSave])
-  // Changing password disables the inline fields and submit button; move focus to Stop so Escape/Enter still reach it.
+  // The server's answer takes rows above the panel's buttons, which stay in view.
   useEffect(() => {
-    if (changingPassword) changePasswordStopButton.current?.focus()
+    if (changePasswordError) changePasswordBox.current?.lastElementChild?.scrollIntoView?.({ block: 'nearest' })
+  }, [changePasswordError])
+  // Changing password disables the inline fields and submit button; move focus to Stop so Escape/Enter still reach it,
+  // and to the field to correct once they are back.
+  useEffect(() => {
+    if (changingPassword) { changePasswordStopButton.current?.focus(); return }
+    const field = passwordFieldAfter.current
+    passwordFieldAfter.current = undefined
+    if (field) dialog.current?.querySelector<HTMLInputElement>(field)?.focus()
   }, [changingPassword])
   // Saving disables the button pressed, Remove takes its row away, and a press on the dialog's text would focus the page:
   // focus stays in the dialog, where Escape and Tab reach it.
@@ -686,7 +739,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (!currentOptions.current.password && !rememberEdited.current) setRemember(!!match)
   }, [match?.id])
   useEffect(() => {
-    dbRequest.current++; cancelDatabases(); dbLoadedKey.current = ''; setDatabases([]); setDbNote(''); setDbDetails(undefined); setDbBusy(false)
+    dbRequest.current++; cancelDatabases(); dbLoadedKey.current = ''; setDatabases([]); setDbNote(noLoadNote); setDbDetails(undefined); setDbBusy(false)
   }, [options.server, options.authentication, options.username, options.password, options.encrypt, options.trustServerCertificate, options.hostNameInCertificate, options.advanced])
   useEffect(() => {
     if (tab !== 'browse') return
@@ -709,13 +762,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     return () => { cancelled = true; clearTimeout(timer) }
   }, [properties, options, authReady, isBigQuery, sqlAdvancedError])
 
-  /** Changing the server drops an inherited Name/Color/Environment, which would otherwise mislabel the new server (e.g. production shown as DEV). */
   function changeServer(server: string, patch: Partial<ConnectionOptions> = {}) {
-    const inherited = labelServer.current !== null && server.trim().toLowerCase() !== labelServer.current.trim().toLowerCase()
-    if (inherited) labelServer.current = null
     setSelectedId(undefined)
-    update({ server, ...patch, ...(inherited ? { displayName: '', color: undefined, environment: undefined } : {}) })
-    // Edits so far described another server: neither Cancel nor Connect may carry them to this one's entry.
+    update({ server, ...patch })
+    // Edits so far described another server: neither Cancel nor Connect may carry them to this one's entry. The labels know
+    // for themselves which connection they are for.
     startAfresh()
   }
   function markEdited() {
@@ -725,7 +776,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   /** The form now matches what was opened, chosen, saved or reset: closing it loses nothing. */
   function settle(from: ConnectionOptions, reconnect: ConnectionDetails['autoReconnect']) { pristine.current = shape(from, reconnect); touched.current = false }
-  function startAfresh() { edited.current = false; detailFields.current = new Set(); editBase.current = undefined; baseline.current = undefined }
+  function startAfresh() { edited.current = false; editBase.current = undefined; baseline.current = undefined }
   /** The saved entry the edits concern: the chosen row, else the starting entry while its settings stand, else (when
    *  editing began on none) the one the form names. Cancel asks about it and Save writes to it. */
   function editedEntry(from: ConnectionOptions = currentOptions.current): ConnectionProfile | undefined { return selected ?? (editBase.current ? baseEntry(from) : entry) }
@@ -735,23 +786,38 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const base = library.profiles.find(profile => profile.id === editBase.current)
     return base && entryKey(base.options) === entryKey(from) ? base : undefined
   }
+  /** What the last action said, once the form or History has moved on from it. */
+  function clearOutcome() {
+    setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined); dropServerTypeNote()
+  }
+  /** An action that starts, or changes no setting, leaves what else the notice says: a save keeps its answer. */
+  function dropCancelledNotice() { setSaid(current => cancelledNotices.includes(current.text) ? { text: '' } : current) }
+  /** Undo goes back only from the switch just made. */
+  function dropServerTypeNote() { setServerType(current => current.previous ? { type: current.type } : current) }
   function update(patch: Partial<ConnectionOptions>) {
     markEdited()
     setOptions(current => ({ ...current, ...patch }))
     if (changePasswordPrompt && ('server' in patch || 'authentication' in patch || 'username' in patch || 'password' in patch || 'encrypt' in patch || 'trustServerCertificate' in patch || 'hostNameInCertificate' in patch || 'advanced' in patch)) closeChangePassword()
-    setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    clearOutcome()
   }
-  function editDetails(patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) { labelServer.current = null; for (const field of Object.keys(patch)) detailFields.current.add(field as ConnectionDetailField); update(patch) }
+  function editDetails(patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) {
+    ownLabels(Object.keys(patch) as FormLabel[])
+    update(patch)
+  }
+  /** The user set or cleared these labels of the SQL Server form. */
+  function ownLabels(fields: readonly FormLabel[]) {
+    const place = labelPlace(currentOptions.current.server)
+    labelsOf.edit(fields, place, !entry && place === connectionDefaults(platform).server)
+  }
   function choose(profile: ConnectionProfile) {
     closeChangePassword()
     const chosen = { ...profile.options, password: '' }
-    setServerType(current => switchServerType(current, 'sqlserver')); setBigQuerySelectedId(undefined)
-    environmentOwner.current = null; setSelectedId(profile.id); setOptions(chosen); reconnectOwned.current = true; setAutoReconnect(profile.autoReconnect ?? 'inherit'); setSqlFolderDraft(undefined)
+    setServerType({ type: 'sqlserver' }); setBigQuerySelectedId(undefined)
+    labelsOf.begin(beginSql(chosen, profile.autoReconnect ?? 'inherit')); setSelectedId(profile.id); setOptions(chosen); setAutoReconnect(profile.autoReconnect ?? 'inherit'); setSqlFolderDraft(undefined)
     // Enter selects and submits in one event; remembered credentials must follow the row before the form submits.
     rememberEdited.current = false; setShowPassword(false); setSqlAdvancedDraft({}); sqlAdvancedEdited.current.clear(); startAfresh(); settle(chosen, profile.autoReconnect ?? 'inherit')
     setRemember(!!rememberedProfile(library.profiles, savedIds, chosen, profile.id))
-    labelServer.current = profile.options.displayName || profile.options.color || profile.options.environment ? profile.options.server : null
-    setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    clearOutcome()
   }
   async function browse(next: 'local' | 'network') {
     const request = ++browseRequest.current
@@ -769,11 +835,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     databasesRequest.current = requestId
     let finished!: () => void
     const run = databasesRun.current = new Promise<void>(resolve => { finished = resolve })
-    setDbBusy(true); setDbNote(''); setDbDetails(undefined)
+    // Focusing the field is enough to load, so a save's answer and a removal's Undo stay.
+    dropCancelledNotice()
+    setDbBusy(true); setDbNote(noLoadNote); setDbDetails(undefined)
     // Remember failures too: focusing the field again must not retry a rejected login (lockout policies). Refresh retries.
     const failed = (reason: string, details?: ErrorDetails) => {
       dbLoadedKey.current = key
-      setDbNote('Could not load databases: ' + reason + ' You can enter a database name manually.'); setDbDetails(details)
+      setDbNote({ text: 'Could not load databases: ' + reason + ' You can enter a database name manually.', failed: true }); setDbDetails(details)
     }
     try {
       const result = await window.varia.discoverDatabases(options, { ...match ? { profileId: match.id } : {}, requestId })
@@ -781,7 +849,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!result.ok) { failed(result.error, result.details); if (result.passwordForgotten) passwordRejected(); else if (result.credentialRejected) credentialQuarantined(); return }
       const values = result.value
       setDatabases(values); dbLoadedKey.current = key
-      setDbNote(values.length ? `${values.length} databases available.` : 'No databases are visible to this login. You can still enter a database name.')
+      setDbNote({ text: values.length ? `${values.length} databases available.` : noDatabases })
     } catch (reason) {
       if (!alive.current || request !== dbRequest.current) return
       failed(message(reason))
@@ -796,7 +864,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
    *  Custom label or Advanced field cannot be used. */
   function labelledOptions(from: ConnectionOptions = options): ConnectionOptions | undefined {
     if (sqlAdvancedErrorEntry) {
-      setError(sqlAdvancedErrorEntry[1]); setProperties('advanced')
+      setError(''); setProperties('advanced')
       setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('#advanced-' + sqlAdvancedErrorEntry[0])?.focus(), 0)
       return undefined
     }
@@ -823,7 +891,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   async function saveProfile(favorite?: boolean, registered?: boolean, profile?: ConnectionProfile, how?: { labelled: ConnectionOptions; rememberPassword: boolean; forgetPassword?: boolean }): Promise<ConnectionSaveView | undefined> {
     const labelled = profile ? profile.options : how?.labelled ?? labelledOptions()
     if (!labelled) return undefined
-    setSaving(true); setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    setSaving(true); clearOutcome()
     try {
       const previous = !profile ? editedEntry(labelled) : undefined
       const previousKey = previous ? connectionFolderMemberKey({ options: previous.options }) : undefined
@@ -835,7 +903,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         const nextKey = connectionFolderMemberKey({ options: savedProfile?.options ?? labelled })
         applyDraftFolder(nextKey, sqlFolderDraft, previousKey, value.library.profiles, value.bigQuery?.profiles ?? bigQueryLibrary.profiles)
         setSqlFolderDraft(undefined)
-        setSelectedId(savedId); startAfresh(); settle(labelled, autoReconnect)
+        setSelectedId(savedId); startAfresh(); settle(labelled, autoReconnect); labelsOf.begin(beginSql(labelled, autoReconnect))
       }
       return value
     } catch (reason) { if (alive.current) setError(message(reason)); return undefined }
@@ -850,7 +918,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const requestId = crypto.randomUUID()
     testRequest.current = requestId
     setTesting({ kind, server: labelled.server }); setError(''); setFailure(undefined); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined)
-    setNotice(current => current === cancelledNotice || current === testCancelledNotice || current === saveCancelledNotice ? '' : current)
+    dropCancelledNotice(); dropServerTypeNote()
     try {
       // One sign-in at a time: a Load databases still running finishes first, so a password it found rejected is
       // forgotten here too and its list cannot overwrite this one. Stop while waiting cancels both.
@@ -890,7 +958,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (!labelled) return
     const values = await check(labelled, 'test')
     if (!values || !alive.current) return
-    setDatabases(values); setDbNote(''); setDbDetails(undefined); dbLoadedKey.current = databasesKey(labelled)
+    setDatabases(values); setDbNote(noLoadNote); setDbDetails(undefined); dbLoadedKey.current = databasesKey(labelled)
     const login = labelled.authentication === 'windows' ? integratedUser : labelled.authentication === 'sql' || labelled.authentication === 'entraPassword' ? labelled.username : undefined
     const visible = values.length === 1 ? '1 database is visible.' : `${values.length} databases are visible.`
     const database = labelled.database.trim()
@@ -903,7 +971,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
    *  Explorer connections need the new one (the notice says so), or false when nothing was saved. */
   async function save(chosen: ConnectionOptions = options): Promise<'saved' | 'warned' | false> {
     if (locked || !loaded) return false
-    if (isBigQuery) return bigQueryReady(bigQuery) && !bigQueryAdvancedError ? saveBigQuery(undefined, undefined, 'save') : false
+    if (isBigQuery) return bigQueryReady(bigQuery) ? saveBigQuery(undefined, undefined, 'save') : false
     const labelled = labelledOptions(chosen)
     if (!labelled) return false
     const typed = usesPassword(labelled.authentication) && !!labelled.password
@@ -923,17 +991,19 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       const binding = credentialBinding(labelled)
       setRejectedBindings(current => { if (!current.has(binding)) return current; const next = new Set(current); next.delete(binding); return next })
       setOptions(current => ({ ...current, password: '' })); rememberEdited.current = false; setShowPassword(false)
-      setNotice(!value.passwordReplaced ? 'Saved to History. The password is remembered.' : inUse ? 'Saved to History. The new password is remembered; Object Explorer connections that used the old one will need it entered when they next connect.' : 'Saved to History. The new password is remembered.')
-      return inUse && value.passwordReplaced ? 'warned' : 'saved'
+      if (inUse && value.passwordReplaced) { warn('Saved to History. The new password is remembered; Object Explorer connections that used the old one will need it entered when they next connect.'); return 'warned' }
+      setNotice(value.passwordReplaced ? 'Saved to History. The new password is remembered.' : 'Saved to History. The password is remembered.')
+      return 'saved'
     }
-    if (rememberPassword) { setNotice('Saved to History, but the password could not be remembered.'); return 'warned' }
-    if (hadPassword && !value.savedPasswords.includes(target!.id)) { setNotice(canRememberPassword(labelled.authentication) ? settingsDroppedPassword : settingsDroppedPasswordFor); return 'warned' }
+    if (rememberPassword) { warn('Saved to History, but the password could not be remembered.'); return 'warned' }
+    if (hadPassword && !value.savedPasswords.includes(target!.id)) { warn(canRememberPassword(labelled.authentication) ? settingsDroppedPassword : settingsDroppedPasswordFor); return 'warned' }
     if (forgetPassword) {
       rememberEdited.current = false
-      setNotice(!value.passwordForgotten ? 'Saved to History, but the saved password could not be removed.' : typed ? 'Saved to History. The saved password was forgotten, and the typed one was not kept.' : 'Saved to History. The saved password was forgotten.')
-      return value.passwordForgotten ? 'saved' : 'warned'
+      if (!value.passwordForgotten) { warn('Saved to History, but the saved password could not be removed.'); return 'warned' }
+      setNotice(typed ? 'Saved to History. The saved password was forgotten, and the typed one was not kept.' : 'Saved to History. The saved password was forgotten.')
+      return 'saved'
     }
-    // Remember password unchecked is the user's choice, which the note under Password stated before Save.
+    // Remember password unchecked is the user's choice, which the note under Remember password stated before Save.
     if (typed) { setNotice(rememberable ? 'Saved to History. The password was not kept; check Remember password to keep it.' : 'Saved to History. The password was not kept.'); return 'saved' }
     setNotice('Saved to History.')
     return 'saved'
@@ -945,7 +1015,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setSaving(true)
     try {
       const { value } = await persist({ id, options: { ...labelled, password: '' }, autoReconnect: reconnect }, labelled)
-      if (alive.current) { showLibrary(value); startAfresh() }
+      if (alive.current) { showLibrary(value); startAfresh(); labelsOf.begin(beginSql(currentOptions.current, autoReconnect)) }
       return true
     } catch { return false }
     finally { if (alive.current) setSaving(false) }
@@ -963,17 +1033,19 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       }
       // BigQuery's form: an edited saved entry, or a new connection whose settings no entry has yet.
       if (!bigQueryEdited.current) return undefined
-      const form = bigQueryShape(bigQuery, bigQueryReconnect, bigQuery.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, bigQuery), bigQuery.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, bigQuery))
+      const formShape = (from: BigQueryConnectionOptions) => bigQueryShape(from, bigQueryReconnect, bigQuery.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, bigQuery), bigQuery.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, bigQuery))
       const baseline = bigQueryBaseline.current
-      if (!bigQueryAdvancedError && baseline && form === bigQueryShape(baseline.options, baseline.autoReconnect, baseline.options.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, baseline.options), baseline.options.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, baseline.options))) return undefined
-      if (bigQuerySelected) return !bigQueryAdvancedError && form === bigQueryShape(bigQuerySelected.options, bigQuerySelected.autoReconnect ?? 'inherit') ? undefined : { bigQueryTarget: bigQuerySelected }
+      if (!bigQueryAdvancedError && baseline && formShape(bigQuery) === bigQueryShape(baseline.options, baseline.autoReconnect, baseline.options.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, baseline.options), baseline.options.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, baseline.options))) return undefined
+      const target = bigQuerySelected ?? bigQueryEntry
+      if (target) return !bigQueryAdvancedError && formShape(bigQueryKept(bigQuery, target)) === bigQueryShape(target.options, target.autoReconnect ?? 'inherit') ? undefined : { bigQueryTarget: target }
       const key = bigQueryKey(bigQuery)
       if (!loaded || !key || !bigQueryReady(bigQuery) || bigQueryLibrary.profiles.some(profile => connectionKey(profile.options) === key)) return undefined
       return {}
     }
     // An alias found by its labels is no longer found once they change: the entry the edits began on still owns them.
-    // Edits that began on a saved entry concern only it (the chosen one, or the starting one while its settings stand).
-    const target = editedEntry()
+    // Edits that began on a saved entry concern only it (the chosen one, or the starting one while its settings stand),
+    // until the settings name another entry, whose labels the form then shows.
+    const target = editedEntry() ?? entry
     const sqlPersistedKey = target ? connectionFolderMemberKey({ options: target.options }) : connectionFolderMemberKey({ options })
     const sqlPersistedFolder = sqlPersistedKey ? connectionFolders.folderIdOf(sqlPersistedKey) ?? '' : ''
     const sqlFolderChanged = sqlFolderDraft !== undefined && sqlFolderDraft !== sqlPersistedFolder
@@ -983,14 +1055,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     }
     const form = shape(options, autoReconnect)
     if (target) {
-      if (!edited.current || !baseline.current) return undefined
-      // Only what the user changed counts (a form that began unlike the entry is not an edit of it).
-      if (!sqlAdvancedError && form === shape(baseline.current.options, baseline.current.autoReconnect)) return undefined
+      // Only what the user changed counts (a form that began unlike the entry is not an edit of it): since the server was
+      // typed, or a label set before it that is this entry's now.
+      const changed = edited.current && !!baseline.current && (!!sqlAdvancedError || form !== shape(baseline.current.options, baseline.current.autoReconnect))
+      if (!changed && !labelsOf.changed({ ...options, autoReconnect }).length) return undefined
       return !sqlAdvancedError && form === shape(target.options, target.autoReconnect ?? 'inherit') ? undefined : { target }
     }
     // Settings another saved entry already has are not new; Save must be available (library loaded, a server, authentication ready); a label Save then refuses keeps the prompt open with its error.
     // Aliases (several entries with these settings and none named by the labels) are saved too: Save would overwrite one.
-    const key = settingsKey(options)
+    const key = entryKey(options)
     if (!touched.current || (!sqlAdvancedError && form === pristine.current) || library.profiles.some(profile => entryKeys.get(profile.id) === key) || !loaded || !options.server.trim() || !authReady) return undefined
     return {}
   }
@@ -1027,15 +1100,16 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (next === serverType.type) return
     closeChangePassword()
     touched.current = true
-    setServerType(current => switchServerType(current, next))
+    // Back at the type before the last switch, there is nothing left to undo.
+    setServerType(current => next === current.previous ? { type: next } : switchServerType(current, next))
     if (next === 'bigquery' && properties === 'string') setProperties('properties')
-    setError(''); setFailure(undefined); setTested(undefined); setBusyNotice(''); setNotice(current => current === cancelledNotice || current === testCancelledNotice ? '' : current)
+    setError(''); setFailure(undefined); setTested(undefined); setBusyNotice(''); dropCancelledNotice()
   }
   function undoServerTypeChange() {
     const back = undoServerType(serverType)
     setServerType(back)
     setError(''); setFailure(undefined); setTested(undefined); setBusyNotice('')
-    setTimeout(() => dialog.current?.querySelector<HTMLButtonElement>(`[data-server-type="${back.type}"]`)?.focus(), 0)
+    setTimeout(() => dialog.current?.querySelector<HTMLButtonElement>(`#connect-server-type [data-value="${back.type}"]`)?.focus(), 0)
   }
   function markBigQueryEdited() {
     touched.current = true
@@ -1044,26 +1118,47 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   function bigQueryUpdate(patch: Partial<BigQueryConnectionOptions>) {
     markBigQueryEdited()
-    setBigQuery(current => ({ ...current, ...patch })); setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    for (const field of ['location', 'maximumBytesBilled'] as const) if (field in patch) bigQueryOwn.current.add(field)
+    setBigQuery(current => ({ ...current, ...patch })); clearOutcome()
   }
   function bigQueryDraftChange(next: BigQueryAdvancedDraft) {
     markBigQueryEdited()
-    setBigQueryAdvancedDraft(next); setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    // An amount that cannot be used yet is the user's as well: no saved cap replaces it.
+    if (next.amount !== bigQueryAdvancedDraft.amount || next.unit !== bigQueryAdvancedDraft.unit) bigQueryOwn.current.add('maximumBytesBilled')
+    setBigQueryAdvancedDraft(next); clearOutcome()
+  }
+  function showBigQueryCap(maximumBytesBilled: number | undefined) {
+    const { amount, unit } = bigQueryAdvancedDraftFrom({ maximumBytesBilled })
+    setBigQueryAdvancedDraft(current => ({ ...current, amount, unit }))
   }
   function bigQueryAuthentication(mode: BigQueryAuthenticationMode) {
     markBigQueryEdited()
-    setBigQuery(current => withAuthentication(current, mode)); setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    setBigQuery(current => withAuthentication(current, mode)); clearOutcome()
   }
   function bigQuerySettled() { bigQueryEdited.current = false; bigQueryBaseline.current = undefined }
+  /** BigQuery's form is another connection's, or this one just saved: nothing in it is the user's edit yet. */
+  function beginBigQueryForm(from: BigQueryConnectionOptions, reconnect?: ConnectionDetails['autoReconnect']) {
+    bigQuerySettled(); bigQueryOwn.current.clear(); bigQueryBegan.current = from; bigQueryLabelsOf.begin(beginBigQuery(from, reconnect))
+  }
+  /** `from` as Save writes it over `entry`. A form opened for a connection shows that connection's Location and Maximum bytes
+   *  billed, so one it lacks and the user did not clear stays the entry's; any other form shows the entry's already. */
+  function bigQueryKept(from: BigQueryConnectionOptions, entry: BigQueryConnectionProfile | undefined): BigQueryConnectionOptions {
+    if (!entry || entry.id === bigQuerySelected?.id || !bigQueryLabelsOf.beganAt(bigQueryKey(from))) return from
+    const { location, maximumBytesBilled } = entry.options
+    const own = (field: 'location' | 'maximumBytesBilled') => bigQueryOwn.current.has(field) || !!from[field]
+    return { ...from, ...own('location') ? {} : { location }, ...own('maximumBytesBilled') ? {} : { maximumBytesBilled } }
+  }
+  /** The entry the form is about: the chosen or typed one, else the first with its settings, as main would find it. */
+  const bigQueryNamed = () => bigQuerySelected ?? bigQueryEntry ?? bigQueryMatches[0]
   function chooseBigQuery(profile: BigQueryConnectionProfile) {
     closeChangePassword()
-    setServerType(current => switchServerType(current, 'bigquery'))
+    setServerType({ type: 'bigquery' })
     if (properties === 'string') setProperties('properties')
     const chosen = withoutCostPreferences(profile.options)
     setBigQuery(chosen); setBigQuerySelectedId(profile.id); setSelectedId(undefined); setBigQueryFolderDraft(undefined)
     setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(chosen))
-    setBigQueryReconnect(profile.autoReconnect ?? 'inherit'); bigQuerySettled()
-    setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined); setFailure(undefined)
+    setBigQueryReconnect(profile.autoReconnect ?? 'inherit'); beginBigQueryForm(chosen, profile.autoReconnect ?? 'inherit')
+    clearOutcome(); setFailure(undefined)
   }
   /** Browse…: main's open dialog. A federation configuration that reads a token file not confirmed yet asks first, before its content reaches Google. */
   async function pickKeyFile() {
@@ -1087,7 +1182,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** BigQuery's form as main takes it, with the environment as stored, or undefined after saying why it cannot be. */
   function bigQueryLabelled(from: BigQueryConnectionOptions = bigQuery): BigQueryConnectionOptions | undefined {
     if (bigQueryAdvancedError) {
-      setError(bigQueryAdvancedError); setProperties('advanced')
+      setError(''); setProperties('advanced')
+      setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('.connect-advanced-panel [aria-invalid="true"]')?.focus(), 0)
       return undefined
     }
     const environment = parseEnvironment(from.environment)
@@ -1100,12 +1196,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   /** Saves BigQuery's form (or a History row's star) to History; with `how`, it stays there though it never connected. */
   async function saveBigQuery(favorite?: boolean, profile?: BigQueryConnectionProfile, how?: 'save'): Promise<'saved' | false> {
-    if (!profile && bigQueryAdvancedError) return false
-    const labelled = profile ? profile.options : bigQueryLabelled()
+    const previous = profile ?? bigQueryNamed()
+    const labelled = profile ? profile.options : bigQueryLabelled(bigQueryKept(bigQuery, previous))
     if (!labelled) return false
-    setSaving(true); setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
+    setSaving(true); clearOutcome()
     try {
-      const previous = profile ?? bigQuerySelected
       const value = unwrap(await window.varia.saveConnectionProfile({ ...previous ? { id: previous.id } : {}, options: labelled, ...favorite !== undefined ? { favorite } : {}, autoReconnect: profile ? profile.autoReconnect ?? 'inherit' : bigQueryReconnect, ...how ? { saved: true } : {} }))
       // A cost-prompt choice or threshold Save named is now the saved entry's: a live connection with these settings
       // follows it at once (its chip too), rather than at its next prompt.
@@ -1120,7 +1215,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         const nextKey = connectionFolderMemberKey({ options: saved?.options ?? labelled })
         applyDraftFolder(nextKey, bigQueryFolderDraft, previousKey, value.library.profiles, profiles)
         setBigQueryFolderDraft(undefined)
-        setBigQuerySelectedId(saved?.id); bigQuerySettled()
+        // The form now edits this entry, so it shows what the entry kept.
+        const { location, maximumBytesBilled } = labelled
+        setBigQuery(current => ({ ...current, location, maximumBytesBilled }))
+        if (maximumBytesBilled !== bigQuery.maximumBytesBilled) showBigQueryCap(maximumBytesBilled)
+        setBigQuerySelectedId(saved?.id); beginBigQueryForm(labelled, bigQueryReconnect)
       }
       if (how) setNotice('Saved to History.')
       return 'saved'
@@ -1149,7 +1248,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const requestId = crypto.randomUUID()
     testRequest.current = requestId
     setTesting({ kind: 'test', server: labelled.project }); setError(''); setFailure(undefined); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined)
-    setNotice(current => current === cancelledNotice || current === testCancelledNotice ? '' : current)
+    dropCancelledNotice(); dropServerTypeNote()
     try {
       const result = await window.varia.discoverDatabases(labelled, { requestId })
       if (!alive.current) return
@@ -1172,7 +1271,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (connectRequest.current || saving || !loaded || !bigQueryReady(bigQuery) || bigQueryAdvancedError) return
     const labelled = bigQueryLabelled()
     if (!labelled) return
-    setPendingConnectLabel(connectLabel); setError(''); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined); setNotice(current => current === cancelledNotice ? '' : current)
+    setPendingConnectLabel(connectLabel); setError(''); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined); dropCancelledNotice(); dropServerTypeNote()
     const requestId = crypto.randomUUID()
     const controller = new AbortController(), foreground = startupReconnect.beginManual()
     connectAbort.current = controller
@@ -1187,10 +1286,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       attempt = connections.beginConnect(labelled, liveGeneration(backend.getSnapshot().state), targetId, detailsOf(labelled, bigQueryReconnect))
       if (!attempt) { setError('This connection is already changing. Review its current state before connecting.'); return }
       targetAttempt.current = attempt
-      const named = bigQuerySelected && connectionKey(bigQuerySelected.options) === connectionKey(labelled) ? bigQuerySelected : undefined
+      // The entry whose Location and cap these are is the one to record them in.
+      const entry = bigQueryNamed(), named = entry && connectionKey(entry.options) === connectionKey(labelled) ? entry : undefined
       const result = await window.varia.connect(labelled, {
         targetId: attempt.operation.targetId, mode: 'interactive', credentialIntent: 'preserve', autoReconnect: bigQueryReconnect, requestId,
-        ...prior?.expectedPrincipal ? { expectedPrincipal: prior.expectedPrincipal } : {}, ...named ? { selectedProfileId: named.id } : {}
+        ...prior?.expectedPrincipal ? { expectedPrincipal: prior.expectedPrincipal } : {}, ...named ? { selectedProfileId: named.id } : {},
+        ...bigQueryLabelsOf.owns('environment', labelPlace(bigQuery.project)) ? { setsEnvironment: true } : {}
       })
       if (!alive.current) return
       if (result.ok) {
@@ -1228,7 +1329,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function initialBigQueryTarget(value: BigQueryConnectionOptions) {
     try {
       const target = initialTargetId ? connections.connectionTargets.get(initialTargetId) : undefined
-      return target && JSON.stringify(target.options) === JSON.stringify(bigQueryTargetOptions(value)) ? target : undefined
+      return target && JSON.stringify(target.options) === JSON.stringify(bigQueryTargetOptions(unlabelled(value))) ? target : undefined
     } catch { return undefined }
   }
   async function remove(profile: ConnectionProfile) {
@@ -1243,7 +1344,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         showLibrary(value)
         connectionFolders.pruneAssignments(validFolderMemberKeys(value.library.profiles, value.bigQuery?.profiles ?? bigQueryLibrary.profiles))
         if (selectedId === profile.id) { setSelectedId(undefined); setSqlFolderDraft(undefined) }
-        if (editing) { startAfresh(); settle(currentOptions.current, autoReconnect) }
+        if (editing) { startAfresh(); labelsOf.settle(); settle(currentOptions.current, autoReconnect) }
         setLastRemoved({ kind: 'sql', profile, hadPassword, ...removedFolderId ? { folderId: removedFolderId } : {} })
         setNotice(`Removed ${profile.options.displayName || profile.options.server}.`)
       }
@@ -1302,35 +1403,20 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (!changePasswordPrompt || changingPassword || busy || saving || !!testing) return
     const usesSavedCurrent = !changePasswordPrompt.options.password && !currentPasswordInput && !savedPasswordRejected && (changePasswordPrompt.hadSavedPassword || hasSavedPassword)
     const effectiveCurrent = changePasswordPrompt.options.password || currentPasswordInput
-    if (!effectiveCurrent && !usesSavedCurrent) {
-      setChangePasswordError('Enter the current password.')
-      dialog.current?.querySelector<HTMLInputElement>('#connect-current-password')?.focus()
-      return
+    const refuse = (field: 'current' | 'new' | 'confirm', text?: string) => {
+      setChangePasswordNote(text ? { field, text } : undefined)
+      dialog.current?.querySelector<HTMLInputElement>(`#connect-${field}-password`)?.focus()
     }
-    if (!newPasswordInput) {
-      setChangePasswordError('Enter a new password.')
-      dialog.current?.querySelector<HTMLInputElement>('#connect-new-password')?.focus()
-      return
-    }
-    if (newPasswordInput.length > 128) {
-      setChangePasswordError('Password cannot exceed 128 characters.')
-      dialog.current?.querySelector<HTMLInputElement>('#connect-new-password')?.focus()
-      return
-    }
-    if (!confirmPasswordInput) {
-      setChangePasswordError('Confirm the new password.')
-      dialog.current?.querySelector<HTMLInputElement>('#connect-confirm-password')?.focus()
-      return
-    }
-    if (newPasswordInput !== confirmPasswordInput) {
-      setChangePasswordError('The new passwords do not match.')
-      dialog.current?.querySelector<HTMLInputElement>('#connect-confirm-password')?.focus()
-      return
-    }
+    if (!effectiveCurrent && !usesSavedCurrent) { refuse('current', changeNeeds.current); return }
+    if (!newPasswordInput) { refuse('new', changeNeeds.new); return }
+    if (newPasswordInput.length > 128) { refuse('new', changeNeeds.long); return }
+    if (!confirmPasswordInput) { refuse('confirm', changeNeeds.confirm); return }
+    // Its note is already there: it shows as the two are typed.
+    if (newPasswordInput !== confirmPasswordInput) { refuse('confirm'); return }
     const requestId = crypto.randomUUID()
     changePasswordRequest.current = requestId
     setChangingPassword(true)
-    setChangePasswordError(''); setChangePasswordDetails(undefined)
+    setChangePasswordNote(undefined); setChangePasswordError(''); setChangePasswordDetails(undefined)
     const nextPassword = newPasswordInput
     const requestOptions: ConnectionOptions = { ...changePasswordPrompt.options, password: effectiveCurrent }
     const profileId = changePasswordPrompt.profileId ?? match?.id
@@ -1356,17 +1442,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return
       if (!result.ok) {
         if (result.code === 'CANCELLED') {
-          setChangePasswordError('Password change cancelled.')
-          setTimeout(() => dialog.current?.querySelector<HTMLInputElement>(changeNeedsCurrent && !currentPasswordInput ? '#connect-current-password' : '#connect-new-password')?.focus(), 0)
+          setChangePasswordNote({ text: changeCancelled })
+          passwordFieldAfter.current = changeNeedsCurrent && !currentPasswordInput ? '#connect-current-password' : '#connect-new-password'
         } else {
           setChangePasswordError(result.error)
           setChangePasswordDetails(result.details)
           if (result.credentialRejected) {
             credentialQuarantined(requestOptions)
             setChangePasswordPrompt(current => current ? { ...current, hadSavedPassword: false, profileId: undefined } : undefined)
-            setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('#connect-current-password')?.focus(), 0)
+            passwordFieldAfter.current = '#connect-current-password'
           } else {
-            setTimeout(() => dialog.current?.querySelector<HTMLInputElement>(changeNeedsCurrent && !currentPasswordInput ? '#connect-current-password' : '#connect-new-password')?.focus(), 0)
+            passwordFieldAfter.current = changeNeedsCurrent && !currentPasswordInput ? '#connect-current-password' : '#connect-new-password'
           }
         }
         return
@@ -1376,7 +1462,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     } catch (reason) {
       if (alive.current) {
         setChangePasswordError(message(reason))
-        setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('#connect-new-password')?.focus(), 0)
+        passwordFieldAfter.current = '#connect-new-password'
       }
       return
     } finally {
@@ -1400,12 +1486,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setChangePasswordPrompt(undefined)
     setCurrentPasswordInput(''); setNewPasswordInput(''); setConfirmPasswordInput('')
     setShowCurrentPassword(false); setShowNewPassword(false); setShowConfirmPassword(false)
-    setChangePasswordError(''); setChangePasswordDetails(undefined)
+    setChangePasswordNote(undefined); setChangePasswordError(''); setChangePasswordDetails(undefined)
     setError(''); setFailure(undefined)
     // Keep nextPassword in the form until connect() succeeds (which closes the dialog) so a failed follow-up connect,
     // storage warning, or unsaved connection never loses the newly changed password.
     setOptions(current => ({ ...current, password: nextPassword }))
-    setNotice(changeWarning ? `${changeWarning} Connecting…` : 'Password changed. Connecting…')
+    setSaid(changeWarning ? { text: `${changeWarning} Connecting…`, warning: true } : { text: 'Password changed. Connecting…' })
     const connected = await connect(nextOptions, { afterPasswordChange: true, changeWarning, targetId: promptTargetId })
     if (!connected && alive.current) {
       void window.varia.loadConnectionLibrary().then(loaded => { if (alive.current && loaded.ok) showLibrary(loaded.value) }).catch(() => {})
@@ -1418,7 +1504,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (!labelled) return false
     // Only Stop's notice is about the last attempt; the library's warnings and a forgotten password's notice stay.
     setPendingConnectLabel(connectLabel); setError(''); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined)
-    if (!meta?.afterPasswordChange) setNotice(current => current === cancelledNotice ? '' : current)
+    dropServerTypeNote()
+    if (!meta?.afterPasswordChange) dropCancelledNotice()
     const requestId = crypto.randomUUID()
     const controller = new AbortController(), foreground = startupReconnect.beginManual()
     connectAbort.current = controller
@@ -1452,9 +1539,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return false
       // Main says which label the entry kept when the form had none (the history had not loaded yet).
       // Main's reuse of a live connection records no labels in History: details edited here are saved by id, keeping recency.
-      // Labels typed back to where they began are not a choice to replace the connection's own.
-      // Only labels the user edited and left unlike where editing began: an entry's label filled in later is not theirs.
-      const changedDetails = baseline.current ? changedConnectionDetails(detailsFrom(baseline.current.options, baseline.current.autoReconnect), detailsFrom(labelled, autoReconnect)).filter(field => detailFields.current.has(field)) : []
+      // Only labels the user set or cleared for this connection, which Connect then applies to a reused Explorer connection
+      // without asking again. One typed back to what the form showed is not a choice to replace the connection's own.
+      const changedDetails: readonly ConnectionDetailField[] = labelsOf.changed(detailsFrom(labelled, autoReconnect))
       // The entry this connect is recorded in: the chosen or starting one while it still has these settings, else (as main
       // chooses) the first with them. It takes only the changed labels and keeps its others.
       const owner = named && entryKey(named.options) === entryKey(labelled) ? named : library.profiles.find(profile => entryKey(profile.options) === entryKey(labelled))
@@ -1486,7 +1573,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         return true
       // Stop: the form is the user's again, with nothing to report.
       } else if (result.code === 'CANCELLED') {
-        setNotice(meta?.afterPasswordChange ? (meta.changeWarning ? `${meta.changeWarning} Connection cancelled.` : 'Your password was changed, and the connection attempt was cancelled.') : cancelledNotice)
+        setSaid({ text: meta?.afterPasswordChange ? (meta.changeWarning ? `${meta.changeWarning} Connection canceled.` : 'Your password was changed, and the connection attempt was canceled.') : cancelledNotice, warning: !!meta?.changeWarning })
         return false
       } else {
         connections.failAttempt(attempt, result.connectionFailure ?? 'unknown')
@@ -1495,13 +1582,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         if (changeCode) openChangePassword(changeCode, labelled, saved?.id, targetId)
         if (result.passwordForgotten) passwordRejected()
         else if (result.credentialRejected) credentialQuarantined(labelled)
-        else if (meta?.afterPasswordChange) setNotice(meta.changeWarning ? `${meta.changeWarning} Connecting still failed.` : 'Your password was changed, but connecting failed.')
+        else if (meta?.afterPasswordChange) warn(meta.changeWarning ? `${meta.changeWarning} Connecting still failed.` : 'Your password was changed, but connecting failed.')
         return false
       }
     } catch (reason) {
       if (alive.current) {
         setError(message(reason)); setFailure(undefined)
-        if (meta?.afterPasswordChange) setNotice(meta.changeWarning ? `${meta.changeWarning} Connecting still failed.` : 'Your password was changed, but connecting failed.')
+        if (meta?.afterPasswordChange) warn(meta.changeWarning ? `${meta.changeWarning} Connecting still failed.` : 'Your password was changed, but connecting failed.')
       }
       return false
     }
@@ -1516,7 +1603,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // This only chooses a reconnect candidate. Main still proves complete credentials/settings equivalence.
   function matchingTarget(value: ConnectionOptions): string | undefined {
     try {
-      const encoded = JSON.stringify(connectionTargetOptions(value))
+      const encoded = JSON.stringify(connectionTargetOptions(unlabelled(value)))
       const target = initialTarget(value)
       if (target && ['disconnected', 'lost'].includes(target.lifecycle.state)) return target.id
       if (value.password) return
@@ -1531,7 +1618,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function initialTarget(value: ConnectionOptions) {
     try {
       const target = initialTargetId ? connections.connectionTargets.get(initialTargetId) : undefined
-      return target && JSON.stringify(target.options) === JSON.stringify(connectionTargetOptions(value)) ? target : undefined
+      return target && JSON.stringify(target.options) === JSON.stringify(connectionTargetOptions(unlabelled(value))) ? target : undefined
     } catch { return undefined }
   }
   /** Trust server certificate and connect (or test, or save, after a failed Test or Save check): checks the box, as the
@@ -1542,7 +1629,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setOptions(next)
     // Main fills a remembered password in only for the certificate settings it was saved with.
     if (usesPassword(next.authentication) && !next.password && match && rememberedProfile(library.profiles, savedIds, next, selectedId)?.id !== match.id) {
-      setError(''); setNotice(trustNeedsPassword(kind === 'test' ? 'test the connection' : kind === 'save' ? 'save' : 'connect'))
+      setError(''); warn(trustNeedsPassword(kind === 'test' ? 'test the connection' : kind === 'save' ? 'save' : 'connect'))
       dialog.current?.querySelector<HTMLInputElement>('#connect-password')?.focus()
       return
     }
@@ -1556,6 +1643,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const fixActions: ErrorAction[] = fix === 'trust' ? [{ label: retry === 'test' ? 'Trust server certificate and test' : retry === 'save' ? 'Trust server certificate and save' : trustLabel, disabled: !loaded, run: () => trustAndRetry(retry) }] : []
   // The error sits at Connect, above the footer, in a region of its own that scrolls when the details are long: keep it in view there.
   useEffect(() => { if (error) failureBox.current?.scrollIntoView({ block: 'nearest' }) }, [error])
+  // The reason takes a line from the form's foot, where the field being typed in may be: keep that in view too.
+  useEffect(() => {
+    const field = dialog.current?.ownerDocument.activeElement
+    if (activeAdvancedError && isElement(field) && field.closest('.connect-form-scroll')) field.scrollIntoView({ block: 'nearest' })
+  }, [!!activeAdvancedError])
   const filterQuery = filter.trim().toLowerCase()
   const matches = (text: string) => !filterQuery || text.toLowerCase().includes(filterQuery)
   const matchingProjects = bigQueryLists.projects.filter(project => matches(`${project.id} ${project.friendlyName ?? ''}`))
@@ -1629,44 +1721,49 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     pendingFolderFocus.current = { kind: 'newButton' }
     setCreatingFolder(false)
     setNewFolderName('')
-    setFolderError('')
+    setFolderNameError('')
   }
+  /** A folder change is an action of its own: what the last one said no longer stands over it. */
+  function clearNotice() { setNotice(''); setLastRemoved(undefined) }
   function submitNewFolder() {
+    clearNotice()
     const result = connectionFolders.createFolder(newFolderName)
     if (!result.ok) {
-      setFolderError(result.error)
+      setFolderNameError(result.error)
       return
     }
     pendingFolderFocus.current = { kind: 'folder', id: result.folder.id }
     setNewFolderName('')
-    setFolderError('')
+    setFolderNameError('')
     setCreatingFolder(false)
   }
   function cancelRenameFolder() {
     if (renamingFolderId) pendingFolderFocus.current = { kind: 'folder', id: renamingFolderId }
     setRenamingFolderId(undefined)
     setRenameFolderName('')
-    setFolderError('')
+    setFolderNameError('')
   }
   function submitRenameFolder() {
     if (!renamingFolderId) return
+    clearNotice()
     const targetId = renamingFolderId
     const result = connectionFolders.renameFolder(targetId, renameFolderName)
     if (!result.ok) {
-      setFolderError(result.error)
+      setFolderNameError(result.error)
       return
     }
     pendingFolderFocus.current = { kind: 'folder', id: targetId }
     setRenamingFolderId(undefined)
     setRenameFolderName('')
-    setFolderError('')
+    setFolderNameError('')
   }
   function deleteFolder(folderId: string, folderIndex: number) {
     const remaining = foldersState.folders.filter(item => item.id !== folderId)
     const nextFolder = remaining[folderIndex] ?? remaining[folderIndex - 1]
     pendingFolderFocus.current = nextFolder ? { kind: 'folder', id: nextFolder.id } : { kind: 'newButton' }
+    clearNotice()
     connectionFolders.deleteFolder(folderId)
-    setFolderError('')
+    setFolderError(''); setFolderNameError('')
     if (renamingFolderId === folderId) {
       setRenamingFolderId(undefined)
       setRenameFolderName('')
@@ -1758,28 +1855,35 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const passwordShown = usesPassword(options.authentication)
   const savedPasswordRejected = !!match && (persistedRejectedIds.has(match.id) || rejectedBindings.has(credentialBinding(options)))
   const hasSavedPassword = !options.password && !!match && !savedPasswordRejected
+  /** What Save will do with the typed password; nothing to say where none can be kept, which its own note explains. */
+  const saveNote = !options.password || !rememberable ? undefined : remember ? passwordInUse(options) ? inUseNote : keepsPassword : match && rememberEdited.current ? forgetsTyped : dropsPassword
   const changeCanUseSaved = !!(changePasswordPrompt && !changePasswordPrompt.options.password && !savedPasswordRejected && (changePasswordPrompt.hadSavedPassword || hasSavedPassword))
   const changeUsesSavedCurrent = !!(changeCanUseSaved && !currentPasswordInput)
   const changeNeedsCurrent = !!(changePasswordPrompt && !changePasswordPrompt.options.password && (currentPasswordInput.length > 0 || (loaded && !changeCanUseSaved)))
   const changePasswordMismatch = confirmPasswordInput.length > 0 && newPasswordInput !== confirmPasswordInput
+  const shownPasswordNote = changePasswordNote ?? (changePasswordMismatch ? { field: 'confirm' as const, text: changeNeeds.mismatch } : undefined)
+  const passwordProblem = (field: 'current' | 'new' | 'confirm') => shownPasswordNote?.field === field ? { 'aria-invalid': true, 'aria-describedby': 'connect-change-password-note' } : {}
   const changePasswordReady = !!(changePasswordPrompt && loaded && (!changeNeedsCurrent || currentPasswordInput.length > 0) && newPasswordInput.length > 0 && newPasswordInput.length <= 128 && confirmPasswordInput.length > 0 && newPasswordInput === confirmPasswordInput)
-  const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
   /** Name, Color, Environment and Read-Only edit the type shown. */
-  const labelEdit = (patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) => { if (isBigQuery) bigQueryUpdate(patch); else editDetails(patch) }
+  const labelEdit = (patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) => {
+    if (!isBigQuery) { editDetails(patch); return }
+    bigQueryLabelsOf.edit(Object.keys(patch) as FormLabel[], labelPlace(bigQuery.project))
+    bigQueryUpdate(patch)
+  }
 
   /** Reset: the type shown goes back to a new connection's fields; the other type's stay. */
   function reset() {
     closeChangePassword()
-    setError(''); setFolderError(''); setTested(undefined); setFailure(undefined); setBusyNotice(''); setLastRemoved(undefined)
+    clearOutcome(); setFolderError(''); setFailure(undefined)
     // Reset clears the shown type's form only, its Reconnect on startup included.
     if (isBigQuery) {
       const defaults = bigQueryDefaults()
-      setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); setBigQuery(defaults); setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(defaults)); setBigQueryReconnect('inherit'); bigQuerySettled()
+      setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); setBigQuery(defaults); setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(defaults)); setBigQueryReconnect('inherit'); beginBigQueryForm(defaults, 'inherit')
       return
     }
-    reconnectOwned.current = true; setAutoReconnect('inherit'); setSelectedId(undefined); setSqlFolderDraft(undefined); rememberEdited.current = false; setShowPassword(false)
+    setAutoReconnect('inherit'); setSelectedId(undefined); setSqlFolderDraft(undefined); rememberEdited.current = false; setShowPassword(false)
     setSqlAdvancedDraft({}); sqlAdvancedEdited.current.clear()
-    startAfresh(); settle(connectionDefaults(platform), 'inherit'); labelServer.current = null; environmentOwner.current = null; setOptions(connectionDefaults(platform))
+    startAfresh(); settle(connectionDefaults(platform), 'inherit'); labelsOf.begin(beginSql(connectionDefaults(platform), 'inherit')); setOptions(connectionDefaults(platform))
   }
   const connectSplitBounds = {
     defaultWidth: connectRailLimits.defaultWidth,
@@ -1837,14 +1941,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function bigQueryRow(profile: BigQueryConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     const name = profile.options.displayName || profile.options.project
     const memberKey = connectionFolderMemberKey({ options: profile.options })
-    const connectedLive = liveTargets.profileIds.has(profile.id) || (() => { try { return liveTargets.bqKeys.has(connectionKey(profile.options)) } catch { return false } })()
+    const connectedLive = liveTargets.profileIds.has(profile.id) || (() => { try { return liveTargets.labels.has(connectionKey(profile.options)) } catch { return false } })()
     const drag = rowDragHandlers(memberKey, folderContext, index)
-    return <div key={profile.id} className={'connection-list-row' + (bigQuerySelectedId === profile.id && isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
+    return <div key={profile.id} className={'connection-list-row' + (bigQuerySelected?.id === profile.id && isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => chooseBigQuery(profile)} onKeyDown={event => keyDown(event, { bigQuery: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={[profile.options.displayName, `${profile.options.project} · ${profile.options.dataset || '<no default dataset>'}`].filter(Boolean).join('\n')}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="bigquery" />
         <span>
-          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{name}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
+          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{profile.options.displayName ? name : <MiddleEllipsis {...nameEnds(name)} spoken />}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
           <small>{profile.options.displayName ? profile.options.project + ' · ' : ''}{bigQueryRowDetail(profile)}</small>
         </span>
       </button>
@@ -1857,16 +1961,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function sqlRow(profile: ConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     const k = entryKeys.get(profile.id)
     const memberKey = connectionFolderMemberKey({ options: profile.options })
-    const connectedLive = liveTargets.profileIds.has(profile.id) || (!!k && liveTargets.sqlKeys.has(k))
+    const connectedLive = liveTargets.profileIds.has(profile.id) || (!!k && liveTargets.labels.has(k))
     const name = profile.options.displayName || profile.options.server
-    const detail = [profile.options.displayName ? profile.options.server : '', profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
+    // As Object Explorer's server rows: a server without a custom name keeps the end of its own name, and its domain leads the second line.
+    const own = profile.options.displayName ? undefined : serverNameParts(profile.options.server)
+    const detail = [own ? own.domain : profile.options.server, profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
     const drag = rowDragHandlers(memberKey, folderContext, index)
-    return <div key={profile.id} className={'connection-list-row' + (selectedId === profile.id && !isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
+    return <div key={profile.id} className={'connection-list-row' + (selected?.id === profile.id && !isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => choose(profile)} onKeyDown={event => keyDown(event, { sql: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={rowTitle(profile.options)}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="server" />
         <span>
-          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{name}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
+          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{own ? <MiddleEllipsis {...nameEnds(own.name)} spoken /> : name}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
           <small>{detail}</small>
         </span>
       </button>
@@ -1916,7 +2022,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const outcome = applyParsedConnectionString(options, parsed, connectionDefaults(platform))
     if (!outcome.applied) {
       setError('')
-      setNotice(outcome.notice)
+      warn(outcome.notice)
       return
     }
     if (outcome.resetFull || outcome.patch.authentication !== undefined && outcome.patch.authentication !== options.authentication) {
@@ -1946,14 +2052,22 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         setCopiedString(true)
         copyTimer.current = setTimeout(() => { if (alive.current) setCopiedString(false) }, 2000)
       } else {
-        setNotice('Could not copy connection string.')
+        warn('Could not copy connection string.')
       }
-    }, () => { if (alive.current) setNotice('Could not copy connection string.') })
+    }, () => { if (alive.current) warn('Could not copy connection string.') })
   }
 
   const effectiveRailWidth = clampConnectRailWidth(dragRailWidth ?? railWidth, dialogWidth)
   const connectLabel = !isBigQuery && matchingTarget(options) && (options.password || rememberEdited.current) ? 'Update Credentials and Reconnect' : 'Connect'
   const formStyle = { '--connect-rail-width': `${effectiveRailWidth}px` } as React.CSSProperties
+
+  // The name's form keeps a line for this, so a refused name moves no folder.
+  const folderNameNote = <div className="connect-folder-note"><NoteSpace notes={folderNameNotes}><p className="field-note" id="connect-folder-name-error" role="alert" data-tone="warning">{folderNameError && <><Icon name="warning" />{folderNameError}</>}</p></NoteSpace></div>
+  const folderNameInvalid = folderNameError ? { 'aria-invalid': true, 'aria-describedby': 'connect-folder-name-error' } as const : {}
+  // BigQuery's Advanced tab says it under the field itself.
+  const footerAdvancedError = isBigQuery && properties === 'advanced' ? '' : activeAdvancedError
+  /** What an out-of-range Advanced value says on the buttons it disables. */
+  const advancedBlocked = activeAdvancedError ? { 'aria-describedby': advancedErrorId } : {}
 
   return <DialogWindow kind="connect" onClose={requestClose} raise={raise}>
     <form ref={setDialogRef} data-connect-dialog style={formStyle} className={'connection-modal connect-dialog' + (dialogWidth <= connectRailLimits.stackBelow ? ' is-stacked' : '')} role="dialog" aria-labelledby="connect-title" aria-modal={reviewOpen ? undefined : 'true'} aria-hidden={reviewOpen || undefined} tabIndex={-1} inert={!!sourcePrompt || reviewOpen || !!confirmClose} onSubmit={(event: FormEvent) => { event.preventDefault(); if (changePasswordPrompt) void submitChangePassword(); else if (isBigQuery) void connectBigQuery(); else void connect() }} onKeyDown={trap}>
@@ -1961,14 +2075,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       <div className="connect-panes">
         <div ref={sourcesPane} className="connect-sources-pane" onKeyDown={sourcesKey}>
           <div className="connect-sources-top">
-            <div className="connection-tabs" role="tablist" aria-label="Connection sources">{(['history', 'browse'] as const).map(value => <button type="button" className="ui-button" role="tab" key={value} aria-selected={tab === value} aria-controls="connection-sources" disabled={locked} onClick={() => setTab(value)}>{value === 'history' ? 'History' : 'Browse'}</button>)}</div>
+            <div className="connection-tabs" role="tablist" aria-label="Connection sources">{(['history', 'browse'] as const).map(value => <button type="button" className="page-tab" role="tab" key={value} aria-selected={tab === value} aria-controls="connection-sources" disabled={locked} onClick={() => setTab(value)}><TabLabel text={value === 'history' ? 'History' : 'Browse'} /></button>)}</div>
             <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked} title="Clear form for a new connection" onClick={reset}>Reset</button>
           </div>
-          <div className="connection-filter-box">
-            <Icon name="search" className="connection-filter-icon" />
-            <input className="ui-field connection-filter" ref={filterInput} aria-label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={event => setFilter(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />
-            {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear filter" onClick={() => { setFilter(''); filterInput.current?.focus() }}><Icon name="close" /></button>}
-          </div>
+          <SearchField className="connection-filter" inputRef={filterInput} label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={setFilter}
+            // While a connection opens or is tested, Escape stops that instead (`trap`).
+            onKeyDown={event => { if (event.key === 'Enter' || (event.key === 'Escape' && locked)) event.preventDefault() }} />
           <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}
             // The empty space under the last list drops as the ungrouped lists do. Anything else no list took (a gap between the
             // lists, the folder bar) drops nothing, so no line or outline may stay from the list the drag left.
@@ -1986,19 +2098,21 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               {matchingProjects.map(project => <button type="button" className="discovered-server" disabled={locked} key={project.id} onClick={() => { bigQueryUpdate({ project: project.id, ...project.id !== bigQuery.project ? { dataset: undefined } : {} }); setBigQuerySelectedId(undefined) }}><Icon name="project" /><span>{project.id}</span><small>{project.friendlyName}</small></button>)}
               {!bigQueryLists.projectsBusy && !bigQueryLists.projects.length && <p className="connection-empty">{bigQueryCredentialReady(bigQuery) ? 'No projects listed. You can type a project id.' : 'Choose the credential to list its projects.'}</p>}
               {!bigQueryLists.projectsBusy && bigQueryLists.projects.length > 0 && matchingProjects.length === 0 && <p className="connection-empty">No matching projects.</p>}
-              {bigQueryLists.projectsNote && <p className="field-note">{bigQueryLists.projectsNote}</p>}
+              {/* The form's line under Project reads the same note out while it shows it. */}
+              <LoadStatus note={bigQueryLists.projectsNote} quiet={properties === 'properties' && !typedProjectProblem(bigQuery)} />
               {bigQueryLists.account.state === 'ok' && bigQueryLists.projects.length > 0 && <p className="field-note">Projects visible to {bigQueryLists.account.account.account}.</p>}
             </> : tab === 'history' ? <>
               <div className="connect-folders-bar">
-                <button ref={newFolderButtonRef} type="button" className="ui-button connect-new-folder-btn" data-control-variant="secondary" data-control-size="dense" disabled={locked} aria-label="New connection folder" onClick={() => { if (creatingFolder) cancelCreateFolder(); else { setCreatingFolder(true); setNewFolderName(''); setFolderError('') } }}><Icon name="add" /><span>Folder</span></button>
+                <button ref={newFolderButtonRef} type="button" className="ui-button connect-new-folder-btn" data-control-variant="secondary" data-control-size="dense" disabled={locked} aria-label="New connection folder" onClick={() => { if (creatingFolder) cancelCreateFolder(); else { setCreatingFolder(true); setNewFolderName(''); setFolderNameError(''); setRenamingFolderId(undefined) } }}><Icon name="add" /><span>Folder</span></button>
               </div>
               {creatingFolder && <div className="connect-folder-form">
-                <input className="ui-field connect-folder-input" aria-label="New folder name" placeholder="Folder name…" maxLength={80} value={newFolderName} autoFocus onChange={event => { setNewFolderName(event.target.value); setFolderError('') }} onKeyDown={event => {
+                <input className="ui-field connect-folder-input" aria-label="New folder name" placeholder="Folder name…" maxLength={80} value={newFolderName} autoFocus {...folderNameInvalid} onChange={event => { setNewFolderName(event.target.value); setFolderNameError('') }} onKeyDown={event => {
                   if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submitNewFolder() }
                   else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelCreateFolder() }
                 }} />
                 <button type="button" className="ui-button primary" data-control-size="dense" disabled={locked || !newFolderName.trim()} onClick={submitNewFolder}>Create</button>
                 <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={cancelCreateFolder}>Cancel</button>
+                {folderNameNote}
               </div>}
               {groupedHistory.groups.map(({ folder, items }, folderIndex) => {
                 const isRenaming = renamingFolderId === folder.id
@@ -2007,12 +2121,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                 if (isRenaming) {
                   return <div key={folder.id} className={'connect-folder-section connect-folder-renaming' + (isDropTarget ? ' connect-folder-drop-active' : '')}>
                     <div className="connect-folder-rename">
-                      <input className="ui-field connect-folder-input" aria-label={`Rename folder ${folder.name}`} maxLength={80} value={renameFolderName} autoFocus onChange={event => { setRenameFolderName(event.target.value); setFolderError('') }} onKeyDown={event => {
+                      <input className="ui-field connect-folder-input" aria-label={`Rename folder ${folder.name}`} maxLength={80} value={renameFolderName} autoFocus {...folderNameInvalid} onChange={event => { setRenameFolderName(event.target.value); setFolderNameError('') }} onKeyDown={event => {
                         if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submitRenameFolder() }
                         else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelRenameFolder() }
                       }} />
                       <button type="button" className="ui-button primary" data-control-size="dense" disabled={locked || !renameFolderName.trim()} onClick={submitRenameFolder}>Save</button>
                       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={cancelRenameFolder}>Cancel</button>
+                      {folderNameNote}
                     </div>
                     {!folder.collapsed && profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
                   </div>
@@ -2043,7 +2158,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       clearFolderDrag()
                     }
                   }}>
-                  <summary className="connect-folder-summary" data-folder-summary={folder.id} draggable={!locked && groupedHistory.groups.length > 1}
+                  <Summary className="connect-folder-summary" data-folder-summary={folder.id} draggable={!locked && groupedHistory.groups.length > 1}
                     onDragStart={event => {
                       setDraggingFolderId(folder.id)
                       setDraggingMemberKey(undefined)
@@ -2053,27 +2168,27 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     onDragEnd={clearFolderDrag}>
                     <span className="connect-folder-title"><Icon name={folder.collapsed ? 'folder' : 'folder-opened'} /><span>{folder.name} ({items.length})</span></span>
                     <span className="connect-folder-actions" onClick={event => event.stopPropagation()}>
-                      <button type="button" className="ui-button icon-button" aria-label={`Rename folder ${folder.name}`} title="Rename folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderError('') }}><Icon name="edit" /></button>
+                      <button type="button" className="ui-button icon-button" aria-label={`Rename folder ${folder.name}`} title="Rename folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderNameError(''); setCreatingFolder(false) }}><Icon name="edit" /></button>
                       <button type="button" className="ui-button icon-button" aria-label={`Delete folder ${folder.name}`} title="Delete folder (connections move to ungrouped)" disabled={locked} onClick={() => deleteFolder(folder.id, folderIndex)}><Icon name="trash" /></button>
                     </span>
-                  </summary>
+                  </Summary>
                   {profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
                 </details>
               })}
               <div className={'connect-ungrouped-drop' + (folderDropTarget === 'ungrouped' ? ' connect-folder-drop-active' : '')}
                 onDragOver={belowFoldersDragOver} onDrop={belowFoldersDrop}>
-                <details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
-                {savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}
-                <details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
+                <details open><Summary>Favorites ({favorite.length})</Summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
+                {savedOnly.length > 0 && <details open><Summary>Saved ({savedOnly.length})</Summary>{profileRows(savedOnly, '')}</details>}
+                <details open><Summary>Recent Connections ({recent.length})</Summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
               </div>
             </> : <>
               <div className="browse-toolbar"><label htmlFor="browse-scope">Server source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
               {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), filterQuery && hasRegistered ? 'No matching registered servers.' : 'No registered servers. Use Register server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
                 {browseBusy && <p className="connection-empty">Discovering {scope} servers…</p>}
-                {matchingServers.map(server => <button type="button" className="discovered-server" disabled={locked} key={server.server} onClick={() => changeServer(server.server, { database: '', password: '', displayName: '' })}><Icon name="server" /><span>{server.server}</span><small>{server.version}</small></button>)}
+                {matchingServers.map(server => <button type="button" className="discovered-server" disabled={locked} key={server.server} onClick={() => { labelsOf.forget('displayName'); changeServer(server.server, { database: '', password: '', displayName: '' }) }}><Icon name="server" /><span>{server.server}</span><small>{server.version}</small></button>)}
                 {!browseBusy && !servers.length && <p className="connection-empty">No servers found. You can type a server name.</p>}
                 {!browseBusy && servers.length > 0 && matchingServers.length === 0 && <p className="connection-empty">No matching servers.</p>}
-                {browseNote && <p className="field-note">{browseNote}</p>}
+                {browseNote && <p className="field-note" data-tone="warning"><Icon name="warning" />{browseNote}</p>}
               </>}
             </>}
           </div>
@@ -2095,23 +2210,20 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         <div className="connect-form-pane">
           <div className="connect-form-header">
             <div className="connect-engine-row">
-              <div className="connect-engine-switch" role="group" aria-label="Server type">
-                {(['sqlserver', 'bigquery'] as const).map(type => <button key={type} type="button" data-server-type={type} className="ui-button" data-control-size="dense" aria-pressed={serverType.type === type} disabled={locked} onClick={() => changeServerType(type)}>{serverTypeLabels[type]}</button>)}
-              </div>
+              <Segmented id="connect-server-type" label="Server type" manual segments={serverTypeSegments} value={serverType.type} disabled={locked} onChange={type => changeServerType(type as ProviderId)} />
               <div className="connect-header-actions">
                 {isBigQuery
-                  ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
+                  ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
                   : <>
-                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(!selected?.favorite)}><Icon name={selected?.favorite ? 'star-full' : 'star-empty'} />{selected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
-                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(undefined, !selected?.registered)}>{selected?.registered ? 'Unregister server' : 'Register server'}</button>
+                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(!selected?.favorite)}><Icon name={selected?.favorite ? 'star-full' : 'star-empty'} />{selected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
+                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(undefined, !selected?.registered)}>{selected?.registered ? 'Unregister server' : 'Register server'}</button>
                     </>}
               </div>
             </div>
-            {serverType.previous && <p className="field-note" role="status">Server type changed to {serverTypeLabels[serverType.type]}; the {serverTypeLabels[serverType.previous]} fields are kept. <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={undoServerTypeChange}>Undo</button></p>}
             <div className="connection-tabs connection-property-tabs" role="tablist" aria-label="Connection details">
-              <button type="button" className="ui-button" role="tab" aria-selected={properties === 'properties'} aria-controls="connection-properties" onClick={() => setProperties('properties')}>Connection Properties</button>
-              <button type="button" className="ui-button" role="tab" aria-selected={properties === 'advanced'} aria-controls="connection-properties" aria-label={advSummaryText ? `Advanced (${advBadgeCount} set)` : 'Advanced'} disabled={!!changePasswordPrompt} onClick={() => setProperties('advanced')}>Advanced{advBadgeCount > 0 && <span className="connect-tab-badge" aria-hidden="true">{advBadgeCount}</span>}</button>
-              {!isBigQuery && <button type="button" className="ui-button" role="tab" aria-selected={properties === 'string'} aria-controls="connection-properties" disabled={!!changePasswordPrompt} onClick={() => setProperties('string')}>Connection String</button>}
+              <button type="button" className="page-tab" role="tab" aria-selected={properties === 'properties'} aria-controls="connection-properties" onClick={() => setProperties('properties')}><TabLabel text="Connection Properties" /></button>
+              <button type="button" className="page-tab" role="tab" aria-selected={properties === 'advanced'} aria-controls="connection-properties" aria-label={advSummaryText ? `Advanced (${advBadgeCount} set)` : 'Advanced'} disabled={!!changePasswordPrompt} onClick={() => setProperties('advanced')}><TabLabel text="Advanced" />{advBadgeCount > 0 && <span className="connect-tab-badge" aria-hidden="true">{advBadgeCount}</span>}</button>
+              {!isBigQuery && <button type="button" className="page-tab" role="tab" aria-selected={properties === 'string'} aria-controls="connection-properties" disabled={!!changePasswordPrompt} onClick={() => setProperties('string')}><TabLabel text="Connection String" /></button>}
             </div>
           </div>
           <div className="connect-form-scroll">
@@ -2127,16 +2239,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <div className="property-row">
                         <label htmlFor="connect-password">Password</label>
                         <div className="property-input-action">
-                          <input className="ui-field" id="connect-password" type={showPassword && !!options.password ? 'text' : 'password'} autoComplete="off" disabled={locked || !!changePasswordPrompt} maxLength={1024} value={options.password ?? ''} {...hasSavedPassword ? { placeholder: '••••••••', 'aria-describedby': 'connect-password-saved' } : !options.password && savedPasswordRejected ? { 'aria-describedby': 'connect-password-rejected' } : {}} onChange={event => { if (!event.target.value) setShowPassword(false); update({ password: event.target.value }) }} />
-                          {!!options.password && <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} disabled={locked || !!changePasswordPrompt} onClick={() => setShowPassword(current => !current)}><Icon name="eye" /></button>}
+                          <input className="ui-field" id="connect-password" type={showPassword && !!options.password ? 'text' : 'password'} autoComplete="off" disabled={locked || !!changePasswordPrompt} maxLength={1024} value={options.password ?? ''} {...hasSavedPassword ? { placeholder: '••••••••', 'aria-describedby': 'connect-password-saved' } : options.password ? saveNote ? { 'aria-describedby': 'connect-password-save-note' } : {} : savedPasswordRejected ? { 'aria-describedby': 'connect-password-rejected' } : {}} onChange={event => { if (!event.target.value) setShowPassword(false); update({ password: event.target.value }) }} />
+                          <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} disabled={locked || !!changePasswordPrompt || !options.password} onClick={() => setShowPassword(current => !current)}><Icon name="eye" /></button>
                         </div>
                         {hasSavedPassword && <span id="connect-password-saved" className="visually-hidden">A saved password will be used. Type to replace it.</span>}
                       </div>
-                      {hasSavedPassword && <div className="property-row"><span /><span className="connect-pw-saved"><Icon name="lock" />Password saved (leave empty to keep using)</span></div>}
-                      {!options.password && savedPasswordRejected && <div className="property-row"><span /><p className="field-note" data-tone="warning" id="connect-password-rejected">{rejectedNotice}</p></div>}
-                      {options.password && rememberable && <div className="property-row"><span /><p className="field-note" id="connect-password-save-note">{!remember ? match && rememberEdited.current ? forgetsTyped : dropsPassword : passwordInUse(options) ? inUseNote : keepsPassword}</p></div>}
-                      {!options.password && match && rememberable && !remember && rememberEdited.current && <div className="property-row"><span /><p className="field-note" id="connect-password-forget-note">Save or Connect forgets the saved password.</p></div>}
-                      <div className="property-row"><span /><label className="checkbox-label"><input type="checkbox" checked={remember && rememberable} disabled={locked || !rememberable} {...storageNote ? { 'aria-describedby': 'connect-remember-note' } : {}} onChange={event => { rememberEdited.current = true; setRemember(event.target.checked) }} /><span>Remember password</span></label></div>
+                      <div className="property-row"><span /><label className="checkbox-label"><input type="checkbox" checked={remember && rememberable} disabled={locked || !rememberable} {...storageNote ? { 'aria-describedby': 'connect-remember-note' } : {}} onChange={event => { rememberEdited.current = true; clearOutcome(); setRemember(event.target.checked) }} /><span>Remember password</span></label></div>
+                      {/* Kept while it is empty: typing a password or checking the box moves no field below. */}
+                      {(!storageNote || match) && <div className="property-row connect-note-row"><span /><NoteSpace notes={passwordNotes}>{options.password
+                        ? saveNote && <p className="field-note" id="connect-password-save-note">{saveNote}</p>
+                        : savedPasswordRejected ? <p className="field-note" data-tone="warning" id="connect-password-rejected"><Icon name="warning" />{rejectedNotice}</p>
+                          : match && rememberable && !remember && rememberEdited.current ? <p className="field-note" id="connect-password-forget-note">{forgetsSaved}</p>
+                            : hasSavedPassword && <span className="connect-pw-saved"><Icon name="lock" />{passwordSaved}</span>}</NoteSpace></div>}
                       {storageNote && <div className="property-row"><span /><p className="field-note" id="connect-remember-note">{storageNote}</p></div>}
                       {changePasswordPrompt && <section ref={changePasswordBox} className="connect-change-password" aria-labelledby="connect-change-password-title" onKeyDown={event => {
                         if (event.key === 'Enter' && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.nativeEvent.isComposing && (event.target as HTMLElement)?.tagName === 'INPUT') {
@@ -2160,26 +2274,27 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                           {changeNeedsCurrent && <div className="property-row">
                             <label htmlFor="connect-current-password">Current Password</label>
                             <div className="property-input-action">
-                              <input className="ui-field" id="connect-current-password" type={showCurrentPassword && !!currentPasswordInput ? 'text' : 'password'} autoComplete="current-password" disabled={changingPassword} maxLength={1024} value={currentPasswordInput} onChange={event => { if (!event.target.value) setShowCurrentPassword(false); setCurrentPasswordInput(event.target.value); setChangePasswordError('') }} />
-                              {!!currentPasswordInput && <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'} title={showCurrentPassword ? 'Hide current password' : 'Show current password'} disabled={changingPassword} onClick={() => setShowCurrentPassword(current => !current)}><Icon name="eye" /></button>}
+                              <input className="ui-field" id="connect-current-password" type={showCurrentPassword && !!currentPasswordInput ? 'text' : 'password'} autoComplete="current-password" disabled={changingPassword} maxLength={1024} value={currentPasswordInput} {...passwordProblem('current')} onChange={event => { if (!event.target.value) setShowCurrentPassword(false); setCurrentPasswordInput(event.target.value); setChangePasswordNote(undefined); setChangePasswordError('') }} />
+                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'} title={showCurrentPassword ? 'Hide current password' : 'Show current password'} disabled={changingPassword || !currentPasswordInput} onClick={() => setShowCurrentPassword(current => !current)}><Icon name="eye" /></button>
                             </div>
                           </div>}
                           {changeUsesSavedCurrent && <div className="property-row"><span /><p className="field-note">Using the saved password as the current password.</p></div>}
                           <div className="property-row">
                             <label htmlFor="connect-new-password">New Password</label>
                             <div className="property-input-action">
-                              <input className="ui-field" id="connect-new-password" type={showNewPassword && !!newPasswordInput ? 'text' : 'password'} autoComplete="new-password" disabled={changingPassword} maxLength={128} value={newPasswordInput} aria-invalid={!!changePasswordError && !newPasswordInput || undefined} onChange={event => { if (!event.target.value) setShowNewPassword(false); setNewPasswordInput(event.target.value); setChangePasswordError('') }} />
-                              {!!newPasswordInput && <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showNewPassword ? 'Hide new password' : 'Show new password'} title={showNewPassword ? 'Hide new password' : 'Show new password'} disabled={changingPassword} onClick={() => setShowNewPassword(current => !current)}><Icon name="eye" /></button>}
+                              <input className="ui-field" id="connect-new-password" type={showNewPassword && !!newPasswordInput ? 'text' : 'password'} autoComplete="new-password" disabled={changingPassword} maxLength={128} value={newPasswordInput} {...passwordProblem('new')} onChange={event => { if (!event.target.value) setShowNewPassword(false); setNewPasswordInput(event.target.value); setChangePasswordNote(undefined); setChangePasswordError('') }} />
+                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showNewPassword ? 'Hide new password' : 'Show new password'} title={showNewPassword ? 'Hide new password' : 'Show new password'} disabled={changingPassword || !newPasswordInput} onClick={() => setShowNewPassword(current => !current)}><Icon name="eye" /></button>
                             </div>
                           </div>
                           <div className="property-row">
                             <label htmlFor="connect-confirm-password">Confirm New Password</label>
                             <div className="property-input-action">
-                              <input className="ui-field" id="connect-confirm-password" type={showConfirmPassword && !!confirmPasswordInput ? 'text' : 'password'} autoComplete="new-password" disabled={changingPassword} maxLength={128} value={confirmPasswordInput} aria-invalid={changePasswordMismatch || (!!changePasswordError && !confirmPasswordInput) || undefined} aria-describedby={changePasswordMismatch ? 'connect-confirm-password-error' : undefined} onChange={event => { if (!event.target.value) setShowConfirmPassword(false); setConfirmPasswordInput(event.target.value); setChangePasswordError('') }} />
-                              {!!confirmPasswordInput && <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} disabled={changingPassword} onClick={() => setShowConfirmPassword(current => !current)}><Icon name="eye" /></button>}
+                              <input className="ui-field" id="connect-confirm-password" type={showConfirmPassword && !!confirmPasswordInput ? 'text' : 'password'} autoComplete="new-password" disabled={changingPassword} maxLength={128} value={confirmPasswordInput} {...passwordProblem('confirm')} onChange={event => { if (!event.target.value) setShowConfirmPassword(false); setConfirmPasswordInput(event.target.value); setChangePasswordNote(undefined); setChangePasswordError('') }} />
+                              <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} disabled={changingPassword || !confirmPasswordInput} onClick={() => setShowConfirmPassword(current => !current)}><Icon name="eye" /></button>
                             </div>
                           </div>
-                          {changePasswordMismatch && <div className="property-row"><span /><p className="field-note" role="alert" data-tone="warning" id="connect-confirm-password-error">The new passwords do not match.</p></div>}
+                          {/* Kept while it is empty: what it says never moves the buttons below. */}
+                          <div className="property-row connect-note-row"><span /><NoteSpace notes={changeNotes}>{shownPasswordNote && <p className="field-note" id="connect-change-password-note" {...shownPasswordNote.field ? { role: 'alert', 'data-tone': 'warning' } : { role: 'status' }}>{shownPasswordNote.field && <Icon name="warning" />}{shownPasswordNote.text}</p>}</NoteSpace></div>
                         </div>
                         {changePasswordError && <div className="connect-change-password-error">
                           <InlineError message={changePasswordError} details={changePasswordDetails} context={`Changing password on ${changePasswordPrompt.options.server}`} />
@@ -2192,8 +2307,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </section>}
                     </>}
                     {authNote && <div className="property-row"><span /><p className="field-note" id="connect-auth-note">{authNote}</p></div>}
-                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load databases" title="Load databases from this server" disabled={locked || dbBusy || !authReady || !!sqlAdvancedError} onClick={() => void loadDatabases()}><Icon name={dbBusy ? 'loading' : 'refresh'} spin={dbBusy} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
-                    {(dbBusy || dbNote) && <div className="property-row"><span /><div><p className="field-note" role="status">{dbBusy ? 'Loading databases…' : dbNote}</p>{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></div>}
+                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load databases" title={activeAdvancedError || 'Load databases from this server'} {...advancedBlocked} disabled={locked || dbBusy || !authReady || !!sqlAdvancedError} onClick={() => void loadDatabases()}><Icon name={dbBusy ? 'loading' : 'refresh'} spin={dbBusy} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
+                    {/* The list loads as the field takes focus: its line is always there, and only a failure's words need more. */}
+                    <div className="property-row connect-note-row"><span /><NoteSpace notes={[databasesLoading, noDatabases]}><div><LoadStatus note={dbBusy ? { text: databasesLoading } : dbNote} />{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></NoteSpace></div>
                     <fieldset className="property-section connect-security-group">
                       <legend>TLS &amp; Certificate Security</legend>
                       <div className="property-grid">
@@ -2213,25 +2329,25 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <div className="connect-swatches">
                         {palette.map(([name, color]) => {
                           const selectedSwatch = (labelled.color ?? '').toLowerCase() === color.toLowerCase()
-                          return <button key={name} type="button" className={'connect-swatch-btn' + (selectedSwatch ? ' is-selected' : '')} aria-label={`${name} connection color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })} />
+                          return <button key={name} type="button" className="connect-swatch-btn" aria-label={`${name} connection color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })}>{selectedSwatch && <Icon name="check" />}</button>
                         })}
                         <input id="connect-color-custom" className="ui-field connect-color-picker" type="color" aria-label="Custom connection color" title="Custom connection color" disabled={locked} value={connectionPickerColor(labelled.color, active)} onChange={event => labelEdit({ color: event.target.value })} />
                       </div>
                     </div>
-                    <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => { if (!isBigQuery) environmentOwner.current = options.server.trim().toLowerCase(); labelEdit({ environment }) }} /></div>
-                    {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { const nextFolder = event.target.value; if (isBigQuery) setBigQueryFolderDraft(nextFolder); else setSqlFolderDraft(nextFolder) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
-                    <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryUpdate({}); setBigQueryReconnect(value) } else { reconnectOwned.current = true; markEdited(); detailFields.current.add('autoReconnect'); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
+                    <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => labelEdit({ environment })} /></div>
+                    {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { const nextFolder = event.target.value; clearOutcome(); if (isBigQuery) setBigQueryFolderDraft(nextFolder); else setSqlFolderDraft(nextFolder) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
+                    <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryLabelsOf.edit(['autoReconnect'], labelPlace(bigQuery.project)); bigQueryUpdate({}); setBigQueryReconnect(value) } else { ownLabels(['autoReconnect']); markEdited(); clearOutcome(); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
                     <div className="property-row"><span /><label className="checkbox-label" htmlFor="connect-read-only"><input id="connect-read-only" type="checkbox" disabled={locked} checked={!!labelled.readOnly} onChange={event => labelEdit({ readOnly: event.target.checked })} /><span>Open tabs read-only by default</span></label></div>
                   </div>
                 </fieldset>
               </>}
               {properties === 'advanced' && (isBigQuery
-                ? <BigQueryAdvanced options={bigQuery} savedCostPrompt={bigQuerySavedCostPrompt} savedCostThreshold={bigQuerySavedCostThreshold} defaultCostThreshold={defaultCostThreshold} locked={locked} draft={bigQueryAdvancedDraft} onDraftChange={bigQueryDraftChange} onChange={bigQueryUpdate} />
-                : <SqlAdvancedPanel value={options.advanced ?? {}} draft={sqlAdvancedDraft} edited={sqlAdvancedEdited.current} errors={sqlAdvancedErrors} error={sqlAdvancedError} executionTimeout={executionTimeout} locked={locked} onChange={(next, nextDraft) => { setSqlAdvancedDraft(nextDraft); if (next !== undefined) update({ advanced: next }); else { markEdited(); setError(''); setNotice(''); setLastRemoved(undefined); setTested(undefined) } }} onReset={() => { sqlAdvancedEdited.current.clear(); setSqlAdvancedDraft({}); update({ advanced: {} }) }} />)}
+                ? <BigQueryAdvanced options={bigQuery} savedCostPrompt={bigQuerySavedCostPrompt} savedCostThreshold={bigQuerySavedCostThreshold} defaultCostThreshold={defaultCostThreshold} locked={locked} errorId={advancedErrorId} draft={bigQueryAdvancedDraft} onDraftChange={bigQueryDraftChange} onChange={bigQueryUpdate} />
+                : <SqlAdvancedPanel value={options.advanced ?? {}} draft={sqlAdvancedDraft} edited={sqlAdvancedEdited.current} errors={sqlAdvancedErrors} shownError={sqlAdvancedErrorEntry?.[0]} executionTimeout={executionTimeout} locked={locked} onChange={(next, nextDraft) => { setSqlAdvancedDraft(nextDraft); if (next !== undefined) update({ advanced: next }); else { markEdited(); clearOutcome() } }} onReset={() => { sqlAdvancedEdited.current.clear(); setSqlAdvancedDraft({}); update({ advanced: {} }) }} />)}
               {properties === 'string' && !isBigQuery && <div className="connection-preview">
                 <div className="connect-preview-header">
                   <span className="field-note">Preview generated by SqlClient (password omitted).</span>
-                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={!preview || !authReady || !!sqlAdvancedError || !options.server.trim()} onClick={copyPreview}>{copiedString ? 'Copied' : 'Copy'}</button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={!preview || !authReady || !!sqlAdvancedError || !options.server.trim()} onClick={copyPreview}>{copiedString ? 'Copied' : 'Copy'}</button>
                 </div>
                 <textarea className="ui-field" aria-label="Connection string preview" readOnly value={preview || 'Preparing connection string…'} />
                 <div className="connect-paste-box">
@@ -2248,14 +2364,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         </div>
       </div>
       <div className="connect-actions">
-        {(busy || testing || tested || notice || (busyNotice && !confirmClose && !sourcePrompt) || error || folderError || (activeAdvancedError && properties !== 'advanced')) && <div className="connect-outcome">
+        {(busy || testing || tested || notice || serverType.previous || (busyNotice && !confirmClose && !sourcePrompt) || error || folderError || footerAdvancedError) && <div className="connect-outcome">
           {busy && <p className="field-note" role="status">{!isBigQuery && options.authentication === 'entraMfa' ? mfaWaiting : connectingLabel}</p>}
           {testing && <p className="field-note" role="status">{testing.kind === 'save' ? `Checking the password with ${testing.server}…` : `Testing the connection to ${testing.server}…`}{!isBigQuery && options.authentication === 'entraMfa' ? ' Complete the sign-in in your web browser.' : ''}</p>}
           {tested && <div className="connect-tested" role="status"><p className="field-note" data-tone="success"><Icon name="pass" />{tested.text}</p>{tested.warning && <p className="field-note" data-tone="warning"><Icon name="warning" />{tested.warning}</p>}</div>}
-          {notice && <p className="field-note" role="status">{notice}{lastRemoved && <> <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void undoRemove()}>Undo</button></>}</p>}
+          {notice && <p className="field-note" role="status" {...said.warning ? { 'data-tone': 'warning' } : {}}>{said.warning && <Icon name="warning" />}{notice}{lastRemoved && <> <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void undoRemove()}>Undo</button></>}</p>}
+          {serverType.previous && <p className="field-note" role="status">Server type changed to {serverTypeLabels[serverType.type]}; the {serverTypeLabels[serverType.previous]} fields are kept. <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={undoServerTypeChange}>Undo</button></p>}
           {busyNotice && !confirmClose && !sourcePrompt && <p className="field-note" role="status">{busyNotice}</p>}
-          {!error && folderError && <p className="field-note" role="alert" data-tone="warning">{folderError}</p>}
-          {!error && activeAdvancedError && properties !== 'advanced' && <p className="field-note" role="alert" data-tone="warning">{activeAdvancedError}</p>}
+          {!error && folderError && <p className="field-note" role="alert" data-tone="warning"><Icon name="warning" />{folderError}</p>}
+          {footerAdvancedError && <p className="field-note" id={advancedErrorId} role="alert" data-tone="warning"><Icon name="warning" />{footerAdvancedError}</p>}
           {error && <div ref={failureBox} className="connect-failure">
             <InlineError message={error} code={shownFailure?.code} details={shownFailure?.details} context={shownFailure ? `${shownFailure.checking === 'save' ? 'Checking the password with' : shownFailure.checking ? 'Testing the connection to' : 'Connecting to'} ${shownFailure.server}` : undefined} actions={fixActions}
               note={fix === 'strict' ? strictCertificate : fix === 'pinned' ? pinnedCertificate : undefined} />
@@ -2265,11 +2382,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         <DialogFooter wrap>
           <div>
             <ConnectFooterReset disabled={locked} onReset={reset} />
-            <button className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={testConnectionLabel} title={testing ? undefined : 'Sign in with these settings without saving them or opening a session'} disabled={testing ? false : locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => { if (testing) stopTest(); else if (isBigQuery) void testBigQuery(); else void testConnection() }}><span>{testing ? 'Stop' : testConnectionLabel}</span></button>
+            <button className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={testConnectionLabel} title={testing ? undefined : activeAdvancedError || 'Sign in with these settings without saving them or opening a session'} {...advancedBlocked} disabled={testing ? false : locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => { if (testing) stopTest(); else if (isBigQuery) void testBigQuery(); else void testConnection() }}><span>{testing ? 'Stop' : testConnectionLabel}</span></button>
           </div>
           <div className="connect-footer-end">
-            <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={saveTitle} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
-            <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} disabled={locked || !!changePasswordPrompt || !loaded || !ready}><span>{busy ? connectingLabel : connectLabel}</span></button>
+            <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={activeAdvancedError || saveTitle} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
+            <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready}><span>{busy ? connectingLabel : connectLabel}</span></button>
             <button ref={stopButton} className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={cancelLabel} disabled={saving} onClick={changingPassword ? stopChangePassword : busy ? stop : testing ? stopTest : requestClose}><span>{busy ? 'Stop' : cancelLabel}</span></button>
           </div>
         </DialogFooter>

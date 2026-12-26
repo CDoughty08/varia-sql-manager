@@ -647,10 +647,6 @@ export const tileSpecs: readonly TileSpec[] = [
     thresholds: [{ series: 'runnablePerScheduler', warning: 1 }, { series: 'workQueue', error: 1 }] },
   { caption: 'Memory Grants Pending', series: 'grantsPending', value: 'instant', secondary: ['pageLifeExpectancy', 'deadlocks'], thresholds: [{ series: 'grantsPending', warning: 1 }] }
 ]
-/** The Resource Waits chart: the five largest categories, each a categorical hue, and the rest as Other (gray). Benign
- *  categories (Idle) are never charted: their time is threads waiting for work. */
-export const waitsChartSeries = 5
-
 /** Sessions' view chips (one at a time) and toggles. */
 export const viewChips = ['all', 'active', 'blocked', 'blocking', 'idleOpenTransaction', 'rollingBack'] as const
 export type ViewChip = typeof viewChips[number]
@@ -674,7 +670,7 @@ export const waitToggles = {
   hideBenign: { title: 'Hide benign waits', tables: ['waitCategories', 'waitTypes'], default: true }
 } as const satisfies { readonly [toggle: string]: { readonly title: string; readonly tables: readonly ActivityTable[]; readonly default: boolean } }
 
-/** Data File I/O's chips (one at a time). Over threshold uses the latency thresholds the files filter carries (the
+/** Data File I/O's views (one at a time). Over threshold uses the latency thresholds the files filter carries (the
  *  activityMonitor.fileLatency* settings), which also tone its rows. */
 export const fileViews = ['all', 'rows', 'log', 'overThreshold'] as const
 export type FileView = typeof fileViews[number]

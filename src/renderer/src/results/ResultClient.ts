@@ -10,6 +10,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
+import type { FormatRefusal } from './doc-format'
 import { ReadQueue } from './read-queue'
 import type { ResultKey, ValueFormat, WorkerRequest, WorkerResponse } from './worker-protocol'
 
@@ -46,7 +47,7 @@ export interface RowWindow {
   flags: Uint8Array
 }
 /** One cell's whole value: `truncated` when the backend stored only a prefix (never formatted), `error` for a read error. */
-export interface CellValue { text: string; isNull: boolean; truncated: boolean; error: boolean; formatted: boolean }
+export interface CellValue { text: string; isNull: boolean; truncated: boolean; error: boolean; formatted: boolean; refused?: FormatRefusal }
 /** results.rowBytes: `bytes[k]` is row `first + k`'s size; `estimated` lists, in order, the rows whose size includes an estimate. */
 export interface RowBytes { first: number; bytes: readonly number[]; rowsAvailable: number; estimated: readonly number[] }
 export interface ResultSnapshot {
@@ -414,7 +415,7 @@ export class ResultClient implements Disposable {
         this.usable(state)
         const response = await this.request(id => ({ type: 'cell', id, key: state.key, wires: state.wires, row, col, ...o?.format ? { format: o.format } : {} }), o?.signal)
         if (response.type !== 'cell') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
-        return { text: response.text, isNull: response.isNull, truncated: response.truncated, error: response.error, formatted: response.formatted }
+        return { text: response.text, isNull: response.isNull, truncated: response.truncated, error: response.error, formatted: response.formatted, ...response.refused ? { refused: response.refused } : {} }
       },
       rowBytes: async (first, count, signal) => {
         this.usable(state)

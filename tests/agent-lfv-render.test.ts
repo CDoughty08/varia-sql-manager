@@ -6,10 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import LogFileViewer from '../src/renderer/src/agent/LogFileViewer'
+import type { LogViewerOpen } from '../src/renderer/src/agent/LogViewerService'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { agentHistoryProbe } from '../src/shared/agent/history'
+import { agentServiceProbe } from '../src/shared/agent/jobs'
 import { agentErrorLogProbe } from '../src/shared/agent/error-log'
 import { liveProbes } from '../src/shared/live/catalog'
 import type { FakeLiveHandle } from './fixtures/live-handle'
@@ -65,7 +68,7 @@ function rowFor(tableIndex: number, values: Record<string, string>): string[] {
 }
 
 async function mountViewer(options: {
-  readonly openWith?: { readonly errorLog?: number }
+  readonly openWith?: LogViewerOpen
   readonly errorLogs?: { readonly logs: readonly { archive: number; date: string; bytes: number }[]; readonly archives: boolean }
 } = {}) {
   const fixture = workbenchFixture()
@@ -143,18 +146,73 @@ async function mountViewer(options: {
 }
 
 describe('LogFileViewer Option A', () => {
+  it.each([
+    ['moves the focus to the runs once the jobs are read', false],
+    ['leaves the focus alone once the user has pressed something', true]
+  ])('opened for a job by its name, %s', async (_what, pressed) => {
+    const { fixture, host, id } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const jobs = history.tables.get(`${agentHistoryProbe}:2`)!
+    // The app moves the focus on the frame after, once the change is drawn.
+    const focusActive = fixture.documents.focusActive.bind(fixture.documents), frames: (() => void)[] = []
+    const focusAfterRead = fixture.documents.focusAfterRead.bind(fixture.documents)
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { frames.push(focusActive) })
+    vi.spyOn(fixture.documents, 'focusAfterRead').mockImplementation(tab => { frames.push(() => focusAfterRead(tab)) })
+    const raised = vi.spyOn(window, 'focus')
+    const drawn = () => { act(() => { frames.splice(0).forEach(frame => frame()) }) }
+    // Twice, as someone who sees nothing happen does: the later one counts.
+    history.tables.delete(`${agentHistoryProbe}:2`)
+    const revision = vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(1)
+    cleanups.push(() => revision.mockRestore())
+    await act(async () => { fixture.logViewer.show('c1', { jobName: 'Nightly' }); await settled() })
+    revision.mockReturnValue(2)
+    await act(async () => { fixture.logViewer.show('c1', { jobName: 'Nightly' }); await settled() })
+    drawn()
+    // No list yet: a control of the viewer has the keyboard.
+    const waiting = document.activeElement
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(waiting?.closest('.document-actions')).not.toBeNull()
+    if (pressed) revision.mockReturnValue(3)
+    // Another application is in front by then: the window stays behind it.
+    const away = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    cleanups.push(() => { away.mockRestore(); raised.mockRestore() })
+    raised.mockClear()
+    await act(async () => {
+      history.tables.set(`${agentHistoryProbe}:2`, jobs)
+      history.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await settled()
+    })
+    expect(frames).toHaveLength(pressed ? 0 : 1)
+    drawn()
+    expect(fixture.logViewer.get(id)?.checked).toEqual([nightly])
+    const grid = host.querySelector('.lfv-grid [role="grid"]')
+    expect(grid).not.toBeNull()
+    expect(document.activeElement).toBe(pressed ? waiting : grid)
+    expect(raised).not.toHaveBeenCalled()
+  })
+
+  it('keeps the focus in the viewer when a refused read takes its list away', async () => {
+    const { fixture, host } = await mountViewer()
+    await act(async () => { fixture.logViewer.show('c1'); await settled() })
+    expect(document.activeElement).toBe(host.querySelector('.lfv-grid [role="grid"]'))
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    await act(async () => { history.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'Refused.', ticks: 0, elapsedMs: 1 } }); await settled() })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(document.activeElement?.closest('.document-actions')).not.toBeNull()
+  })
+
   it('renders DocumentFrame body (no .document-content), header Sources toggle, single-row filters, counts, and retention footer', async () => {
     const { host } = await mountViewer()
     expect(host.querySelector('.document-frame > .document-content')).toBeNull()
     expect(host.querySelector('.document-frame > .document-body.lfv')).not.toBeNull()
 
-    // Header actions: Sources toggle, Refresh, Delete History…, Recycle…
+    // Header actions: Sources toggle, Recycle menu, Refresh, Delete History…
     const sourcesBtn = host.querySelector<HTMLButtonElement>('.document-header .lfv-sources-toggle')!
     expect(sourcesBtn).not.toBeNull()
     expect(sourcesBtn.getAttribute('aria-pressed')).toBe('true')
     expect(sourcesBtn.textContent).toContain('Sources')
     expect(host.querySelector('.document-header')?.textContent).toContain('Delete History…')
-    expect(host.querySelector('.document-header')?.textContent).toContain('Recycle…')
+    expect([...host.querySelectorAll('.document-actions > button')].map(button => button.textContent)).toEqual(['Sources', 'Recycle', 'Refresh', 'Delete History…'])
 
     // Single Select logs region (no duplicate region) + group eyebrow counts + retention footer
     expect(host.querySelectorAll('[role="region"][aria-label="Select logs"]')).toHaveLength(1)
@@ -286,6 +344,105 @@ describe('LogFileViewer Option A', () => {
     await act(async () => { copyBtn.click(); await settled() })
     expect(copyBtn.textContent).toBe('Copied')
     expect(copyBtn.hasAttribute('data-copied')).toBe(true)
+  })
+
+  it('keeps its header buttons as logs are checked, and Recycle names each log with an icon that is not Refresh', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const buttons = () => [...host.querySelectorAll('.document-actions > button')].map(button => button.textContent)
+    const before = buttons()
+    await act(async () => { fixture.logViewer.toggleLog(id, 0); fixture.logViewer.toggleServerLog(id, 0); await settled() })
+    expect(fixture.logViewer.get(id)).toMatchObject({ logs: [0], serverLogs: [0] })
+    expect(buttons()).toEqual(before)
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Recycle"]')!
+    expect(trigger.disabled).toBe(false)
+    expect(trigger.querySelector('.codicon-refresh')).toBeNull()
+    await act(async () => trigger.click())
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recycle"] [role="menuitem"]')]
+    expect(items.map(item => [item.textContent, item.disabled])).toEqual([['Agent log…', false], ['SQL Server log…', false]])
+    await act(async () => items[0]!.click())
+    expect(fixture.logViewer.get(id)?.recycle).toEqual({ running: false })
+  })
+
+  it('says in the header what a stopped Agent means for job history, moving nothing, and drops it once Agent runs', async () => {
+    const { fixture, host } = await mountViewer()
+    const service = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.jobs')!
+    const sample = async (seq: number, agentXps: number, serviceState: number) => {
+      await act(async () => {
+        service.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: agentServiceProbe, costMs: 1, effectiveIntervalMs: 15_000,
+          status: [{ id: 'agentXps', value: agentXps }, { id: 'serviceState', value: serviceState }, { id: 'startupType', value: 2 }] }] })
+        await settled()
+      })
+    }
+    const text = 'SQL Server Agent is not running, so no new job history is written.'
+    const body = () => [...host.querySelector('.document-body.lfv')!.children].map(child => child.className), before = body()
+    const chip = () => host.querySelector<HTMLButtonElement>('.document-header .state-chip-trigger'), said = () => host.querySelector('.document-header [role="status"]')?.textContent
+    expect(chip()).toBeNull()
+    expect(said()).toBe('')
+    await sample(1, 0, 1)
+    expect(chip()?.textContent).toBe('Agent stopped')
+    expect(said()).toBe(text)
+    expect(body()).toEqual(before)
+    await act(async () => chip()!.click())
+    expect(document.querySelector('.state-chip-popover[aria-label="SQL Server Agent"]')?.textContent).toBe(text)
+    await sample(2, 1, 4)
+    expect(chip()).toBeNull()
+    expect(document.querySelector('.state-chip-popover')).toBeNull()
+  })
+
+  it('says in the header that the history could not be read, with Retry, and keeps the filters and lists in place', async () => {
+    const { fixture, host } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const main = () => [...host.querySelector('.lfv-main')!.children].map(child => child.className), before = main()
+    await act(async () => { history.set({ probes: { [agentHistoryProbe]: { state: 'failing', intervalMs: 15_000, effectiveIntervalMs: 15_000, error: { probe: agentHistoryProbe, message: 'Lock request time out period exceeded.', code: 'SQL_ERROR', retryInMs: 0, terminal: false } } } }); await settled() })
+    const chip = host.querySelector<HTMLButtonElement>('.document-header .state-chip-trigger')!
+    expect(chip.textContent).toBe('History not read')
+    expect(main()).toEqual(before)
+    await act(async () => chip.click())
+    const popover = document.querySelector('.state-chip-popover[aria-label="Job history"]')!
+    expect(popover.textContent).toContain('Lock request time out period exceeded.')
+    const asked = history.refreshes
+    await act(async () => popover.querySelector('button')!.click())
+    expect(history.refreshes).toBe(asked + 1)
+    expect(document.querySelector('.state-chip-popover')).toBeNull()
+  })
+
+  it('shows a first read that failed where the runs would be, with Retry, and in no chip', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const runs = history.tables.get(`${agentHistoryProbe}:0`)!
+    const failing = { probes: { [agentHistoryProbe]: { state: 'failing' as const, intervalMs: 15_000, effectiveIntervalMs: 15_000, error: { probe: agentHistoryProbe, message: 'Lock request time out period exceeded.', code: 'SQL_ERROR' as const, retryInMs: 0, terminal: false } } } }
+    const chip = () => host.querySelector('.document-header .state-chip-trigger'), area = () => host.querySelector('.lfv-grid')!
+    await act(async () => { history.tables.delete(`${agentHistoryProbe}:0`); history.set(failing); await settled() })
+    expect(area().querySelector('[role="grid"]')).toBeNull()
+    expect(area().querySelector('.inline-error')?.textContent).toContain('Lock request time out period exceeded.')
+    expect(chip()).toBeNull()
+    expect(host.querySelector('.document-header [role="status"]')?.textContent).toBe('')
+    const asked = history.refreshes
+    await act(async () => { [...area().querySelectorAll('button')].find(button => button.textContent === 'Retry')!.click() })
+    expect(history.refreshes).toBe(asked + 1)
+    // With no job checked there are no runs to miss: the area asks for one, and the header has the failure.
+    await act(async () => { fixture.logViewer.toggleJob(id, undefined); history.set(failing); await settled() })
+    expect(area().textContent).toContain('No job checked')
+    expect(chip()?.textContent).toBe('History not read')
+    // Once runs were read, a failure leaves them in place.
+    await act(async () => { fixture.logViewer.toggleJob(id, undefined); history.tables.set(`${agentHistoryProbe}:0`, runs); history.set({ ...failing }); await settled() })
+    expect(area().querySelector('.inline-error')).toBeNull()
+    expect(area().querySelector('[role="grid"]')).not.toBeNull()
+    expect(chip()?.textContent).toBe('History not read')
+  })
+
+  it("words Delete History for one job as one job's", async () => {
+    const { fixture, host, id } = await mountViewer()
+    const scope = async () => {
+      await act(async () => { fixture.logViewer.askDelete(id); await settled() })
+      const text = document.querySelector('.lfv-delete-scope label')!.textContent!.trim()
+      await act(async () => fixture.logViewer.cancelDelete(id))
+      return text
+    }
+    expect(host.isConnected).toBe(true)
+    expect(await scope()).toBe('All of their history')
+    await act(async () => { fixture.logViewer.toggleJob(id, backup); await settled() })
+    expect(await scope()).toBe('All of its history')
   })
 
   it('does not count stale or missing error log archive IDs in ErrorLogSources count', async () => {

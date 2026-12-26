@@ -106,19 +106,31 @@ try {
   await runPaletteCommand(page, 'View Recent Deadlocks', 'View Recent Deadlocks…')
   await expect(deadlockEvents(page)).toBeVisible()
   await expect(deadlockEvents(page).getByRole('option').first()).toContainText('SPID 54')
+  // Opened from the palette, the page takes the focus, on its list once the events are read.
+  await expect(deadlockEvents(page).getByRole('option').first()).toBeFocused()
   await expect(deadlockInspector(page)).toContainText('OrderService')
   console.log('Deadlocks checks: View Recent Deadlocks… loaded fake backend deadlocks.list + deadlocks.get graph.')
+
+  // The page takes the focus it is given: coming back to it from Object Explorer lands on the selected deadlock.
+  await page.getByRole('tree', { name: 'Object Explorer', exact: true }).getByRole('treeitem').first().click()
+  await expect(deadlockEvents(page).getByRole('option').first()).not.toBeFocused()
+  await runPaletteCommand(page, 'Show Query Editor', 'Show Query Editor')
+  await expect(deadlockEvents(page).getByRole('option').first()).toBeFocused()
 
   const toolbar = deadlockToolbar(page)
   const zoom = toolbar.getByRole('button', { name: 'Reset zoom to 100%' })
   const canvas = page.getByLabel('Deadlock graph canvas', { exact: true }).filter({ visible: true })
   await expect(canvas.locator('canvas')).toBeVisible()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
-  await expect.poll(() => canvas.evaluate(el => el.clientWidth)).toBeGreaterThan(400)
+  // The inspector goes below the graph, which keeps the viewer's whole width and enough height to read the cards.
+  await expect.poll(() => canvas.evaluate(el => el.clientWidth)).toBeGreaterThan(600)
   await expect.poll(async () => (await deadlockEvents(page).boundingBox()).width).toBeGreaterThan(600)
-  await expect.poll(async () => Number.parseFloat(await zoom.textContent())).toBeLessThan(50)
+  const share = async () => Number.parseFloat(await zoom.textContent())
+  await expect.poll(share).toBeGreaterThan(60)
+  // A fitted graph follows the window: it was larger in the wider one.
+  await expect.poll(share).toBeLessThan(75)
   const fitted = await zoom.textContent()
-  await toolbar.getByRole('button', { name: 'Fit', exact: true }).click()
+  await toolbar.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await expect(zoom).toHaveText(fitted)
   await toolbar.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect(zoom).not.toHaveText(fitted)

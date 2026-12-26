@@ -3,11 +3,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
-import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
+import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
 import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
 import { SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -111,6 +112,59 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('offers the connections of the package in the editor of a task without one of its own', () => {
+    const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package' })) as unknown as Parameters<typeof SsisEditorModal>[0]['connections']
+    const executable = makeExec({ creationName: 'Microsoft.ExecutePackageTask', kind: 'ExecutePackage' })
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable, onApply: vi.fn() }, packageId: 'pkg-1', connections, onClose: vi.fn() }))
+    const list = host.querySelector<HTMLSelectElement>('select[aria-label="Connection"]')!
+    expect([...list.options].map(option => option.text)).toEqual(['(None)', 'Child.dtsx'])
+  })
+
+  it.each([
+    ['Execute SQL', { executable: {} }, ['Connection', 'TimeOut', 'SqlStatementSource', 'Description']],
+    ['Script Task', { executable: { creationName: 'Microsoft.ScriptTask', kind: 'ScriptTask' } }, ['Description']],
+    ['For Loop', { executable: { creationName: 'STOCK:FORLOOP', kind: 'ForLoop', isContainer: true } }, ['InitExpression', 'EvalExpression', 'AssignExpression']],
+    ['Foreach Loop', { executable: { creationName: 'STOCK:FOREACHLOOP', kind: 'ForEachLoop', isContainer: true } }, ['Directory', 'FileSpec', 'Description']],
+    ['Derived Column', { component: { properties: [], outputDetails: [{ id: 'o1', refId: 'o1', name: 'Out', isErrorOut: false, outputColumns: [{ name: 'Tag', dataType: 'i4', lineageId: 'l1' }], externalMetadataColumns: [] }] } }, ['Tag']],
+    ['Conditional Split', { component: { creationName: 'Microsoft.ConditionalSplit', componentClassId: 'Microsoft.ConditionalSplit', kind: 'ConditionalSplit', outputDetails: [{ id: 'o1', refId: 'o1', name: 'Big', isErrorOut: false, properties: [{ name: 'FriendlyExpression', value: '1 == 1' }, { name: 'EvaluationOrder', value: '0' }], outputColumns: [], externalMetadataColumns: [] }] } }, ['Big']],
+    ['Precedence Constraint', { constraint: 'Package\\Seq.PrecedenceConstraints[Constraint]' }, ['Expression']]
+  ] as [string, { executable?: Partial<SsisExecutableDto>; component?: object; constraint?: string }, string[]][])('says where the expressions of %s stand', async (_name, item, properties) => {
+    const requests: SsisExpressionEditorRequest[] = []
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: false, expression: '' } }))
+    const onApply = vi.fn()
+    const target = (item.executable
+      ? { kind: 'executable', executable: makeExec({ refId: 'Package\\Seq\\Task', propertyExpressions: [{ name: 'Description', expression: '"x"' }], ...item.executable }), onApply }
+      : item.component
+        ? { kind: 'component', component: makeComponent({ refId: 'Package\\Seq\\DFT\\Comp', ...item.component }), upstreamColumns: [], onApply }
+        : { kind: 'constraint', constraint: { id: 'c1', refId: item.constraint!, dtsId: '{C1}', objectName: 'Constraint', fromRefId: 'Package\\Seq\\A', toRefId: 'Package\\Seq\\B', value: 'Success', evalOp: 'ExpressionAndConstraint', expression: '1 == 1', logicalAnd: true }, onApply }) as unknown as Parameters<typeof SsisEditorModal>[0]['target']
+    const { host } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const openAll = async () => { for (const fx of host.querySelectorAll<HTMLButtonElement>('.ssis-ed-fx-btn')) await act(async () => { fx.click(); await Promise.resolve() }) }
+    const tabs = [...host.querySelectorAll<HTMLElement>('[role="tab"]')]
+    if (!tabs.length) await openAll()
+    for (const tab of tabs) {
+      act(() => { tab.click() })
+      await openAll()
+    }
+    expect([...new Set(requests.map(request => request.propertyName))].sort()).toEqual([...properties].sort())
+    const scopeId = item.executable ? 'Package\\Seq\\Task' : item.component ? 'Package\\Seq\\DFT\\Comp' : 'Package\\Seq'
+    expect(requests.map(request => request.scopeId)).toEqual(requests.map(() => scopeId))
+  })
+
+  it.each([
+    ['a setting of a task without an editor of its own', { creationName: 'Microsoft.SendMailTask', kind: 'SendMail' }, 'Subject'],
+    ['a field of an editor', {}, 'Execute SQL Task Name']
+  ] as const)('keeps the first character typed into %s', (_name, more, label) => {
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable: makeExec({ ...more, objectName: '' }), onApply: vi.fn() }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    // For a real key press, unlike a dispatched event, React draws what the capture handlers changed before it calls the others.
+    field.addEventListener('input', () => { flushSync(() => {}) })
+    act(() => { setInputValue(field, 'a') })
+    expect(field.value).toBe('a')
+    act(() => { setInputValue(field, 'ab') })
+    expect(field.value).toBe('ab')
+    expect(host.textContent).toContain('Unsaved')
+  })
+
   it('re-mounts child editor on target switch and prompts confirmation before switching view or closing when dirty', () => {
     const onClose = vi.fn()
     const execA = makeExec({ id: 'exec-a', refId: 'Package\\TaskA', objectName: 'Task A' })
@@ -143,19 +197,20 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     // Attempting to switch to Properties Grid prompts confirmation instead of silently dropping edits
     const toggleBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Properties Grid'))!
     act(() => { toggleBtn.click() })
-    expect(host.querySelector('[role="alertdialog"]')).toBeTruthy()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).toBeTruthy()
+    expect(document.activeElement?.textContent).toBe('Keep Editing')
     expect(host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')?.value).toBe('Task A Edited')
 
     // Clicking "Keep Editing" dismisses prompt and preserves edits
     const keepBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Keep Editing'))!
     act(() => { keepBtn.click() })
-    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).toBeNull()
 
     // Clicking Close when dirty prompts confirmation
     const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Editor"]')!
     act(() => { closeBtn.click() })
     expect(onClose).not.toHaveBeenCalled()
-    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('Closing this editor will discard them')
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')?.textContent).toContain('Closing discards your unsaved changes.')
 
     // Confirm Discard & Close closes the modal
     const discardCloseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Discard & Close'))!

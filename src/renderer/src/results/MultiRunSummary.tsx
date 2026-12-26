@@ -7,7 +7,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import type { MultiTargetLiveState, TabResults } from './ResultsService'
-import { formatCount, formatDuration, formatElapsed, plural } from './status'
+import { formatCount, formatDuration, formatElapsed, multiRowsText, plural } from './status'
 
 export type MultiTone = 'running' | 'ok' | 'warn' | 'err' | 'muted'
 
@@ -33,10 +33,10 @@ export function multiOutcomeInfo(tab: Pick<TabResults, 'status' | 'closedFrom' |
     case 'rolledBack': return { label: 'Rolled back', tone: 'warn', icon: 'discard' }
     case 'commitInDoubt': return { label: 'Commit in doubt', tone: 'err', icon: 'error' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'warn', icon: 'debug-stop' }
+    case 'cancelled': return { label: 'Canceled', tone: 'warn', icon: 'debug-stop' }
     case 'timedOut': return { label: 'Timed out', tone: 'err', icon: 'watch' }
     default:
-      if (tab.status === 'cancelled' || tab.closedFrom === 'cancelled') return { label: 'Cancelled', tone: 'warn', icon: 'debug-stop' }
+      if (tab.status === 'cancelled' || tab.closedFrom === 'cancelled') return { label: 'Canceled', tone: 'warn', icon: 'debug-stop' }
       if (tab.status === 'timedOut' || tab.closedFrom === 'timedOut') return { label: 'Timed out', tone: 'err', icon: 'watch' }
       if (tab.status === 'failed' || tab.closedFrom === 'failed') return { label: 'Failed', tone: 'err', icon: 'error' }
       return { label: 'Completed', tone: 'ok', icon: 'pass' }
@@ -57,7 +57,7 @@ export function targetPhaseInfo(phase: MultiQueryTargetPhase): { readonly label:
     case 'rolledBack': return { label: 'Rolled back', tone: 'warn', icon: 'discard' }
     case 'commitInDoubt': return { label: 'Commit in doubt', tone: 'err', icon: 'error' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'warn', icon: 'debug-stop' }
+    case 'cancelled': return { label: 'Canceled', tone: 'warn', icon: 'debug-stop' }
     case 'timedOut': return { label: 'Timed out', tone: 'err', icon: 'watch' }
     case 'skipped': return { label: 'Skipped', tone: 'muted', icon: 'circle-slash' }
   }
@@ -89,12 +89,6 @@ export function aggregateBytesProcessed(targets: readonly MultiTargetLiveState[]
   return any ? total : undefined
 }
 
-/** Aggregate rows affected across targets (falling back to tab.rowsRead for pure SELECT runs). */
-function aggregateRows(targets: readonly MultiTargetLiveState[], rowsRead: number): number {
-  const affected = targets.reduce((sum, target) => sum + Math.max(0, target.rowsAffected), 0)
-  return rowsRead > 0 ? rowsRead : affected
-}
-
 /**
  * Calm Pro summary surface for multi-server and cross-engine executions: displays the run-level mode & outcome banner,
  * rolled-back preview and combine-warning notices, and per-server live/terminal status cards with jump-to-results and
@@ -106,14 +100,14 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
   readonly tab: TabResults
   /** True when Summary is the active tab view (or solo view in Stacked layout), so F6 lands inside it. */
   readonly active?: boolean
-  /** Compact mode when mounted inside Stacked layout's collapsible top band. */
+  /** Inside Stacked layout's collapsible top band, whose own line says the mode and outcome. */
   readonly compact?: boolean
   /** Jumps to the given server's first result set. */
   readonly onSelectTarget?: (targetKey: string) => void
 }) {
   const { results, output, queries, documents, settings } = useWorkbench()
   const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
-  const now = useTicker(tab.status === 'running')
+  const now = useTicker(tab.status === 'running' && !compact)
   const subscribe = useCallback((listener: () => void) => {
     const content = documents.onDidChangeContent?.(tabId, listener) ?? documents.getModel?.(tabId)?.onDidChangeContent(listener)
     const changed = documents.subscribe?.(listener)
@@ -131,7 +125,6 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
     : tab.multiSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const elapsedText = tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs)
   const bytesProcessed = aggregateBytesProcessed(multi.targets)
-  const totalRows = aggregateRows(multi.targets, tab.rowsRead)
   const succeededCount = multi.targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length
   const rolledBackPreview = hasRolledBackPreviewRows(tab)
   const hasCommittedOrInDoubt = multi.status === 'partialFailure'
@@ -167,7 +160,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
 
   return <div className={compact ? 'multi-summary multi-summary-compact' : 'multi-summary'} role="region" aria-label="Multi-server execution summary"
     tabIndex={active ? 0 : -1} data-pane-focus={active ? 'selected' : undefined} data-multi-summary="" data-tab-id={tabId}>
-    <div className="multi-summary-banner" data-tone={outcome.tone}>
+    {!compact && <div className="multi-summary-banner" data-tone={outcome.tone}>
       <span className="multi-mode-pill" data-mode={multi.mode}>{modeText}</span>
       <span className="multi-outcome-badge" data-tone={outcome.tone}>
         <Icon name={outcome.icon} spin={outcome.icon === 'loading'} />
@@ -176,10 +169,10 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
       <span className="multi-banner-facts">
         <span>{formatCount(succeededCount)} of {formatCount(multi.targets.length)} {plural(multi.targets.length, 'server')}</span>
         <span> · {elapsedText}</span>
-        <span> · {formatCount(totalRows)} {plural(totalRows, 'row')}</span>
+        <span> · {multiRowsText(tab)}</span>
         {bytesProcessed !== undefined && <span> · {processedFact(bytesProcessed, prices)}</span>}
       </span>
-    </div>
+    </div>}
 
     {runError && <div className="multi-notice multi-notice-err" role="status" data-notice-kind="runError">
       <Icon name="error" />
@@ -227,14 +220,16 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
           <div className="multi-target-head">
             <span className="multi-target-dot" data-target-color={index % 6} aria-hidden="true" />
             <strong className="multi-target-label" title={target.label}>{target.label}</strong>
-            <span className="multi-provider-badge" data-provider={target.provider}>
-              <Icon name={target.provider === 'bigquery' ? 'bigquery' : 'server'} />
-              <span>{target.provider === 'bigquery' ? 'BigQuery' : 'SQL Server'}</span>
-            </span>
-            <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />
             <span className="multi-phase-pill" data-phase={target.phase} data-tone={phase.tone}>
               <Icon name={phase.icon} spin={phase.spin} />
               <span>{phase.label}</span>
+            </span>
+            <span className="multi-target-tags">
+              <span className="multi-provider-badge" data-provider={target.provider}>
+                <Icon name={target.provider === 'bigquery' ? 'bigquery' : 'server'} />
+                <span>{target.provider === 'bigquery' ? 'BigQuery' : 'SQL Server'}</span>
+              </span>
+              <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />
             </span>
           </div>
 

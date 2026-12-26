@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorDocumentKeys, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorDocumentKeys, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, serverTypeChoice, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkBigQueryHints, checkBigQueryRunHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -98,7 +98,7 @@ async function caretAt(count) {
 async function connectBigQuery() {
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog } = await connectDialogWindow(application)
-  await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(dialog, 'BigQuery').click()
   await expect(dialog.getByText(/^Emulator account /)).toBeVisible()
   await dialog.getByLabel('Project', { exact: true }).fill('varia-fake')
   await dialog.getByRole('button', { name: 'Load datasets', exact: true }).click()
@@ -164,7 +164,7 @@ try {
     // Keep the pointer stationary: a mouse leave could hide the hover and conceal a leaked external host.
     await paneMenuButton(page, 'editor').focus()
     await page.keyboard.press('Space')
-    await expect(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Close Query Editor Panel', exact: true })).toBeVisible()
     await page.keyboard.press('c')
     await expect(editorSurface(page)).toBeHidden()
     await expect(widget).toBeHidden()
@@ -328,12 +328,15 @@ try {
   const card = peekCard(page, 'dbo.Orders'), queryText = page.getByRole('textbox', { name: 'Editor content', exact: true })
   await expect.poll(() => text(page)).toBe('SELECT * FROM dbo.Orders')
   const orders = await editorWordPoint(page, 'Orders')
-  const definitions = (await languageCalls('language.definition')).length
+  const definitions = (await languageCalls('language.definition')).length, plainHover = editorHover(page, 'fake language service')
   await page.mouse.move(orders.x, orders.y)
+  await expect(plainHover).toBeVisible()
   await page.keyboard.down(mod)
   await page.mouse.move(orders.x + 1, orders.y)
   await expect(card).toBeVisible()
   await page.keyboard.up(mod)
+  // The card takes the plain hover's place.
+  await expect(plainHover).toBeHidden()
   expect(await peekCardInEditor(card)).toBe(true)
   await expect(queryText).toBeFocused()
   expect((await languageCalls('language.definition')).length).toBe(definitions + 1)

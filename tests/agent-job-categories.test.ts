@@ -8,7 +8,7 @@ import { actionExecuteRequestSchema, actionDescribeSchema } from '../src/shared/
 import { categoryChanges, categoryPlan, categoryUnavailable, changeJobCategoryRequestSchema, filteredCategory, jobCategoryText, withCategory } from '../src/shared/agent/categories'
 import { categoriesChanged, explorerJobFor, filterByCategoryItems, followJobCategories, JobCategoriesService, shownJobsFolders } from '../src/renderer/src/agent/job-categories'
 import { agentLimits } from '../src/shared/agent/catalog'
-import { bulkCap, bulkUnavailable } from '../src/shared/agent/jobs'
+import { agentBulkTitles, bulkCap, bulkUnavailable, overCapText } from '../src/shared/agent/jobs'
 import JobBulkForm from '../src/renderer/src/agent/JobBulkForms'
 import { categoryButtonLabel } from '../src/renderer/src/agent/JobActivityMonitor'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -245,6 +245,19 @@ describe('Change category: as many jobs as the list holds', () => {
     expect(jobActivity.get(id)?.form).toMatchObject({ verb: 'changeCategory', state: 'ready' })
     expect(jobActivity.get(id)?.form?.jobs).toHaveLength(150)
   })
+  it("opens Object Explorer's Change Category in the job's monitor, which takes the focus", async () => {
+    const { api, commands, connect, documents, explorer, jobActivity, dispose } = workbenchFixture()
+    cleanups.push(dispose)
+    api.push(readyBackend())
+    connect(connectionInfo('c1'))
+    vi.spyOn(explorer, 'listedJob').mockReturnValue({ id: nightly, name: 'Nightly', category: 'ETL' })
+    const openForm = vi.spyOn(jobActivity, 'openForm').mockResolvedValue(undefined), focused: (string | undefined)[] = []
+    vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.kind) })
+    const node = { id: 7, kind: 'agentJob', connectionId: 'c1', label: 'Nightly', lost: false }
+    expect(await commands.execute('explorer.changeJobCategory', { target: { kind: 'explorer', node } } as never, 'menu')).toBe(true)
+    expect(focused).toEqual(['agentJobActivity'])
+    expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly, category: 'ETL' })])
+  })
   it('counts a wider selection past the kept jobs at once, and refuses Change category past its cap', async () => {
     const jobs = Array.from({ length: agentLimits.listRows + 10 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
     const { jobActivity, id, grid } = await monitor(jobs.slice(0, 200))
@@ -254,6 +267,10 @@ describe('Change category: as many jobs as the list holds', () => {
     grid.select(jobs)
     expect(jobActivity.get(id)?.selectionCount).toBe(agentLimits.listRows + 1)
     expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBe('Select at most 5,000 jobs: each one is its own request.')
+    // The toolbar names the command as its own button does.
+    expect(agentBulkTitles.changeCategory.button).toBe('Change Category…')
+    expect(overCapText(3000)).toBe('3,000 jobs selected: only Change Category takes more than 100')
+    expect(overCapText(agentLimits.listRows + 1)).toBe('More than 5,000 jobs selected: only Change Category takes more than 100')
   })
   it('shows a job still on its way as running, however quickly the one before it finished', async () => {
     const { jobActivity, api, id, commands } = await monitor([row(nightly, 'Nightly', 'Database Maintenance'), row(backup, 'Backup', 'Database Maintenance')])

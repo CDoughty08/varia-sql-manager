@@ -106,7 +106,7 @@ describe('query.parse command, service, and QueryBar', () => {
   it('registers Ctrl+F5 / Option+Cmd+F5 on SQL Server only and shows Parse in QueryBar', () => {
     const descriptor = commandDescriptor('query.parse')
     expect(descriptor.title).toBe('Parse')
-    expect(descriptor.icon).toBe('check')
+    expect(descriptor.icon).toBe('parse')
     expect(descriptor.keybindings).toEqual([{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }])
     expect(descriptor.providers).toBeUndefined()
 
@@ -115,7 +115,7 @@ describe('query.parse command, service, and QueryBar', () => {
     connections.add({ ...connectionInfo('bq-1'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'p1', authentication: 'gcloud' })
     const sqlTab = documents.create('a.sql', 'SELECT 1', 'AppData', 'sql-1')
     const sqlHtml = render(createElement(QueryBar, { tabId: sqlTab.id }))
-    expect(sqlHtml).toMatch(/<button type="button" class="ui-button query-bar-action parse-button" aria-label="Parse" aria-keyshortcuts="Control\+F5" title="Parse T-SQL syntax without executing \(Ctrl\+F5\)">.*data-icon="check".*<span class="query-bar-label">Parse<\/span><\/button>/)
+    expect(sqlHtml).toMatch(/<button type="button" class="ui-button query-bar-action parse-button" aria-label="Parse" aria-keyshortcuts="Control\+F5" title="Parse T-SQL syntax without executing \(Ctrl\+F5\)">.*data-icon="parse".*<span class="query-bar-label">Parse<\/span><\/button>/)
     expect(sqlHtml).not.toMatch(/aria-label="Parse"[^>]*disabled=""/)
 
     const bqTab = documents.create('b.sql', 'SELECT 1', 'dataset1', 'bq-1')
@@ -160,8 +160,8 @@ describe('query.parse command, service, and QueryBar', () => {
       tone: 'success',
       icon: 'pass',
       outcome: 'Parsed',
-      facts: ['0.004 s', '04:00:00'],
-      sentence: 'Query parsed successfully. · 00:00:00'
+      facts: ['0.004 s', 'at 04:00:00'],
+      sentence: 'Query parsed successfully. · 0.004 s · ended at 04:00:00'
     })
     const status = queryStatusModel({
       connection: { server: 'sql-1' },
@@ -245,15 +245,15 @@ describe('query.parse command, service, and QueryBar', () => {
 
     await queries.cancel(sqlTab.id)
     expect(api.cancel).toHaveBeenCalledWith(running!.queryId)
-    settle({ ok: false, error: 'Parse was cancelled. No submitted SQL was executed.', code: 'CANCELLED' })
+    settle({ ok: false, error: 'Parse was canceled. No submitted SQL was executed.', code: 'CANCELLED' })
     await pending
 
     vi.advanceTimersByTime(350)
     expect(queries.getSnapshot()[sqlTab.id]?.running).toBeUndefined()
     const cancelledTab = results.getSnapshot()[sqlTab.id]!
     expect(cancelledTab.status).toBe('cancelled')
-    expect(cancelledTab.announcement).toBe('Parse was cancelled.')
-    expect(cancelledTab.messages[0]?.text).toBe('Parse was cancelled. No submitted SQL was executed.')
+    expect(cancelledTab.announcement).toBe('Parse was canceled.')
+    expect(cancelledTab.messages[0]?.text).toBe('Parse was canceled. No submitted SQL was executed.')
 
     // Timeout maps to 'timedOut' with parse-specific announcement and status wording.
     api.parseQuery.mockResolvedValueOnce({ ok: false, error: 'Parse exceeded its 30-second limit. No submitted SQL was executed.', code: 'TIMEOUT' })

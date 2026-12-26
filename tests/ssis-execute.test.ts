@@ -83,9 +83,9 @@ describe('Execute Package script & parameter helpers', () => {
   it('resolves overrides > environment > catalog > default > none and detects missing required parameters', () => {
     const model = sampleModel()
     // Without environment or overrides, both TargetEnv (env-bound required) and ApiKey (required) are missing.
-    expect(missingRequiredParameters(model, undefined, {})).toEqual(['TargetEnv', 'ApiKey'])
+    expect(missingRequiredParameters(model, undefined, {})).toEqual([{ objectType: 20, name: 'TargetEnv' }, { objectType: 30, name: 'ApiKey' }])
     // Selecting Prod environment resolves TargetEnv from Finance\Prod.
-    expect(missingRequiredParameters(model, 10, {})).toEqual(['ApiKey'])
+    expect(missingRequiredParameters(model, 10, {})).toEqual([{ objectType: 30, name: 'ApiKey' }])
     const envResolved = resolveExecuteParameter(model.projectParameters[0], undefined, model.references[0], model.folder, model.environmentVariables)
     expect(envResolved).toEqual({ source: 'environment', displayValue: 'Production', sourceLabel: 'Env: EnvName', missingRequired: false })
     // Providing a runtime override for ApiKey satisfies all required parameters and masks displayValue.
@@ -335,7 +335,7 @@ describe('Execute Package single-use launch', () => {
   const uncertain = { ok: true, value: {
     startDisposition: 'unknown', startSettled: true, executionId: 42, elapsedMs: 1,
     steps: [{ title: 'Create', status: 'done' }, { title: 'Start', status: 'cancelled' }],
-    error: { code: 'CANCELLED', message: 'Start cancelled.', retryable: false }
+    error: { code: 'CANCELLED', message: 'Start canceled.', retryable: false }
   } } as const
 
   it('checks at most one pass of pending package names at capacity and refuses another write', async () => {
@@ -408,7 +408,7 @@ describe('Execute Package single-use launch', () => {
     const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
     expect(renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench, children: createElement(SsisExecutePackageView, { documentId: id })
-    }))).toContain('Start cancelled')
+    }))).toContain('Start canceled')
     await service.execute(id)
     expect(fixture.notifications.getSnapshot().visible.at(-1)?.severity).toBe('error')
     fixture.dispose()
@@ -991,7 +991,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
         steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'cancelled' }],
         startDisposition: 'unknown', executionId: 404,
         elapsedMs: 120,
-        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server cancelled that statement. Execution 404 may have started.', retryable: true }
+        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server canceled that statement. Execution 404 may have started.', retryable: true }
       }
     })
     await execPromise

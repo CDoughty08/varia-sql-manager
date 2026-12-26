@@ -79,7 +79,7 @@ the Measurements below with the new baseline.
   shortcut/gesture/settings changes, Options navigation, narrow layout under reduced motion, sample ordering under each
   text-sort mode, focus and section restoration after a tab switch). `bigquery-jobs-smoke.mjs` shares its loopback REST
   fake launch across Job History, View Query Plan, OutputPane Execution plan, Save Results to BigQuery Table, Windowed
-  Push-Down Profile (including pane switch mid-run) and Time Travel (26–27 s in CI; weighted 26 s Linux / 27 s Windows in `smoke-shards.mjs`).
+  Push-Down Profile (including pane switch mid-run) and Time Travel.
   Release-notes content checks use the publication
   loader; curated release-body compilation runs in the existing tag-publication job with a script-free install.
 - **Downloads and hangs in packaging.** Smoke builds and packaging prepare Electron from its npm-pinned checksums,
@@ -272,7 +272,8 @@ Considered and rejected (do not re-propose without new numbers):
   throttle of non-pooled opens: under `offline-stress.mjs`, 5 to 7 of 15 copies crashed with "Timeout attempting to open
   the connection". The checks assert only that the failure is retryable, which both forms are.
 - **One shard per OS.** Makes 12 to 13 min jobs and smoke the critical path; three shards per platform keep every shard
-  within the 480-second shard budget (about 1,363 s on Linux, 1,349 s on Windows).
+  within the 540-second shard budget (about 1,543 s on Linux, 1,568 s on Windows). A fourth per platform would take about
+  130 s of suites off each job, less than its two more jobs cost in setup and in waiting for runners.
 - **Build once and fan out artifacts.** Needs `needs:` and adds 1 to 3 min of serial wall time before the smoke shards,
   the critical path, to save about 2 runner-min.
 - **Caching `node_modules` or the Electron download.** `npm ci` from the npm cache takes 4 to 8 s on Linux; the 637 MB tree
@@ -321,6 +322,11 @@ Considered and rejected (do not re-propose without new numbers):
   stops can finish first, cancel from a dedicated thread (SearchChecks.Deadline). Vitest's CPU-bound tests take
   `heavyTimeout` (`tests/fixtures/work-meter.ts`; `tests/idle-waits.test.ts` requires it for every test of 50,000 rows
   or more).
+- **Time against the runner, not in ms.** A tight limit in ms fails on a slow runner and passes a regression on a fast
+  one. Time a fixed piece of the same kind of work beside it, in the same run, and limit the ratio
+  (`tests/selection-summary.test.ts`; `plainBlock` in `scripts/results-smoke.mjs`). The fixed work runs no product code, or
+  a regression slows both and passes. Compare CPU time with CPU time where a trace has it: a busy runner stretches the two
+  clock times differently.
 - **Offline .NET suites run in lanes.** Put a new suite in Program.cs's `offlineSuites` list with its measured seconds
   in `OfflineSuites.Weights` if 0.3 s or more (shorter suites count as 0.1 s), or in `OfflineSuites.Alone`, with no weight, if it touches process-wide state.
   Weights are Linux Check's `Offline suite <name>: <ms> ms` times; `OfflineSuites.OsScopeWeights` overrides a suite whose
@@ -341,7 +347,7 @@ Considered and rejected (do not re-propose without new numbers):
   smoke. A check more than 10 s slower on Windows usually runs out a timeout.
 - **Keep the tables current.** After adding or changing a smoke or live suite, copy its CI seconds (each shard's
   summary, each `Live suite name: n s` line) into `suiteSeconds` (Linux and Windows) or `LiveGroups.Suites`. Both budget
-  checks trust those tables: each smoke shard has 480 s (`shardBudgetSeconds`) and each live group has 360 s
+  checks trust those tables: each smoke shard has 540 s (`shardBudgetSeconds`) and each live group has 360 s
   (`LiveGroups.BudgetSeconds`), and the per-suite watchdog (four times the weight, at least 300 s) rises with a weight.
   When a run skipped a suite (no SQL endpoint), keep its existing weight.
 - **Write down the numbers.** A CI change records before and after numbers from `scripts/ci-timings.mjs`

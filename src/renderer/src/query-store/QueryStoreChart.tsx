@@ -5,6 +5,7 @@ import type { QueryStoreIntervalPointDto, QueryStorePlanDto } from '../../../sha
 import { chartCategorical } from '../../../shared/theme/charts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { ChartView, chartLimits, type ChartSeries } from '../live/ChartView'
+import { ChartLineSwatch, useForcedColors } from '../live/LiveChart'
 import { MetricRing } from '../live/ring'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
@@ -12,6 +13,10 @@ import ScrollStrip from '../kit/ScrollStrip'
 export interface QueryStoreChartProps {
   readonly plans: readonly QueryStorePlanDto[]
   readonly intervals: readonly QueryStoreIntervalPointDto[]
+  /** The query's answer is on its way: `plans` and `intervals` are the query's before it, dimmed and out of reach, or none yet. */
+  readonly loading?: boolean
+  /** The query's answer was never read and is not on its way, so nothing is known about its statistics. */
+  readonly unread?: boolean
   readonly metric: QueryStoreMetric
   readonly selectedPlanId?: number
   readonly onSelectPlan: (planId: number) => void
@@ -95,9 +100,10 @@ export function buildQueryStoreChartData(
 }
 
 /** Plan timeline / interval chart rendered exclusively through Varia's imperative ChartView. */
-export default function QueryStoreChart({ plans, intervals, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
+export default function QueryStoreChart({ plans, intervals, loading = false, unread = false, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
   const { theme } = useWorkbench()
   const themeState = useServiceSnapshot(theme)
+  const forced = useForcedColors()
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ChartView | undefined>(undefined)
@@ -148,7 +154,7 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
   }, [chartData, title])
 
   return (
-    <div className="qs-chart-panel" data-qs-chart="">
+    <div className="qs-chart-panel" data-qs-chart="" data-previous={loading && plans.length > 0 ? '' : undefined} inert={loading}>
       <ScrollStrip className="qs-chart-header" label="Plan timeline" role="group">
         <span className="qs-chart-title">{title}</span>
         <div className="qs-chart-legend" role="group" aria-label="Query Store plans">
@@ -165,7 +171,10 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
                 onClick={() => onSelectPlan(plan.planId)}
                 title={`Plan #${plan.planId}${plan.isForcedPlan ? ' (Forced)' : ''} · ${plan.executions.toLocaleString()} executions · Avg ${plan.avgDurationMs.toFixed(2)} ms`}
               >
-                <span className="qs-legend-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
+                {/* The chart tells its lines apart by dashes under forced colours, so the key shows the dash. */}
+                {forced
+                  ? <ChartLineSwatch at={index} />
+                  : <span className="qs-legend-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />}
                 <span>Plan #{plan.planId}</span>
                 {plan.isForcedPlan && <Icon name="pass" />}
                 {plan.isForcedPlan && <span className="qs-forced-tag">Forced</span>}
@@ -186,7 +195,7 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
         />
         {!chartData.ring && (
           <div className="qs-chart-empty" aria-live="polite">
-            No interval statistics recorded for this query in the selected time window.
+            {loading ? 'Loading the plan timeline…' : unread ? 'The plan timeline was not loaded. Refresh to try again.' : 'No interval statistics recorded for this query in the selected time window.'}
           </div>
         )}
       </div>

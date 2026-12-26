@@ -553,7 +553,6 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
             getTopForLineNumber: (line: number) => (line - 1) * 38,
             getScrollHeight: () => 2000,
             setScrollTop: () => {},
-            revealLineNearTop: () => {},
             getVisibleRanges: () => [{ startLineNumber: 1, endLineNumber: 40 }],
             getSelection: () => null,
             setSelection: () => {},
@@ -586,6 +585,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
           editorRef = ed
           return ed
         },
+        EditorOptions: { wordWrapBreakAfterCharacters: { defaultValue: ' .' }, wordWrapBreakBeforeCharacters: { defaultValue: '(' } },
         createModel(initial: string) {
           let value = initial
           return {
@@ -707,7 +707,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
         warnings: [], properties: [], estimatedRows: 10, actualRows: null, estimatedCost: 0.01, elapsedMs: null, cpuMs: null, executions: null
       }))
     }
-    const colors = { background: '#000', card: '#111', text: '#fff', muted: '#aaa', border: '#555', accent: '#88f', warning: '#ff0' }
+    const colors = { background: '#000', card: '#111', text: '#fff', muted: '#aaa', border: '#555', accent: '#88f', warning: '#ff0', overview: '#666' }
     const canvas = new PlanCanvas({ root: rootEl, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 }, colors, select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('failed') } })
     cleanups.push(() => { canvas.dispose(); frames.mockRestore() })
     await Promise.resolve()
@@ -793,10 +793,10 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
       }
     })
     // Before debounce fires, summary still shows all 200 operators and memo(PlanOperatorTree) did not re-render!
-    expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('200')
+    expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('200 operators')
     expect(treeMenuRegistrations).toBe(0)
     await vi.waitFor(() => {
-      expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('1 matching')
+      expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('1 matching operator')
     })
     expect(host.querySelectorAll('[role="treeitem"]').length).toBe(1)
 
@@ -805,14 +805,14 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
       setter.call(filterInput, '')
       filterInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('200')
+    expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('200 operators')
     await act(async () => { tree.scrollTop = 6000; tree.dispatchEvent(new Event('scroll', { bubbles: true })) })
     await act(async () => {
       setter.call(filterInput, 'Operator 199')
       filterInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await vi.waitFor(() => {
-      expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('1 matching')
+      expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('1 matching operator')
     })
     expect(host.querySelectorAll('[role="treeitem"]').length).toBe(1)
   })

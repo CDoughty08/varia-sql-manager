@@ -10,6 +10,13 @@ import {
 
 export * from './history-catalog'
 
+const pad = (value: number) => String(value).padStart(2, '0')
+/** A job's time as the grid's Created column writes it, in local time: "2026-12-23 00:02:24". */
+export function jobTimeText(ms: number): string {
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 /** A job a view names: its id and, when known, its location (jobs.get outside the US and EU multi-regions needs it). */
 export const historyJobRefSchema = z.object({ jobId: jobIdSchema, location: jobLocationSchema.optional() }).strict()
 export type HistoryJobRef = z.infer<typeof historyJobRefSchema>
@@ -256,7 +263,7 @@ export function jobHistoryActionState(action: JobHistoryAction, row: JobHistoryR
       if (row.parentJobId && action === 'rerun') return { enabled: false, reason: 'Re-run the script, not one of its statements.' }
       return { enabled: true }
     case 'cancel':
-      if (!open) return { enabled: false, reason: 'Only a running or pending job can be cancelled.' }
+      if (!open) return { enabled: false, reason: 'Only a running or pending job can be canceled.' }
       if (!row.mine && refused.cancel) return { enabled: false, reason: refused.cancel }
       return { enabled: true }
     default:
@@ -264,11 +271,16 @@ export function jobHistoryActionState(action: JobHistoryAction, row: JobHistoryR
   }
 }
 
+/** Who started a job, and when, after its id in a question: " started by ana@example.com 12 minutes ago", or ", started 12 minutes ago" for one's own. */
+function startedText(row: Pick<JobHistoryRow, 'user' | 'mine'>, startedAgo?: string): string {
+  if (row.mine) return startedAgo ? `, started ${startedAgo}` : ''
+  return ` started by ${row.user ?? 'another user'}${startedAgo ? ` ${startedAgo}` : ''}`
+}
+
 /** "Cancel job varia_1f2e… started by ana@example.com 12 minutes ago?": the cancel prompt's question. */
 export function cancelQuestion(row: Pick<JobHistoryRow, 'jobId' | 'user' | 'mine'>, startedAgo?: string): string {
   const id = row.jobId.length > 40 ? row.jobId.slice(0, 39) + '…' : row.jobId
-  const by = row.mine ? '' : row.user ? ` started by ${row.user}` : ' started by another user'
-  return `Cancel job ${id}${by}${startedAgo ? ` ${startedAgo}` : ''}?`
+  return `Cancel job ${id}${startedText(row, startedAgo)}?`
 }
 
 /** Statement types that change table data: Re-run asks before running one again. A script may hold any of them. */
@@ -279,13 +291,12 @@ export function rerunAsks(row: Pick<JobHistoryRow, 'mine' | 'statement'>): boole
 /** "Re-run job varia_1f2e… started by ana@example.com 2 hours ago? Its MERGE changes table data again.": Re-run's question. */
 export function rerunQuestion(row: Pick<JobHistoryRow, 'jobId' | 'user' | 'mine' | 'statement'>, startedAgo?: string): string {
   const id = row.jobId.length > 40 ? row.jobId.slice(0, 39) + '…' : row.jobId
-  const by = row.mine ? '' : row.user ? ` started by ${row.user}` : ' started by another user'
   const statement = row.statement ?? ''
   const data = statement === 'SELECT' ? '' : changesData.has(statement) ? ` Its ${statement} changes table data again.`
     : statement === 'SCRIPT' ? ' It is a script, which may change table data.' : statement ? ` Its ${statement} may change tables or data again.`
       : ' BigQuery did not say what kind of statement it is.'
   const as = row.mine ? '' : ' It runs as you.'
-  return `Re-run job ${id}${by}${startedAgo ? ` ${startedAgo}` : ''}?${data}${as}`
+  return `Re-run job ${id}${startedText(row, startedAgo)}?${data}${as}`
 }
 
 /** "12 minutes ago": how long ago a job was created, for the cancel prompt. */

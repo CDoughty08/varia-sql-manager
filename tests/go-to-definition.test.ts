@@ -145,17 +145,22 @@ describe('Go To Definition', () => {
   })
 
   it('peeks a name the pointer rests on after the hover delay, quietly, and never a keyword or the name already shown', async () => {
-    const f = fixture(async () => customer)
-    f.editorPeek.hover(f.place as never)
+    const f = fixture(async () => customer), opened = vi.fn()
+    f.editorPeek.hover(f.place as never, opened)
     expect(f.peek.hoverAt).toHaveBeenCalledTimes(1)
     const [key, open] = f.peek.hoverAt.mock.calls[0] as unknown as [string, () => void]
     expect(key).toBe('q1\n3\n1\n15')
+    expect(f.editorPeek.shows(f.place as never)).toBe(false)
     open()
     await vi.waitFor(() => expect(f.peek.peekAt).toHaveBeenCalledWith(definitionNode(customer), expect.anything(), 'hover'))
     // Resting on it again asks nothing while its card is open.
     f.peek.getSnapshot.mockReturnValue({ open: { source: 'hover', anchor: {} } })
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce())
     f.editorPeek.hover(f.place as never)
     expect(f.peek.hoverAt).toHaveBeenCalledTimes(1)
+    // The card is this name's, not another's.
+    expect(f.editorPeek.shows(f.place as never)).toBe(true)
+    expect(f.editorPeek.shows({ ...f.place, position: { lineNumber: 2, column: 1 } } as never)).toBe(false)
     // A card the keyboard opened keeps its place, as in Object Explorer.
     f.peek.getSnapshot.mockReturnValue({ open: { source: 'keyboard' } })
     f.editorPeek.hover({ ...f.place, position: { lineNumber: 2, column: 1 } } as never)
@@ -372,16 +377,17 @@ describe('Go To Definition', () => {
     expect(up).toBeUndefined()
   })
 
-  it('peeks on Ctrl+hover only over text with the modifier and no button held, and forgets the hover otherwise', () => {
+  it('peeks on Ctrl+hover only over text with the modifier and no button held, and forgets the hover otherwise', async () => {
     type Move = { event: { browserEvent: Partial<MouseEvent> }; target: { type: number; position?: { lineNumber: number; column: number } } }
     let move: ((event: Move) => void) | undefined, leave: (() => void) | undefined
+    const contentHover = { _cancelScheduler: vi.fn(), hideContentHover: vi.fn() }
     const instance = {
-      getContribution: () => null, getModel: () => 'model',
+      getContribution: (id: string) => id === 'editor.contrib.contentHover' ? contentHover : null, getModel: () => 'model',
       onMouseUp: () => ({ dispose() {} }),
       onMouseMove: (listener: (event: Move) => void) => { move = listener; return { dispose: () => { move = undefined } } },
       onMouseLeave: (listener: () => void) => { leave = listener; return { dispose: () => { leave = undefined } } }
     }
-    const editorPeek = { hover: vi.fn(), cancelHover: vi.fn() }
+    const editorPeek = { hover: vi.fn(), cancelHover: vi.fn(), shows: vi.fn(() => false) }
     const matches = vi.fn((id: string, event: Partial<MouseEvent>) => id === 'editor.peekHover' && !!event.ctrlKey)
     const workbench = {
       gestures: { matches } as never, commands: { execute: vi.fn() } as never, editorPeek: editorPeek as never,
@@ -390,13 +396,22 @@ describe('Go To Definition', () => {
     const binding = bindDefinitionPointer(workbench, instance as never)
     const position = { lineNumber: 1, column: 3 }
     move!({ event: { browserEvent: { ctrlKey: true, buttons: 0 } }, target: { type: 6, position } })
-    expect(editorPeek.hover).toHaveBeenCalledWith({ editor: instance, model: 'model', position })
+    expect(editorPeek.hover).toHaveBeenCalledWith({ editor: instance, model: 'model', position }, expect.any(Function))
+    // The card replaces Monaco's hover as it opens, and while the pointer moves on over its name.
+    expect(contentHover.hideContentHover).not.toHaveBeenCalled()
+    ;(editorPeek.hover.mock.calls[0] as unknown as [unknown, () => void])[1]()
+    expect([contentHover._cancelScheduler.mock.calls.length, contentHover.hideContentHover.mock.calls.length]).toEqual([1, 1])
     move!({ event: { browserEvent: { ctrlKey: false, buttons: 0 } }, target: { type: 6, position } })
     move!({ event: { browserEvent: { ctrlKey: true, buttons: 1 } }, target: { type: 6, position } })
     move!({ event: { browserEvent: { ctrlKey: true, buttons: 0 } }, target: { type: 2, position } })
     leave!()
     expect(editorPeek.hover).toHaveBeenCalledTimes(1)
     expect(editorPeek.cancelHover).toHaveBeenCalledTimes(4)
+    editorPeek.shows.mockReturnValue(true)
+    move!({ event: { browserEvent: { ctrlKey: false, buttons: 0 } }, target: { type: 2, position } })
+    move!({ event: { browserEvent: { ctrlKey: false, buttons: 0 } }, target: { type: 6, position } })
+    await Promise.resolve()
+    expect(contentHover.hideContentHover).toHaveBeenCalledTimes(2)
     binding.dispose()
     expect(move).toBeUndefined()
     expect(leave).toBeUndefined()

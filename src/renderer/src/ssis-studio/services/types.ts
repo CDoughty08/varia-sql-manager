@@ -48,11 +48,13 @@ import type {
 import type { SsisEnvMatrixLoadView } from '../../../../shared/ssis-studio/env-matrix'
 import type {
   SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintDeleteInput,
   SsisBlueprintSummaryView
 } from '../../../../shared/ssis-studio/blueprints'
 import type { SsisDiffMode } from '../../../../shared/ssis-studio/diff'
 import type { SsisPerfSnapshot } from '../../../../shared/ssis-studio/perf'
 import type {
+  SsisExecutionTargetKind,
   SsisExecutionTargetsSnapshot,
   SsisPortabilityReport
 } from '../../../../shared/ssis-studio/portability'
@@ -62,6 +64,7 @@ import type { WorkspaceService } from '../../services/workspace'
 import type { SsisLiveDataViewerState } from '../DataViewerPanel'
 import type { SsisProjectEnvPreview } from '../env-matrix-merge'
 import type { RemoteWinFormsSessionView } from '../RemoteWinFormsModal'
+import type { PackageChangeGuard } from './changed-files'
 
 export interface SsisStudioContextState {
   readonly solutionOpen: boolean
@@ -107,6 +110,7 @@ export interface SsisPackageExecutionState {
   readonly scope: SsisExecutionScope
   readonly status: SsisExecutionStatus
   readonly targetBand?: SsisHostTargetBand
+  readonly targetKind?: SsisExecutionTargetKind
   readonly startedAtMs: number
   readonly finishedAtMs?: number
   readonly elapsedMs?: number
@@ -119,8 +123,14 @@ export interface SsisPackageExecutionState {
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
+  /** Older lines left out of `logs` to keep it within its limit. */
+  readonly trimmedCount?: number
   readonly summary?: string
 }
+
+/** Whether a package's latest run is still going, also while it starts or is paused. */
+export const isExecutionActive = (exec: Pick<SsisPackageExecutionState, 'status'> | undefined): boolean =>
+  exec?.status === 'running' || exec?.status === 'paused' || exec?.status === 'starting'
 
 export interface SsisPackageDiagnosticsState {
   readonly packageId: string
@@ -166,6 +176,8 @@ export interface SsisStudioSnapshot {
   readonly filter: string
   readonly selectedNodeKey: string | null
   readonly nodeActivationSeq: number
+  /** Rises when the selected node's document is to open, not only its properties. */
+  readonly nodeOpenSeq: number
   readonly packageActivationSeq: number
   readonly unlockModalProjectId: string | null
   readonly vaultModalOpen: boolean
@@ -192,6 +204,7 @@ export interface SsisStudioSnapshot {
   readonly deleteConfirmModal: (
     | { readonly kind: 'package'; readonly projectId: string; readonly packageId: string; readonly name: string }
     | { readonly kind: 'connection'; readonly input: SsisDeleteConnectionManagerInput; readonly name: string }
+    | { readonly kind: 'blueprint'; readonly input: SsisBlueprintDeleteInput; readonly name: string }
   ) | null
   readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
   readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
@@ -209,6 +222,8 @@ export interface SsisStudioSnapshot {
   readonly activeScriptSession: SsisScriptEditorSession | null
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
+  /** Solutions just opened whose shared scripts and blueprints are still being listed: their tree waits, so it appears whole. */
+  readonly librariesLoading: readonly string[]
   /** Active solution's shared scripts (kept for backward-compatible callers). */
   readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
   /** Per-solution shared scripts keyed by `solutionId`. */
@@ -298,6 +313,12 @@ export interface SsisServiceHost {
   bumpRestoreSeq(): void
   syncDirtyList(): void
   syncContextStore(solutionOpen?: boolean, trusted?: boolean, hasDirty?: boolean): void
+  /** Tools › Options: whether files are compared with their disk version when the window gets focus and on Save. */
+  detectExternalChanges(): boolean
+  discardDirtyDocument(docId: string): void
+  emitPackageReload(packageId: string): void
+  /** Runs a native editor of a package, and applies what the user answered if another program had changed the file. */
+  readonly nativeEditor: PackageChangeGuard['native']
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
   confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
   confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
@@ -366,6 +387,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     filter: '',
     selectedNodeKey: null,
     nodeActivationSeq: 0,
+    nodeOpenSeq: 0,
     packageActivationSeq: 0,
     unlockModalProjectId: null,
     vaultModalOpen: false,
@@ -398,6 +420,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     activeScriptSession: null,
     activeScriptDiagnostics: [],
     activeScriptBuildOutcome: null,
+    librariesLoading: [],
     sharedScripts: [],
     sharedScriptsBySolution: {},
     blueprints: [],

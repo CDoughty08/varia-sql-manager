@@ -3,7 +3,8 @@ import type { SvgIconId } from '../../../shared/icons'
 import { estimatedTotalRows, formatPlanMetric } from './diagnostics'
 import type { SourceStatement } from './sources'
 import type { CanvasColors } from './PlanCanvas'
-import { contrast, hexColor, composite, opaqueHex } from '../../../shared/theme/color'
+import { unquoteShowplanIdentifier } from './missing-index-script'
+import { alpha, contrast, hexColor, composite, opaqueHex } from '../../../shared/theme/color'
 
 export function operatorIcon(operator: string, logical = ''): SvgIconId {
   if (/aggregate/i.test(operator + ' ' + logical)) return 'plan-aggregate'
@@ -29,6 +30,14 @@ export function rowFlow(node: PlanNode, partial = false): { kind: 'actual' | 'es
   const { kind, value, total, width } = rowFlowMetrics(node, partial)
   const label = kind === 'partial' ? `Live partial ${formatPlanMetric(value)}` : kind === 'actual' ? `Actual ${formatPlanMetric(value)}` : kind === 'estimated' ? `Est. ${formatPlanMetric(value)}` : 'Rows unavailable'
   return { kind, label: label + (kind === 'unavailable' ? '' : kind === 'estimated' && total === undefined ? ' rows/exec' : ' rows'), width }
+}
+
+/** "[Sales].[dbo].[Orders].[IX_Status]" as "Orders.IX_Status": the end that tells operators apart in a narrow list.
+ *  A name of one or two parts (a table variable and its index), and one cut short by the parser, stays whole. */
+export function outlineObjectName(object: string): string {
+  const parts = object.match(/\[(?:[^\]]|\]\])*\]|[^.[\]]+/g) ?? []
+  if (parts.join('.') !== object) return object
+  return (parts.length > 2 ? parts.slice(2) : parts).map(unquoteShowplanIdentifier).join('.')
 }
 
 /** Keep models intact. Only the layout projection hides descendants; search and outline still find every operator. */
@@ -62,5 +71,7 @@ export function planCanvasColors(colors: Readonly<Record<string, string>>): Canv
   const surface = composite(hexColor(background), hexColor(colors['editor.background']!))
   const fill = contrast(hexColor(input), surface) < 1.03 ? colors['list.hoverBackground']! : input
   const card = opaqueHex(composite(hexColor(fill), surface))
-  return { background, card, text: colors.foreground!, muted: colors.descriptionForeground!, border: colors['panel.border']!, accent: colors.focusBorder!, warning: colors.warningForeground! }
+  // Mixed here, not drawn translucent, so blocks that touch or overlap on the map keep one color.
+  const overview = opaqueHex(composite(alpha(hexColor(colors.descriptionForeground!), 60), surface))
+  return { background, card, overview, text: colors.foreground!, muted: colors.descriptionForeground!, border: colors['panel.border']!, accent: colors.focusBorder!, warning: colors.warningForeground! }
 }

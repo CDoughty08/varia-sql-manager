@@ -10,6 +10,7 @@ import {
   type PackageGraphMeta,
   type PackageSubTab
 } from './package-designer-session-types'
+import { saveFailureText } from '../services/changed-files'
 
 export type {
   DataFlowTaskSession,
@@ -351,9 +352,11 @@ export class PackageDesignerSessionStore implements Disposable {
           precedenceConstraints: cur.precedenceConstraints,
           eventHandlers: cur.eventHandlers,
           layout: mergedLayout,
-          cleanGitMode: !mergedLayout.seededFromDesignTime
+          cleanGitMode: !mergedLayout.seededFromDesignTime,
+          ...(session.graphMeta?.fileSha256 ? { baseSha256: session.graphMeta.fileSha256 } : {})
         })
         if (this.disposed || session.disposed) return true
+        if (session.graphMeta && savedResult.fileSha256) session.graphMeta = { ...session.graphMeta, fileSha256: savedResult.fileSha256 }
         if (session.graphMeta && effectivePackageProps) {
           const nextProtection = savedResult.protectionLevel ?? effectivePackageProps.protectionLevel
           session.graphMeta = {
@@ -373,7 +376,7 @@ export class PackageDesignerSessionStore implements Disposable {
       } catch (error) {
         if (!this.disposed && !session.disposed) {
           session.saving = false
-          session.saveError = error instanceof Error ? error.message : 'Could not save SSIS package.'
+          session.saveError = saveFailureText(error, 'Could not save SSIS package.')
           this.notify(packageId)
         }
         return false
@@ -427,16 +430,19 @@ export class PackageDesignerSessionStore implements Disposable {
           }
         }
         const auth = this.getAuthoritativeSidecar(packageId)
+        const baseSha256 = liveSess.fileSha256 ?? session.graphMeta?.fileSha256
         const updated = await this.host.saveDataFlow({
           packageId,
           taskId: targetTaskId,
           components: toComponentEdits(cur.components),
           paths: toPathEdits(cur.paths),
           taskLayout: cur.layout,
-          cleanGitMode: !auth.seededFromDesignTime
+          cleanGitMode: !auth.seededFromDesignTime,
+          ...(baseSha256 ? { baseSha256 } : {})
         })
         if (this.disposed || session.disposed) return true
         liveSess.unsavedNewTask = false
+        liveSess.fileSha256 = updated.dataFlow.fileSha256
         if (updated.dataFlow.taskRefId) {
           liveSess.taskMeta = {
             taskId: updated.dataFlow.taskId || liveSess.taskMeta.taskId,
@@ -465,7 +471,7 @@ export class PackageDesignerSessionStore implements Disposable {
       } catch (error) {
         if (!this.disposed && !session.disposed) {
           session.dfSaving = false
-          session.dfSaveError = error instanceof Error ? error.message : 'Could not save Data Flow pipeline.'
+          session.dfSaveError = saveFailureText(error, 'Could not save Data Flow pipeline.')
           this.notify(packageId)
         }
         return false
@@ -506,6 +512,30 @@ export class PackageDesignerSessionStore implements Disposable {
       if (!ok) return false
     }
     return this.flushAllDirtyDataFlows(packageId)
+  }
+
+  /** The file versions the package's designer and data flows were read from or last wrote; none while it waits to be read again. */
+  fileVersions(packageId: string): readonly string[] {
+    const session = this.sessions.get(packageId)
+    if (!session?.loaded) return []
+    return [session.graphMeta?.fileSha256, ...[...session.dataFlows.values()].map(task => task.fileSha256)].filter(version => version !== undefined)
+  }
+
+  /** Forgets the package's model and unsaved edits, so its tab reads the file again now or when it is next shown. */
+  discardEdits(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session) return
+    this.cancelPendingControlFlowLayout(packageId)
+    this.cancelPendingDataFlowLayout(packageId)
+    session.loaded = false
+    session.history = null
+    session.authoritativeLayout = null
+    session.saveError = ''
+    session.dfSaveError = ''
+    session.dataFlows.clear()
+    this.syncControlFlowDirty(packageId)
+    this.syncDataFlowDirty(packageId)
+    this.notify(packageId)
   }
 
   disposePackage(packageId: string): void {

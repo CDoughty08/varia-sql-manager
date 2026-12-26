@@ -69,18 +69,20 @@ export function inspectorTabKey(key: string, ids: readonly string[], focusedId: 
   }
 }
 
-/** Which edges of the tab strip clip tabs, and whether any horizontal overflow exists. */
-export function stripClipState(metrics: StripMetrics): StripClipState {
+/** Which edges of the tab strip clip tabs, and whether the tabs are wider than the row: the strip, or `rowWidth` where the strip shares it with the
+ *  overflow buttons, which are only there while the tabs do not fit. */
+export function stripClipState(metrics: StripMetrics, rowWidth = 0): StripClipState {
+  if (metrics.scrollWidth - Math.max(metrics.clientWidth, rowWidth) <= 1) return { start: false, end: false, overflow: false }
   const maxScroll = Math.max(0, metrics.scrollWidth - metrics.clientWidth)
   return {
     start: metrics.scrollLeft > 1,
     end: metrics.scrollLeft < maxScroll - 1,
-    overflow: maxScroll > 1
+    overflow: true
   }
 }
 
 /**
- * Instant scrollLeft offset that reveals a tab completely inside the strip, clear of the edge fade.
+ * Instant scrollLeft offset that reveals a tab completely inside the strip, clear of the edge fade as far as the strip has room for both.
  * When the tab is already completely visible, returns `metrics.scrollLeft` unchanged (no spurious scrolling).
  */
 export function revealSelectedTabOffset(metrics: StripMetrics, tab: Pick<TabBox, 'left' | 'width'>, fade: number = inspectorStripFade): number {
@@ -91,10 +93,18 @@ export function revealSelectedTabOffset(metrics: StripMetrics, tab: Pick<TabBox,
   const tabLeft = tab.left
   const tabRight = tabLeft + tab.width
   if (tabLeft >= viewLeft && tabRight <= viewRight) return viewLeft
-  if (tab.width >= metrics.clientWidth || tabLeft < viewLeft) {
-    return Math.max(0, Math.min(maxScroll, tabLeft - fade))
+  // In a strip little wider than the tab the whole fade on one side would push the other side out.
+  const spare = metrics.clientWidth - tab.width, clear = spare > 0 ? Math.min(fade, spare / 2) : fade
+  if (spare <= 0 || tabLeft < viewLeft) {
+    return Math.max(0, Math.min(maxScroll, tabLeft - clear))
   }
-  return Math.max(0, Math.min(maxScroll, tabRight + fade - metrics.clientWidth))
+  return Math.max(0, Math.min(maxScroll, tabRight + clear - metrics.clientWidth))
+}
+
+/** Whether the strip shows as much of a tab as it can: all of it, or a strip's width of one wider than the strip. */
+export function tabInView(metrics: StripMetrics, tab: Pick<TabBox, 'left' | 'width'>, fade: number = inspectorStripFade): boolean {
+  const shown = Math.min(tab.left + tab.width, metrics.scrollLeft + metrics.clientWidth) - Math.max(tab.left, metrics.scrollLeft)
+  return shown >= Math.min(tab.width, metrics.clientWidth - fade) - 2
 }
 
 /** Ids of tabs that are partially or wholly outside the strip's visible viewport. */

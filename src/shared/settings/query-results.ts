@@ -28,7 +28,7 @@ export const queryResultsSettings = [
   {
     key: 'queryResults.grid.rowSize', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show row size behind row numbers', type: 'boolean', default: true,
     keywords: ['row size', 'bytes', 'datalength', 'bar', 'gutter', 'row number'],
-    description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows). Large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. Each query tab follows this default until you toggle Row size in that tab.'
+    description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows). Large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. Each query tab follows this default until you toggle Row Size in that tab.'
   },
   {
     key: 'queryResults.grid.cellPreview', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show the cell preview panel', type: 'boolean', default: false,
@@ -39,7 +39,7 @@ export const queryResultsSettings = [
     key: 'queryResults.grid.cellPreviewPosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview position', type: 'enum',
     values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
     keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'position', 'move'],
-    description: 'Which side of the results the cell preview panel docks on. When Cell Preview and Column Profile share a side, Column Profile stays closest to the grid. The Move button in the panel\'s head, its right-click menu, More results tools (Cell Preview on Left) and the command palette change this too.'
+    description: 'Which side of the results the cell preview panel docks on. When Cell Preview and Column Profile share a side, Column Profile stays closest to the grid. The Move button in the panel\'s head, its right-click menu, More results tools (Cell Preview: Dock on Left) and the command palette change this too.'
   },
   {
     key: 'queryResults.grid.cellPreviewWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview width', type: 'integer', min: 220, max: 900, default: 380, unit: 'px',
@@ -55,7 +55,7 @@ export const queryResultsSettings = [
     key: 'queryResults.grid.columnProfilePosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile position', type: 'enum',
     values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
     keywords: ['profile', 'side', 'left', 'right', 'dock', 'position', 'move'],
-    description: 'Which side of the results the column profile panel docks on. The Move button in the panel\'s head, its right-click menu, the results toolbar\'s More results tools menu (Column Profile on Left) and the command palette change this too. Pivot stays on the right.'
+    description: 'Which side of the results the column profile panel docks on. The Move button in the panel\'s head, its right-click menu, the results toolbar\'s More results tools menu (Column Profile: Dock on Left) and the command palette change this too. Pivot stays on the right.'
   },
   {
     key: 'queryResults.grid.columnProfileWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile width', type: 'integer', min: 200, max: 800, default: 300, unit: 'px',
@@ -130,7 +130,7 @@ export const queryResultsSettings = [
   },
   { key: 'queryResults.plan.outline', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Show outline', title: 'Show execution plan outline', type: 'boolean', default: true, description: 'Show the searchable, keyboard accessible operator outline.' },
   { key: 'queryResults.plan.properties', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Show properties', title: 'Show execution plan properties', type: 'boolean', default: true, description: 'Show properties for the selected statement or operator.' },
-  { key: 'queryResults.plan.minimap', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Show minimap', title: 'Show execution plan minimap', type: 'boolean', default: true, description: 'Show a bounded overview of the plan and its viewport.' },
+  { key: 'queryResults.plan.minimap', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Show minimap', title: 'Show execution plan minimap', type: 'boolean', default: true, description: 'Show a bounded overview of the plan and its viewport while part of the plan is out of view.' },
   { key: 'queryResults.plan.rowFlow', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Show row flow', title: 'Show execution plan row flow', type: 'boolean', default: true, description: 'Label edges with actual, estimated, unavailable or partial live rows.' },
   { key: 'queryResults.plan.outlineWidth', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Outline width', title: 'Execution plan outline width', type: 'integer', min: 120, max: 600, default: 220, unit: 'px', description: 'Preferred outline width in pixels. The pane shrinks to fit a small window.' },
   { key: 'queryResults.plan.propertiesWidth', page: 'queryResults.sqlServer.grid', group: 'Execution plan', label: 'Properties width', title: 'Execution plan properties width', type: 'integer', min: 140, max: 600, default: 260, unit: 'px', description: 'Preferred properties width in pixels. The pane shrinks to fit a small window.' },
@@ -138,12 +138,12 @@ export const queryResultsSettings = [
     key: 'queryResults.compare.layout', page: 'queryResults.sqlServer.grid', group: 'Comparisons', label: 'Show a comparison as', title: 'Comparison layout', type: 'enum',
     values: [{ value: 'entry', label: 'One row per entry' }, { value: 'unified', label: 'Two rows (−/+)' }], default: 'entry',
     keywords: ['compare', 'comparison', 'diff', 'differences', 'layout', 'one row', 'two rows', 'unified', 'old', 'new'],
-    description: 'How a new comparison draws its rows. One row per entry, the default, shows a changed row once, each changed value as old → new. Two rows shows a changed row as its old row (−) and its new row (+), with the changed values coloured. A comparison too wide for one row per entry (more than 2,046 compared columns) shows two rows. The Layout button in a comparison toolbar changes that comparison only.'
+    description: 'How a new comparison draws its rows. One row per entry, the default, shows a changed row once, each changed value as old → new. Two rows shows a changed row as its old row (−) and its new row (+), with the changed values colored. A comparison too wide for one row per entry (more than 2,046 compared columns) shows two rows. The Layout button in a comparison toolbar changes that comparison only.'
   },
   {
     key: 'queryResults.compare.rows', page: 'queryResults.sqlServer.grid', group: 'Comparisons', label: 'Rows of a comparison', title: 'Comparison rows', type: 'enum',
     values: [{ value: 'all', label: 'All rows' }, { value: 'changes', label: 'Changes only' }], default: 'all',
     keywords: ['compare', 'comparison', 'diff', 'differences', 'rows', 'changes', 'unchanged', 'context', 'hide'],
-    description: 'Which rows a new comparison keeps. All rows, the default, keeps unchanged rows too, uncoloured. Changes only keeps the changed, added and removed rows, with a dashed rule where unchanged rows were left out. The Rows button in a comparison toolbar changes that comparison only.'
+    description: 'Which rows a new comparison keeps. All rows, the default, keeps unchanged rows too, uncolored. Changes only keeps the changed, added and removed rows, with a dashed rule where unchanged rows were left out. The Rows button in a comparison toolbar changes that comparison only.'
   }
 ] as const satisfies readonly SettingDef[]

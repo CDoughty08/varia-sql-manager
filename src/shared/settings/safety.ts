@@ -5,7 +5,7 @@ export const safetySettings = [
     key: 'queryExecution.safety.enabled',
     page: 'queryExecution.safety',
     group: 'Environment guardrails',
-    label: 'Confirm risky statements before executing based on connection environment',
+    label: 'Confirm risky statements before executing',
     type: 'boolean',
     default: true,
     applies: 'nextExecution',
@@ -20,7 +20,7 @@ export const safetySettings = [
     type: 'enum',
     default: 'preset',
     values: [
-      { value: 'preset', label: 'Recommended (Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed)' },
+      { value: 'preset', label: 'Recommended' },
       { value: 'destructiveOnly', label: 'Destructive DDL and unparsed only' },
       { value: 'allWrites', label: 'Every write statement' },
       { value: 'off', label: 'Off' }
@@ -28,7 +28,7 @@ export const safetySettings = [
     enabledBy: 'queryExecution.safety.enabled',
     applies: 'nextExecution',
     keywords: ['production', 'prod', 'safety', 'guardrails'],
-    description: 'Which statement classes ask for confirmation before executing on connections tagged Production.'
+    description: 'Which statement classes ask for confirmation before executing on connections tagged Production. Recommended asks before unscoped DML, destructive DDL, dynamic SQL and statements that could not be parsed.'
   },
   {
     key: 'queryExecution.safety.stagingPrompt',
@@ -39,14 +39,14 @@ export const safetySettings = [
     default: 'preset',
     values: [
       { value: 'preset', label: 'Destructive DDL only (Default)' },
-      { value: 'productionLike', label: 'Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed' },
+      { value: 'productionLike', label: 'Recommended for Production' },
       { value: 'allWrites', label: 'Every write statement' },
       { value: 'off', label: 'Off' }
     ],
     enabledBy: 'queryExecution.safety.enabled',
     applies: 'nextExecution',
     keywords: ['staging', 'safety', 'guardrails'],
-    description: 'Which statement classes ask for confirmation before executing on connections tagged Staging.'
+    description: 'Which statement classes ask for confirmation before executing on connections tagged Staging. Recommended for Production asks before unscoped DML, destructive DDL, dynamic SQL and statements that could not be parsed.'
   },
   {
     key: 'queryExecution.safety.nonProdPrompt',
@@ -58,13 +58,13 @@ export const safetySettings = [
     values: [
       { value: 'off', label: 'Off (Default)' },
       { value: 'destructiveOnly', label: 'Destructive DDL and unparsed only' },
-      { value: 'productionLike', label: 'Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed' },
+      { value: 'productionLike', label: 'Recommended for Production' },
       { value: 'allWrites', label: 'Every write statement' }
     ],
     enabledBy: 'queryExecution.safety.enabled',
     applies: 'nextExecution',
     keywords: ['test', 'development', 'dev', 'safety', 'guardrails'],
-    description: 'Which statement classes ask for confirmation on connections tagged Test, Development, or with no environment label.'
+    description: 'Which statement classes ask for confirmation on connections tagged Test, Development, or with no environment label. Recommended for Production asks before unscoped DML, destructive DDL, dynamic SQL and statements that could not be parsed.'
   },
   {
     key: 'queryExecution.safety.customEnvironmentRules',
@@ -76,7 +76,7 @@ export const safetySettings = [
     maxLength: 2048,
     pattern: '^[^\\r\\n]*$',
     patternHint: 'must be semicolon-separated entries such as QA=destructiveDdl,dmlUnscoped; Sandbox=off',
-    placeholder: 'QA=destructiveDdl,dmlUnscoped; Sandbox=off',
+    placeholder: 'QA=allWrites; Sandbox=off',
     enabledBy: 'queryExecution.safety.enabled',
     applies: 'nextExecution',
     keywords: ['custom', 'environment', 'tag', 'qa', 'safety', 'categories'],
@@ -98,7 +98,7 @@ export const safetySettings = [
     key: 'queryExecution.safety.confirmDatabaseNameOnProd',
     page: 'queryExecution.safety',
     group: 'Confirmation options',
-    label: 'Require typing database or project name for DROP DATABASE or TRUNCATE on Production',
+    label: 'Require typing the name to drop a database or truncate on Production',
     type: 'boolean',
     default: false,
     enabledBy: 'queryExecution.safety.enabled',

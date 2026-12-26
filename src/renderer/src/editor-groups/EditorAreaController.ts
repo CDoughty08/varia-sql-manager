@@ -1,17 +1,17 @@
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel, Position } from 'dockview-react'
 import { editorGroupLimits, parseWindowGroupId, restoreEditorLayout, windowGroupId, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
-import { focusWindowOf, isElement } from '../core/focus'
+import { focusNowhere, focusWindowOf, isElement } from '../core/focus'
 import { nextFrame } from '../core/frame'
 import { focusWhenDrawn } from '../core/modal'
-import { windows } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { DockingGuides } from '../docking-guides'
 import type { EditorGroupHost, EditorGroupInfo, EditorMove } from '../services/editor-groups'
 import type { EditorStatusService } from '../services/editor-status'
 import { captureMultiWindowLayout, hydratePendingPopoutPane, pendingPopoutGroups, placeDocumentsInPane } from './editor-layout-serialization'
 import { EditorPopoutCoordinator, type PaneRuntime, type PopoutWorkbench } from './EditorPopoutCoordinator'
-import { groupsOf } from './layout-bounds'
-import { addOptions, bindPopoutHeaderDrag, chooseFocusedTabs, followFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
+import { groupColumns, groupMinimumWidth, groupsOf } from './layout-bounds'
+import { addOptions, bindPopoutWindowDrag, chooseFocusedTabs, followFocus, keepFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
 import type { EditorPopoutRecord, EditorPopoutWindowActions, TabDocumentAdapter, TabDocumentItem } from './tab-document-host'
 
 export type EditorAreaWorkbench = PopoutWorkbench & Pick<Workbench, 'gestures'>
@@ -104,6 +104,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     if (changed) this.publish()
   }
 
+  /** Gives the keyboard to what this window shows, which need not be the active document: the user may have left that one in another window. */
+  focusShown(windowId: string | undefined): void {
+    this.activateWindow(windowId)
+    this.adapter.focusDocument(this.adapter.store.getSnapshot().activeId)
+  }
+
   registerPane(windowId: string | undefined, api: DockviewApi, root: HTMLElement, localStatus?: EditorStatusService): void {
     if (this.disposed || (windowId && !this.popoutCoordinator.popoutById(windowId))) return
     const key = paneKey(windowId)
@@ -144,7 +150,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     api.updateOptions({ dropPositionResolver: guides })
     const regions = nameGroupRegions(root)
     const pane: PaneRuntime = { key, windowId, api, root, guides, disposables: [], regions, localStatus, focusInArea: true, sortingPins: false }
-    const headerDrag = bindPopoutHeaderDrag({
+    const windowDrag = bindPopoutWindowDrag({
       root,
       windowId,
       workspace: this.adapter.workspace,
@@ -168,11 +174,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     pane.disposables.push(
       guides,
       regions,
-      headerDrag,
+      windowDrag,
       ...onStripDoubleClick ? [{ dispose: () => root.removeEventListener('dblclick', onStripDoubleClick) }] : [],
       { dispose: () => { if (windowId) view?.removeEventListener('focus', onWindowFocus) } },
       ...adapterMount ? [adapterMount] : [],
-      api.onDidMaximizedGroupChange(refreshVisibility),
+      observeResize(root, () => this.fitGroups(pane)),
+      api.onDidMaximizedGroupChange(() => { this.fitGroups(pane); refreshVisibility() }),
       api.onDidActivePanelChange(event => {
         if (!this.reconciling && event.panel && this.adapter.store.getSnapshot().activeId !== event.panel.id) {
           this.publish(event.panel.id)
@@ -181,7 +188,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         this.adapter.onPaneStateChanged?.()
         if (!this.reconciling) this.publish()
       }),
-      api.onDidLayoutChange(() => { if (this.reconciling) return; this.keepPinsFirst(pane); this.publish() }),
+      api.onDidLayoutChange(() => { if (this.reconciling) return; this.fitGroups(pane); this.keepPinsFirst(pane); this.publish() }),
       api.onDidRemoveGroup(group => {
         this.adapter.onGroupRemoved?.(windowId, group.id)
         if (!this.restoringLayout) editorGroups.forgetTabRows(windowGroupId(windowId, group.id))
@@ -263,6 +270,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const open = new Set(list.map(document => document.id))
     const focused = this.focusedDocument()
     const tabFocusLeaves = !!focused && !open.has(focused)
+    // The window the user closes in, when the keyboard goes with the tab or the document.
+    const leaving = [...this.panes.values()].find(pane => pane.api.panels.some(panel => !open.has(panel.id) && (panel.id === focused || panel.group.activePanel === panel && this.losesFocus(panel))))
     let mainOnlyOpenedFromPopout = false
 
     for (const [docId, winId] of [...this.popoutCoordinator.owners]) {
@@ -291,9 +300,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     this.reconciling = true
     try {
       for (const pane of this.panes.values()) {
-        for (const panel of [...pane.api.panels]) {
-          if (!open.has(panel.id) || this.popoutCoordinator.ownerOf(panel.id) !== pane.windowId) pane.api.removePanel(panel)
-        }
+        const gone = pane.api.panels.filter(panel => !open.has(panel.id) || this.popoutCoordinator.ownerOf(panel.id) !== pane.windowId)
+        if (gone.length) keepFocus(pane.root, () => { for (const panel of gone) pane.api.removePanel(panel) })
         for (const doc of list) {
           if (this.popoutCoordinator.ownerOf(doc.id) !== pane.windowId) continue
           const panel = pane.api.getPanel(doc.id)
@@ -323,17 +331,42 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         this.reconciling = true
         try { ownerPane.api.getPanel(activeId)?.api.setActive() } finally { this.reconciling = false }
       }
-      if (tabFocusLeaves && ownerPane) {
-        focusWindowOf(ownerPane.root)
-        ownerPane.root.querySelector(`[data-tab-id="${CSS.escape(activeId)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
-      } else if (emptyPopouts.length > 0 && ownerPane) {
-        focusWindowOf(ownerPane.root)
-        this.focusLater(ownerPane.root.ownerDocument)
+      // The keyboard stays in that window: the active document can be in another one, left behind it.
+      const stay = leaving && leaving !== ownerPane && !emptyPopouts.includes(leaving.windowId ?? '') ? leaving : undefined
+      const pane = stay ?? (leaving || emptyPopouts.length ? ownerPane : undefined)
+      if (stay) this.activateWindow(stay.windowId)
+      const shown = pane?.api.activePanel?.id
+      if (pane && !shown) this.focusEmpty(pane)
+      else if (pane && shown) {
+        focusWindowOf(pane.root)
+        if (tabFocusLeaves) pane.root.querySelector(`[data-tab-id="${CSS.escape(shown)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
+        else this.focusLater(pane.root.ownerDocument)
       }
+    } else if (!open.size && (leaving || emptyPopouts.length > 0)) {
+      focusWindowOf(mainPane.root)
+      this.focusEmpty(mainPane)
     }
     if (mainOnlyOpenedFromPopout) focusWindowOf(mainPane.root)
     this.adapter.onPaneStateChanged?.()
     this.publish()
+  }
+
+  /** Whether closing `panel` leaves the keyboard nowhere: it is in the panel's document (not in the tab strip), or already nowhere in that window (`focusNowhere`). */
+  private losesFocus(panel: IDockviewPanel): boolean {
+    const { element } = panel.group, active = windows.activeElement()
+    return !!active && (focusNowhere(active, element) || element.contains(active) && !active.closest('.dv-tabs-and-actions-container'))
+  }
+
+  /**
+   * Keeps each group wide enough for a tab's name beside the strip's buttons, as far as the pane has the room for as many
+   * groups as it shows side by side. Dockview follows the pane's width a frame late: a narrower pane lowers the minimum
+   * before that layout, which then keeps the groups' proportions, and a wider one raises it after.
+   */
+  private fitGroups(pane: PaneRuntime): void {
+    const { api } = pane, width = Math.min(api.width, pane.root.clientWidth)
+    if (this.disposed || width <= 0 || api.hasMaximizedGroup()) return
+    const minimumWidth = groupMinimumWidth(width, api.groups.length > 1 ? groupColumns(api.toJSON()) : 1)
+    for (const group of api.groups) if (group.minimumWidth !== minimumWidth) group.api.setConstraints({ minimumWidth })
   }
 
   private addToPane(pane: PaneRuntime, id: string, title: string, inactive: boolean, preferredGroupId?: string): IDockviewPanel {
@@ -443,6 +476,15 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       const active = doc.activeElement
       const activeId = this.adapter.store.getSnapshot().activeId
       if (activeId && (!active || active === doc.body || active === target)) this.adapter.focusDocument(activeId)
+    }, { preserveUserInput: true })
+  }
+
+  /** The last document closed under the keyboard: it goes to what the empty area offers first (New query, or what an area of its own marks `data-empty-focus`), not nowhere. */
+  private focusEmpty({ root }: PaneRuntime): void {
+    const page = root.ownerDocument
+    focusWhenDrawn(nextFrame, () => {
+      if (this.disposed || !focusNowhere(page.activeElement, root) || page.querySelector('[aria-modal="true"]')) return
+      root.querySelector<HTMLElement>('.empty-state-actions button:not(:disabled), [data-empty-focus]:not(:disabled)')?.focus()
     }, { preserveUserInput: true })
   }
 

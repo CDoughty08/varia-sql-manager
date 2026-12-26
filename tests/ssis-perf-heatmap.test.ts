@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import {
@@ -17,6 +18,7 @@ import {
   computePeakParallelism,
   formatDeltaPercent,
   formatPerfDuration,
+  formatPerfTick,
   formatRowsPerSec,
   ssisPerfLimits,
   ssisPerfListRunsSchema,
@@ -592,6 +594,11 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
 
     expect(formatPerfDuration(45)).toBe('45ms')
     expect(formatPerfDuration(1420)).toBe('1.42s')
+    expect([9_994, 9_996, 59_949, 59_960].map(formatPerfDuration)).toEqual(['9.99s', '10.0s', '59.9s', '1m 0s'])
+    // Every axis has five different labels, the shortest ones too.
+    const axis = (max: number) => [0, 0.25, 0.5, 0.75, 1].map(part => formatPerfTick(max * part, max))
+    expect(axis(1)).toEqual(['0ms', '0.25ms', '0.5ms', '0.75ms', '1ms'])
+    for (const max of [1, 3, 7, 10, 11, 999, 1001, 61_000]) expect(new Set(axis(max)).size, String(max)).toBe(5)
     expect(formatPerfDuration(125_000)).toBe('2m 5s')
     expect(formatRowsPerSec(48_611)).toBe('48.6k/s')
     expect(formatDeltaPercent(42)).toBe('+42% vs avg')
@@ -614,7 +621,32 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     })
     expect(localSnap.source).toBe('local')
     expect(localSnap.heatMapByNodeId['A']?.heatTier).toBe('critical')
-    expect(localSnap.warnings[0]).toMatch(/2,000/)
+    expect(localSnap.warnings).toEqual(['First 2,000 of 2,040 spans shown. Counts and durations are exact; Peak Parallelism covers only the spans shown.'])
+
+    // Without the host's totals the counts add up only what was seen live, and the note must not call them exact.
+    const partial = (spansTruncated: boolean, executionCount: number) => buildLocalPerfSnapshot({
+      packageId: 'pkg-1', packageName: 'LongLoop.dtsx', runId: 'run-2', status: 'cancelled', elapsedMs: 500,
+      spans: [{ spanId: 'a#1', nodeId: 'A', executableName: 'Init', kind: 'ExpressionTask', status: 'succeeded', startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }],
+      nodeStats: [{ nodeId: 'A', executableName: 'Init', kind: 'ExpressionTask', status: 'succeeded', minStartMs: 0, maxEndMs: 1, totalDurationMs: 1, executionCount }],
+      spansTruncated, totalSpanCount: 29_215, partialTotals: true
+    }).warnings
+    expect(partial(true, 1_425)).toEqual([expect.stringMatching(/partial/)])
+    expect(partial(false, 12)).toEqual([expect.stringMatching(/partial/)])
+    expect(partial(false, 1)).toEqual([])
+
+    // The spans kept of a stopped long run are the first tasks of its loop; the containers around them ended after those.
+    const task = (index: number) => ({ spanId: `t#${index}`, nodeId: 'T', parentNodeId: 'LOOP', executableName: 'Init', kind: 'ExpressionTask', status: 'succeeded' as const, startedAtMs: index, endedAtMs: index + 1, durationMs: 1, iterationIndex: index + 1 })
+    const stat = (nodeId: string, kind: string, maxEndMs: number, executionCount: number, parentNodeId?: string) => ({ nodeId, ...(parentNodeId ? { parentNodeId } : {}), executableName: nodeId, kind, status: 'cancelled' as const, minStartMs: 0, maxEndMs, totalDurationMs: maxEndMs, executionCount })
+    const longRun = buildLocalPerfSnapshot({
+      packageId: 'pkg-1', packageName: 'LongLoop.dtsx', runId: 'run-3', status: 'cancelled', elapsedMs: 4_410,
+      spans: Array.from({ length: 18 }, (_, index) => task(index)),
+      nodeStats: [stat('PKG', 'Package', 4_410, 1), stat('LOOP', 'ForLoop', 4_400, 1, 'PKG'), stat('T', 'ExpressionTask', 4_399, 4_000, 'LOOP'), stat('U', 'ExpressionTask', 4_400, 3_999, 'LOOP')],
+      spansTruncated: true, totalSpanCount: 4_002
+    })
+    expect(longRun.criticalPathMs).toBeGreaterThanOrEqual(4_399)
+    expect(longRun.nodeMetrics.filter(node => node.isCriticalPath).map(node => node.nodeId)).toContain('LOOP')
+    // U took turns with T, so its first start and last end say nothing about what ran side by side.
+    expect(longRun.peakParallelism).toBe(1)
 
     // Root Package wrapper span delegates criticalPathMs to child blocking chain (never inflated to 100% wall time)
     const pkgCrit = computeCriticalPath([
@@ -692,6 +724,74 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(rowsCollapsed.length).toBe(1)
   })
 
+  it('labels each mark of a very short run differently, and marks an axis with long labels', () => {
+    const axis = (ms: number) => {
+      const host = mount(createElement(ExecutionTimelineDock, {
+        snapshot: buildLocalPerfSnapshot({
+          packageId: 'p', packageName: 'P', runId: 'r', status: 'succeeded', elapsedMs: ms, spansTruncated: false, totalSpanCount: 1,
+          spans: [{ spanId: 'a#1', nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', startedAtMs: 0, endedAtMs: ms, durationMs: ms, iterationIndex: 1 }],
+          nodeStats: [{ nodeId: 'A', executableName: 'A', kind: 'Task', status: 'succeeded', minStartMs: 0, maxEndMs: ms, totalDurationMs: ms, executionCount: 1 }]
+        }),
+        heatMapEnabled: true
+      }))
+      return { labels: [...host.querySelectorAll('.ssis-gantt-tick')].map(tick => tick.textContent), long: host.querySelector('.ssis-gantt-ruler-track')!.classList.contains('has-long-ticks') }
+    }
+    expect(axis(1)).toEqual({ labels: ['0ms', '0.25ms', '0.5ms', '0.75ms', '1ms'], long: false })
+    // The style sheet leaves out the 75% label sooner on this one, where it would reach the end label.
+    const minutes = axis(750_000)
+    expect(Math.max(...minutes.labels.map(label => label!.length))).toBeGreaterThan(6)
+    expect(minutes.long).toBe(true)
+  })
+
+  it('shows the state of an imported run with the icon and color of that state', () => {
+    const state = (status: string) => {
+      const pill = mount(createElement(ExecutionTimelineDock, { snapshot: { ...makeSampleSsisDbSnapshot(), status, statusLabel: status } })).querySelector('[data-testid="ssis-gantt-status"]')!
+      return [pill.className, pill.querySelector('[data-icon]')?.getAttribute('data-icon')]
+    }
+    expect(['succeeded', 'failed', 'running', 'canceled'].map(state)).toEqual([['ssis-pill ok', 'pass'], ['ssis-pill err', 'error'], ['ssis-pill accent', 'pulse'], ['ssis-pill neutral', 'circle-slash']])
+  })
+
+  it('says that the figures of a stopped long run are partial when its totals never arrived', () => {
+    const service = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    const run = { runId: 'run-1', packageId: 'pkg-1' }
+    service.applyExecutionEvent({ type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    const step = (index: number, status: 'running' | 'succeeded') => ({ executableId: '{T}', refId: 'Package\\Init', name: 'Init', status, startedAtMs: index, ...(status === 'succeeded' ? { elapsedMs: 1 } : {}) })
+    service.applyExecutionEvent({ type: 'nodeStatus', ...run, updates: Array.from({ length: ssisPerfLimits.maxSpans + 5 }, (_, index) => [step(index, 'running'), step(index, 'succeeded')]).flat() })
+    expect(service.getSnapshot().perfByPackage['pkg-1']?.spansTruncated).toBe(true)
+    service.applyExecutionEvent({ type: 'completed', ...run, status: 'cancelled', elapsedMs: 5_000, errorCount: 0, warningCount: 0, droppedEvents: 0, message: '' })
+    const { warnings } = service.getSnapshot().perfByPackage['pkg-1']!
+    service.dispose()
+    expect(warnings.join(' ')).toMatch(/partial/)
+    expect(warnings.join(' ')).not.toMatch(/exact/)
+  })
+
+  it('outlines a slow bar in the color the canvas gives it, and only a failed one in red', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    for (const bar of ['.ssis-gantt-bar:is(.tier-hot, .tier-critical)', '.help-ssis-gantt-bar.is-hot']) {
+      const from = css.indexOf(`\n${bar} {`)
+      expect(from, bar).toBeGreaterThan(0)
+      expect(css.slice(from, css.indexOf('}', from)), bar).toMatch(/(border-color|background): var\(--varia-warningForeground\)/)
+    }
+  })
+
+  it('lists tasks that started in the same millisecond in run order', () => {
+    const task = (nodeId: string, startedAtMs: number, endedAtMs: number, parentNodeId = 'pkg') => ({ nodeId, ...(nodeId === 'pkg' ? {} : { parentNodeId }), executableName: nodeId, kind: nodeId === 'pkg' ? 'Package' : 'Task', status: 'succeeded' as const, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+    const names = (tasks: ReturnType<typeof task>[]) => {
+      // As the Windows host sends them: runs as they ended, totals by start and id.
+      const nodeStats = [...tasks].sort((a, b) => a.startedAtMs - b.startedAtMs || a.nodeId.localeCompare(b.nodeId)).map(({ startedAtMs, endedAtMs, durationMs, ...rest }) => ({ ...rest, minStartMs: startedAtMs, maxEndMs: endedAtMs, totalDurationMs: durationMs, executionCount: 1 }))
+      const spans = tasks.map(item => ({ ...item, spanId: `${item.nodeId}#1`, iterationIndex: 1 }))
+      return buildTimelineRows(buildLocalPerfSnapshot({ packageId: 'p', packageName: 'P', runId: 'r', status: 'succeeded', elapsedMs: 1, spans, nodeStats, spansTruncated: false, totalSpanCount: spans.length }), false, new Set()).map(row => row.name)
+    }
+    expect(names([task('Parallel Prep', 0, 0), task('Finalize Tag', 0, 0), task('pkg', 0, 0)])).toEqual(['pkg', 'Parallel Prep', 'Finalize Tag'])
+    expect(names([task('Prep', 0, 0), task('Archive', 0, 1), task('pkg', 0, 1)])).toEqual(['pkg', 'Prep', 'Archive'])
+
+    // In a loop the first runs say the order; the last one of a stopped run may end on either task.
+    const loop = [task('Init', 0, 0), task('Compute', 0, 1), task('Init', 1, 2)]
+    const metrics = [task('pkg', 0, 2), task('Compute', 0, 1), task('Init', 0, 2)].map(({ startedAtMs, endedAtMs, durationMs, ...rest }) => ({ ...rest, minStartMs: startedAtMs, maxEndMs: endedAtMs, totalDurationMs: durationMs, executionCount: 2 }))
+    const looped = buildLocalPerfSnapshot({ packageId: 'p', packageName: 'P', runId: 'r', status: 'cancelled', elapsedMs: 2, spans: loop.map((item, index) => ({ ...item, spanId: `${item.nodeId}#${index}`, iterationIndex: index + 1 })), nodeStats: metrics, spansTruncated: false, totalSpanCount: 3 })
+    expect(buildTimelineRows(looped, false, new Set()).map(row => row.name)).toEqual(['pkg', 'Init', 'Compute'])
+  })
+
   it('renders RunBar Heat Map pill, Import SSISDB Run button, and ExecutionOutputDock Timeline tab', () => {
     const onToggleHeatMap = vi.fn()
     const onOpenImportSsisDb = vi.fn()
@@ -709,6 +809,7 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
       warningCount: 0,
       hasPerfMetrics: true,
       heatMapEnabled: true,
+      perfImported: true,
       perfSourceLabel: 'SSISDB #1042',
       onToggleHeatMap,
       onOpenImportSsisDb,
@@ -721,6 +822,7 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     }))
 
     const heatBtn = [...barHost.querySelectorAll('button')].find(b => b.textContent?.includes('Heat Map')) as HTMLButtonElement
+    expect(heatBtn.textContent).toBe('Heat MapSSISDB #1042')
     expect(heatBtn.disabled).toBe(false)
     expect(heatBtn.getAttribute('aria-pressed')).toBe('true')
     act(() => { heatBtn.click() })
@@ -1313,7 +1415,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       errorCount: 0,
       warningCount: 0,
       droppedEvents: 0,
-      message: 'Cancelled by user.'
+      message: 'Canceled by user.'
     })
     const cancelledSnap = service.getSnapshot().perfByPackage['pkg-1']!
     expect(cancelledSnap.isLive).toBe(false)
@@ -1325,7 +1427,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     service.dispose()
   })
 
-  it('allows RunBar Heat Map toggle before, during, and after execution and displays Live badge while streaming', () => {
+  it('allows RunBar Heat Map toggle before, during, and after execution, and a run adds nothing to its button', () => {
     const onToggleHeatMap = vi.fn()
 
     // 1. Before any run (hasPerfMetrics: false) -> button is enabled and toggleable
@@ -1351,7 +1453,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     act(() => { preBtn.click() })
     expect(onToggleHeatMap).toHaveBeenCalledTimes(1)
 
-    // 2. During a live run -> displays Live source badge and remains toggleable
+    // 2. During a live run -> remains toggleable; the label stays the same, as a longer one would fold the buttons after it
     const liveHost = mount(createElement(RunBar, {
       status: 'running',
       startedAtMs: Date.now() - 1000,
@@ -1363,7 +1465,6 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       warningCount: 0,
       hasPerfMetrics: true,
       heatMapEnabled: true,
-      perfIsLive: true,
       perfSourceLabel: 'Live',
       onToggleHeatMap,
       onRunPackage: () => {},
@@ -1375,8 +1476,8 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     const liveBtn = [...liveHost.querySelectorAll('button')].find(b => b.textContent?.includes('Heat Map')) as HTMLButtonElement
     expect(liveBtn.disabled).toBe(false)
     expect(liveBtn.getAttribute('aria-pressed')).toBe('true')
-    expect(liveBtn.textContent).toContain('Live')
-    expect(liveBtn.querySelector('.ssis-run-source-badge.is-live')).toBeTruthy()
+    expect(liveBtn.textContent).toBe(preBtn.textContent)
+    expect(liveBtn.title).toContain('Live')
     act(() => { liveBtn.click() })
     expect(onToggleHeatMap).toHaveBeenCalledTimes(2)
   })
@@ -1432,7 +1533,9 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
 
     // Zero inline SVG in track, Live badge visible, running bar distinctly styled
     expect(host.querySelectorAll('.ssis-gantt-track-col svg').length).toBe(0)
-    expect(host.querySelector('[data-testid="ssis-gantt-live-badge"]')?.textContent).toContain('Live')
+    const status = () => host.querySelector('[data-testid="ssis-gantt-status"]')!
+    expect(status().textContent).toBe('Running')
+    expect(status().querySelector('[data-icon="loading"]')).not.toBeNull()
     const runningBar = host.querySelector('.ssis-gantt-bar.is-running') as HTMLButtonElement
     expect(runningBar).toBeTruthy()
     expect(runningBar.getAttribute('data-span-status')).toBe('running')
@@ -1448,6 +1551,18 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     const grownWidthPct = parseFloat((host.querySelector('.ssis-gantt-bar.is-running') as HTMLButtonElement).style.width)
     expect(grownWidthPct).toBeGreaterThan(initialWidthPct + 10)
     expect(host.textContent).toContain('Total: 1.50s')
+    // What a narrow bar leaves out is in the tooltips of the state and the total.
+    expect(status().getAttribute('title')).toContain('Total: 1.50s\nCritical Path: 1.50s (100%)\nPeak Parallelism: 1x')
+    expect(host.querySelector('.ssis-gantt-kpi')!.getAttribute('title')).toContain('Critical Path: 1.50s (100%)')
+
+    // A run that is paused at its start counts the wait too, as the Run Bar does, also from before the Timeline opened.
+    const paused = buildLiveLocalPerfSnapshot({ packageId: 'pkg-live', packageName: 'OrdersLive.dtsx', runId: 'run-paused', status: 'paused', startedAtMs: Date.now() - 30, spans: [] })
+    act(() => { vi.advanceTimersByTime(1000) })
+    act(() => { root.render(createElement(ExecutionTimelineDock, { key: 'opened later', snapshot: paused })) })
+    expect(status().textContent).toBe('Paused')
+    expect(host.textContent).toContain('Total: 1.03s')
+    act(() => { vi.advanceTimersByTime(2500) })
+    expect(host.textContent).toContain('Total: 3.53s')
 
     // Transition snapshot.isLive -> false -> Live badge gone, running class gone, interval cleaned up
     const finalSnap = buildLocalPerfSnapshot({
@@ -1473,7 +1588,8 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
         heatMapEnabled: true
       }))
     })
-    expect(host.querySelector('[data-testid="ssis-gantt-live-badge"]')).toBeNull()
+    expect(status().textContent).toBe('Succeeded')
+    expect(status().querySelector('[data-icon="loading"]')).toBeNull()
     expect(host.querySelector('.ssis-gantt-bar.is-running')).toBeNull()
     expect(vi.getTimerCount()).toBe(0)
 

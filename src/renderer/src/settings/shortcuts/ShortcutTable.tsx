@@ -1,4 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { useDomRowCopy } from '../../grid/row-copy'
 import type { CommandId } from '../../../../shared/commands/catalog'
 import { intrinsicKeys } from '../../../../shared/commands/intrinsic'
@@ -7,8 +8,8 @@ import { shortcutScope } from '../../../../shared/commands/scopes'
 import Icon from '../../Icon'
 import { KeyCaps } from './CaptureField'
 import type { GestureRow } from './gesture-rows'
-import { sourceTitles, type BindingRow, type BindingSource, type CommandRow } from './shortcut-draft'
-import { isElement } from '../../core/focus'
+import { bindingName, sourceTitles, type BindingRow, type BindingSource, type CommandRow } from './shortcut-draft'
+import { focusFirst, isElement } from '../../core/focus'
 import type { ShortcutGroup } from './shortcuts-search'
 
 export const platformTitles: Readonly<Record<Platform, string>> = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }
@@ -77,6 +78,12 @@ export default function ShortcutTable({ groups, platform, selected, onSelect, on
     focusNext.current = true
     onSelect(selection)
   }
+  /** Reset takes its button away, often with the row: the command's row that is left has the focus, else the grid's tab stop, else the capture box. */
+  const reset = (row: CommandRow, binding: BindingRow) => {
+    flushSync(() => onReset(binding))
+    const own = [...body.current?.querySelectorAll<HTMLElement>(`[data-row^="${row.id}:"]`) ?? []]
+    if (!focusFirst([own.find(item => item.tabIndex === 0) ?? own[0], body.current?.querySelector<HTMLElement>('[data-row][tabindex="0"]')])) onActivate()
+  }
   const columns = byPlatform ? ['Command', ...allPlatforms.map(item => platformTitles[item]), 'Source'] : ['Command', 'Shortcut', 'Scope', 'Source']
   const rows: ReactNode[] = []
   for (const group of groups) {
@@ -94,11 +101,13 @@ export default function ShortcutTable({ groups, platform, selected, onSelect, on
       </td>
       const source = <td className="shortcuts-source-cell">
         <SourceChip source={binding?.source ?? (row.lock ? row.lock.source : 'unbound')} lock={row.lock?.reason} />
-        {binding && changed && !byPlatform && <button type="button" className="ui-button" data-control-size="dense" tabIndex={-1} aria-label={`Reset ${binding.label.text} for ${row.title}`} onClick={event => { event.stopPropagation(); onReset(binding) }}>Reset</button>}
+        {binding && changed && !byPlatform && <button type="button" className="ui-button" data-control-size="dense" tabIndex={-1} aria-label={`Reset ${bindingName(row, binding)} for ${row.title}`} onClick={event => { event.stopPropagation(); reset(row, binding) }}>Reset</button>}
       </td>
       const cells = byPlatform
         ? allPlatforms.map(item => {
-          const keys = byPlatform[item].get(row.id)?.bindings.filter(entry => entry.source !== 'removed') ?? []
+          // This view names no scopes, so a key the command has in two of them shows once: the first, as the user's own come first.
+          const bound = byPlatform[item].get(row.id)?.bindings.filter(entry => entry.source !== 'removed') ?? []
+          const keys = bound.filter((entry, index) => bound.findIndex(other => other.label.text === entry.label.text) === index)
           return <td key={item} data-copy={keys.map(entry => entry.label.text).join(', ')}>{keys.length ? keys.map((entry, index) => <KeyCaps key={index} label={entry.label} source={entry.source} />) : <span className="shortcuts-muted" title="Not bound on this platform">—</span>}</td>
         })
         : [<td key="keys" data-copy={binding?.label.text ?? ''}>{binding ? <KeyCaps label={binding.label} source={binding.source} /> : <span className="shortcuts-muted">—</span>}</td>,

@@ -94,8 +94,8 @@ describe('the draft', () => {
     expect(draftPurge(draft({ purgeCount: '0' }))).toEqual({ problem: agentPropertiesText.purgeRange })
     expect(draftPurge(draft({ purgeCount: '1000' }))).toEqual({ problem: agentPropertiesText.purgeRange })
     expect(draftPurge(draft({ purgeCount: '3', purgeUnit: 3 }))).toEqual({ count: 3, unit: 3 })
-    expect(agentPropertiesText.laterPagesNote).not.toContain('in SSMS')
-    expect(agentPropertiesText.laterPagesNote).toContain('msdb.dbo.sp_set_sqlagent_properties')
+    expect(agentPropertiesText.otherSettingsNote).not.toMatch(/in SSMS|later|for now/)
+    expect(agentPropertiesText.otherSettingsNote).toContain('msdb.dbo.sp_set_sqlagent_properties')
   })
 })
 
@@ -149,6 +149,7 @@ describe('the dialog definition', () => {
   it('builds nothing when nothing changed or the login may only look, and the problem for a bad size', () => {
     expect(agentPropertiesDefinition.request(agentRef, model(), draft())).toBeUndefined()
     expect(agentPropertiesDefinition.request(agentRef, model(), draft({ sqlserverRestart: false }))).toEqual({ action: 'agentProperties', target: agentRef, agentProperties: { sqlserverRestart: false } })
+    expect(agentPropertiesDefinition.request(agentRef, model(), draft({ maxRows: '1' }))).toEqual({ problem: agentPropertiesText.maxRowsRange, page: 'history' })
     expect(agentPropertiesDefinition.request(agentRef, model({ readOnly: agentPropertiesText.notSysadmin }), draft({ sqlserverRestart: false }))).toBeUndefined()
     expect(agentPropertiesDefinition.blocked!(model(), draft({ maxRows: '1' }))).toBe(agentPropertiesText.maxRowsRange)
     expect(agentPropertiesDefinition.blocked!(model({ readOnly: 'x' }), draft({ maxRows: '1' }))).toBeUndefined()

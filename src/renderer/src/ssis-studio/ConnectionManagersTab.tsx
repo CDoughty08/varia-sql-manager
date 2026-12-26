@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   connectionKindLabel,
   ssisConnectionKinds,
@@ -14,6 +14,8 @@ import {
 import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import SsisComponentIcon from './SsisComponentIcon'
 
 export interface ConnectionManagersTabProps {
@@ -26,8 +28,8 @@ export interface ConnectionManagersTabProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
-  readonly error: string
-  readonly onDismissError: () => void
+  /** This project's list has not arrived yet; without it, `loading` with no rows counts as that. */
+  readonly pending?: boolean
   readonly onTrustWorkspace: (projectId?: string) => void
   readonly onRefresh: () => void
   readonly onNewConnection: () => void
@@ -83,8 +85,7 @@ export default function ConnectionManagersTab({
   testingIds,
   trusted,
   loading,
-  error,
-  onDismissError,
+  pending = loading,
   onTrustWorkspace,
   onRefresh,
   onNewConnection,
@@ -96,6 +97,7 @@ export default function ConnectionManagersTab({
   onOpenExpression,
   onOpenInSqlWorkbench
 }: ConnectionManagersTabProps) {
+  const scopeId = useId()
   const [scopeFilter, setScopeFilter] = useState<'all' | 'project' | 'package'>('all')
   const [kindFilter, setKindFilter] = useState<'all' | SsisConnectionKind>('all')
   const [query, setQuery] = useState('')
@@ -145,7 +147,7 @@ export default function ConnectionManagersTab({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!trusted || filtered.length === 0 || testingIds.size > 0}
-        title={trusted ? 'Test all visible connection managers' : 'Trust workspace folder to test connections'}
+        title={trusted ? 'Test all visible connection managers' : 'Trust the folder to test connections'}
         onClick={() => onTestAll(filtered)}
       >
         <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
@@ -155,17 +157,11 @@ export default function ConnectionManagersTab({
         <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
       </button>
 
-      <div className="ssis-cm-seg" role="group" aria-label="Filter by scope">
-        <button type="button" className={scopeFilter === 'all' ? 'is-active' : ''} aria-pressed={scopeFilter === 'all'} onClick={() => setScopeFilter('all')}>
-          All ({connections.length})
-        </button>
-        {!isStandalone && <button type="button" className={scopeFilter === 'project' ? 'is-active' : ''} aria-pressed={scopeFilter === 'project'} onClick={() => setScopeFilter('project')}>
-          Project ({projectCount})
-        </button>}
-        <button type="button" className={scopeFilter === 'package' ? 'is-active' : ''} aria-pressed={scopeFilter === 'package'} onClick={() => setScopeFilter('package')}>
-          Package ({packageCount})
-        </button>
-      </div>
+      <Segmented id={scopeId} label="Filter by scope" scroll value={scopeFilter} onChange={next => setScopeFilter(next as typeof scopeFilter)} segments={[
+        { value: 'all', label: `All (${connections.length})` },
+        ...isStandalone ? [] : [{ value: 'project', label: `Project (${projectCount})` }],
+        { value: 'package', label: `Package (${packageCount})` }
+      ]} />
 
       <select
         className="ssis-cm-kind-select"
@@ -177,19 +173,7 @@ export default function ConnectionManagersTab({
         {ssisConnectionKinds.map(k => <option key={k} value={k}>{connectionKindLabel(k)}</option>)}
       </select>
 
-      <div className="ssis-search-box ssis-cm-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Filter connection managers"
-          placeholder="Filter by name, server, expression…"
-          onChange={event => setQuery(event.target.value)}
-        />
-        {query && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear connection filter" onClick={() => setQuery('')}>
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression…" value={query} onChange={setQuery} />
 
       <div className="ssis-cm-toolbar-spacer" />
       <span className="ssis-cm-security-note">
@@ -203,20 +187,12 @@ export default function ConnectionManagersTab({
       <span>Restricted Mode: Test Connection is disabled until this workspace folder is trusted.</span>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onTrustWorkspace(project?.id)}>
         <Icon name="workspace-trusted" />
-        <span>Trust Workspace</span>
-      </button>
-    </div>}
-
-    {error && <div className="ssis-explorer-error" role="alert">
-      <Icon name="warning" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={onDismissError}>
-        <Icon name="close" />
+        <span>Trust Folder</span>
       </button>
     </div>}
 
     <div className="ssis-cm-scroll">
-      {loading && connections.length === 0 ? <div className="ssis-cm-empty">
+      {pending && connections.length === 0 ? <div className="ssis-cm-empty">
         <Icon name="loading" spin />
         <strong>Loading connection managers…</strong>
       </div> : filtered.length === 0 ? <div className="ssis-cm-empty">
@@ -325,7 +301,7 @@ export default function ConnectionManagersTab({
                 className="ui-button ssis-cm-action-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
-                title={trusted ? 'Test connection' : 'Trust workspace to test connection'}
+                title={trusted ? 'Test connection' : 'Trust the folder to test this connection'}
                 onClick={() => onTestConnection(conn)}
               >
                 <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />

@@ -21,6 +21,7 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.listConnections",
         "ssisStudio.testConnection",
         "ssisStudio.loadPackageGraph",
+        "ssisStudio.checkPackageFiles",
         "ssisStudio.getProjectProperties",
         "ssisStudio.getPackageProperties",
         "ssisStudio.loadDataFlow",
@@ -114,6 +115,7 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new LoadPackageGraphHandler(State));
         Register(new SavePackageGraphHandler(State));
         Register(new SavePackageLayoutHandler(State));
+        Register(new CheckPackageFilesHandler(State));
         Register(new GetProjectPropertiesHandler(State));
         Register(new SaveProjectPropertiesHandler(State));
         Register(new GetPackagePropertiesHandler(State));

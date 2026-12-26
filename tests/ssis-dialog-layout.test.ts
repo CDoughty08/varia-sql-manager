@@ -173,6 +173,9 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       return found
     }
 
+    // The discard question of an SSIS editor takes the place of the footer the editor drew itself.
+    expect(declMap('.ssis-editor-modal:has(> .ssis-ed-confirm) .ssis-ed-footer').get('display')).toBe('none')
+
     // Uniform 22px label baselines across editors and modals (excluding .ssis-checkbox-row labels inside .ssis-form-field)
     for (const sel of ['.ssis-ed-label', '.ssis-ed-label-row', '.ssis-form-field > label:not(.ssis-checkbox-row)']) {
       const decls = declMap(sel)
@@ -358,4 +361,34 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       }
     }
   })
+})
+
+it('gives up a project card\'s version and the Variables filters before a name or a title', () => {
+  const rules = stylesheetRules()
+  const valueOf = (selector: string, property: string) => rules.find(rule => !rule.at.length && rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+  // The version wraps onto a second line the row does not show; the name's group may fill the first.
+  expect(valueOf('.ssis-project-card-top', 'flex-wrap')).toBe('wrap')
+  expect(valueOf('.ssis-project-card-top', 'overflow')).toBe('hidden')
+  expect(valueOf('.ssis-project-card-top', 'height')).toBeDefined()
+  expect(valueOf('.ssis-project-card-name', 'max-width')).toBe('100%')
+
+  const hidesTitle = rules.filter(rule => /\.ssis-dock-title$/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
+  // Only beside a package name, so a pane without a package never comes down to its icon.
+  expect(hidesTitle.map(rule => [rule.at, rule.selector])).toEqual([
+    [['@container ssis-variables (width < 630px)'], '.ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title']
+  ])
+  // Above that, the package goes unnamed only while its own tab is in front. Otherwise its name takes the title's room, not
+  // the filters', and no more than that.
+  const name = '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name'
+  expect(rules.filter(rule => rule.selector.includes('.ssis-dock-pkg-name') && rule.declarations.some(item => item.property === 'display' && item.value === 'none')).map(rule => rule.selector)).toEqual([
+    `${name}.is-front`, hidesTitle[0]!.selector, '.ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-pill.neutral'
+  ])
+  const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 960px)')
+  expect(placed.find(rule => rule.selector === name)?.declarations).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'width', value: '0' }), expect.objectContaining({ property: 'min-width', value: '100%' })]))
+  expect(placed.find(rule => rule.selector.endsWith(' > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-dock-title'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
+  // Then Save is an icon, and in a pane docked at the side the filters have their own row, reached after the buttons above it.
+  expect(rules.find(rule => rule.at[0] === '@container ssis-variables (width < 630px)' && rule.selector.endsWith('.reserved-label'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
+  const narrow = rules.filter(rule => rule.at[0] === '@container ssis-variables (width < 480px)')
+  expect(narrow.find(rule => rule.selector.startsWith('.ssis-dock-bar'))?.declarations).toEqual(expect.arrayContaining([{ property: 'flex-wrap', value: 'wrap' }, { property: 'reading-flow', value: 'flex-visual' }]))
+  expect(narrow.find(rule => rule.selector === '.ssis-vars-filters')?.declarations).toEqual(expect.arrayContaining([{ property: 'order', value: '1' }, { property: 'flex', value: '1 0 100%' }]))
 })

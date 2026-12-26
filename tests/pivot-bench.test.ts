@@ -81,7 +81,7 @@ it('checks stored rows and the total returned by SQL before timing a potentially
 
 it('requires the controls and side panels used by the workload to be visible', () => {
   const prepare = bench.slice(bench.indexOf('async function prepare('), bench.indexOf('async function pivotCase('))
-  expect(prepare).toMatch(/expect\(show\('Pivot'\), [^)]+\)\.toBeVisible\(\)[\s\S]*?if \(before\)/)
+  expect(prepare).toMatch(/expect\(show\('Pivot Results'\), [^)]+\)\.toBeVisible\(\)[\s\S]*?if \(before\)/)
   expect(prepare).toMatch(/expect\(panel, [^)]+\)\.toBeVisible\(\)/)
   expect(prepare).toMatch(/name === 'profile'.*expect\(columnProfile\(page\), [^)]+\)\.toBeVisible\(\)/)
 })

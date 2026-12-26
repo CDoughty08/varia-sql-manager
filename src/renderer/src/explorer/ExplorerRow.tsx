@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefCallback, type SyntheticEvent } from 'react'
+import { memo, useCallback, useEffect, useRef, type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefCallback, type SyntheticEvent } from 'react'
 import { explorerLimits, folderSpecs, kindSpecs, systemFolderIds, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { environmentTag } from '../../../shared/environments'
@@ -13,20 +13,30 @@ import StatusPill from '../kit/StatusPill'
 import { useConnectionAccent, useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
+import { inputTarget } from '../menus/targets'
 import type { GestureEvent } from '../core/gestures'
+import { formatPeekValue } from './peek-format'
 import ExplorerIcon, { type BadgeName } from './ExplorerIcon'
 import { ConnectionFolderBadge, PinnedItemActions } from './ExplorerPins'
 import type { RowStatus } from './ExplorerStatusService'
 import { RowKind, type TreeAction, type TreeNode } from './tree-model'
 import { serverConnectionStatus } from './connection-state'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
+import { nameEnds } from '../../../shared/server-name.ts'
 
 const numbers = new Intl.NumberFormat('en-US')
 
-/** Row actions the tree carries out: selection, the chevron, and a lost server's buttons. */
-/** A row's click, for Open Peek as Tab's gesture: not on the twistie, and not a double-click's second click (Ctrl+double-click opens one tab). */
-export function rowClick(actions: Pick<RowActions, 'click'>, rowId: number, event: GestureEvent & { readonly detail: number; readonly target: EventTarget | null }): void {
-  const target = event.target as Element | null
-  if (event.detail <= 1 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button') && !target?.closest?.('.oe-pin-button')) actions.click(rowId, event)
+/**
+ * Whether a primary press or click belongs to a part of the row with its own action, which leaves the selection alone: the
+ * arrow of a row that expands, or a button at its end. The arrow's slot in a row without one is the row's, as its name is.
+ */
+const onOwnPart = (target: EventTarget | null | undefined, expandable: boolean): boolean => {
+  const element = target as Element | null | undefined
+  return expandable && !!element?.closest?.('.oe-twistie') || !!element?.closest?.('.oe-actions')
+}
+/** A row's click, for Open Peek as Tab's gesture: not on its arrow, and not a double-click's second click (Ctrl+double-click opens one tab). */
+export function rowClick(actions: Pick<RowActions, 'click'>, rowId: number, event: GestureEvent & { readonly detail: number; readonly target: EventTarget | null }, expandable: boolean): void {
+  if (event.detail <= 1 && !onOwnPart(event.target, expandable)) actions.click(rowId, event)
 }
 
 /** Recovery buttons expose the synthetic row's Enter action while the tree keeps its single keyboard stop. */
@@ -37,6 +47,7 @@ export function recoveryLabel(action: TreeAction): string | undefined {
 /** Pointer mousedown fields forwarded to GestureService and secondary-click checks (never raw modifier reads). */
 export type RowMouseEvent = GestureEvent & { readonly button: number; readonly target?: EventTarget | null; readonly preventDefault?: () => void }
 
+/** Row actions the tree carries out: selection, the chevron, and a lost server's buttons. */
 export interface RowActions {
   select(rowId: number): void
   /** Top-level server row press: handles checkbox toggle, `grid.secondaryClick`, and plain selection; defers draggable `mod+click` to `serverClick`. */
@@ -107,6 +118,8 @@ export interface RowProps {
   readonly drop?: 'before' | 'after' | 'into'
   /** Where the drop line starts, in px from the row's start: the indent of the level the dragged row lands at. */
   readonly dropIndent?: number
+  /** A server row's hairlines (tree-model.ts, serverLines). */
+  readonly lines?: string
   /** Row currently holds `aria-activedescendant` focus in the tree. */
   readonly focused?: boolean
   /** Top-level server row is a member of `multiSelected`. */
@@ -153,7 +166,7 @@ const connectionWords: Readonly<Record<ConnectionState, string>> = { online: 'Co
  * What the tooltip says after the name: kind and creation date, facts, item count, status, and any error.
  */
 function tooltipFacts(node: TreeNode, note?: string): string[] {
-  const kind = node.kind === 'folder' ? undefined : [kindSpecs[node.kind].title, node.created && `Created ${node.created.replace('T', ' ')}`].filter(Boolean).join(' · ')
+  const kind = node.kind === 'folder' ? undefined : [kindSpecs[node.kind].title, node.created && `Created ${formatPeekValue({ format: 'date' }, node.created)}`].filter(Boolean).join(' · ')
   const error = node.error ?? node.connectionError, count = itemCount(node)
   const listed = listedChips(node)
   const status = serverConnectionStatus(node)?.sentence ?? (listed.length ? listed.map(chip => chip.title).join('\n') : node.status && statusSentences[node.status])
@@ -164,7 +177,7 @@ function tooltipFacts(node: TreeNode, note?: string): string[] {
 /** The row's tooltip: name, kind and creation date, facts, status, `note` (such as a live state), any error, and another
  *  service's note on the node. */
 export function rowTooltip(node: TreeNode, note?: string): string {
-  const name = [node.label, serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
+  const name = [node.label, node.filtered && '(filtered)', serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
   return clip([displayText(name), ...tooltipFacts(node, note)].join('\n'))
 }
 /**
@@ -205,7 +218,9 @@ export function waitingNote(waiting: RowStatus['waiting']): string | undefined {
 function StatusChips({ chips, waiting }: { chips: readonly StatusChip[]; waiting?: RowStatus['waiting'] }) {
   const note = waitingNote(waiting)
   const tail = note ? [note[0].toUpperCase() + note.slice(1) + '.'] : []
-  return <span className={`oe-chips${waiting ? ' waiting' : ''}`} aria-hidden="true" data-waiting={waiting ? '' : undefined}>
+  // The room styles.css keeps for a count on a server's line when its word goes.
+  const digits = Math.max(...chips.map(chip => chip.value?.length ?? 0)), style = digits ? { '--oe-chip-digits': digits } as CSSProperties : undefined
+  return <span className={`oe-chips${waiting ? ' waiting' : ''}`} aria-hidden="true" data-waiting={waiting ? '' : undefined} style={style}>
     {chips.map(chip => <StatusPill key={chip.id} tone={chip.tone} label={displayText(chip.label)} {...chip.value !== undefined ? { value: displayText(chip.value) } : {}} size="small" title={[...chip.title.split('\n').map(displayText), ...tail].join('\n')} {...chip.icon !== undefined ? { icon: chip.icon } : {}} />)}
   </span>
 }
@@ -233,10 +248,9 @@ function LostActions({ rowId, label, actions }: { rowId: number; label: string; 
   const explorer = useWorkbench().explorer, node = explorer.menuNode(rowId), args = node ? { target: { kind: 'explorer' as const, node } } : undefined
   const canReconnect = useCommandEnabled('connection.reconnect', args), canRemove = useCommandEnabled('connection.removeFromExplorer', args)
   const status = explorer.node(rowId), action = status ? serverConnectionStatus(status)?.action ?? 'Reconnect' : 'Reconnect'
-  const stop = (event: MouseEvent) => event.stopPropagation()
   return <span className="oe-actions">
-    <button tabIndex={-1} disabled={!canReconnect} aria-label={action === 'Reconnect' ? 'Reconnect ' + label : `${action} for ${label}`} title={action + '…'} onMouseDown={stop} onClick={event => { event.stopPropagation(); actions.reconnect(rowId) }}><Icon name="plug" /></button>
-    <button tabIndex={-1} disabled={!canRemove} aria-label={'Remove ' + label + ' from Explorer'} title="Remove from Explorer" onMouseDown={stop} onClick={event => { event.stopPropagation(); actions.remove(rowId) }}><Icon name="close" /></button>
+    <button tabIndex={-1} disabled={!canReconnect} aria-label={action === 'Reconnect' ? 'Reconnect ' + label : `${action} for ${label}`} title={action + '…'} onClick={event => { event.stopPropagation(); actions.reconnect(rowId) }}><Icon name="plug" /></button>
+    <button tabIndex={-1} disabled={!canRemove} aria-label={'Remove ' + label + ' from Explorer'} title="Remove from Explorer" onClick={event => { event.stopPropagation(); actions.remove(rowId) }}><Icon name="close" /></button>
   </span>
 }
 const systemFolders: ReadonlySet<FolderId> = new Set<FolderId>(systemFolderIds)
@@ -252,14 +266,17 @@ export const columnDisplaySublabel = (sublabel: string | undefined, primaryKey: 
 const accentStyle = (accent: string | undefined, base?: CSSProperties): CSSProperties | undefined =>
   accent ? { ...base, '--server-accent': accent } as CSSProperties : base
 
+/** What a row's label shows before the object's own name: its schema and the dot, or nothing where the label is the name. */
+export const schemaPrefix = (label: string, name: string | undefined): string => name && label.endsWith('.' + name) ? label.slice(0, -name.length) : ''
+
 const stop = (event: SyntheticEvent) => event.stopPropagation()
 /**
- * SSMS's inline Rename: the object's name without its schema, all selected. Enter commits, Escape cancels, and leaving
+ * SSMS's inline Rename: the object's name, all selected, after the schema its row shows (`schema`, with its dot), which stays. Enter commits, Escape cancels, and leaving
  * the box commits. Its keys, presses and clipboard events stay in the box, so the tree neither navigates nor copies the
  * node's name; a box whose row goes away (scrolled out, refreshed, removed) cancels without a request.
  */
-function RenameBox({ rowId, name, title, actions }: { rowId: number; name: string; title: string; actions: RowActions }) {
-  const input = useRef<HTMLInputElement>(null), settled = useRef(false)
+function RenameBox({ rowId, name, schema, title, actions }: { rowId: number; name: string; schema: string; title: string; actions: RowActions }) {
+  const input = useRef<HTMLInputElement>(null), settled = useRef(false), menuTargets = useOptionalWorkbench()?.menuTargets
   useEffect(() => {
     const element = input.current
     element?.focus()
@@ -279,13 +296,30 @@ function RenameBox({ rowId, name, title, actions }: { rowId: number; name: strin
     if (event.key === 'Enter') { event.preventDefault(); void commit(true) }
     else if (event.key === 'Escape') { event.preventDefault(); settled.current = true; actions.cancelRename(true) }
   }
-  return <input ref={input} className="explorer-rename" maxLength={128} aria-label={'Rename ' + title} defaultValue={name} spellCheck={false} autoComplete="off"
-    onKeyDown={keyDown} onBlur={blur} onMouseDown={stop} onDoubleClick={stop} onCopy={stop} onCut={stop} onPaste={stop} onDragStart={stop} />
+  // A press on the schema or the box's edge is still in the box: it neither takes the focus, which would commit, nor selects the row.
+  const press = (event: MouseEvent) => { event.stopPropagation(); if (event.target !== input.current) { event.preventDefault(); input.current?.focus() } }
+  // Likewise a menu asked for there is the box's own: the row's would take the focus and so commit.
+  const menuTarget = useCallback((element: HTMLSpanElement | null) => {
+    if (element) menuTargets?.register(element, () => input.current && inputTarget(input.current, () => true), () => input.current ?? undefined)
+  }, [menuTargets])
+  return <span ref={menuTarget} className="explorer-rename" onMouseDown={press} onClick={stop} onDoubleClick={stop}>
+    {schema && <bdi>{displayText(schema)}</bdi>}
+    <input ref={input} maxLength={128} aria-label={'Rename ' + title} defaultValue={name} spellCheck={false} autoComplete="off"
+      onKeyDown={keyDown} onBlur={blur} onCopy={stop} onCut={stop} onPaste={stop} onDragStart={stop} />
+  </span>
 }
 
 /** The label, with hidden characters shown as displayText marks them. */
 export function Label({ text }: { text: string }) {
   return <bdi className="oe-label">{displayText(text)}</bdi>
+}
+
+/** A server's name: its own name keeps its end when cut and leaves its domain to the second line; a custom name shows as given. */
+function ServerLabel({ node }: { readonly node: TreeNode }) {
+  const own = node.serverName && displayText(node.serverName.name)
+  if (own === undefined || !node.serverName?.domain && !nameEnds(own).end) return <Label text={node.label} />
+  // `data-name` is the whole name, for what looks a row up by it.
+  return <bdi className="oe-label" data-name={displayText(node.label)}><MiddleEllipsis {...nameEnds(own)} /></bdi>
 }
 
 /** The text after a node's label: a server's version and login in brief (its name keeps SSMS's full text), or a lost one's state. */
@@ -323,20 +357,23 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
     ? 'Multi-server selection is locked to BigQuery connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
     : 'Multi-server selection is locked to SQL Server connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
   const showCheck = !!inMultiSelect && !node.lost && !incompatible
+  // A state takes the brief's place, without the parentheses it has in the accessible name. The domain that the label leaves to
+  // this line still comes first, as in the brief: the dot and the buttons say the state too, but only the domain tells two hosts of one name apart.
+  const status = serverConnectionStatus(node), domain = node.serverName?.domain
   return <>
     <span className="oe-server-top">
       {twistie}
-      {showCheck && <span className={`oe-server-check${multiSelected ? ' checked' : ''}`} data-checked={multiSelected ? '' : undefined} aria-hidden="true">
+      {/* The check box takes the icon's place, so names stay where they are when picking servers starts. */}
+      {showCheck ? <span className={`oe-server-check${multiSelected ? ' checked' : ''}`} data-checked={multiSelected ? '' : undefined} aria-hidden="true">
         {multiSelected && <Icon name="check" />}
-      </span>}
-      {incompatible ? <span className="oe-icon-muted">{icon}</span> : icon}
-      <Label text={node.label} />
+      </span> : incompatible ? <span className="oe-icon-muted">{icon}</span> : icon}
+      <ServerLabel node={node} />
       <RowEnd connection={connectionState(node)}>
         {tag && <EnvironmentTag environment={environment} place="explorer" />}
       </RowEnd>
     </span>
     <span className="oe-server-sub">
-      {sublabel && <span className="oe-sublabel">{displayText(sublabel)}</span>}
+      {sublabel && <span className="oe-sublabel">{displayText(status ? [domain, status.label].filter(Boolean).join(' · ') : sublabel)}</span>}
       {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
       <span className="oe-server-sub-end">
         {incompatible && lockedProvider && <span className="oe-lock-tag" aria-hidden="true">
@@ -351,8 +388,8 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
 }
 
 /** A shortcut to the server's real tree row, with the same 44 px 2-line band and connection indicators. */
-export function PinnedServerRow({ node, edge, current, active, color, environment, status, menu, top, jump, multiSelected, inMultiSelect, incompatible, lockedProvider, onServerMouseDown }: {
-  node: TreeNode; edge: 'top' | 'bottom'; current: boolean; active: boolean; color: string | undefined; environment?: string; status?: RowStatus; menu: boolean; top?: number; jump(): void
+export function PinnedServerRow({ node, edge, current, active, color, environment, status, menu, lines, top, jump, selected, multiSelected, inMultiSelect, incompatible, lockedProvider, onServerMouseDown }: {
+  node: TreeNode; edge: 'top' | 'bottom'; current: boolean; /** The tree's selected row, or one of the picked servers. */ selected: boolean; active: boolean; color: string | undefined; environment?: string; status?: RowStatus; menu: boolean; /** Its hairlines (tree-model.ts, pinnedServerLines). */ lines?: string; top?: number; jump(): void
   multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId; onServerMouseDown?: (event: RowMouseEvent) => void
 }) {
   const { explorer, gestures, notifications } = useWorkbench()
@@ -431,13 +468,12 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
     : undefined
   const lockDescription = lockDescriptionOf(incompatible, lockedProvider)
   const tooltipFacts = [status?.words && displayText(status.words), tag?.description, lockDescription]
-  const nameFacts = [status?.words && displayText(status.words), tag?.description, multiSelected && 'selected', lockWords]
+  const nameFacts = [status?.words && displayText(status.words), tag?.description, selected && 'selected', lockWords]
   const name = [`Jump to ${rowName(node)}`, ...nameFacts, active && 'server of the active query', current && 'current section'].filter(Boolean).join(', ')
-  const hasCheck = !!inMultiSelect && !node.lost && !incompatible
   return <button ref={menuTarget} type="button"
-    className={`explorer-row server explorer-pinned-server${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
-    style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-current-section={current || undefined}
-    data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined} data-has-check={hasCheck ? '' : undefined}
+    className={`explorer-row server explorer-pinned-server${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
+    style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-lines={lines} data-current-section={current || undefined}
+    data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
     aria-label={name} title={clip([rowTooltip(node), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
     <ServerBandContent node={node} twistie={<span className="oe-twistie"><Icon name={edge === 'top' ? 'chevron-up' : 'chevron-down'} /></span>}
@@ -454,8 +490,8 @@ function lockDescriptionOf(incompatible: boolean | undefined, lockedProvider: Pr
 }
 
 /** Root server treeitem: subscribes to the theme accent only on server rows so non-server rows avoid extra subscriptions. */
-function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
-  rowId: number; top: number; level: number; posinset: number; setsize: number; node: TreeNode; selected: boolean; focused?: boolean; multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId
+function ServerTreeRow({ rowId, top, level, posinset, setsize, lines, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
+  rowId: number; top: number; level: number; posinset: number; setsize: number; lines?: string; node: TreeNode; selected: boolean; focused?: boolean; multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId
   draggable: boolean; active: boolean; color: string | undefined; environment?: string
   actions: RowActions; menuTarget: RefCallback<HTMLDivElement>; status?: RowStatus; drop?: RowProps['drop']; dropIndent?: number; expandable: boolean; dimmed: boolean; sublabel: string | undefined
   tag: ReturnType<typeof environmentTag>; chips?: readonly StatusChip[]; name: string; tooltip: string; note?: string; peekable: boolean
@@ -464,7 +500,6 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
   const gestures = useOptionalWorkbench()?.gestures
   const accent = useConnectionAccent(color)
   const style = accentStyle(accent, { transform: `translateY(${top}px)` })
-  const hasCheck = !!inMultiSelect && !node.lost && !incompatible
   const lastToggleAt = useRef(-Infinity)
   const lockDescription = lockDescriptionOf(incompatible, lockedProvider)
   const description = [rowDescription(node, note), lockDescription].filter(Boolean).join(' ') || undefined
@@ -473,20 +508,18 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
     className={`explorer-row server${level > 1 ? ' oe-grouped-server' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed || incompatible ? ' dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' engine-incompatible' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={description} title={clip(fullTooltip)} style={style} draggable={draggable || undefined}
-    data-accent={accent ? '' : undefined} data-peekable={peekable || undefined} data-drop={drop}
-    data-focused={focused ? '' : undefined} data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined} data-has-check={hasCheck ? '' : undefined}
+    data-accent={accent ? '' : undefined} data-lines={lines} data-peekable={peekable || undefined} data-drop={drop}
+    data-focused={focused ? '' : undefined} data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     onMouseDown={event => {
       const target = event.target as Element | null
-      if (event.button === 0 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button') && !target?.closest?.('.oe-actions')
-        && !gestures?.matches('grid.secondaryClick', event)
-        && target?.closest?.('.oe-server-check')) {
+      if (event.button === 0 && !gestures?.matches('grid.secondaryClick', event) && target?.closest?.('.oe-server-check')) {
         lastToggleAt.current = performance.now()
       }
       select(event)
     }}
     onClick={event => {
       const target = event.target as Element | null
-      if (target?.closest?.('.oe-twistie') || target?.closest?.('.oe-star-button') || target?.closest?.('.oe-server-check') || target?.closest?.('.oe-actions')) return
+      if (onOwnPart(target, expandable) || target?.closest?.('.oe-server-check')) return
       if (actions.serverClick?.(rowId, event)) {
         lastToggleAt.current = performance.now()
       }
@@ -514,18 +547,16 @@ function DropLine({ drop, indent }: { drop: RowProps['drop']; indent: number | u
 }
 
 /** One windowed row of the tree: a node, or a loading, error, progress, stopped, capped, or paused row. */
-function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop, dropIndent }: RowProps) {
+function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop, dropIndent }: RowProps) {
   const style = { transform: `translateY(${top}px)` }
   const indent = level > 1 ? <span className="oe-indent" style={{ width: (level - 1) * explorerLimits.indent }} aria-hidden="true" /> : null
-  const select = (event: MouseEvent) => {
-    if (event.button !== 0 && event.button !== 2) return
-    const target = event.target as Element
-    if (!target.closest('.oe-twistie') && !target.closest('.oe-star-button') && !target.closest('.oe-pin-button')) actions.select(rowId)
-  }
+  const gestures = useOptionalWorkbench()?.gestures
+  const expandable = kind === RowKind.Node && !!listed?.hasChildren && !listed.lost
+  // A press for the menu selects the row wherever it lands, so the menu is always the selected row's.
+  const selects = (event: MouseEvent) => event.button === 2 || event.button === 0 && (!!gestures?.matches('grid.secondaryClick', event) || !onOwnPart(event.target, expandable))
+  const select = (event: MouseEvent) => { if (selects(event)) actions.select(rowId) }
   const serverMouseDown = (event: MouseEvent) => {
-    if (event.button !== 0 && event.button !== 2) return
-    const target = event.target as Element
-    if (target.closest('.oe-twistie') || target.closest('.oe-star-button') || target.closest('.oe-actions')) return
+    if (!selects(event)) return
     if (actions.serverMouseDown) actions.serverMouseDown(rowId, event)
     else actions.select(rowId)
   }
@@ -552,9 +583,9 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   // A job row the live read covers (AG-12) is dimmed and badged as that read finds it enabled or not, whatever its listing said.
   const job = listed.kind === 'agentJob' && status ? liveJob(listed, status) : undefined
   const node = live?.node ?? job ?? listed, note = live?.changed ? changedSentence : undefined
-  const expandable = node.hasChildren && !node.lost, folder = node.kind === 'folder', isServer = node.kind === 'server'
+  const folder = node.kind === 'folder', isServer = node.kind === 'server'
   const isPinnedFolder = node.syntheticKind === 'pinnedFolder', isConnectionFolder = node.syntheticKind === 'connectionFolder'
-  const toggle = (event: MouseEvent) => { event.stopPropagation(); if (expandable) actions.toggle(rowId) }
+  const toggle = (event: MouseEvent) => { if (expandable) { event.stopPropagation(); actions.toggle(rowId) } }
   const dimmed = node.status === 'disabled' || node.status === 'unavailable' || node.status === 'noAccess' || node.lost
   const sublabel = node.kind === 'folder' && node.folder === 'queryStore' && queryStoreChips(node.sublabel).length > 0 ? undefined : shownSublabel(node)
   const tag = isServer ? environmentTag(environment) : undefined
@@ -576,7 +607,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     return (isServer || isConnectionFolder) && expandable && node.expanded ? 'before' : half(event)
   }
   if (isServer) {
-    return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} node={node} selected={selected} focused={focused}
+    return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} lines={lines} node={node} selected={selected} focused={focused}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} draggable={draggable && !renaming}
       active={active} color={color} environment={environment} actions={actions} menuTarget={menuTarget} status={status} drop={drop} dropIndent={dropIndent} expandable={expandable}
       dimmed={dimmed} sublabel={sublabel} tag={tag} chips={chips} name={name} tooltip={tooltip} note={note} peekable={peekable} select={serverMouseDown} toggle={toggle} edgeOf={edgeOf} />
@@ -591,20 +622,22 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
       aria-label={`Star ${node.label}`}
       aria-pressed={starRole === 'starred'}
       title={starRole === 'starred' ? 'Unstar project' : 'Star project to keep in Object Explorer'}
-      onMouseDown={event => { event.preventDefault(); event.stopPropagation() }} onDoubleClick={stop}
+      onMouseDown={event => event.preventDefault()} onDoubleClick={stop}
       onClick={event => { event.stopPropagation(); actions.toggleProjectStar?.(rowId) }}>
       <Icon name={starRole === 'starred' ? 'star-full' : 'star-empty'} />
     </button>
   </span> : node.pinnedItem ? <PinnedItemActions rowId={rowId} label={node.label} onUnpin={actions.unpin} /> : undefined
   const folderBadge = isConnectionFolder ? <ConnectionFolderBadge count={node.total ?? 0} live={node.connectionFolderLiveCount ?? 0} /> : undefined
+  const count = itemCount(node), counted = count !== undefined && !chips?.length
+  const rowStyle = { ...style, '--oe-indent': `${(level - 1) * explorerLimits.indent}px`, ...chips?.length ? { '--oe-first-digits': chips[0].value?.length ?? 0 } : {} } as CSSProperties
   const rowIcon = isPinnedFolder ? 'pinned' : folder && node.expanded ? 'folder-opened' : node.icon
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
-    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${staticChips?.length ? ' static-chips' : ''}`}
+    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${chips?.length ? ' has-chips' : ''}${staticChips?.length ? ' static-chips' : ''}${counted ? ' counted' : ''}${node.filtered ? ' filtered' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
-    aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={style} draggable={(draggable && !renaming) || undefined}
+    aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={rowStyle} draggable={(draggable && !renaming) || undefined}
     data-peekable={peekable || undefined} data-drop={drop} data-focused={focused ? '' : undefined}
     onMouseDown={select} onDoubleClick={() => { if (expandable) actions.toggle(rowId); else actions.activate(rowId) }}
-    onClick={(event: MouseEvent) => rowClick(actions, rowId, event)}
+    onClick={(event: MouseEvent) => rowClick(actions, rowId, event, expandable)}
     onMouseMove={(event: MouseEvent) => actions.peekHover(rowId, event)} onMouseLeave={() => actions.peekHover(rowId)}
     onDragStart={draggable ? (event: DragEvent) => { if (!actions.dragStart(rowId, event.dataTransfer)) event.preventDefault() } : undefined}
     onDragOver={(event: DragEvent) => actions.dragOver(rowId, edgeOf(event), event)} onDragEnd={() => actions.dragEnd()}>
@@ -612,14 +645,15 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     <span className={`oe-twistie${expandable ? ' ' + codiconClass(node.expanded ? 'chevron-down' : 'chevron-right') : ''}`} aria-hidden="true" onClick={toggle} />
     <ExplorerIcon name={rowIcon} folder={folder && !isPinnedFolder} badge={badgeOf(node)} />
     {renaming && node.ref.type === 'object' && node.kind !== 'folder'
-      ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} title={kindSpecs[node.kind].title} actions={actions} />
+      ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} schema={schemaPrefix(node.label, node.ref.object.name)} title={kindSpecs[node.kind].title} actions={actions} />
       : <Label text={node.label} />}
     {primaryKey && !renaming && <span className="oe-pk-badge" aria-hidden="true">PK</span>}
-    {node.filtered && <span className="oe-filtered">(filtered)</span>}
+    {node.filtered && <span className="oe-filtered">(filtered)<span className={`oe-badge ${codiconClass('filter-filled')}`} data-badge="filtered" aria-hidden="true" /></span>}
     {shown && !live && <span className="oe-sublabel">{displayText(shown)}</span>}
     {agent && status?.sublabel && <span className="oe-sublabel">{displayText(status.sublabel)}</span>}
     {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
-    <RowEnd count={itemCount(node)} active={active} actions={starAction}>
+    {chips && chips.length > 0 && <span className="oe-chips-room" aria-hidden="true" />}
+    <RowEnd count={count} active={active} actions={starAction}>
       {folderBadge}
       {chips && chips.length > 0 && <StatusChips chips={chips} {...agentJob && status?.waiting ? { waiting: status.waiting } : {}} />}
     </RowEnd>

@@ -872,6 +872,13 @@ export const FORMAT_RULE_UI_BY_KEY: Readonly<Record<SqlFormatRuleKey, FormatRule
   })
 ) as Record<SqlFormatRuleKey, FormatRuleUiMeta>
 
+/** A rule and its value as SQL Formatting shows them: "Keyword case: lower". */
+export function describeRuleValue(key: SqlFormatRuleKey, value: unknown): string {
+  const ui = FORMAT_RULE_UI_BY_KEY[key]
+  const text = typeof value === 'boolean' ? (value ? 'On' : 'Off') : ui.choices?.find(choice => choice.value === value)?.label ?? String(value) + (ui.unit ? ' ' + ui.unit : '')
+  return `${ui.label}: ${text}`
+}
+
 export const ESSENTIAL_FORMAT_RULES: readonly FormatRuleMetadata[] = FORMAT_RULES.filter(r => r.essential)
 
 // ── Dialect-Aware Rule Enablement Evaluator ──
@@ -1811,7 +1818,7 @@ export function previewLinesMatchingRule(formattedSql: string, ruleKey: SqlForma
   return matched
 }
 
-/** Count of noteworthy issues/events in a Formatting Report for the `Report · N` chip badge. */
+/** Count of noteworthy issues/events in a Formatting Report for the `Report · N issues` chip. */
 export function formattingReportBadgeCount(report: FormatSqlResult['report'] | undefined): number {
   if (!report) return 0
   return (report.aborted ? 1 : 0)

@@ -7,7 +7,7 @@ import type { PageVisibility } from '../live/LiveService'
 import type { QueryPlansService } from '../plans/QueryPlansService'
 import { OutputSplitDefaults, type OutputPosition } from '../results/output-split'
 import { availableViews, outputViewOf } from '../results/output-view'
-import type { OutputViewName, ResultsService, TabResults } from '../results/ResultsService'
+import type { OutputViewName, PanelRequest, ResultsService, TabResults } from '../results/ResultsService'
 import type { DocumentService } from './documents'
 import type { EditorGroupService } from './editor-groups'
 import type { PaneService } from './panes'
@@ -33,11 +33,15 @@ export type GridSetting = GridFlag | 'layout' | 'whitespace' | 'sortText' | 'col
 export type GridSettingValue<K extends GridSetting> = SettingsValues[`queryResults.grid.${K}`]
 type GridSettings = { [K in GridSetting]: GridSettingValue<K> }
 
+export interface FoldedState { readonly open?: PanelRequest['panel'] }
+
 export interface OutputSnapshot {
   /** Only explicit choices are kept. Untouched settings continue to follow Options. */
   readonly grid?: Readonly<Partial<GridSettings>>
   /** The height the user gave the open Messages strip, kept whole when a short pane shows less of it. Undefined sizes it automatically. */
   readonly stripHeight?: number
+  /** Set while the pane is too narrow for its side panels and they are folded into buttons, with the one open over the grid. */
+  readonly folded?: FoldedState
   readonly shown: boolean
   readonly position: OutputPosition
   readonly available: readonly OutputViewName[]
@@ -50,6 +54,9 @@ export interface OutputSnapshot {
 export function gridSetting<K extends GridSetting>(state: OutputSnapshot, settings: SettingsValues, key: K): GridSettingValue<K> {
   return state.grid?.[key] ?? settings[`queryResults.grid.${key}`]
 }
+
+/** Whether a side panel that is on can be seen: folded away, only the one open over the grid can. */
+export const panelShown = (folded: FoldedState | undefined, panel: PanelRequest['panel'], on: boolean): boolean => on && (!folded || folded.open === panel)
 
 const initial: OutputSnapshot = { shown: false, position: 'below', available: [], visible: false, unread: false, error: false }
 interface Slot {
@@ -103,6 +110,19 @@ export class QueryOutputService extends SnapshotStore<number> {
     if (key === 'sortText') this.sources!.results.resort(id)
     if (key === 'layout') this.sources!.results.refreshContext()
     this.publish(this.getSnapshot() + 1)
+  }
+  /** The mounted rail says its panels are folded, and which one is open, until the returned function is called. */
+  foldPanels(id: string, open: PanelRequest['panel'] | undefined): () => void {
+    const slot = this.slot(id)
+    if (!slot) return () => {}
+    const folded: FoldedState = { open }
+    slot.state = { ...slot.state, folded }
+    this.publish(this.getSnapshot() + 1)
+    return () => {
+      if (slot.state.folded !== folded) return
+      slot.state = { ...slot.state, folded: undefined }
+      this.publish(this.getSnapshot() + 1)
+    }
   }
   setStripHeight(id: string, stripHeight: number | undefined): void {
     const slot = this.slot(id)

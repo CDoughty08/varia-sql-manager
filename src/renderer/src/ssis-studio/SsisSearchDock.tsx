@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ssisSearchCategories,
   ssisSearchLimits,
@@ -13,6 +13,8 @@ import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../shared/
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import PaneMenuButton from '../PaneMenuButton'
 import { solutionDisplayName } from './services/workspace-collection'
 
@@ -50,6 +52,8 @@ export interface SsisSearchDockProps {
   readonly onFindReferencesForSymbol: (symbolName: string, symbolKind?: SsisSymbolKind) => void
   readonly onClose?: () => void
 }
+
+const searchModes = [{ value: 'search', label: 'Find in Solution' }, { value: 'references', label: 'Find All References' }] as const
 
 interface CategoryPillDef {
   readonly id: SsisSearchCategory | 'all'
@@ -199,6 +203,7 @@ export default function SsisSearchDock({
   onClose
 }: SsisSearchDockProps) {
   const workbench = useOptionalWorkbench()
+  const modeId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const resultsRef = useRef<HTMLDivElement | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set())
@@ -324,6 +329,10 @@ export default function SsisSearchDock({
     [projects]
   )
 
+  const allSolutionsLabel = `All Solutions (${workspaces?.length ?? 0})`
+  const allProjectsLabel = `All Projects (${loadedProjects.length})`
+  const chosenSolution = solutionId ? workspaces?.find(ws => ws.solutionId === solutionId) : undefined
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
     onRunSearch()
@@ -331,61 +340,32 @@ export default function SsisSearchDock({
 
   return <section className="ssis-search-dock" aria-label="SSIS Solution Search">
     <form className="ssis-dock-bar ssis-search-toolbar" onSubmit={handleSubmit}>
-      <div className="ssis-dock-title-group">
-        <Icon name={mode === 'references' ? 'references' : 'search'} />
-        <span className="ssis-dock-title">{mode === 'references' ? 'Find All References' : 'Find in Solution'}</span>
-      </div>
+      <Segmented id={modeId} label="Search mode" value={mode} segments={searchModes} onChange={next => {
+        onOptionsChange({ mode: next as SsisSearchDockProps['mode'] })
+        if (query.trim()) onRunSearch()
+      }} />
 
-      <div className="ssis-tier-switch" role="tablist" aria-label="Search mode">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'search'}
-          className={`ssis-tier-btn${mode === 'search' ? ' is-active' : ''}`}
-          onClick={() => {
-            onOptionsChange({ mode: 'search' })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          Find in Solution
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'references'}
-          className={`ssis-tier-btn${mode === 'references' ? ' is-active' : ''}`}
-          onClick={() => {
-            onOptionsChange({ mode: 'references' })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          Find All References
-        </button>
-      </div>
-
-      <div className="ssis-search-input-wrap">
-        <input
-          ref={inputRef}
-          data-pane-focus
-          type="text"
-          className="ui-field ssis-search-input"
-          value={query}
-          maxLength={ssisSearchLimits.maxPatternChars}
-          placeholder={mode === 'references'
-            ? 'Symbol name (e.g. User::BatchId, $Project::Server, OLEDB_DW, dbo.Orders)'
-            : 'Search SQL, expressions, variables, params, connections, components, scripts…'}
-          aria-label={mode === 'references' ? 'Symbol to find references for' : 'Search SSIS solution'}
-          onChange={e => onOptionsChange({ query: e.target.value })}
-          onKeyDown={e => {
-            if (e.key === 'ArrowDown' && visibleRows.length > 0) {
-              e.preventDefault()
-              const firstKey = effectiveActiveRowKey ?? visibleRows[0]!.key
-              setActiveRowKey(firstKey)
-              const btn = resultsRef.current?.querySelector<HTMLElement>(`[data-ssis-search-row-key="${CSS.escape(firstKey)}"]`)
-              ;(btn ?? resultsRef.current)?.focus()
-            }
-          }}
-        />
+      <SearchField
+        inputRef={inputRef}
+        data-pane-focus
+        className="ssis-search-input"
+        value={query}
+        maxLength={ssisSearchLimits.maxPatternChars}
+        placeholder={mode === 'references'
+          ? 'Symbol name (e.g. User::BatchId, $Project::Server, OLEDB_DW, dbo.Orders)'
+          : 'Search SQL, expressions, variables, params, connections, components, scripts…'}
+        label={mode === 'references' ? 'Symbol to find references for' : 'Search SSIS solution'}
+        onChange={text => onOptionsChange({ query: text })}
+        onKeyDown={e => {
+          if (e.key === 'ArrowDown' && visibleRows.length > 0) {
+            e.preventDefault()
+            const firstKey = effectiveActiveRowKey ?? visibleRows[0]!.key
+            setActiveRowKey(firstKey)
+            const btn = resultsRef.current?.querySelector<HTMLElement>(`[data-ssis-search-row-key="${CSS.escape(firstKey)}"]`)
+            ;(btn ?? resultsRef.current)?.focus()
+          }
+        }}
+      >
         {mode === 'search' && <div className="ssis-search-flags" role="group" aria-label="Match options">
           <button
             type="button"
@@ -427,28 +407,14 @@ export default function SsisSearchDock({
             <Icon name="regex" />
           </button>
         </div>}
-      </div>
-
-      {mode === 'references' && <label className="ssis-toolbar-field">
-        <span>Kind</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Reference symbol kind"
-          value={symbolKind}
-          onChange={e => {
-            onOptionsChange({ symbolKind: e.target.value as SsisSymbolKind })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          {ssisSymbolKinds.map(kind => <option key={kind} value={kind}>{symbolKindLabels[kind]}</option>)}
-        </select>
-      </label>}
+      </SearchField>
 
       {workspaces && workspaces.length > 1 && <label className="ssis-toolbar-field">
         <span>Solution</span>
         <select
           className="ui-field ssis-compact-select"
           aria-label="Filter by solution"
+          title={chosenSolution ? solutionDisplayName(chosenSolution) : allSolutionsLabel}
           value={solutionId ?? ''}
           onChange={e => {
             const nextSolId = e.target.value || null
@@ -460,7 +426,7 @@ export default function SsisSearchDock({
             if (query.trim()) onRunSearch()
           }}
         >
-          <option value="">All Solutions ({workspaces.length})</option>
+          <option value="">{allSolutionsLabel}</option>
           {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
         </select>
       </label>}
@@ -470,20 +436,21 @@ export default function SsisSearchDock({
         <select
           className="ui-field ssis-compact-select"
           aria-label="Filter by project"
+          title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
           value={projectId ?? ''}
           onChange={e => {
             onOptionsChange({ projectId: e.target.value || null })
             if (query.trim()) onRunSearch()
           }}
         >
-          <option value="">All Projects ({loadedProjects.length})</option>
+          <option value="">{allProjectsLabel}</option>
           {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>}
 
       <button type="submit" className="ui-button primary ssis-search-submit" disabled={loading || !query.trim()}>
         <Icon name={loading ? 'loading' : 'search'} spin={loading} />
-        <span>{mode === 'references' ? 'Find Refs' : 'Search'}</span>
+        <span>Find</span>
       </button>
 
       <button
@@ -497,16 +464,18 @@ export default function SsisSearchDock({
         <Icon name="refresh" />
       </button>
 
-      {onClose && <button
-        type="button"
-        className="ui-button icon-button"
-        title="Close Search"
-        aria-label="Close SSIS Solution Search"
-        onClick={onClose}
-      >
-        <Icon name="close" />
-      </button>}
-      {workbench && <PaneMenuButton workspace="ssis" pane="search" />}
+      <div className="ssis-dock-window-buttons">
+        {onClose && <button
+          type="button"
+          className="ui-button icon-button"
+          title="Close Search"
+          aria-label="Close SSIS Solution Search"
+          onClick={onClose}
+        >
+          <Icon name="close" />
+        </button>}
+        {workbench && <PaneMenuButton workspace="ssis" pane="search" />}
+      </div>
     </form>
 
     {mode === 'search' && <div className="ssis-search-categories" role="group" aria-label="Search category filters">
@@ -534,21 +503,38 @@ export default function SsisSearchDock({
       </span>}
     </div>}
 
-    {mode === 'references' && activeResult && <div className="ssis-search-categories">
-      <span className="ssis-pill accent">
-        <Icon name="references" />
-        <span>{activeResult.normalizedSymbol || executedQuery}</span>
-      </span>
-      {activeResult.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[activeResult.symbolKind]}</span>}
-      <span className="ssis-toolbar-grow" />
-      <span className="ssis-search-stats" role="status">
-        {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'reference' : 'references'}
-        {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
-        {' · '}
-        {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
-        {activeResult.fromCache ? ' · cached' : ''}
-        {` · ${activeResult.elapsedMs} ms`}
-      </span>
+    {mode === 'references' && <div className="ssis-search-categories" role="group" aria-label="Reference filters">
+      <label className="ssis-toolbar-field">
+        <span>Kind</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Reference symbol kind"
+          title={symbolKindLabels[symbolKind]}
+          value={symbolKind}
+          onChange={e => {
+            onOptionsChange({ symbolKind: e.target.value as SsisSymbolKind })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          {ssisSymbolKinds.map(kind => <option key={kind} value={kind}>{symbolKindLabels[kind]}</option>)}
+        </select>
+      </label>
+      {activeResult && <>
+        <span className="ssis-pill accent">
+          <Icon name="references" />
+          <span>{activeResult.normalizedSymbol || executedQuery}</span>
+        </span>
+        {activeResult.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[activeResult.symbolKind]}</span>}
+        <span className="ssis-toolbar-grow" />
+        <span className="ssis-search-stats" role="status">
+          {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'reference' : 'references'}
+          {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
+          {' · '}
+          {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
+          {activeResult.fromCache ? ' · cached' : ''}
+          {` · ${activeResult.elapsedMs} ms`}
+        </span>
+      </>}
     </div>}
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

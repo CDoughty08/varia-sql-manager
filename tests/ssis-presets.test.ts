@@ -415,14 +415,14 @@ describe('Execute Package UI & service preset workflow', () => {
     expect(afterLoad.pendingPresetPropertySecretIds).toHaveLength(1)
     expect(fixture.ssisExecute.canExecute(docId)).toBe(false)
 
-    // Render view: Presets trigger beside Environment + zero-shift status chip for missing preset secrets + Secret required badge.
+    // Render view: Presets trigger beside Environment + zero-shift status chip for missing preset secrets + Preset secret badge.
     const markup = renderToStaticMarkup(createElement(
       WorkbenchProvider,
       { workbench: fixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId: docId }) }
     ))
     expect(markup).toContain('Presets: Nightly Batch')
     expect(markup).toContain('3 preset secrets needed')
-    expect(markup).toContain('Secret required')
+    expect(markup).toContain('Preset secret')
 
     // Supply all 3 missing secrets -> canExecute turns true!
     fixture.ssisExecute.setOverride(docId, parameterOverrideKey(30, 'ApiKey'), 'entered-key')
@@ -900,7 +900,7 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     const reqId1 = svc.get(docId)!.catalogEditor!.writing!.requestId
     svc.stopCatalogAction(docId)
     expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId1])
-    inflight1.resolve({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Create environment SlowCopy' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Cancelled', retryable: true } } })
+    inflight1.resolve({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Create environment SlowCopy' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Canceled', retryable: true } } })
     await run1
     await settled()
 
@@ -915,7 +915,7 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     const reqId2 = svc.get(docId)!.catalogEditor!.writing!.requestId
     fixture.documents.close(docId)
     expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId2])
-    inflight2.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    inflight2.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
 
     // 3b. dispose() also cancels an in-flight write:<id> via cancelSsis.
     const docId2 = svc.open({
@@ -938,7 +938,7 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     const reqId3 = svc.get(docId2)!.catalogEditor!.writing!.requestId
     svc.dispose()
     expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId3])
-    inflight3.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    inflight3.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
 
     // 4. Context menus expose New Folder… on ssisCatalog (0 folders!), New Environment… on ssisFolder & ssisEnvironments,
     // Clone Environment… on ssisEnvironment, and Edit Parameter Binding… on ssisProject & ssisPackage.

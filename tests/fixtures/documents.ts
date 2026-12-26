@@ -23,7 +23,7 @@ export class TestModel {
   private version = 1
   /** pushEOL and pushEditOperations join one undo step until pushStackElement closes it, as in Monaco. */
   private open = false
-  constructor(value: string, readonly uri: string, public language = 'sql') { this.history = [{ value, alternative: 1 }] }
+  constructor(value: string, readonly uri: string, public language = 'sql') { this.history = [{ value, alternative: 1 }]; if (value.includes('\r\n')) this.eol = '\r\n' }
   getLanguageId(): string { return this.language }
   getValue(): string { return this.history[this.index].value }
   getValueLength(): number { return this.getValue().length }
@@ -95,6 +95,14 @@ export class TestModel {
     this.emit()
   }
   updateOptions(options: Record<string, unknown>): void { Object.assign(this.options, options) }
+  /** Monaco's setValue: the new text with its own line ending, and nothing to undo. */
+  setValue(value: string): void {
+    this.eol = value.includes('\r\n') ? '\r\n' : '\n'
+    this.history = [{ value, alternative: ++this.version }]
+    this.index = 0
+    this.open = false
+    this.emit()
+  }
   edit(value: string): void {
     this.history = this.history.slice(0, this.index + 1)
     this.history.push({ value, alternative: ++this.version })
@@ -124,10 +132,13 @@ export class TestEditor {
   revealedLine?: number
   setPosition(position: { lineNumber: number; column: number }): void { this.position = position }
   revealLineInCenter(line: number): void { this.revealedLine = line }
-  focus(): void { this.focused++ }
+  textFocus = false
+  focus(): void { this.focused++; this.textFocus = true }
+  hasTextFocus(): boolean { return this.textFocus }
   updateOptions(options: Record<string, unknown>): void { this.options.push(options) }
   getModel(): editor.ITextModel | null { return this.model }
-  setModel(model: editor.ITextModel | null): void { this.model = model; this.selection = null; this.viewState = null }
+  /** Like Monaco, keeps the text focus from one model to the next and loses it with none. */
+  setModel(model: editor.ITextModel | null): void { this.model = model; this.selection = null; this.viewState = null; if (!model) this.textFocus = false }
   getSelection() {
     const selection = this.selection
     return selection && { ...selection, isEmpty: () => selection.startLineNumber === selection.endLineNumber && selection.startColumn === selection.endColumn }

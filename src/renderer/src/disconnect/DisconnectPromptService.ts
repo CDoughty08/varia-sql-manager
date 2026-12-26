@@ -2,8 +2,10 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
 export type DisconnectChoice = 'keep-tabs' | 'close-query-tabs' | 'cancel'
-export interface DisconnectPromptTab { readonly id: string; readonly name: string; readonly dirty: boolean; readonly running: boolean }
-export interface DisconnectPromptRequest { readonly targetId: string; readonly name: string; readonly tabs: readonly DisconnectPromptTab[] }
+export interface DisconnectPromptTab { readonly id: string; readonly name: string; readonly dirty: boolean; readonly running: boolean; /** Waiting in its checks or prompts, with nothing sent. */ readonly unsent?: true; /** What runs is a BigQuery job, which can be left running. */ readonly job?: true }
+export interface DisconnectPromptServer { readonly targetId: string; readonly name: string; readonly tabs: readonly DisconnectPromptTab[] }
+/** One question, for one connection or for all that one command disconnects (then `folder` is the folder it named, if any). */
+export interface DisconnectPromptRequest { readonly servers: readonly DisconnectPromptServer[]; readonly folder?: string; /** What becomes of BigQuery jobs without asking, where the user had that remembered. */ readonly jobs?: 'cancel' | 'leave' }
 export interface DisconnectPrompt extends DisconnectPromptRequest { readonly promptId: number }
 interface PendingPrompt { readonly prompt: DisconnectPrompt; readonly resolve: (choice: DisconnectChoice) => void }
 
@@ -16,7 +18,8 @@ export class DisconnectPromptService extends SnapshotStore<DisconnectPrompt | un
 
   request(request: DisconnectPromptRequest): Promise<DisconnectChoice> {
     if (this.disposed) return Promise.resolve('cancel')
-    const prompt = Object.freeze({ ...request, promptId: ++this.sequence, tabs: Object.freeze(request.tabs.map(tab => Object.freeze({ ...tab }))) })
+    const prompt = Object.freeze({ ...request, promptId: ++this.sequence,
+      servers: Object.freeze(request.servers.map(server => Object.freeze({ ...server, tabs: Object.freeze(server.tabs.map(tab => Object.freeze({ ...tab }))) }))) })
     return new Promise(resolve => {
       this.queue.push({ prompt, resolve })
       if (this.queue.length === 1) this.publish(prompt)

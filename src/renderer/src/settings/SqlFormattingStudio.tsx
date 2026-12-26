@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   allProfilesWithBuiltIns,
   buildDetectedFromSourceProfile,
@@ -25,6 +25,7 @@ import {
   toggleRuleDialectSplit,
   type DialectValue,
   type FolderFormatResolution,
+  formatProfileLimits,
   type FormatRuleMetadata,
   type SplitValueCache,
   type SqlFormatDialect,
@@ -42,6 +43,8 @@ import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import {
   applyTextOp,
   computeMinimalTextEdits,
@@ -53,11 +56,14 @@ import { isLiveConnection } from '../services/connection-availability'
 import { describeSkippedFallbackSpans, isReadOnlyEditor, type RewriteConfirmationRequest } from '../services/sql-formatting'
 import { trapFocus } from '../trap-focus'
 import type { OptionsDraft } from './options-form'
+import { focusBesideReset } from './reset-focus'
 import SqlFormattingPreview, { type LastRunFormattingReport, type PreviewDetectSource } from './SqlFormattingPreview'
 
 export interface SqlFormattingStudioProps {
   readonly draft: OptionsDraft
   readonly theme?: ThemeState['active']
+  /** Shows a rule's description while the pointer or the focus is on it; the result takes it away again. */
+  readonly onDescribeRule?: (key: SqlFormatRuleKey, by: 'pointer' | 'focus') => () => void
 }
 
 type StudioTier = 'essentials' | 'all'
@@ -72,6 +78,15 @@ function slugifyProfileId(name: string, existingIds: ReadonlySet<string>): strin
     candidate = `${base.slice(0, 56)}-${suffix++}`
   }
   return candidate
+}
+
+/** The first of `suffix(1)`, `suffix(2)`… after `base` that no profile in `taken` is called, cut to the longest name a profile may have. */
+function uniqueProfileName(base: string, taken: readonly SqlFormatProfile[], suffix: (count: number) => string = count => count > 1 ? ` (${count})` : ''): string {
+  const names = new Set(taken.map(profile => profile.name.toLowerCase()))
+  for (let count = 1; ; count++) {
+    const end = suffix(count), name = base.trim().slice(0, formatProfileLimits.maxProfileNameLength - end.length).trimEnd() + end
+    if (!names.has(name.toLowerCase())) return name
+  }
 }
 
 const commaContextKeys = ['select', 'inList', 'ddl', 'fnArgs', 'values', 'set', 'procParams', 'struct', 'options', 'except'] as const
@@ -95,11 +110,15 @@ interface StudioRuleRowProps {
   readonly tsqlEnabled: boolean
   readonly bqEnabled: boolean
   readonly modified: boolean
-  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown) => void
+  /** `notice` says when the saved value is not the one typed. */
+  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown, notice?: string) => void
+  readonly onNotice: (message: string) => void
   readonly onToggleSplit: (key: SqlFormatRuleKey) => void
-  readonly onResetRule: (key: SqlFormatRuleKey) => void
+  readonly onResetRule: (key: SqlFormatRuleKey, button: HTMLElement) => void
   readonly onHoverEnter: (key: SqlFormatRuleKey) => void
   readonly onHoverLeave: (key: SqlFormatRuleKey) => void
+  readonly onFocusEnter: (key: SqlFormatRuleKey) => void
+  readonly onFocusLeave: (key: SqlFormatRuleKey) => void
 }
 
 const StudioRuleRow = memo(function StudioRuleRow({
@@ -116,10 +135,13 @@ const StudioRuleRow = memo(function StudioRuleRow({
   bqEnabled,
   modified,
   onRuleChange,
+  onNotice,
   onToggleSplit,
   onResetRule,
   onHoverEnter,
-  onHoverLeave
+  onHoverLeave,
+  onFocusEnter,
+  onFocusLeave
 }: StudioRuleRowProps) {
   const [intDrafts, setIntDrafts] = useState<Record<string, string>>({})
   const [kwDraft, setKwDraft] = useState<string | null>(null)
@@ -136,7 +158,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
   const renderScalarControl = (
     value: unknown,
     disabled: boolean,
-    onChange: (next: unknown) => void,
+    onChange: (next: unknown, notice?: string) => void,
     ariaLabel: string,
     draftSide = 'shared'
   ) => {
@@ -154,13 +176,16 @@ const StudioRuleRow = memo(function StudioRuleRow({
     if (ui.control === 'integer') {
       const displayVal = intDrafts[draftSide] ?? String(Number(value))
       const commitDraft = (raw: string) => {
-        const parsed = Number(raw.trim())
+        const parsed = Number(raw.trim()), current = Number(value)
+        const range = `${ariaLabel} takes a whole number from ${ui.min} to ${ui.max}.`
         if (raw.trim() !== '' && Number.isFinite(parsed)) {
           let clamped = Math.round(parsed)
           if (ui.min !== undefined && clamped < ui.min) clamped = ui.min
           if (ui.max !== undefined && clamped > ui.max) clamped = ui.max
-          if (clamped !== Number(value)) onChange(clamped)
-        }
+          const notice = clamped === parsed ? undefined : `${range} It is now ${clamped}.`
+          if (clamped !== current) onChange(clamped, notice)
+          else if (notice) onNotice(notice)
+        } else if (draftSide in intDrafts) onNotice(`${range} It stays at ${current}.`)
         setIntDrafts(prev => {
           if (!(draftSide in prev)) return prev
           const next = { ...prev }
@@ -313,10 +338,10 @@ const StudioRuleRow = memo(function StudioRuleRow({
       data-modified={modified || undefined}
       onPointerEnter={() => onHoverEnter(meta.key)}
       onPointerLeave={() => onHoverLeave(meta.key)}
-      onFocus={() => onHoverEnter(meta.key)}
+      onFocus={() => onFocusEnter(meta.key)}
       onBlur={event => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          onHoverLeave(meta.key)
+          onFocusLeave(meta.key)
         }
       }}
     >
@@ -346,7 +371,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               {renderScalarControl(
                 (rawValue as { tsql: unknown; bq: unknown }).tsql,
                 !enabled || !tsqlEnabled,
-                next => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }),
+                (next, notice) => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }, notice),
                 `${ui.label} (T-SQL)`,
                 'tsql'
               )}
@@ -356,7 +381,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               {renderScalarControl(
                 (rawValue as { tsql: unknown; bq: unknown }).bq,
                 !enabled || !bqEnabled,
-                next => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }),
+                (next, notice) => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }, notice),
                 `${ui.label} (BigQuery)`,
                 'bq'
               )}
@@ -366,7 +391,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
           renderScalarControl(
             rawValue,
             !enabled,
-            next => onRuleChange(meta.key, next),
+            (next, notice) => onRuleChange(meta.key, next, notice),
             ui.label,
             'shared'
           )
@@ -393,10 +418,10 @@ const StudioRuleRow = memo(function StudioRuleRow({
             data-control-size="dense"
             aria-label={`Reset ${ui.label} to base`}
             title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} base`}
-            onClick={() => {
+            onClick={event => {
               setIntDrafts({})
               setKwDraft(null)
-              onResetRule(meta.key)
+              onResetRule(meta.key, event.currentTarget)
             }}
           >
             <Icon name="discard" />
@@ -409,7 +434,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
   )
 })
 
-export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudioProps) {
+export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: SqlFormattingStudioProps) {
   const workbench = useOptionalWorkbench()
   // Subscribe to DocumentService snapshot so switching tabs while Options is open updates activeDoc, dialect, folder config, and Apply target (SF9).
   const subscribeDocuments = useCallback(
@@ -520,6 +545,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [folderResolution, setFolderResolution] = useState<FolderFormatResolution | null>(null)
   const [selectedProfileId, setSelectedProfileId] = useState<string>('varia-calm')
   const [tier, setTier] = useState<StudioTier>('essentials')
+  const tierId = useId(), classesId = useId()
   const [dialectFilter, setDialectFilter] = useState<DialectFilter>('all')
   const [classFilter, setClassFilter] = useState<ClassFilter>('all')
   const [modifiedOnly, setModifiedOnly] = useState(false)
@@ -532,6 +558,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const pendingRewriteRef = useRef<typeof pendingRewriteConfirm>(null)
   pendingRewriteRef.current = pendingRewriteConfirm
   const profileSelectRef = useRef<HTMLSelectElement>(null)
+  const modifiedChipRef = useRef<HTMLButtonElement>(null)
   const studioRootRef = useRef<HTMLDivElement | null>(null)
   const rewriteApplyBtnRef = useRef<HTMLButtonElement | null>(null)
   const rewriteReturnFocusRef = useRef<HTMLElement | null>(null)
@@ -560,6 +587,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     cur?.resolve(false)
   }, [])
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
+  const [focusedRule, setFocusedRule] = useState<SqlFormatRuleKey | null>(null)
   const [statusMessage, setStatusMessage] = useState('')
   const [detectEvidence, setDetectEvidence] = useState<string>('')
   const trustHeadingRef = useRef<HTMLDivElement>(null)
@@ -675,6 +703,19 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }
   }, [previewDialect, folderResolution, activeConnectionKey, profilesState])
 
+  /** Some scope (or the active file's trusted folder) formats with the selected profile, directly or through one that extends it. */
+  const inUse = useMemo(() => {
+    const { global, dialect, connections } = profilesState.defaults
+    const folder = folderResolution?.found && folderResolution.trusted ? folderResolution : null
+    // A folder file with rules of its own formats with them on top of the profile it extends, or the built-in one when that is gone.
+    const base = folder?.inlineConfig && (allProfiles.some(profile => profile.id === folder.inlineConfig?.extends) ? folder.inlineConfig.extends : 'varia-calm')
+    const chosen = [global ?? 'varia-calm', dialect.tsql, dialect.bigquery, ...Object.values(connections), base ?? folder?.profileId]
+    return [...new Set(chosen)].some(id => {
+      if (!id) return false
+      try { return resolveProfile(id, allProfiles).inheritanceChain.includes(selectedProfile.id) } catch { return false }
+    })
+  }, [profilesState.defaults, folderResolution, allProfiles, selectedProfile.id])
+
   const behavior = useMemo(() => sqlFormatBehaviorFromSettings(draft), [draft])
   const editorRulerColumn = useMemo(() => {
     const raw = Number(draft['textEditor.monaco.rulerColumn'])
@@ -715,7 +756,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }, [allProfiles, workbench, reportError])
 
   /** Clones a built-in profile automatically when edited, or edits the selected custom profile directly. */
-  const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile) => {
+  const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile, notice?: string) => {
     if (isBuiltIn) {
       const existingIds = new Set(allProfiles.map(p => p.id))
       const cloneId = slugifyProfileId(`${selectedProfile.name} Custom`, existingIds)
@@ -728,20 +769,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       }
       const cloned: SqlFormatProfile = {
         id: cloneId,
-        name: `${selectedProfile.name} (Custom)`,
+        name: uniqueProfileName(selectedProfile.name, allProfiles, count => count > 1 ? ` (Custom ${count})` : ' (Custom)'),
         description: `Custom profile extending ${selectedProfile.name}.`,
         baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
         extends: selectedProfile.id,
         overrides: {}
       }
       const next = mutator(cloned)
-      void persistProfile(next, `Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
+      void persistProfile(next, `${notice ? notice + ' ' : ''}Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
         if (saved && mountedRef.current) setAutoClonedProfile({ id: next.id, name: next.name })
       })
       return
     }
     const next = mutator(selectedProfile)
-    void persistProfile(next)
+    void persistProfile(next, notice)
   }, [isBuiltIn, allProfiles, selectedProfile, persistProfile])
 
   const handleToggleClass = (cls: StyleClass) => {
@@ -752,11 +793,11 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }))
   }
 
-  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown) => {
+  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown, notice?: string) => {
     mutateProfile(profile => ({
       ...profile,
       overrides: { ...profile.overrides, [ruleKey]: nextValue }
-    }))
+    }), notice)
   }, [mutateProfile])
 
   const handleToggleSplit = useCallback((ruleKey: SqlFormatRuleKey) => {
@@ -765,23 +806,25 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     handleRuleChange(ruleKey, nextValue)
   }, [resolvedProfile.options, selectedProfile.id, handleRuleChange])
 
-  const handleResetRule = useCallback((ruleKey: SqlFormatRuleKey) => {
+  const handleResetRule = useCallback((ruleKey: SqlFormatRuleKey, button: HTMLElement) => {
     if (isBuiltIn) return
+    // The button goes once the rule has its base value again, and among the modified rules its row goes too.
+    focusBesideReset(button, '[data-rule]', '.sql-fmt-rules-pane', { leaves: modifiedOnly, otherwise: modifiedChipRef.current })
     const next = resetRuleAgainstBase(selectedProfile, ruleKey, allProfiles)
     void persistProfile(next, `Reset ${FORMAT_RULE_UI_BY_KEY[ruleKey].label} to base.`)
-  }, [isBuiltIn, selectedProfile, allProfiles, persistProfile])
+  }, [isBuiltIn, selectedProfile, allProfiles, persistProfile, modifiedOnly])
 
   // Keep stable callback references for memoized rule rows so unrelated Studio state updates never re-render rows (SF7).
   const ruleActionsRef = useRef({ handleRuleChange, handleToggleSplit, handleResetRule })
   ruleActionsRef.current = { handleRuleChange, handleToggleSplit, handleResetRule }
-  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown) => {
-    ruleActionsRef.current.handleRuleChange(key, next)
+  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown, notice?: string) => {
+    ruleActionsRef.current.handleRuleChange(key, next, notice)
   }, [])
   const stableOnToggleSplit = useCallback((key: SqlFormatRuleKey) => {
     ruleActionsRef.current.handleToggleSplit(key)
   }, [])
-  const stableOnResetRule = useCallback((key: SqlFormatRuleKey) => {
-    ruleActionsRef.current.handleResetRule(key)
+  const stableOnResetRule = useCallback((key: SqlFormatRuleKey, button: HTMLElement) => {
+    ruleActionsRef.current.handleResetRule(key, button)
   }, [])
   const stableOnHoverEnter = useCallback((key: SqlFormatRuleKey) => {
     setHoveredRule(key)
@@ -789,10 +832,16 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const stableOnHoverLeave = useCallback((key: SqlFormatRuleKey) => {
     setHoveredRule(current => current === key ? null : current)
   }, [])
+  const stableOnFocusEnter = useCallback((key: SqlFormatRuleKey) => {
+    setFocusedRule(key)
+  }, [])
+  const stableOnFocusLeave = useCallback((key: SqlFormatRuleKey) => {
+    setFocusedRule(current => current === key ? null : current)
+  }, [])
 
   const handleCreateProfile = async (dismiss: () => void) => {
-    const name = newProfileName.trim()
-    if (!name) return
+    if (!newProfileName.trim()) return
+    const name = uniqueProfileName(newProfileName, allProfiles)
     const existingIds = new Set(allProfiles.map(p => p.id))
     const profile: SqlFormatProfile = {
       id: slugifyProfileId(name, existingIds),
@@ -809,7 +858,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
   const handleDuplicateProfile = async () => {
     const existingIds = new Set(allProfiles.map(p => p.id))
-    const copyName = `${selectedProfile.name} Copy`
+    const copyName = uniqueProfileName(selectedProfile.name, allProfiles, count => count > 1 ? ` Copy ${count}` : ' Copy')
     const profile: SqlFormatProfile = {
       id: slugifyProfileId(copyName, existingIds),
       name: copyName,
@@ -823,8 +872,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }
 
   const handleRenameProfile = async (dismiss: () => void) => {
-    const name = renameText.trim()
-    if (!name || isBuiltIn) return
+    if (!renameText.trim() || isBuiltIn) return
+    const name = uniqueProfileName(renameText, allProfiles.filter(profile => profile.id !== selectedProfile.id))
     dismiss()
     await persistProfile({ ...selectedProfile, name }, `Renamed profile to "${name}".`)
   }
@@ -869,13 +918,14 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     const safeId = isBuiltInProfileId(imported.id) || existingIds.has(imported.id)
       ? slugifyProfileId(imported.name, existingIds)
       : imported.id
+    const name = uniqueProfileName(imported.name, allProfiles)
     let safeExtends = imported.extends
-    let notice = `Imported profile "${imported.name}".`
+    let notice = `Imported profile "${name}".`
     if (safeExtends && !existingIds.has(safeExtends)) {
-      notice = `Imported profile "${imported.name}" (missing base "${safeExtends}" replaced with Calm Pro).`
+      notice = `Imported profile "${name}" (missing base "${safeExtends}" replaced with Calm Pro).`
       safeExtends = 'varia-calm'
     }
-    await persistProfile({ ...imported, id: safeId, extends: safeExtends, builtIn: undefined }, notice)
+    await persistProfile({ ...imported, id: safeId, name, extends: safeExtends, builtIn: undefined }, notice)
   }
 
   const handleExportProfile = async () => {
@@ -904,7 +954,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const handleSetScope = async (
     scope: 'global' | 'dialect' | 'connection',
     profileId: string | null,
-    dialect?: SqlFormatDialect
+    dialect?: SqlFormatDialect,
+    button?: HTMLElement
   ) => {
     const api = window.varia?.formattingProfiles
     if (!api) return
@@ -916,6 +967,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     const res = await api.setScopedDefault(req)
     if (!mountedRef.current) return
     if (res.ok) {
+      // The button goes, or is disabled, once the default is set, so the list that shows it takes the focus.
+      if (button && button.ownerDocument.activeElement === button) {
+        (button.closest('.sql-fmt-scope-item') ?? studioRootRef.current?.querySelector(`[data-default-for="${dialect}"]`))?.querySelector('select')?.focus()
+      }
       setProfilesState(res.value)
       if (autoClonedProfile && profileId === autoClonedProfile.id) setAutoClonedProfile(null)
       setStatusMessage(profileId === null ? `Cleared ${scope} default (now inherits).` : `Updated ${scope} default.`)
@@ -1061,6 +1116,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     })
   }, [tier, dialectFilter, classFilter, modifiedOnly, ruleSearch, selectedProfile, resolvedProfile.options, allProfiles])
 
+  // A row that a filter or a reset took away gets no leave or blur of its own.
+  const shownRule = (key: SqlFormatRuleKey | null) => key && filteredRules.some(meta => meta.key === key) ? key : null
+  const pointedRule = shownRule(hoveredRule), ruleWithFocus = shownRule(focusedRule)
+  useEffect(() => pointedRule ? onDescribeRule?.(pointedRule, 'pointer') : undefined, [pointedRule, onDescribeRule])
+  useEffect(() => ruleWithFocus ? onDescribeRule?.(ruleWithFocus, 'focus') : undefined, [ruleWithFocus, onDescribeRule])
+
   const groupedRules = useMemo(() => {
     const map = new Map<string, FormatRuleMetadata[]>()
     for (const meta of filteredRules) {
@@ -1072,6 +1133,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       .filter(sec => map.has(sec))
       .map(sec => ({ section: sec, ...FORMAT_SECTION_META[sec], rules: map.get(sec)! }))
   }, [filteredRules])
+
+  const feedback = statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'
 
   return (
     <div className="sql-fmt-studio" ref={studioRootRef} data-sql-fmt-studio>
@@ -1106,6 +1169,11 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             {isBuiltIn && (
               <span className="sql-fmt-meta-pill" title="Editing any rule creates a custom profile extending this built-in">
                 Built-in
+              </span>
+            )}
+            {!inUse && (
+              <span className="sql-fmt-meta-pill" title="No default below uses this profile yet, so formatting does not follow it">
+                Not in use
               </span>
             )}
             <span className="sql-fmt-meta-pill" title={`Inheritance chain: ${resolvedProfile.inheritanceChain.join(' → ')}`}>
@@ -1340,6 +1408,19 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           </div>
         </div>
 
+        <div className="sql-fmt-class-toggles" role="group" aria-labelledby={classesId}>
+          <span id={classesId} className="sql-fmt-field-label">Rule classes in this profile</span>
+          {styleClasses.map(cls => {
+            const badge = STYLE_CLASS_BADGES[cls]
+            return (
+              <span key={cls} className="sql-fmt-class-toggle" title={`Turns every ${badge.label} rule of this profile on or off`}>
+                <Switch id={`sql-fmt-class-${cls}`} checked={resolvedProfile.enabledClasses[cls]} onChange={() => handleToggleClass(cls)} />
+                <label htmlFor={`sql-fmt-class-${cls}`}>{badge.label} <span className="sql-fmt-class-tag" aria-hidden="true">[{badge.short}]</span></label>
+              </span>
+            )
+          })}
+        </div>
+
         {/* ── Scoped Defaults Strip ── */}
         <div className="sql-fmt-scopes-strip" aria-label="Scoped formatting defaults">
           <div className="sql-fmt-scope-item">
@@ -1354,12 +1435,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <option value="">Built-in fallback</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit global default" aria-label="Clear global default" disabled={profilesState.defaults.global === null} onClick={() => void handleSetScope('global', null)}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit global default" aria-label="Clear global default" disabled={profilesState.defaults.global === null} onClick={event => void handleSetScope('global', null, undefined, event.currentTarget)}>
               <Icon name="close" />
             </button>
           </div>
 
-          <div className="sql-fmt-scope-item">
+          <div className="sql-fmt-scope-item" data-default-for="tsql">
             <span className="sql-fmt-scope-label">T-SQL</span>
             <select
               className="ui-field sql-fmt-tiny-select"
@@ -1371,12 +1452,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit T-SQL default" aria-label="Clear T-SQL default" disabled={profilesState.defaults.dialect.tsql === null} onClick={() => void handleSetScope('dialect', null, 'tsql')}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit T-SQL default" aria-label="Clear T-SQL default" disabled={profilesState.defaults.dialect.tsql === null} onClick={event => void handleSetScope('dialect', null, 'tsql', event.currentTarget)}>
               <Icon name="close" />
             </button>
           </div>
 
-          <div className="sql-fmt-scope-item">
+          <div className="sql-fmt-scope-item" data-default-for="bigquery">
             <span className="sql-fmt-scope-label">BigQuery</span>
             <select
               className="ui-field sql-fmt-tiny-select"
@@ -1388,7 +1469,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit BigQuery default" aria-label="Clear BigQuery default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={() => void handleSetScope('dialect', null, 'bigquery')}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit BigQuery default" aria-label="Clear BigQuery default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={event => void handleSetScope('dialect', null, 'bigquery', event.currentTarget)}>
               <Icon name="close" />
             </button>
           </div>
@@ -1406,7 +1487,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 <option value="">Inherit</option>
                 {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit connection default" aria-label="Clear connection default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={() => void handleSetScope('connection', null)}>
+              <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit connection default" aria-label="Clear connection default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={event => void handleSetScope('connection', null, undefined, event.currentTarget)}>
                 <Icon name="close" />
               </button>
             </div>
@@ -1418,32 +1499,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         </div>
       </section>
 
-      {/* ── Filter & Style Class Toolbar ── */}
+      {/* ── Filter Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
-        <div className="chip-group dense" role="group" aria-label="Rule tier">
-          <button type="button" className="chip" aria-pressed={tier === 'essentials'} onClick={() => setTier('essentials')}>Essentials (12)</button>
-          <button type="button" className="chip" aria-pressed={tier === 'all'} onClick={() => setTier('all')}>Show All ({FORMAT_RULES.length})</button>
-        </div>
-
-        <div className="sql-fmt-class-toggles" role="group" aria-label="Per-class master toggles">
-          {styleClasses.map(cls => {
-            const on = resolvedProfile.enabledClasses[cls]
-            const badge = STYLE_CLASS_BADGES[cls]
-            return (
-              <button
-                key={cls}
-                type="button"
-                className="chip sql-fmt-class-chip"
-                aria-pressed={on}
-                title={`Toggle all ${badge.label} [${badge.short}] rules`}
-                onClick={() => handleToggleClass(cls)}
-              >
-                <span className="sql-fmt-class-tag">[{badge.short}]</span>
-                <span>{badge.label}</span>
-              </button>
-            )
-          })}
-        </div>
+        <Segmented id={tierId} label="Rule tier" value={tier} onChange={value => setTier(value as typeof tier)}
+          segments={[{ value: 'essentials', label: 'Essentials (12)' }, { value: 'all', label: `Show All (${FORMAT_RULES.length})` }]} />
 
         <div className="sql-fmt-filter-right">
           <select
@@ -1477,6 +1536,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           </select>
 
           <button
+            ref={modifiedChipRef}
             type="button"
             className="chip"
             aria-pressed={modifiedOnly}
@@ -1486,14 +1546,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             Mod ({overrideDiff.overriddenOptionKeys.length})
           </button>
 
-          <input
-            type="search"
-            className="ui-field sql-fmt-search"
-            data-control-size="dense"
-            aria-label="Search formatting rules"
+          <SearchField
+            className="sql-fmt-search"
+            label="Search formatting rules"
             placeholder="Filter rules…"
             value={ruleSearch}
-            onChange={event => setRuleSearch(event.target.value)}
+            onChange={setRuleSearch}
             onKeyDown={event => {
               if (event.key === 'Enter') {
                 event.preventDefault()
@@ -1506,16 +1564,14 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
       {/* Fixed-height feedback line (zero shift) */}
       <div className="sql-fmt-feedback-strip" role="status">
-        <span className="sql-fmt-feedback-text">
-          {statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'}
-        </span>
+        <span className="sql-fmt-feedback-text" title={feedback}>{feedback}</span>
         {autoClonedProfile && autoClonedProfile.id === selectedProfile.id && (
           <button
             type="button"
             className="ui-button sql-fmt-promote-btn"
             data-control-variant="secondary"
             data-control-size="dense"
-            onClick={() => void handleSetScope('dialect', autoClonedProfile.id, previewDialect)}
+            onClick={event => void handleSetScope('dialect', autoClonedProfile.id, previewDialect, event.currentTarget)}
           >
             Set as {previewDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} default
           </button>
@@ -1557,10 +1613,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                         bqEnabled={enablement.enabledDialects.includes('bigquery')}
                         modified={modified}
                         onRuleChange={stableOnRuleChange}
+                        onNotice={setStatusMessage}
                         onToggleSplit={stableOnToggleSplit}
                         onResetRule={stableOnResetRule}
                         onHoverEnter={stableOnHoverEnter}
                         onHoverLeave={stableOnHoverLeave}
+                        onFocusEnter={stableOnFocusEnter}
+                        onFocusLeave={stableOnFocusLeave}
                       />
                     )
                   })}
@@ -1579,7 +1638,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           behavior={behavior}
           baseVersion={selectedProfile.baseVersion}
           profileName={selectedProfile.name}
-          hoveredRule={hoveredRule}
+          hoveredRule={pointedRule ?? ruleWithFocus}
           activeEditorModel={activeSqlDoc ? activeModel : undefined}
           activeEditorDocId={activeSqlDoc?.id}
           activeEditorConnectionId={activeSqlDoc && activeConnectionLive ? activeSqlDoc.connectionId : undefined}
@@ -1684,20 +1743,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             </ul>
             <DialogFooter trailing={<>
               <button
-                type="button"
-                className="ui-button"
-                data-control-variant="secondary"
-                onClick={() => closeRewriteConfirm(false)}
-              >
-                Cancel
-              </button>
-              <button
                 ref={rewriteApplyBtnRef}
                 type="button"
                 className="ui-button primary"
                 onClick={() => closeRewriteConfirm(true)}
               >
                 Apply Rewrite changes
+              </button>
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                onClick={() => closeRewriteConfirm(false)}
+              >
+                Cancel
               </button>
             </>} />
           </div>

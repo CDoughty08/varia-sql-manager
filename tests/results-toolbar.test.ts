@@ -8,6 +8,7 @@ import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
@@ -54,6 +55,47 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(document.activeElement).not.toBe(trigger('White space'))
   })
 
+  it('names each tool as the ⋯ menu and the grid menu do, and offers BigQuery items only for a query that can return its results', async () => {
+    const f = await setupToolbar()
+    const names = [...f.container.querySelectorAll('button')].map(button => button.getAttribute('aria-label')?.replace(/ \(.*\)$/, ''))
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const items = () => f.menus.resolve('output.tools', f.menuTargets.targetFor(more)!.target).flatMap(item => item.kind === 'command' ? [item] : [])
+    const tools = ['output.toggleCellPreview', 'output.toggleColumnProfile', 'output.toggleRowSize', 'output.pivot', 'output.columnPicker', 'output.compare', 'output.toggleResultsTabs', 'output.exportAllExcel', 'output.closeResults'] as const
+    for (const id of tools) {
+      const title = commandDescriptor(id).title
+      expect(names, id).toContain(title.replace(/…$/, ''))
+      expect(items().find(item => item.id === id)?.title, id).toBe(title)
+      // The grid's menu and its submenus reword none of them either.
+      for (const placement of commandDescriptor(id).menus ?? []) if (placement.menu.startsWith('output.')) expect(placement.title, `${id} in ${placement.menu}`).toBeUndefined()
+    }
+    const bigQuery = ['output.loadIntoMemory', 'output.loadSample', 'bigquery.saveResultsToTable']
+    expect(items().filter(item => bigQuery.includes(item.id))).toEqual([])
+    const document = f.documents.get(f.tab.id)!
+    vi.spyOn(f.documents, 'get').mockReturnValue({ ...document, provider: 'bigquery' })
+    const offered = () => items().filter(item => bigQuery.includes(item.id)).map(item => item.id)
+    expect(offered()).toEqual(bigQuery)
+    // A SQL Server query that also runs on BigQuery, and one whose selected result is windowed in BigQuery, keep them too.
+    vi.mocked(f.documents.get).mockReturnValue({ ...document, multiTargets: [{ provider: 'bigquery' }] } as never)
+    expect(offered()).toEqual(bigQuery)
+    vi.mocked(f.documents.get).mockRestore()
+    expect(offered()).toEqual([])
+    const windowed = descriptor(2, { residence: 'remote' })
+    await act(async () => {
+      f.results.begin(f.tab.id, 'q2')
+      f.resultClient.emit('q2', { type: 'resultSet.opened', descriptor: windowed })
+      await f.results.finish(f.tab.id, 'q2', { summary: summaryOf([windowed]) })
+    })
+    expect(offered()).toEqual(bigQuery)
+  })
+  it('draws Close Results and Choose Columns with icons of their own', async () => {
+    const { container } = await setupToolbar()
+    const icon = (name: string) => container.querySelector(`button[aria-label="${name}"] .codicon, button[aria-label="${name}"] .icon`)?.outerHTML
+    expect(icon('Close Results')).toContain('codicon-clear-all')
+    expect(commandDescriptor('output.closeResults').icon).toBe('clear-all')
+    expect(icon('Choose Columns')).toBeTruthy()
+    expect(icon('Choose Columns')).not.toBe(icon('Columns'))
+  })
+
   it('keeps the More results tools menu tied to its run and focused grid across a rerun', async () => {
     const f = await setupToolbar()
     const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
@@ -88,6 +130,15 @@ describe('ResultsToolbar progressive disclosure chips', () => {
       tabId, outputQueryId: 'q1', outputEntry: args.outputEntry
     }), 'toolbar')
     expect(f.results.orientation(tabId, key).transposed).toBe(false)
+  })
+
+  it('keeps a pinned column\'s label on Choose Columns, disabled, while the grid is transposed, so no tool after it moves', async () => {
+    const f = await setupToolbar()
+    const key = f.results.focusedEntry(f.tab.id)!.key, columns = () => f.container.querySelector<HTMLButtonElement>('.results-columns')!
+    await act(async () => { f.results.togglePinColumn(f.tab.id, key, 0) })
+    expect([columns().textContent, columns().disabled]).toEqual(['1 pinned', false])
+    await act(async () => { f.results.setOrientation(f.tab.id, key, { transposed: true }) })
+    expect([columns().textContent, columns().disabled]).toEqual(['1 pinned', true])
   })
 
   it('stay compact at default and expand into tinted state chips when White space or Sort text by is non-default', async () => {
@@ -258,5 +309,81 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(resultsSearch.of(tab.id).text).toBe('')
     expect(clearButton()).toBeNull()
     expect(document.activeElement).toBe(input())
+  })
+
+  it('closes a menu on Tab with the focus back on its button, from where the browser moves it on', async () => {
+    const { trigger, menu } = await setupToolbar()
+    for (const name of ['White space', 'Sort text by'] as const) for (const shiftKey of [false, true]) {
+      await act(async () => { trigger(name).click() })
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      await act(async () => { document.activeElement!.dispatchEvent(tab) })
+      expect(menu(name)).toBeNull()
+      expect(document.activeElement).toBe(trigger(name))
+      expect(tab.defaultPrevented).toBe(false)
+    }
+  })
+
+  it('moves the focus into a menu only once it is placed, since a hidden menu cannot take it', async () => {
+    const { trigger, items } = await setupToolbar()
+    const hidden: boolean[] = []
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      const menu = this.closest<HTMLElement>('.results-choice-menu')
+      if (menu) hidden.push(menu.style.visibility === 'hidden')
+      focus.call(this, options)
+    })
+    for (const [name, prefix] of [['White space', 'White space'], ['Sort text by', 'Sort text by']] as const) {
+      hidden.length = 0
+      await act(async () => { trigger(prefix).click() })
+      expect(hidden).toContain(false)
+      expect(items(name)).toContain(document.activeElement)
+      await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(trigger(prefix))
+    }
+    expect(hidden).not.toContain(true)
+  })
+
+  it('keeps the search count, dimmed, while the next text is searched, in a short form with the whole count in its title', async () => {
+    const { resultsSearch, results, tab, container } = await setupToolbar()
+    const count = () => container.querySelector<HTMLElement>('.results-search-count')!
+    const search = vi.mocked(results.getSnapshot()[tab.id].sets[0].handle.search)
+    search.mockResolvedValue({ rows: 103_200, total: 103_200, first: 0, matchRows: [0], matchColumns: [0], complete: true, approximate: false } as never)
+    await act(async () => { resultsSearch.setText(tab.id, '1', true); for (let i = 0; i < 20; i++) await Promise.resolve() })
+    expect([count().textContent, count().title, count().dataset.pending]).toEqual(['1 of 103K', expect.stringContaining('103,200'), undefined])
+    search.mockReturnValue(new Promise(() => undefined))
+    await act(async () => { resultsSearch.setText(tab.id, '12', true); await Promise.resolve() })
+    expect([count().textContent, count().dataset.pending]).toEqual(['1 of 103K', 'true'])
+  })
+
+  it('keeps every tool in its place, disabled, while the query runs again, and the search box its focus', async () => {
+    const { results, resultClient, tab, container } = await setupToolbar()
+    const names = () => [...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))
+    const input = container.querySelector<HTMLInputElement>('.results-search input')!
+    const before = names()
+    input.focus()
+    await act(async () => { results.begin(tab.id, 'q2') })
+    expect(names()).toEqual(before)
+    const pivotTool = container.querySelector<HTMLButtonElement>('button[aria-label="Pivot Results"]')!
+    expect([pivotTool.disabled, pivotTool.title]).toEqual([true, 'Pivot Results: available once a result arrives'])
+    expect([document.activeElement === input, input.readOnly, input.disabled]).toEqual([true, true, false])
+    const set = descriptor(2, { rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
+    await act(async () => { resultClient.emit('q2', { type: 'resultSet.opened', descriptor: set }); await results.finish(tab.id, 'q2', { summary: summaryOf([set]) }) })
+    expect(names()).toEqual(before)
+    expect([document.activeElement === input, input.readOnly]).toEqual([true, false])
+  })
+
+  it('keeps Save Results to BigQuery Table in its place, disabled, while the query runs again, and only then', async () => {
+    const f = await setupToolbar()
+    const save = () => f.container.querySelector<HTMLButtonElement>('button[aria-label="Save Results to BigQuery Table"]')
+    let savable = true
+    const isEnabled = f.commands.isEnabled.bind(f.commands)
+    vi.spyOn(f.commands, 'isEnabled').mockImplementation((id, args) => id === 'bigquery.saveResultsToTable' ? savable : isEnabled(id, args))
+    await act(async () => { f.results.setView(f.tab.id, 'messages'); f.results.setView(f.tab.id, 'results') })
+    expect(save()?.disabled).toBe(false)
+    savable = false
+    await act(async () => { f.results.begin(f.tab.id, 'q2') })
+    expect(save()?.disabled).toBe(true)
+    await act(async () => { await f.results.finish(f.tab.id, 'q2', { summary: summaryOf([descriptor(2)]) }) })
+    expect(save()).toBeNull()
   })
 })

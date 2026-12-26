@@ -15,6 +15,7 @@ describe('shortcuts.json', () => {
       bindings: [
         { command: 'query.execute', key: 'ctrl+e', scope: 'global' },
         { command: 'query.execute', key: 'f5', remove: true },
+        { command: 'query.execute', key: 'f5', scope: 'queryOutput', remove: true },
         { command: 'view.zoomIn', key: 'ctrl+alt+f12', platform: 'linux' },
         { command: 'edit.toggleBookmark', key: 'mod+k mod+b', scope: 'queryEditor' }
       ],
@@ -35,7 +36,7 @@ describe('shortcuts.json', () => {
       { command: 'file.new', key: 'numpad1' },
       { command: 'file.new', key: 'f9', when: 'editorFocus' },
       { command: 'file.new', key: 'f9', platform: 'freebsd' },
-      { command: 'file.new', key: 'f9', remove: true, scope: 'global' },
+      { command: 'file.new', key: 'f9', remove: true, scope: 'futureScope' },
       { command: 'file.new', key: 'f9', remove: false }
     ]
     const { file, problems } = read(v1({ bindings: [{ command: 'file.new', key: 'f9' }, ...foreign], future: { a: 1 } }))

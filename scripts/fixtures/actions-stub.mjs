@@ -50,7 +50,7 @@ import { explorerStatics } from './explorer-tree.mjs'
  * Connections, or none left), it lists as "(Offline)" until Bring Online. With `holding` set, a SET OFFLINE without Drop All
  * Active Connections waits, as on a session that joined after the describe, until its Stop arrives.
  * Detach Database describes AppData with the same sessions and `detachFiles`; detached, it leaves Databases and the result
- * keeps its files, until AppData is put back in `databases` (as if it were attached again) and Databases is refreshed.
+ * keeps its files (with `holding` set it waits for its Stop too), until AppData is put back in `databases` (as if it were attached again) and Databases is refreshed.
  * A database's rename (D3c) reads `renameSessions` other sessions (none at first) and renames it in the listings; a name
  * another database has (ignoring case, as SQL Server's default collation does) is refused with NAME_IN_USE, as the backend's
  * preflight refuses it, so a suite cannot leave two databases of one name in the tree.
@@ -130,6 +130,8 @@ export const tablePropertiesScript = (name, token) => `USE [AppData]\r\nGO\r\nSE
 /** Installs the stub; pass it to `application.evaluate` with `actionsStubData()`. Runs in main, so it is self-contained. */
 export function installActionsStub({ ipcMain }, { statics, serverFiles }) {
   const stub = globalThis.variaStub = { calls: [], cancels: [], tables: ['Orders', 'Lines'], databases: ['AppData', 'Archive'], blocked: new Map(), catalog: false, managed: false, offline: false, holding: false, renameSessions: 0,
+    // The backend generation its connections belong to: raise it with a `varia:backend-state` that says the backend is ready again.
+    generation: 1,
     // SQL Server Agent (AG-2): one job with two steps, and the service's state as the Service Control Manager reports it.
     jobs: [{ name: 'Nightly', jobId: 'a1b2c3d4-0000-4000-8000-000000000001', created: '2026-01-02T03:04:05', enabled: true, steps: ['Extract', 'Load'] }], agentState: 'running',
     // SQL Server Agent Properties (AG-8a): msdb's settings and two jobs' history.
@@ -350,7 +352,7 @@ GO
   function loginState({ action, target, requestId }) {
     const login = loginOf(target), title = action === 'disable' ? 'Disable the login' : 'Enable the login'
     if (target.name === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server cancelled that statement.`, retryable: true } }))))
+      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server canceled that statement.`, retryable: true } }))))
     if (login) login.disabled = action === 'disable'
     return ok({ steps: [{ status: 'done', title }], messages: [], elapsedMs: 1, sessions: login?.sessions ?? 0 })
   }
@@ -410,11 +412,15 @@ GO
   }
   /** Detach: AppData leaves Databases; the result lists the files that stay on the server. */
   function detach(params) {
+    if (stub.holding) return held(params, 'Detach the database')
     stub.databases = stub.databases.filter(name => name !== params.target.name)
     stub.sessions = []
     const steps = [...params.dropConnections ? [{ status: 'done', title: 'Close existing connections' }] : [], { status: 'done', title: 'Detach the database' }]
     return ok({ steps, messages: [], elapsedMs: 1, filesKept: detachFiles })
   }
+  /** A run that waits, at its step `title`, until its Stop arrives. */
+  const held = (params, title) => new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
+    error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server canceled that statement.`, retryable: true } }))))
   /** SET OFFLINE (waiting until Stop while `holding`, without Drop All Active Connections) and SET ONLINE. */
   function databaseStateChange(params) {
     if (params.action === 'bringOnline') {
@@ -422,8 +428,7 @@ GO
       return ok({ steps: [{ status: 'done', title: 'Bring database online' }], messages: [], elapsedMs: 1 })
     }
     const title = params.dropConnections ? 'Close connections and take database offline' : 'Take database offline'
-    if (!params.dropConnections && stub.holding) return new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server cancelled that statement.`, retryable: true } }))))
+    if (!params.dropConnections && stub.holding) return held(params, title)
     stub.offline = true
     stub.sessions = []
     return ok({ steps: [{ status: 'done', title }], messages: [], elapsedMs: 1 })
@@ -481,7 +486,7 @@ GO
     const titles = ['Create the table', ...design.primaryKey.length ? ['Add the primary key'] : [], 'Set lock escalation', 'Commit']
     if (design.name === 'Taken') return ok({ steps: [], messages: [], elapsedMs: 1, error: { code: 'NAME_IN_USE', message: 'An object named Taken already exists in schema dbo.', retryable: false } })
     if (design.name === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: titles.map((title, index) => ({ status: index === 0 ? 'cancelled' : 'skipped', title })), messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the table"; SQL Server cancelled that statement. SQL Server rolled back the transaction; the table was not created.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the table"; SQL Server canceled that statement. SQL Server rolled back the transaction; the table was not created.', retryable: true } }))))
     if (design.schema === 'dbo') stub.tables = [...stub.tables, design.name]
     return ok({ steps: titles.map(title => ({ status: 'done', title })), messages: [], elapsedMs: 1 })
   }
@@ -527,7 +532,7 @@ GO
   function createCatalog({ action, requestId }) {
     const titles = ['Enable CLR integration', 'Restore the catalog database', 'Create the master key', 'Register the Integration Services assembly and startup procedure', 'Create the maintenance job']
     if (action.password === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title: titles[0] }], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'Create Catalog was stopped at "Enable CLR integration"; SQL Server cancelled that statement, so CLR integration may or may not be enabled. Nothing else changed.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'Create Catalog was stopped at "Enable CLR integration"; SQL Server canceled that statement, so CLR integration may or may not be enabled. Nothing else changed.', retryable: true } }))))
     if (action.password === 'Weak') {
       const message = 'Msg 15118: Password validation failed. The password does not meet the operating system policy requirements because it is not complex enough.'
       return ok({ steps: [{ status: 'done', title: titles[0] }, { status: 'done', title: titles[1] }, { status: 'failed', title: titles[2], message }, { status: 'skipped', title: titles[3] }, { status: 'skipped', title: titles[4] },
@@ -549,12 +554,12 @@ GO
     if (!sender.isDestroyed()) sender.send('varia:actions-progress', { requestId, step: first, percent: 40 })
     return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ messages: [], elapsedMs: 1, restored: { state: 1, userAccess: 1 },
       steps: steps.map((title, index) => ({ status: index < first ? 'done' : index === first ? 'cancelled' : 'skipped', title, ...index === first ? { progress: 40 } : {} })),
-      error: { code: 'CANCELLED', message: `The action was stopped at "${steps[first]}"; SQL Server cancelled that statement. Completed before Stop: ${steps.slice(0, first).join(', ')}.`, retryable: true } }))))
+      error: { code: 'CANCELLED', message: `The action was stopped at "${steps[first]}"; SQL Server canceled that statement. Completed before Stop: ${steps.slice(0, first).join(', ')}.`, retryable: true } }))))
   }
   /** New Database's OK: a wait until Stop for "Held" (SQL Server cancelled CREATE DATABASE), otherwise the database under Databases. */
   function createDatabase({ target, requestId }) {
     if (target.name === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title: 'Create the database' }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the database"; SQL Server cancelled that statement.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the database"; SQL Server canceled that statement.', retryable: true } }))))
     stub.databases = [...stub.databases, target.name]
     return ok({ steps: [{ status: 'done', title: 'Create the database' }], messages: [], elapsedMs: 1 })
   }
@@ -570,7 +575,7 @@ GO
     if (secrets?.password === 'Weak') return ok({ steps: [{ status: 'failed', ...steps[0], message: passwordPolicyMessage }, ...after], messages: [], elapsedMs: 1,
       error: { code: 'PASSWORD_POLICY', message: passwordPolicyMessage, retryable: true } })
     if (secrets?.password === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', ...steps[0] }, ...after], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the login"; SQL Server cancelled that statement.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the login"; SQL Server canceled that statement.', retryable: true } }))))
     const kinds = { sql: ['S', 'sql'], windows: ['U', 'windowsUser'], entra: ['E', 'externalUser'], certificate: ['C', 'certificateMapped'], asymmetricKey: ['K', 'asymmetricKeyMapped'] }
     const [type, subtype] = kinds[login.auth]
     stub.logins = [...stub.logins, { name: login.name, type, subtype,
@@ -653,7 +658,7 @@ GO
     if (params.action === 'rename') {
       if (params.newName === 'Taken') return ok({ steps: [], messages: [], elapsedMs: 1, error: { code: 'NAME_IN_USE', message: 'The name Taken is already in use in this schema.', retryable: false } })
       if (params.newName === 'Blocked') return new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title: 'Rename' }], messages: [], elapsedMs: 1,
-        error: { code: 'CANCELLED', message: 'The action was stopped at "Rename"; SQL Server cancelled that statement.', retryable: true } }))))
+        error: { code: 'CANCELLED', message: 'The action was stopped at "Rename"; SQL Server canceled that statement.', retryable: true } }))))
       stub.tables = stub.tables.map(name => name === target.name ? params.newName : name)
       return ok({ steps: [{ status: 'done', title: 'Rename' }], messages: [caution], elapsedMs: 1 })
     }
@@ -687,7 +692,7 @@ GO
     if (!folder.toLowerCase().endsWith('\\slow\\')) return answer
     return new Promise(resolve => {
       const timer = setTimeout(() => { stub.blocked.delete(requestId); resolve(answer) }, 1500)
-      stub.blocked.set(requestId, () => { clearTimeout(timer); resolve(ok({ elapsedMs: 1, error: { code: 'CANCELLED', message: 'Cancelled.', retryable: true } })) })
+      stub.blocked.set(requestId, () => { clearTimeout(timer); resolve(ok({ elapsedMs: 1, error: { code: 'CANCELLED', message: 'Canceled.', retryable: true } })) })
     })
   }
   // This UI fixture replaces the request owner, so its verified receipts are acknowledged within the same fixture.
@@ -700,7 +705,7 @@ GO
       case 'system.health': return ok({ protocolVersion: 2, runtime: 'stub', platform: process.platform, smoVersion: 'stub', sqlClientVersion: 'stub', sqliteVersion: '3.0.0' })
       case 'connections.connect': {
         const principalId = params.authentication.startsWith('entra') ? 'entra:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222' : 'sid:01020304'
-        return ok({ id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.00.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: 1,
+        return ok({ id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.00.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: stub.generation,
           targetId: context?.targetId ?? crypto.randomUUID(), principalId, authentication: { principal: { provider: 'sqlserver', authentication: params.authentication, id: principalId } } })
       }
       case 'connections.disconnect': return ok({ disconnected: true })

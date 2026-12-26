@@ -413,7 +413,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 var resumed = await session.WaitForResumeAsync().ConfigureAwait(false);
                 if (!resumed || session.IsCancelled)
                 {
-                    batcher.EnqueueLog("warning", "Varia.SsisHost", "Execution cancelled while paused at start.");
+                    batcher.EnqueueLog("warning", "Varia.SsisHost", "Execution canceled while paused at start.");
                     batcher.FlushFinal();
                     return BuildOutcome(
                         ok: false,
@@ -425,7 +425,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                         warningCount: 0,
                         droppedEvents: batcher.DroppedCount,
                         skippedIds: skippedIds,
-                        message: "Local SSIS execution was cancelled while paused at start.");
+                        message: "Local SSIS execution was canceled while paused at start.");
                 }
 
                 context.SendEvent(new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -501,6 +501,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 ref skippedIds)).ConfigureAwait(false);
 
             batcher.FlushFinal();
+            DataViewerSessionRegistry.ReportReleases(runId);
 
             var finalStatus = session.IsCancelled
                 ? "cancelled"
@@ -652,7 +653,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
 
             if (session.IsCancelled)
-                return ("cancelled", "Local SSIS execution was cancelled before start.", null, null);
+                return ("cancelled", "Local SSIS execution was canceled before start.", null, null);
 
             object targetExecutable = loadedPackage;
             IReadOnlyList<object> scopeChain = new[] { loadedPackage };
@@ -674,14 +675,14 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
             var dtsResult = InvokeExecute(targetExecutable, loadedPackage, eventsProxy);
             if (session.IsCancelled)
-                return ("cancelled", "Local SSIS execution was cancelled.", null, null);
+                return ("cancelled", "Local SSIS execution was canceled.", null, null);
 
             var variableMutations = CaptureChangedNonSensitiveVariableMutations(scopeChain, preRunSnapshot);
             var outcome = InterpretDtsExecResult(dtsResult);
             return outcome switch
             {
                 "succeeded" => ("succeeded", "Local SSIS execution succeeded.", null, variableMutations),
-                "cancelled" => ("cancelled", "Local SSIS execution was cancelled.", null, null),
+                "cancelled" => ("cancelled", "Local SSIS execution was canceled.", null, null),
                 _ => ("failed", "Local SSIS execution failed. Review errors in Build & Execution Output.", "EXECUTION_FAILED", variableMutations)
             };
         }
@@ -689,7 +690,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         {
             var inner = tie.InnerException ?? tie;
             if (inner is OperationCanceledException || session.IsCancelled)
-                return ("cancelled", "Local SSIS execution was cancelled.", null, null);
+                return ("cancelled", "Local SSIS execution was canceled.", null, null);
             return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED", null);
         }
         catch (RequestException)
@@ -698,7 +699,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
         catch (OperationCanceledException)
         {
-            return ("cancelled", "Local SSIS execution was cancelled.", null, null);
+            return ("cancelled", "Local SSIS execution was canceled.", null, null);
         }
         catch (Exception ex)
         {

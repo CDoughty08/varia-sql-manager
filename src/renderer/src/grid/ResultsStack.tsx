@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { nextFrame } from '../core/frame'
 import { observeResize } from '../core/windows'
@@ -13,7 +13,7 @@ import ResultGrid from './ResultGrid'
 import { combinedTargetCount, stackReveals } from './result-picker'
 import { visibleColumnCount } from './hidden-columns'
 import { scrollbarSize } from './scrollbar'
-import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from './stack'
+import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from './stack'
 
 export { scrollbarSize }
 
@@ -251,12 +251,31 @@ export const entryTotalBatches = (tab: Pick<TabResults, 'totalBatches' | 'multi'
 /**
  * A filtered result's filters, each its words and a Remove button, and Clear filters when there are several. Removing the
  * last one (or clearing them) removes the button that has the focus, so the focus goes first to `refocus`'s target: the
- * caption's Collapse button in the stack, the selected view tab in Tabs.
+ * caption's Collapse button in the stack, the selected view tab in Tabs. A narrow row cuts the last ones off, so the
+ * button that keyboard focus reaches scrolls into view, and the row goes back to its first filter when focus leaves it.
  */
 export function FilterChips({ tabId, entry, name, sort, refocus }: { tabId: string; entry: ResultSetEntry; name: string; sort?: GridSort; refocus(): void }) {
   const { results } = useWorkbench()
+  const filters = sort?.filters
+  // As long as the row count, for the room the filters leave it.
+  const rows = useSyncExternalStore(entry.handle.subscribe, () => filters?.length ? firstFact(rowsFact(entry.handle.getSnapshot(), sort)).length : 0)
+  const groupRef = useRef<HTMLSpanElement>(null)
+  const reveal = (button: Element | null | undefined) => {
+    const group = groupRef.current
+    // A click keeps its button under the pointer.
+    if (!group || !button?.matches(':focus-visible')) return
+    const from = group.getBoundingClientRect(), box = button.getBoundingClientRect()
+    group.scrollLeft = revealLeft(group.scrollLeft, group.clientWidth, box.left - from.left + group.scrollLeft, box.width)
+  }
+  // Removing a filter leaves the focus on the next one's button, which can be further along.
+  useLayoutEffect(() => {
+    const active = groupRef.current?.ownerDocument.activeElement
+    if (active && groupRef.current?.contains(active)) reveal(active)
+  }, [filters])
   if (!sort || sort.filters.length === 0) return null
-  return <span className="rs-filters" role="group" aria-label={`Filters of ${name}`}>
+  const places = sort.filters.length + (sort.filters.length > 1 ? 1 : 0)
+  return <span ref={groupRef} className="rs-filters" role="group" aria-label={`Filters of ${name}`} style={{ '--rs-filter-places': places, '--rs-rows-length': rows } as CSSProperties}
+    onFocus={event => reveal(event.target)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.scrollLeft = 0 }}>
     {sort.filters.map((item, at) => <span key={at} className="rs-filter" title={item.label}>
       <Icon name="filter" /><span className="rs-filter-text">{item.label}</span>
       <button type="button" className="icon-button rs-filter-remove" aria-label={`Remove filter ${item.label}`} title="Remove filter" onClick={() => { if (at === sort.filters.length - 1) refocus(); results.removeFilter(tabId, entry.key, at) }}><Icon name="close" /></button>
@@ -300,6 +319,19 @@ export function PivotMark({ tabId, entry, name, ordinal, source, stale, running,
   </>
 }
 
+const firstFact = (text: string): string => text.split(' · ', 1)[0]
+
+/** A result's facts, its rows first, after a named result's `number`. One without room for the whole of it is not drawn: the
+ *  last first, and the number before the rows. The tooltip has them all, with those drawn elsewhere in the row (`also`).
+ *  Rows change while the set streams; the grid's own label announces its counts. */
+export function ResultFacts({ className, number, facts, also = [] }: { className: string; number?: string; facts: readonly string[]; also?: readonly string[] }) {
+  const lead = number ? `${number} · ` : '', text = facts.join(' · ')
+  return <span className={`result-facts ${className}`} title={[lead + text, ...also].join(' · ')} aria-live="off">
+    {lead && <span className="result-number" style={{ '--rs-lead-length': lead.length + firstFact(text).length } as CSSProperties}>{lead}</span>}
+    {text.split(' · ').map((fact, index) => <span key={index}>{index ? ` · ${fact}` : fact}</span>)}
+  </span>
+}
+
 /**
  * A set's caption: Collapse, its name, rows (counting while they stream) and columns, the batch it came from, Save
  * Results As for it and, in a stack that closes results (`onClose`), its close button, which is disabled while the query
@@ -330,9 +362,11 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
   // A named result's buttons are named with its number too, so a screen reader tells two of one name apart.
   const spoken = number ? `${name}, ${number}` : name
   // A named result's number leads its facts, so two results of one name are told apart.
-  const facts = [...number ? [number] : [], rowsFact(snapshot, sort, cached), `${formatCount(columns)} ${plural(columns, 'column')}`]
+  const facts = [rowsFact(snapshot, sort, cached), `${formatCount(columns)} ${plural(columns, 'column')}`]
   if (descriptor.kind === 'executionPlan') facts.push('execution plan')
   const batch = batchText(descriptor.batchNumber, descriptor.iteration, totalBatches)
+  // As a result tab's: what the caption shows is cut or left out for want of room.
+  const tip = [number || named ? name : '', number, batch].filter(Boolean).join(' · ')
   const held = snapshot.state !== 'lost' && snapshot.state !== 'released'
   const save = (event: MouseEvent<HTMLButtonElement>) => {
     void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar')
@@ -342,17 +376,18 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
   const refocus = useCallback(() => toggleRef.current?.focus(), [])
   return <div className="rs-caption">
     <button ref={toggleRef} type="button" className="rs-caption-toggle" data-caption-entry={entry.key} aria-expanded={!collapsed} data-named={named || undefined}
-      {...number ? { title: `${name} · ${number}`, 'aria-label': spoken } : named ? { title: name } : {}} onClick={() => onToggle(entry.key)}>
+      title={tip || undefined} aria-label={number ? spoken : undefined} onClick={() => onToggle(entry.key)}>
       <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
       {targetIndex >= 0 && <span className="rs-server-dot" data-target-color={targetIndex % 6} aria-hidden="true" />}
       {descriptor.kind === 'combined' && <Icon name="layers" />}
       <span className="rs-caption-name">{name}</span>
     </button>
     {target && <EnvironmentTag environment={normalizedEnv} place="list" about={target.label} />}
-    {/* Rows change while the set streams; the grid's own label announces its counts. */}
-    <span className="rs-caption-facts" aria-live="off">{facts.join(' · ')}</span>
-    <FilterChips tabId={tabId} entry={entry} name={spoken} sort={sort} refocus={refocus} />
-    {batch && <span className="rs-caption-batch">{batch}</span>}
+    <span className="result-about">
+      <ResultFacts className="rs-caption-facts" number={number} facts={facts} also={batch ? [batch] : []} />
+      <FilterChips tabId={tabId} entry={entry} name={spoken} sort={sort} refocus={refocus} />
+      {batch && <ResultFacts className="rs-caption-batch" facts={[batch]} />}
+    </span>
     {pivotOf !== undefined && <PivotMark tabId={tabId} entry={entry} name={name} ordinal={pivotOf} source={pivotSource ?? entryNumber({ number: pivotOf })} stale={!!stale} running={running} refocus={refocus} />}
     {held && <button type="button" className="icon-button rs-caption-save" aria-label={`Save ${spoken} As…`} title={`Save ${spoken} As…`} onClick={save}><Icon name="save-as" /></button>}
     {/* A Table closes its group, its Pivot with it; a comparison made from it stays. There is no undo. */}

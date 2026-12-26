@@ -127,7 +127,7 @@ async function readmitAuthenticatedCredential(prepared: PreparedRequest, referen
   } catch { /* Keep the rejection when storage proof is unavailable. */ }
   return false
 }
-const requireNotCancelled = (signal?: AbortSignal) => { if (signal?.aborted) throw new BackendError('CANCELLED', 'The connection request was cancelled.') }
+const requireNotCancelled = (signal?: AbortSignal) => { if (signal?.aborted) throw new BackendError('CANCELLED', 'The connection request was canceled.') }
 async function acquire(store: object, binding: string, signal?: AbortSignal): Promise<() => void> {
   requireNotCancelled(signal)
   const count = pending.get(store) ?? 0
@@ -154,7 +154,7 @@ async function acquire(store: object, binding: string, signal?: AbortSignal): Pr
       done = true
       decrement()
       signal?.removeEventListener('abort', abort)
-      reject(new BackendError('CANCELLED', 'The connection request was cancelled.'))
+      reject(new BackendError('CANCELLED', 'The connection request was canceled.'))
     }
     if (!previous) grant()
     else {

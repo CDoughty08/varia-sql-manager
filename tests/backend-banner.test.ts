@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import BackendBanner from '../src/renderer/src/BackendBanner'
+import BackendBanner, { type BackendBannerProps } from '../src/renderer/src/BackendBanner'
 import QuerySizeWarning, { useQuerySizeWarning } from '../src/renderer/src/QuerySizeWarning'
 import { measureQueryLengths } from '../src/renderer/src/editor/size-warning'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -12,7 +12,9 @@ import { ConnectionService } from '../src/renderer/src/services/connections'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { contextRecord } from '../src/shared/commands/context-keys'
-import { backendApi, readyBackend } from './fixtures/workbench'
+import { focusFirst } from '../src/renderer/src/core/focus'
+import { focusDocumentAfter } from '../src/renderer/src/kit/focus-lost'
+import { backendApi, connectionInfo, readyBackend } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -43,6 +45,14 @@ describe('BackendBanner single-crash Copy details', () => {
     expect(host.querySelector('span.backend-status')).not.toBeNull()
     expect(host.querySelector('button.backend-status')).toBeNull()
     expect(document.body.querySelector('.backend-banner')).toBeNull()
+    // Beside the active query's own state it is only its dot, and no green light next to a query that is not connected.
+    const dot = async (props: BackendBannerProps) => {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BackendBanner, props) })) })
+      return [host.querySelector('.status-dot')!.className, host.querySelector('.visually-hidden')?.textContent]
+    }
+    expect(await dot({ compact: true })).toEqual(['status-dot online', 'Ready'])
+    expect(await dot({ compact: true, idle: true })).toEqual(['status-dot', 'Ready'])
+    expect(await dot({})).toEqual(['status-dot online', undefined])
 
     // Manual restart with a lost connection shows Reconnect/Dismiss in the portaled popover, never Copy details.
     await act(async () => {
@@ -69,6 +79,87 @@ describe('BackendBanner single-crash Copy details', () => {
     await act(async () => { copyButton!.click() })
     expect(writeClipboardText).toHaveBeenCalledWith(crashDetails)
     expect([...popover!.querySelectorAll('button')].some(btn => btn.textContent === 'Copied')).toBe(true)
+  })
+
+  it('gets out of the way once every connection is back, keeps its chip, and gives up the focus with its buttons', async () => {
+    const host = document.createElement('div'), editor = document.createElement('textarea')
+    document.body.append(host, editor)
+    const api = backendApi(readyBackend(1)), connections = new ConnectionService(), backend = new BackendStateService(api, connections)
+    let reconnectable = true
+    const contextListeners = new Set<() => void>()
+    const commands = new CommandService({ state: () => contextRecord('win32', { hasReconnectableConnection: true, hasLostConnection: reconnectable, backendReady: true }), modalOpen: () => false })
+    const reconnectAll = vi.fn(), reconnect = vi.fn()
+    commands.register('connection.reconnectAll', { run: reconnectAll })
+    commands.register('connection.reconnect', { run: reconnect })
+    const workbench = { backend, commands, context: { subscribe: (listener: () => void) => { contextListeners.add(listener); return () => { contextListeners.delete(listener) } } } } as unknown as Workbench
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); backend.dispose(); commands.dispose(); connections.dispose(); host.remove(); editor.remove() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BackendBanner, { onFocusLost: () => { editor.focus() } }) })) })
+    const popover = () => document.body.querySelector<HTMLElement>('.backend-banner'), chip = () => host.querySelector<HTMLButtonElement>('button.backend-status')
+    const button = (name: string) => [...popover()!.querySelectorAll('button')].find(item => item.textContent === name)!
+    const press = (name: string) => act(async () => { button(name).focus(); button(name).click() })
+    const options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    await act(async () => {
+      connections.add(connectionInfo('server-a', 1), options)
+      api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 }, details: 'boom' })
+      api.push(readyBackend(2))
+    })
+    await press('Reconnect All')
+    expect(reconnectAll).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(editor)
+    expect(popover()).not.toBeNull()
+    // Reconnect… asks that the focus stay out of Object Explorer, and gives it up as it goes while its server connects.
+    await press('Reconnect…')
+    expect(reconnect.mock.calls[0]?.[0]).toMatchObject({ keepFocus: true })
+    await act(async () => { reconnectable = false; for (const listener of contextListeners) listener() })
+    expect([!!popover(), button('Reconnect…'), document.activeElement]).toEqual([true, undefined, editor])
+    // A button still focused as the last connection comes back does not leave the focus on the page.
+    act(() => { button('Copy details').focus() })
+    await act(async () => { connections.replace('server-a', connectionInfo('server-a2', 2), options) })
+    expect(popover()).toBeNull()
+    expect(document.activeElement).toBe(editor)
+    expect(chip()?.getAttribute('data-has-notice')).toBe('true')
+    // The report stays behind the chip until it is dismissed.
+    await act(async () => { chip()!.click() })
+    expect(popover()?.textContent).toContain('This connection no longer needs reconnecting.')
+    // The notice's icon stands where the dot was, not beside it, so the text and the segments after it do not move.
+    expect([!!chip()!.querySelector('.backend-status-notice-icon'), !!chip()!.querySelector('.status-dot')]).toEqual([true, false])
+    await press('Dismiss')
+    expect([popover(), chip()]).toEqual([null, null])
+    expect(document.activeElement).toBe(editor)
+    // The dot shows the notice's severity.
+    await act(async () => { api.push({ status: 'unresponsive', generation: 2, silentMs: 15_000 }) })
+    expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['warning', 'status-dot warning'])
+    // Another state's notice is another one: a focus on this one's button does not pass to a button that does something else.
+    act(() => { button('Restart now').focus() })
+    await act(async () => { api.push({ status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }) })
+    expect([document.activeElement, !!button('Restart SQL Backend')]).toEqual([editor, true])
+    expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['error', 'status-dot error'])
+  })
+
+  it('gives the focus back when the page in front takes none of its own, as Query Store', async () => {
+    const layer = document.createElement('div'), banner = document.body.appendChild(document.createElement('button'))
+    layer.innerHTML = '<button id="first"></button><div class="dv-tab" tabindex="0"><span data-tab-id="store"></span></div><button hidden style="display: none"></button><button id="row"></button><textarea></textarea>'
+    document.body.append(layer)
+    cleanups.push(() => { layer.remove(); banner.remove() })
+    const tab = layer.querySelector<HTMLElement>('.dv-tab')!, row = layer.querySelector<HTMLElement>('#row')!, editor = layer.querySelector('textarea')!
+    const lose = async (remembered?: HTMLElement, focusActive = () => {}) => {
+      banner.focus()
+      focusDocumentAfter(() => layer, { getSnapshot: () => ({ activeId: 'store' }) as never, focusActive }, () => remembered)
+      await vi.waitFor(() => expect(document.activeElement).not.toBe(banner))
+      return document.activeElement
+    }
+    expect(await lose()).toBe(tab)
+    expect(await lose(row)).toBe(row)
+    // What was focused before is gone, or hidden.
+    expect(await lose(document.createElement('button'))).toBe(tab)
+    expect(await lose(row, () => editor.focus())).toBe(editor)
+    // A candidate that takes no focus is passed over, whatever had the focus before.
+    banner.focus()
+    const span = layer.querySelector<HTMLElement>('span')!
+    span.focus = () => {}
+    expect(focusFirst([span, row])).toBe(true)
+    expect(document.activeElement).toBe(row)
   })
 })
 

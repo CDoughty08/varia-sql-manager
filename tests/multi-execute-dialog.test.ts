@@ -441,6 +441,9 @@ describe('MultiExecuteDialog', () => {
     expect(rows[2]!.textContent).toContain('lower bound')
     expect(form().querySelector('.multi-exec-cost-summary')?.textContent).toContain('Total: 21.00 GiB')
     expect(form().querySelector('.multi-exec-cost-summary')?.textContent).toContain('on demand')
+    // The total and what is over a limit stay in view: neither is in the part that scrolls.
+    expect(form().querySelector('.multi-exec-scroll .multi-exec-cost-summary')).toBeNull()
+    expect(document.getElementById(form().getAttribute('aria-describedby')!)?.textContent).toBe('1 project over maximum bytes billed')
 
     // Verify cancellation on unmount while dry runs are in flight.
     unmount()
@@ -830,6 +833,8 @@ describe('MultiExecuteDialog', () => {
     version++
     await act(async () => { themeListeners.forEach(fn => fn()) })
     expect(dot().style.backgroundColor).toBe('rgb(180, 40, 50)')
+    // A server without a color has a neutral mark, not none.
+    expect([...document.body.querySelectorAll<HTMLElement>('.multi-exec-target-dot')].map(mark => mark.style.backgroundColor)).toEqual(['rgb(180, 40, 50)', 'var(--varia-connection-default)'])
   })
 
   it('R7 #2: MultiExecuteDialog defers mounting and focus capture while BigQueryCostPrompt has a pending single or multi prompt', async () => {
@@ -983,7 +988,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       kind: 'multi',
       prices: true,
       totalBytes: 30 * GiB,
-      totalProjectCount: 3,
+      run: { projects: 3, estimated: 3, bytes: 32 * GiB },
       projects: [
         { connectionId: 'c1', label: 'prod-bq', dataset: 'sales', environment: 'Production', prompt: { kind: 'threshold', bytes: 20 * GiB }, thresholdBytes: 10 * GiB, ownThreshold: true, cap: 15 * GiB },
         { connectionId: 'c2', label: 'stage-bq', prompt: { kind: 'threshold', bytes: 10 * GiB }, thresholdBytes: 5 * GiB }
@@ -996,7 +1001,9 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(text.rows[0]!.exceedsCap).toBe(true)
     expect(text.rows[0]!.capText).toContain('15.00 GiB')
     expect(text.rows[0]!.detail).toContain('connection threshold (10.00 GiB)')
-    expect(text.totalText).toContain('2 of 3 BigQuery projects flagged')
+    expect(text.totalText).toMatch(/^All 3 BigQuery projects \(2 flagged\): 32\.00 GiB/)
+    expect(multiCostPromptText({ kind: 'multi', prices: true, totalBytes: 10 * GiB, run: { projects: 3, estimated: 2, bytes: 11 * GiB }, projects: [{ connectionId: 'c2', label: 'stage-bq', prompt: { kind: 'threshold', bytes: 10 * GiB }, thresholdBytes: 5 * GiB }] }).totalText)
+      .toMatch(/^2 of 3 BigQuery projects estimated \(1 flagged\): 11\.00 GiB/)
     expect(text.optOut).toBe("Don't ask again for these 2 projects")
   })
 
@@ -1580,7 +1587,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
         }],
         prices: true,
         totalBytes: 25 * GiB,
-        totalProjectCount: 1
+        run: { projects: 1, estimated: 1, bytes: 25 * GiB }
       })
     })
 

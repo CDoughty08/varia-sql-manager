@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   SSIS_TARGET_LOCAL_WINDOWS_ID,
+  portabilityForTarget,
   portabilityTierLabel,
   portabilityTierShortLabel,
+  type SsisEffectivePortabilityFinding,
   type SsisExecutionTargetsSnapshot,
   type SsisPortabilityFinding,
   type SsisPortabilityRemediation,
@@ -16,6 +18,10 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
+import { isBackdropPress } from '../kit/backdrop'
+import ModalPortal from '../kit/ModalPortal'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
 
@@ -40,10 +46,7 @@ export interface PortabilityDrawerProps {
 
 type TierFilter = 'all' | SsisPortabilityTier
 
-interface EffectivePortabilityFinding {
-  readonly finding: SsisPortabilityFinding
-  readonly effectiveTier: SsisPortabilityTier
-}
+const noFindings: readonly SsisEffectivePortabilityFinding[] = []
 
 function tierToneClass(tier: SsisPortabilityTier): string {
   switch (tier) {
@@ -173,47 +176,8 @@ export default function PortabilityDrawer({
     return undefined
   }, [modalOpen])
 
-  const effectiveFindings = useMemo<readonly EffectivePortabilityFinding[]>(() => {
-    if (!report) return []
-    const blockerIds = new Set<string>(report.targetVerdict?.blockers.map(b => b.id) ?? [])
-    const byId = new Map<string, EffectivePortabilityFinding>()
-    if (report.targetVerdict) {
-      for (const f of report.targetVerdict.blockers) {
-        byId.set(f.id, { finding: f, effectiveTier: 'missingDependency' })
-      }
-      for (const f of report.targetVerdict.warnings) {
-        if (!byId.has(f.id)) byId.set(f.id, { finding: f, effectiveTier: f.tier })
-      }
-      for (const f of report.targetVerdict.infoNotes) {
-        if (!byId.has(f.id)) byId.set(f.id, { finding: f, effectiveTier: f.tier })
-      }
-    }
-    for (const f of report.findings) {
-      if (!byId.has(f.id)) {
-        byId.set(f.id, {
-          finding: f,
-          effectiveTier: blockerIds.has(f.id) ? 'missingDependency' : f.tier
-        })
-      }
-    }
-    return [...byId.values()]
-  }, [report])
-
-  const findingTierCounts = useMemo(() => {
-    let blockers = 0
-    let windows = 0
-    let translated = 0
-    let native = 0
-    for (const item of effectiveFindings) {
-      switch (item.effectiveTier) {
-        case 'missingDependency': blockers++; break
-        case 'windowsRequired': windows++; break
-        case 'translatedCrossPlatform': translated++; break
-        case 'nativeCrossPlatform': native++; break
-      }
-    }
-    return { all: effectiveFindings.length, blockers, windows, translated, native }
-  }, [effectiveFindings])
+  const targetPortability = useMemo(() => report ? portabilityForTarget(report) : null, [report])
+  const effectiveFindings = targetPortability?.findings ?? noFindings
 
   const categories = useMemo(() => {
     const set = new Set<string>()
@@ -424,15 +388,15 @@ export default function PortabilityDrawer({
 
       {loading && !report && <div className="ssis-port-empty" role="status">
         <Icon name="loading" spin />
-        <span>Analyzing tasks, connections, expressions, and script binaries...</span>
+        <span>Analyzing tasks, connections, expressions, and script binaries…</span>
       </div>}
 
-      {report && summary && <>
+      {report && summary && targetPortability && <>
         <div className="ssis-port-summary-strip">
           <div className="ssis-port-overall-row">
-            <span className={`ssis-port-tier-pill ${tierToneClass(report.overallTier)}`}>
-              <Icon name={tierIcon(report.overallTier)} />
-              <span>{portabilityTierLabel(report.overallTier)}</span>
+            <span className={`ssis-port-tier-pill ${tierToneClass(targetPortability.tier)}`}>
+              <Icon name={tierIcon(targetPortability.tier)} />
+              <span>{portabilityTierLabel(targetPortability.tier)}</span>
             </span>
             <span
               className={`ssis-port-hybrid-pill ${summary.hybridEligible ? 'is-eligible' : 'is-blocked'}`}
@@ -460,7 +424,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('all')}
             >
               <span>All</span>
-              <strong>{findingTierCounts.all}</strong>
+              <strong>{effectiveFindings.length}</strong>
             </button>
             <button
               type="button"
@@ -470,7 +434,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('missingDependency')}
             >
               <span>Blockers</span>
-              <strong>{findingTierCounts.blockers}</strong>
+              <strong>{targetPortability.counts.missingDependency}</strong>
             </button>
             <button
               type="button"
@@ -480,7 +444,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('windowsRequired')}
             >
               <span>Windows</span>
-              <strong>{findingTierCounts.windows}</strong>
+              <strong>{targetPortability.counts.windowsRequired}</strong>
             </button>
             <button
               type="button"
@@ -490,7 +454,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('translatedCrossPlatform')}
             >
               <span>Translated</span>
-              <strong>{findingTierCounts.translated}</strong>
+              <strong>{targetPortability.counts.translatedCrossPlatform}</strong>
             </button>
             <button
               type="button"
@@ -500,7 +464,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('nativeCrossPlatform')}
             >
               <span>Native</span>
-              <strong>{findingTierCounts.native}</strong>
+              <strong>{targetPortability.counts.nativeCrossPlatform}</strong>
             </button>
           </div>
         </div>
@@ -542,17 +506,7 @@ export default function PortabilityDrawer({
         </div>}
 
         <div className="ssis-port-filters">
-          <label className="ssis-port-search-wrap">
-            <Icon name="search" />
-            <input
-              type="search"
-              className="ssis-port-search-input"
-              placeholder="Filter rule, node, or component..."
-              aria-label="Filter portability findings"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-          </label>
+          <SearchField className="ssis-port-search" label="Filter portability findings" placeholder="Filter rule, node, or component…" value={searchQuery} onChange={setSearchQuery} />
           <select
             className="ssis-port-category-select"
             aria-label="Filter by portability category"
@@ -627,7 +581,7 @@ export default function PortabilityDrawer({
                   onClick={() => handleRemediationClick(rem, finding)}
                 >
                   <Icon name={isMigratingThis ? 'loading' : 'ssis-script'} spin={isMigratingThis} />
-                  <span>{isMigratingThis ? 'Analyzing C#...' : rem.label}</span>
+                  <span>{isMigratingThis ? 'Analyzing C#…' : rem.label}</span>
                 </button>}
 
                 {canSwitch && rem && <button
@@ -657,10 +611,10 @@ export default function PortabilityDrawer({
       </>}
     </aside>
 
-    {migrationPreview && <div
+    {migrationPreview && <ModalPortal><div
       className="ssis-port-migration-backdrop"
       role="presentation"
-      onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
+      onClick={e => { if (isBackdropPress(e) && !migrationApplying) setMigrationPreview(null) }}
     >
       <div
         ref={migrationModalRef}
@@ -745,11 +699,11 @@ export default function PortabilityDrawer({
                 type="button"
                 role="tab"
                 aria-selected={idx === migrationFileIdx}
-                className={`ssis-port-mig-file-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
+                className={`ssis-sub-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
                 onClick={() => setMigrationFileIdx(idx)}
               >
                 <Icon name="file-code" />
-                <span>{file.relativePath}</span>
+                <TabLabel text={file.relativePath} />
                 {file.changed && <span className="ssis-port-mig-changed-dot" title="Modified by Roslyn migrator" />}
               </button>
             ))}
@@ -778,15 +732,6 @@ export default function PortabilityDrawer({
           <div className="ssis-port-mig-ftr-actions">
             <button
               type="button"
-              className="ui-button"
-              data-control-variant="secondary"
-              disabled={migrationApplying}
-              onClick={() => setMigrationPreview(null)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
               className="ui-button primary"
               disabled={migrationApplying || !migrationPreview.canMigrate || !workspaceTrusted || !onApplyTierBMigration}
               title={applyDisabledReason}
@@ -794,11 +739,20 @@ export default function PortabilityDrawer({
               onClick={() => { void handleApplyMigration() }}
             >
               <Icon name={migrationApplying ? 'loading' : workspaceTrusted ? 'check' : 'lock'} spin={migrationApplying} />
-              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
+              <span>{migrationApplying ? 'Applying Migration…' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Folder to Apply'}</span>
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={migrationApplying}
+              onClick={() => setMigrationPreview(null)}
+            >
+              Cancel
             </button>
           </div>
         </div>
       </div>
-    </div>}
+    </div></ModalPortal>}
   </>
 }

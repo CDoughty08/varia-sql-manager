@@ -972,21 +972,22 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
 
     private static readonly Dictionary<string, string> StateLabels = new(StringComparer.Ordinal)
     {
-        ["running"] = "Running", ["pending"] = "Pending", ["done"] = "Done", ["failed"] = "Failed", ["cancelled"] = "Cancelled"
+        ["running"] = "Running", ["pending"] = "Pending", ["done"] = "Done", ["failed"] = "Failed", ["cancelled"] = "Canceled"
     };
     private static readonly Dictionary<string, string> TypeLabels = new(StringComparer.Ordinal)
     {
         ["query"] = "Query", ["load"] = "Load", ["extract"] = "Extract", ["copy"] = "Copy", ["other"] = "Other"
     };
 
-    /// <summary>One row in the catalogue's column order (jobHistoryColumns).</summary>
+    /// <summary>One row in the catalogue's column order (jobHistoryColumns). What a job does not have (a load's statement, a
+    /// pending job's duration) is an empty cell, not a database NULL.</summary>
     internal static LiveRow Row(HistoryJob job, long now, bool mine, bool prices, string prefix, string? parent)
     {
         var duration = BigQueryJobHistory.DurationOf(job, now);
         LiveCell Bytes(long? value) => value is { } bytes ? new LiveCell(bytes, BigQueryCost.Bytes(bytes)) : LiveCell.Null;
         LiveCell Time(long? value) => value is { } ms ? new LiveCell(ms, BigQueryCost.SlotTime(ms)) : LiveCell.Null;
         var hidden = job.Hidden && !mine;
-        return new LiveRow([
+        LiveCell[] shown = [
             LiveCell.Of(StateLabels[job.State]),
             LiveCell.Of(prefix + job.Id),
             LiveCell.Of(TypeLabels[job.Type]),
@@ -1003,7 +1004,10 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             LiveCell.Of(job.Varia ? "Varia" : null),
             LiveCell.Of(job.Destination),
             LiveCell.Of(job.ErrorMessage is null ? null : (job.ErrorReason is null ? "" : job.ErrorReason + ": ") + job.ErrorMessage),
-            LiveCell.Of(hidden ? "Details hidden by BigQuery" : job.Sql),
+            LiveCell.Of(hidden ? "Details hidden by BigQuery" : job.Sql)
+        ];
+        return new LiveRow([
+            .. shown.Select(cell => cell.IsNull ? LiveCell.Blank : cell),
             LiveCell.Of(job.Id),
             LiveCell.Of(parent),
             LiveCell.Bit(mine),

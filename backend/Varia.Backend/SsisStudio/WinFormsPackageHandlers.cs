@@ -72,6 +72,7 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
+        var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var doc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
         var xml = SsisXml.WriteCanonical(doc);
         var hasDeclaredProt = WinFormsProtectionInspector.TryReadDeclaredProtectionLevel(doc, out var declaredProt);
@@ -105,7 +106,8 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
                     PackageName: Path.GetFileNameWithoutExtension(resolvedPkg),
                     ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
                     CleanGitMode: false,
-                    PackageXml: xml));
+                    PackageXml: xml,
+                    FileSha256: fileSha256));
             }
 
             var parsedUserKey = DtsxSerializer.Parse(xml);
@@ -115,7 +117,8 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
                 PackageName: parsedUserKey.ObjectName,
                 ProtectionLevel: effectiveUserKeyProt.ToString(),
                 CleanGitMode: !hasDesignTimeUserKey,
-                PackageXml: xml));
+                PackageXml: xml,
+                FileSha256: fileSha256));
         }
 
         if (SsisProjectInspector.HasEncryptedXml(doc) || (hasDeclaredProt && SsisProjectInspector.RequiresPassword(declaredProt)))
@@ -151,7 +154,8 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             PackageName: parsed.ObjectName,
             ProtectionLevel: parsed.ProtectionLevel.ToString(),
             CleanGitMode: !hasDesignTime,
-            PackageXml: xml);
+            PackageXml: xml,
+            FileSha256: fileSha256);
         return Task.FromResult<object>(result);
     }
 }
@@ -191,6 +195,7 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
         using var fileLock = await state.AcquireFileLockAsync(resolvedPkg, token).ConfigureAwait(false);
+        PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
         // 1. Inspect existing on-disk package to enforce fail-closed encryption invariants BEFORE accepting edits.
         var existingDoc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
@@ -246,7 +251,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
                 return new SsisStudioApplyPackageXmlResult(
                     Saved: true,
                     ExecutableCount: 0,
-                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString());
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
+                    FileSha256: SsisFileRevisions.HashText(preservedAllXml));
             }
 
             if (incomingRootEncrypted && !incomingIsRootDpapi)
@@ -263,7 +269,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
                 return new SsisStudioApplyPackageXmlResult(
                     Saved: true,
                     ExecutableCount: 0,
-                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString());
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
+                    FileSha256: SsisFileRevisions.HashText(upgradedAllXml));
             }
 
             if (hasIncomingProt && incomingProt is not (SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey))
@@ -299,7 +306,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
             return new SsisStudioApplyPackageXmlResult(
                 Saved: true,
                 ExecutableCount: execCountUk,
-                ProtectionLevel: resultProt.ToString());
+                ProtectionLevel: resultProt.ToString(),
+                FileSha256: SsisFileRevisions.HashText(preservedUserKeyXml));
         }
 
         string? effectivePassword = null;
@@ -377,7 +385,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         return new SsisStudioApplyPackageXmlResult(
             Saved: true,
             ExecutableCount: parsed.Executables.Count,
-            ProtectionLevel: effectiveProtectionLevel.ToString());
+            ProtectionLevel: effectiveProtectionLevel.ToString(),
+            FileSha256: SsisFileRevisions.HashText(canonicalXml));
     }
 
     private static string DecodeBoundedGzipBase64(string base64)

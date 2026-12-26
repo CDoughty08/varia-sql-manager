@@ -1,7 +1,7 @@
 // Compact Calm Pro first-drop modal for Data Flow Script Component insertion.
 // Prompts for Pipeline Role (Source / Transformation / Destination), Component Name, and Execution Tier
 // before adding the component to the Data Flow canvas.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   defaultTierATargetFramework,
   defaultTierBDisplayName,
@@ -9,8 +9,10 @@ import {
   type SsisScriptTier
 } from '../../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
+import { isBackdropPress } from '../../kit/backdrop'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import Segmented from '../../kit/Segmented'
 import { closesDialogWindow, DialogHeading } from '../../popouts/DialogWindow'
 import { trapFocus } from '../../trap-focus'
 import { isValidSsisObjectName } from '../canvas/ControlFlowGraph'
@@ -70,6 +72,7 @@ export default function SelectScriptComponentTypeModal({
   const [returnFocus] = useState(focusToReturn)
   const [role, setRole] = useState<SsisScriptComponentRole>(initialRole)
   const [name, setName] = useState(defaultName)
+  const tierId = useId()
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [nameError, setNameError] = useState('')
   const nameInputRef = useRef<HTMLInputElement | null>(null)
@@ -104,7 +107,7 @@ export default function SelectScriptComponentTypeModal({
   return <div
     className="modal-backdrop ssis-editor-backdrop"
     onMouseDown={event => {
-      if (event.target === event.currentTarget) close()
+      if (isBackdropPress(event)) close()
     }}
   >
     <div
@@ -191,26 +194,10 @@ export default function SelectScriptComponentTypeModal({
 
             <div className="ssis-ed-field">
               <span className="ssis-ed-label">Execution Tier</span>
-              <div className="ssis-script-ed-tier-switch" role="radiogroup" aria-label="Execution Tier">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={tier === 'tierA'}
-                  className={`ssis-script-ed-tier-btn${tier === 'tierA' ? ' is-active' : ''}`}
-                  onClick={() => setTier('tierA')}
-                >
-                  Tier A · {defaultTierATargetFramework}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={tier === 'tierB'}
-                  className={`ssis-script-ed-tier-btn${tier === 'tierB' ? ' is-active' : ''}`}
-                  onClick={() => setTier('tierB')}
-                >
-                  Tier B · {defaultTierBDisplayName}
-                </button>
-              </div>
+              <Segmented id={tierId} label="Execution Tier" value={tier} onChange={next => setTier(next as SsisScriptTier)} segments={[
+                { value: 'tierA', label: `Tier A · ${defaultTierATargetFramework}` },
+                { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName}` }
+              ]} />
             </div>
           </div>
 
@@ -223,15 +210,15 @@ export default function SelectScriptComponentTypeModal({
 
       <div className="ssis-ed-footer">
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={close}>
-          Cancel
-        </button>
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => submit(false)}>
           Insert on Canvas
         </button>
         <button type="button" className="ui-button primary" onClick={() => submit(true)}>
           <Icon name="ssis-script" />
           <span>Create &amp; Configure…</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={close}>
+          Cancel
         </button>
       </div>
     </div>

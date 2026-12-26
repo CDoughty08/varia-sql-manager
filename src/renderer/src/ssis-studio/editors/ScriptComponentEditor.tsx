@@ -2,7 +2,7 @@
 // Fixed-height 5-tab editor: Script & Role (with safety lock when paths connected or externalized),
 // Input Columns (hidden for Source), Inputs & Outputs (Sync/Async + output column grid),
 // Connections (this.Connections.<Name>), and References (NuGet + Verify + Shared Libraries).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type {
   SsisDataFlowColumnDto,
@@ -36,6 +36,8 @@ import {
 import Icon from '../../Icon'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import Segmented from '../../kit/Segmented'
+import TabLabel from '../../kit/TabLabel'
 
 export interface ScriptComponentEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -97,6 +99,7 @@ export default function ScriptComponentEditor({
   // Live backend inspection state
   const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
   const [inspectLoading, setInspectLoading] = useState(false)
+  const tierId = useId()
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
@@ -157,6 +160,7 @@ export default function ScriptComponentEditor({
   }, [refreshInspection])
 
   const isExternalized = Boolean(inspected?.externalized)
+  const tierLock = isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined
   const isLinked = Boolean(inspected?.isLinked)
   const isVisualBasic = config.language.trim().toLowerCase() === 'visualbasic'
   const roleLocked = hasConnectedPaths || isExternalized
@@ -565,54 +569,54 @@ export default function ScriptComponentEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'script'}
-        className={`ssis-ed-tab${tab === 'script' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('script')}
       >
         <Icon name="ssis-script" />
-        <span>Script &amp; Role</span>
+        <TabLabel text="Script & Role" />
       </button>
       {config.role !== 'Source' && <button
         type="button"
         role="tab"
         aria-selected={tab === 'inputColumns'}
-        className={`ssis-ed-tab${tab === 'inputColumns' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('inputColumns')}
       >
         <Icon name="list-flat" />
-        <span>Input Columns</span>
+        <TabLabel text="Input Columns" />
         <span className="ssis-ed-badge">{config.inputColumns.length} / {allUpstreamRows.length}</span>
       </button>}
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'io'}
-        className={`ssis-ed-tab${tab === 'io' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('io')}
       >
         <Icon name="ssis-dataflow" />
-        <span>Inputs &amp; Outputs</span>
+        <TabLabel text="Inputs & Outputs" />
         {totalOutColCount > 0 && <span className="ssis-ed-badge">{totalOutColCount}</span>}
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'connections'}
-        className={`ssis-ed-tab${tab === 'connections' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('connections')}
       >
         <Icon name="database" />
-        <span>Connections</span>
+        <TabLabel text="Connections" />
         {config.connections.length > 0 && <span className="ssis-ed-badge">{config.connections.length}</span>}
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'references'}
-        className={`ssis-ed-tab${tab === 'references' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('references')}
       >
         <Icon name="package" />
-        <span>References</span>
+        <TabLabel text="References" />
         {totalRefCount > 0 && <span className="ssis-ed-badge">{totalRefCount}</span>}
       </button>
     </div>
@@ -735,35 +739,10 @@ export default function ScriptComponentEditor({
 
           <div className="ssis-ed-field">
             <span className="ssis-ed-label">Execution Tier</span>
-            <div
-              className="ssis-script-ed-tier-switch"
-              role="radiogroup"
-              aria-label="Script Component Execution Tier"
-              title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={tier === 'tierA'}
-                disabled={isVisualBasic || isExternalized}
-                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-                className={`ssis-script-ed-tier-btn${tier === 'tierA' ? ' is-active' : ''}`}
-                onClick={() => { setTier('tierA'); onDirtyChange?.(true) }}
-              >
-                Tier A · {defaultTierATargetFramework}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={tier === 'tierB'}
-                disabled={isVisualBasic || isExternalized}
-                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-                className={`ssis-script-ed-tier-btn${tier === 'tierB' ? ' is-active' : ''}`}
-                onClick={() => { setTier('tierB'); onDirtyChange?.(true) }}
-              >
-                Tier B · {defaultTierBDisplayName}
-              </button>
-            </div>
+            <Segmented id={tierId} label="Script Component Execution Tier" value={tier} disabled={isVisualBasic || isExternalized} onChange={next => { setTier(next as SsisScriptTier); onDirtyChange?.(true) }} segments={[
+              { value: 'tierA', label: `Tier A · ${defaultTierATargetFramework}`, title: tierLock },
+              { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName}`, title: tierLock }
+            ]} />
             {isExternalized && !isVisualBasic && <span className="ssis-script-ed-lock-hint">
               <Icon name="lock" />
               <span>Switch Execution Tier in the C# Script Editor (Edit Script…)</span>
@@ -1216,9 +1195,6 @@ export default function ScriptComponentEditor({
         <span>Promote to Shared…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
-        Cancel
-      </button>
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
         <Icon name="check" />
         <span>Apply</span>
@@ -1234,6 +1210,9 @@ export default function ScriptComponentEditor({
       >
         <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
         <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
+        Cancel
       </button>
     </div>
   </div>

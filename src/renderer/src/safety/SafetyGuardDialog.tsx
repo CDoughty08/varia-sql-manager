@@ -215,7 +215,6 @@ function ActiveSafetyPrompt({
               autoComplete="off"
               spellCheck={false}
               value={typedName}
-              placeholder={required}
               onChange={event => { setTypedName(event.target.value); safetyPrompts.setDraft(id, event.target.value) }}
             />
           </div>

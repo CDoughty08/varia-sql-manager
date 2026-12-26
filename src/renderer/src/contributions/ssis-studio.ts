@@ -5,7 +5,7 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
-import { activeWorkspacesFromSnapshot, allProjectsOf } from '../ssis-studio/services/workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf, librariesAvailable, sharedScriptForNodeKey, sharedScriptOpenRequest } from '../ssis-studio/services/workspace-collection'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
   const target = ssisExplorerOf(args)
@@ -49,6 +49,27 @@ function solutionIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioSer
   if (target?.projectId) return ssisStudio.solutionForProject(target.projectId)?.solutionId
   if (target?.packageId) return ssisStudio.solutionForPackage(target.packageId)?.solutionId
   return ssisStudio.getSnapshot().activeSolutionId ?? ssisStudio.getSnapshot().workspace.solutionId
+}
+
+/** Whether the blueprint or Blueprints folder a menu was opened for can be used: its solution has a loaded project. */
+function blueprintsUsable(args: CommandArgs | undefined, ssisStudio: SsisStudioService): boolean {
+  const target = ssisExplorerOf(args)
+  const solution = target && ssisStudio.solutionById(target.rootId)
+  return !solution || librariesAvailable(solution)
+}
+
+/** The Solution Explorer key of the script a menu was opened for; undefined when no loaded project can open it. */
+function scriptNodeKeyFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
+  const target = ssisExplorerOf(args)
+  if (target?.nodeKind !== 'script' || !target.relativePath) return undefined
+  if (target.projectId) {
+    const script = ssisStudio.projectById(target.projectId)?.externalScripts.find(s => s.relativePath === target.relativePath)
+    return script && `script:${target.projectId}:${script.id}`
+  }
+  const key = `shared-script:${target.rootId}:${target.relativePath}`
+  const snap = ssisStudio.getSnapshot()
+  const found = sharedScriptForNodeKey(activeWorkspacesFromSnapshot(snap), snap.sharedScriptsBySolution, key)
+  return found && sharedScriptOpenRequest(found.workspace, found.entry) ? key : undefined
 }
 
 /** Registers SSIS Studio Solution Explorer, Vault, Favorites, Appearance, and Workspace Trust commands. */
@@ -304,7 +325,7 @@ export function ssisStudioContribution({
     commands.register('ssisStudio.openConnectionManagers', {
       run: args => {
         const id = projectIdFrom(args, ssisStudio)
-        if (id) ssisStudio.selectNode(`folder:${id}:connections`)
+        if (id) ssisStudio.openNode(`folder:${id}:connections`)
         ssisStudio.openConnectionsTab()
       }
     }),
@@ -389,6 +410,10 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisStudio.testConnectionManager', {
+      when: args => {
+        const target = ssisExplorerOf(args)
+        return !!target?.projectId && ssisStudio.projectById(target.projectId)?.trusted === true
+      },
       run: async args => {
         const target = ssisExplorerOf(args)
         if (!target?.projectId || !target.connectionId) return
@@ -431,10 +456,35 @@ export function ssisStudioContribution({
         }, conn.name)
       }
     }),
+    commands.register('ssisStudio.openScript', {
+      when: args => scriptNodeKeyFrom(args, ssisStudio) !== undefined,
+      run: args => {
+        const key = scriptNodeKeyFrom(args, ssisStudio)
+        if (key) ssisStudio.openNode(key)
+      }
+    }),
+    commands.register('ssisStudio.insertBlueprint', {
+      when: args => {
+        const ctrl = getSsisCanvasController()
+        return !!ctrl?.insertBlueprint && !ctrl.isEventHandlerScope?.() && blueprintsUsable(args, ssisStudio)
+      },
+      run: args => {
+        const name = ssisExplorerOf(args)?.blueprintName
+        if (name) getSsisCanvasController()?.insertBlueprint?.(name)
+      }
+    }),
+    commands.register('ssisStudio.deleteBlueprint', {
+      when: args => blueprintsUsable(args, ssisStudio),
+      run: args => {
+        const name = ssisExplorerOf(args)?.blueprintName
+        const solutionId = solutionIdFrom(args, ssisStudio)
+        if (name) ssisStudio.requestDeleteBlueprint({ name, ...(solutionId ? { solutionId } : {}) })
+      }
+    }),
     commands.register('ssisStudio.openProjectParams', {
       run: args => {
         const id = projectIdFrom(args, ssisStudio)
-        if (id) ssisStudio.selectNode(`params:${id}`)
+        if (id) ssisStudio.openNode(`params:${id}`)
       }
     }),
     commands.register('ssisStudio.openProperties', {
@@ -699,6 +749,14 @@ export function ssisStudioContribution({
             return
           }
         }
+        if (explorerTarget?.nodeKind === 'script' && explorerTarget.projectId) {
+          // A script is found through the task or component it belongs to.
+          const script = allProjects.find(p => p.id === explorerTarget.projectId)?.externalScripts.find(s => s.relativePath === explorerTarget.relativePath)
+          if (script) {
+            void ssisStudio.runFindAllReferences(script.taskName || script.name, 'component')
+            return
+          }
+        }
         const selected = snap.selectedNodeKey
         if (selected?.startsWith('conn:')) {
           const rest = selected.slice('conn:'.length)
@@ -792,6 +850,7 @@ export function ssisStudioContribution({
     }),
     // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D)
     commands.register('ssisStudio.checkBlueprintUpdates', {
+      when: args => blueprintsUsable(args, ssisStudio),
       run: args => {
         const target = ssisExplorerOf(args)
         const solId = target ? solutionIdFrom(args, ssisStudio) : undefined

@@ -1,8 +1,9 @@
+import type { CommandId } from './catalog'
 import { validateShortcut, type RefusalReason } from './conflicts'
 import { defaultRules, KeySpecError, parseKeySpec, platforms, type Platform, type ResolvedRule } from './keybindings'
 import { defaultSchemeId, shortcutScheme, shortcutSchemes, type ShortcutScheme } from './schemes'
 import { scopeOfWhen } from './scopes'
-import { bindingApplies, emptyShortcutFile, type ShortcutBinding, type ShortcutFile } from './shortcut-schema'
+import { bindingApplies, emptyShortcutFile, removesRule, type ShortcutBinding, type ShortcutFile } from './shortcut-schema'
 import { ruleLock, sameChords } from './shortcut-rules'
 
 /** A binding that is kept in the file but not applied, with fixed wording for the Shortcuts page's banner. */
@@ -30,18 +31,24 @@ function matchesElsewhere(binding: ShortcutBinding): boolean {
   return platforms.some(platform => {
     try {
       const chords = parseKeySpec(binding.key, platform)
-      return defaultRules(platform).some(rule => rule.command === binding.command && sameChords(rule.chords, chords))
+      return defaultRules(platform).some(rule => removesRule(binding, chords, rule))
     } catch { return false }
   })
 }
+
+/**
+ * Commands that got a default key after an older command had the same key for the same places. A file from before then freed
+ * the key by removing the older command's, and could not name the newer one: its shortcut there keeps working.
+ */
+export const olderDefaults: Partial<Record<CommandId, CommandId>> = { 'agent.refreshFleetJobs': 'agent.refreshJobs' }
 
 const memo = new WeakMap<ShortcutFile, Map<Platform, EffectiveShortcuts>>()
 const byRank = (rules: readonly ResolvedRule[]) => [...rules].sort((a, b) => scopeOfWhen(b.whenSource).rank - scopeOfWhen(a.whenSource).rank)
 
 /**
  * The effective rules on `platform`: catalogue ⊕ scheme ⊕ user. Removals take out the catalogue or scheme rule of their
- * command and key; additions are checked one by one with `validateShortcut` against what is already effective, and one
- * that is refused or conflicts is not applied but reported. Entries for another platform are skipped. Pure, memoised
+ * command and key (of one scope when they name it); additions are checked one by one with `validateShortcut` against what is already effective, and one
+ * that is refused or conflicts is not applied but reported (a default of `olderDefaults` gives way instead). Entries for another platform are skipped. Pure, memoised
  * per file object, and never throws.
  */
 export function effectiveRules(platform: Platform, file: ShortcutFile = emptyShortcutFile): EffectiveShortcuts {
@@ -64,7 +71,7 @@ export function effectiveRules(platform: Platform, file: ShortcutFile = emptySho
         if (!(error instanceof KeySpecError)) throw error
         problems.push({ source, index, code: 'parse', message: 'This removal names a key Varia cannot read.' }); return
       }
-      const matches = (rule: ResolvedRule) => rule.command === binding.command && sameChords(rule.chords, chords)
+      const matches = (rule: ResolvedRule) => removesRule(binding, chords, rule)
       const taken = [...base.filter(matches), ...additions.filter(entry => entry.source === 'scheme' && matches(entry.rule)).map(entry => entry.rule)]
       if (!taken.length) {
         // A removal without a platform also travels to platforms where its default does not exist; report only one that
@@ -80,7 +87,14 @@ export function effectiveRules(platform: Platform, file: ShortcutFile = emptySho
     })
     bindings.forEach((binding, index) => {
       if (binding.remove || !bindingApplies(binding, platform)) return
-      const verdict = validateShortcut([...additions.map(entry => entry.rule), ...base], binding, platform, { narrowerScopes: false })
+      const check = () => validateShortcut([...additions.map(entry => entry.rule), ...base], binding, platform, { narrowerScopes: false })
+      let verdict = check()
+      const { conflicts } = verdict
+      const freed = (rule: ResolvedRule) => base.includes(rule) && removed.some(older => older.command === olderDefaults[rule.command] && sameChords(older.chords, rule.chords))
+      if (verdict.verdict === 'conflict' && conflicts.every(freed)) {
+        base = base.filter(rule => !conflicts.includes(rule))
+        verdict = check()
+      }
       if (verdict.verdict === 'refused' || verdict.verdict === 'conflict' || !verdict.rule) {
         problems.push({ source, index, code: verdict.reason ?? 'conflict', message: verdict.message }); return
       }

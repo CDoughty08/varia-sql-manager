@@ -243,8 +243,10 @@ describe('editing commands', () => {
     const { commands, quickInput, target } = setup()
     await commands.execute('edit.insertSnippet', undefined, 'keybinding')
     const view = quickInput.getSnapshot()
-    expect([view.placeholder, view.noun]).toEqual(['Insert Snippet: type to filter by name or category', 'snippets'])
-    expect(view.rows.flatMap(row => row.group ? [row.group] : []).slice(0, 3)).toEqual(['Function', 'Index', 'Login'])
+    expect([view.title, view.placeholder, view.noun]).toEqual(['Insert Snippet', 'Type to filter by name or category', 'snippets'])
+    // The category is in the row's words: a group for each would draw a line above nearly every row.
+    expect(view.rows.filter(row => row.group)).toEqual([])
+    expect(view.rows.slice(0, 3).map(row => row.item.description!.split(' · ')[0])).toEqual(['Function', 'Index', 'Login'])
     // The palette's ranking: the shortest title wins a tie, so Create Table comes before Create Table Type.
     quickInput.filter('create table')
     expect(quickInput.getSnapshot().rows[0].item.label).toBe('Create Table')
@@ -283,7 +285,7 @@ describe('editing commands', () => {
     const { commands, quickInput, target, documents, tab } = setup()
     await commands.execute('edit.surroundWith', undefined, 'menu')
     expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Begin', 'If', 'While'])
-    expect(quickInput.getSnapshot().placeholder).toBe('Surround With:')
+    expect(quickInput.getSnapshot().title).toBe('Surround With')
     documents.newQuery()
     quickInput.accept()
     expect(target.inserted).toEqual([])

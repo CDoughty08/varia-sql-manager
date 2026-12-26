@@ -644,6 +644,7 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
+        var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         var task = DataFlowPipelineEditor.FindDataFlowTask(package, args.TaskId)
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found in package '{package.ObjectName}'.");
@@ -652,7 +653,7 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
         var lineage = DataFlowLineageEngine.Analyze(task.DataFlow);
 
-        return DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
+        return DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage) with { FileSha256 = fileSha256 };
     }
 }
 
@@ -683,6 +684,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
 
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+        PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
@@ -760,7 +762,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             Saved: true,
             LayoutSaved: layoutSaved,
             ComponentCount: task.DataFlow!.Components.Count,
-            DataFlow: reloaded);
+            DataFlow: reloaded with { FileSha256 = SsisFileRevisions.HashText(xml) });
     }
 
     internal static List<DataFlowComponentEdit> MapComponentEdits(List<SsisStudioDataFlowComponentEditDto> components)
@@ -1041,28 +1043,8 @@ internal sealed class SsisMetadataRefreshService
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found.");
         task.DataFlow ??= new DtsxDataFlowPipeline { Version = "1" };
 
-        // Locate target component using strict priority passes: Key -> Id -> RefId -> Name (never let colliding names hijack an explicit ID).
-        DtsxPipelineComponent? targetComp = null;
-        if (!string.IsNullOrWhiteSpace(args.ComponentId))
-        {
-            var wanted = args.ComponentId.Trim();
-            targetComp = task.DataFlow.Components.FirstOrDefault(c =>
-                    DataFlowComponentCatalog.ResolveComponentKey(c).Equals(wanted, StringComparison.OrdinalIgnoreCase))
-                ?? task.DataFlow.Components.FirstOrDefault(c =>
-                    !string.IsNullOrWhiteSpace(c.Id) && c.Id.Equals(wanted, StringComparison.OrdinalIgnoreCase))
-                ?? task.DataFlow.Components.FirstOrDefault(c =>
-                    !string.IsNullOrWhiteSpace(c.RefId) && c.RefId.Equals(wanted, StringComparison.OrdinalIgnoreCase))
-                ?? task.DataFlow.Components.FirstOrDefault(c =>
-                    c.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase));
-        }
-        else
-        {
-            targetComp = task.DataFlow.Components.FirstOrDefault(c => DataFlowComponentCatalog.Classify(c).Role == DataFlowComponentRole.Source)
-                ?? task.DataFlow.Components.FirstOrDefault();
-        }
-
-        if (targetComp is null)
-            throw new RequestException("NOT_FOUND", "No Data Flow component was found to refresh metadata.");
+        var targetComp = LocateTargetComponent(task.DataFlow, args.ComponentId)
+            ?? throw new RequestException("NOT_FOUND", "No Data Flow component was found to refresh metadata.");
 
         var (compKind, _, _) = DataFlowComponentCatalog.Classify(targetComp);
         var engineUsed = "none";
@@ -1280,6 +1262,11 @@ internal sealed class SsisMetadataRefreshService
         return (null, parts[0]);
     }
 
+    /// <summary>
+    /// The component <paramref name="componentId"/> names, by strict priority: key, id, RefId, RefId below the task, name.
+    /// The designer may hold the task under a name or container that is not saved yet, so only the task's part of a RefId may
+    /// differ. The name goes last: two components may have swapped theirs in the designer.
+    /// </summary>
     private static DtsxPipelineComponent? LocateTargetComponent(DtsxDataFlowPipeline pipeline, string? componentId)
     {
         if (!string.IsNullOrWhiteSpace(componentId))
@@ -1292,11 +1279,20 @@ internal sealed class SsisMetadataRefreshService
                 ?? pipeline.Components.FirstOrDefault(c =>
                     !string.IsNullOrWhiteSpace(c.RefId) && c.RefId.Equals(wanted, StringComparison.OrdinalIgnoreCase))
                 ?? pipeline.Components.FirstOrDefault(c =>
+                    BelowTask(wanted) is { } own && own.Equals(BelowTask(c.RefId), StringComparison.OrdinalIgnoreCase))
+                ?? pipeline.Components.FirstOrDefault(c =>
                     c.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase));
         }
 
         return pipeline.Components.FirstOrDefault(c => DataFlowComponentCatalog.Classify(c).Role == DataFlowComponentRole.Source)
             ?? pipeline.Components.FirstOrDefault();
+    }
+
+    /// <summary>What follows the task in a component's RefId (Package\Load\Source gives Source); null for an id of another kind.</summary>
+    private static string? BelowTask(string? refId)
+    {
+        var slash = refId?.LastIndexOf('\\') ?? -1;
+        return slash < 0 ? null : refId![(slash + 1)..];
     }
 
     internal static string StripExternalSuffix(string value)

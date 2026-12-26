@@ -91,7 +91,7 @@ interface Built { readonly result: ResultsPivotResult; readonly filters: readonl
 const recipeSpec = (recipe: PivotProvenance['recipe']): PivotSpec =>
   ({ rows: [...recipe.rows], ...recipe.column === undefined ? {} : { column: recipe.column }, values: recipe.values.map(value => ({ ...value })) }) as PivotSpec
 /** What the builder says when the user cancels a build while the group shows a Pivot, which stays. */
-const cancelledText = (group: Pick<ResultGroup, 'table' | 'pivot'>) => `Building was cancelled, so ${groupPivotName(group)} still shows its last build.`
+const cancelledText = (group: Pick<ResultGroup, 'table' | 'pivot'>) => `Building was canceled, so ${groupPivotName(group)} still shows its last build.`
 /** "Pivot of Result 2", "Pivot of Open orders": how the builder names a group's Pivot. */
 const groupPivotName = (group: Pick<ResultGroup, 'table' | 'pivot'>) => group.pivot ? entryName(group.pivot.entry) : pivotName(entryName(group.table.entry))
 
@@ -604,7 +604,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
    *  follows the focus: when another grid takes it, the builder moves to that grid's group, or to the first group that can
    *  be pivoted when the grid is a comparison or a plan set. It keeps its group by ordinal across runs, and moves to the
    *  first that can be pivoted once a run has ended without it. Once the tab's results are gone (`resultsGone`) the builder
-   *  closes, as the Compare popover does; its drafts stay for the group's next Pivot… */
+   *  closes, as the Compare popover does; its drafts stay for the group's next Pivot Results… */
   private sync(): void {
     const snapshot = this.results.getSnapshot()
     for (const [tabId, builds] of this.running) {

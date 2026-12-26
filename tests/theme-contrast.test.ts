@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chartSeriesColors, chartStatusColors, chartSurfaces } from '../src/shared/theme/charts'
 import { composite, contrast, hexColor, type Rgba } from '../src/shared/theme/color'
+import { connectionColorNames } from '../src/shared/theme/connection-colors'
 import { contrastExemptions, contrastPairs, hoverPairs, type ContrastPair } from '../src/shared/theme/contrast-pairs'
 import { parseThemeSource } from '../src/shared/theme/format'
 import { colorKeys, cssVariable, sqlScopes, type ColorKey, type SqlScope } from '../src/shared/theme/registry'
@@ -30,6 +31,19 @@ describe('built-in theme contrast', () => {
     const failures = types.flatMap(type => hoverPairs.map(pair => [pair, ratio(resolveBuiltin(type), pair)] as const)
       .filter(([pair, value]) => value < pair.minimum).map(([pair, value]) => describePair(type, pair, value)))
     expect(hoverPairs.length).toBeGreaterThan(4)
+    expect(failures, failures.join('\n')).toEqual([])
+  })
+  it('keeps a placeholder bar noticeable in a selected, matched, highlighted or compared cell, whose layers it takes too', () => {
+    const stacks = [[], ['resultsGrid.diffAddedBackground'], ['resultsGrid.diffRemovedBackground']].flatMap(tint =>
+      ['', 'Yellow', 'Green', 'Blue', 'Purple', 'Red'].flatMap(color => [[], ['resultsGrid.hitOverlay']].flatMap(hit =>
+        [[], ['resultsGrid.selectionOverlay'], ['resultsGrid.inactiveSelectionOverlay']].map(selection => [...tint, ...color ? [`resultsGrid.highlight${color}Background`] : [], ...hit, ...selection] as ColorKey[]))))
+    const failures = types.flatMap(type => {
+      const theme = resolveBuiltin(type)
+      return stacks.flatMap(layers => ([['resultsGrid.background'], ['panel.background', 'resultsGrid.alternateRowBackground']] as ColorKey[][]).flatMap(base => {
+        const value = contrast(backgroundOf(theme, ['skeleton.background', ...layers]), backgroundOf(theme, [...base, ...layers]))
+        return value < 1.2 ? [`${type}: ${[...base, ...layers].join(' > ')} is ${value.toFixed(2)}`] : []
+      }))
+    })
     expect(failures, failures.join('\n')).toEqual([])
   })
   it('holds chart series to 3:1 and chart text to 4.5:1 on every surface a chart sits on', () => {
@@ -70,14 +84,36 @@ describe('built-in theme contrast', () => {
     ]
     for (const pair of expected) expect(contrastPairs).toContainEqual(pair)
   })
+  it('holds a server\'s color mark, the neutral one included, to 3:1 on a query tab at rest, hovered, pinned and active, the target button and the target list', () => {
+    const surfaces = [['documentTabs.background'], ...['documentTabs.activeBackground', 'documentTabs.elevatedBackground', 'list.hoverBackground', 'list.inactiveSelectionBackground'].map(fill => ['documentTabs.background', fill]),
+      ['input.background'], ['editor.background', 'button.secondaryHoverBackground'], ['panel.background'], ['editorWidget.background']]
+    for (const name of ['default', ...connectionColorNames]) for (const background of surfaces) expect(contrastPairs).toContainEqual({ foreground: `connection.${name}`, background, minimum: 3 })
+  })
   it('checks the object dialog\'s narrow tab text and a step\'s progress fill on its track, wherever StepList draws', () => {
     expect(contrastPairs).toContainEqual({ foreground: 'list.inactiveSelectionForeground', background: ['editorWidget.background'], minimum: 4.5 })
     for (const surface of ['editorWidget.background', 'editor.background', 'panel.background']) expect(contrastPairs).toContainEqual({ foreground: 'focusBorder', background: [surface, 'badge.background'], minimum: 3 })
   })
+  it('keeps every color of a text comparison readable on the added and removed tints, comments first', () => {
+    for (const kind of ['inserted', 'removed'] as const) {
+      const line = `diffEditor.${kind}LineBackground` as const
+      for (const background of [['editor.background', line], ['editor.background', line, `diffEditor.${kind}TextBackground`]]) {
+        for (const scope of sqlScopes) expect(contrastPairs).toContainEqual({ foreground: `syntax:${scope}`, background, minimum: 4.5 })
+      }
+      expect(contrastPairs).toContainEqual({ foreground: 'editorLineNumber.foreground', background: ['editor.background', line], minimum: 4.5 })
+    }
+    // The results comparison's green and red, only fainter.
+    for (const type of types) {
+      const { colors } = resolveBuiltin(type)
+      for (const part of ['Line', 'Text'] as const) {
+        expect(colors[`diffEditor.inserted${part}Background`].slice(0, 7)).toBe(colors['resultsGrid.diffAddedBackground'].slice(0, 7))
+        expect(colors[`diffEditor.removed${part}Background`].slice(0, 7)).toBe(colors['resultsGrid.diffRemovedBackground'].slice(0, 7))
+      }
+    }
+  })
   it('checks every foreground key and every SQL scope, or exempts it with a reason', () => {
     const checked = new Set<string>(contrastPairs.map(pair => pair.foreground))
-    // Indicators (status dots and rings) are glyphs: they need a pair as text colors do.
-    const foregrounds = colorKeys.filter(key => /(?:[Ff]oreground|Indicator)$/.test(key))
+    // Indicators (status dots and rings) and color chips are glyphs: they need a pair as text colors do.
+    const foregrounds = colorKeys.filter(key => /(?:[Ff]oreground|Indicator|Swatch(?:Border)?)$/.test(key))
     const missing = [...foregrounds.filter(key => !checked.has(key) && !contrastExemptions[key]), ...sqlScopes.filter(scope => !checked.has('syntax:' + scope))]
     expect(missing).toEqual([])
     for (const [key, reason] of Object.entries(contrastExemptions)) {

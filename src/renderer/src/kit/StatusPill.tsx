@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react'
 import type { IconId } from '../../../shared/icons'
 import type { StatusTone } from '../../../shared/theme/tones'
 import Icon from '../Icon'
@@ -6,6 +7,9 @@ import Icon from '../Icon'
 export const toneIcons: Readonly<Record<StatusTone, IconId | undefined>> = {
   running: 'loading', success: 'pass', warning: 'warning', critical: 'error', info: 'info', neutral: undefined
 }
+
+/** Set where a pill may give up its words (a document's header): its tooltip is then its label unless it has a longer one. */
+export const PillTooltips = createContext(false)
 
 interface Props {
   readonly tone: StatusTone
@@ -27,12 +31,13 @@ interface Props {
 
 /** A state or an environment as a compact chip of color, glyph and word: Object Explorer nodes, tabs, headers, grids. */
 export default function StatusPill({ tone, label, value, icon, variant = 'pill', size = 'regular', title }: Props) {
+  const tooltips = useContext(PillTooltips)
   const glyph = icon === undefined ? variant === 'pill' ? toneIcons[tone] : undefined : icon ?? undefined
   const classes = ['status-pill', variant === 'tag' && 'tag', size === 'small' && 'small'].filter(Boolean).join(' ')
   // The split keeps the label's own spaces, so the pill's text is still the whole label.
   const at = value && value !== label ? label.endsWith(value) ? 'end' : label.startsWith(value) ? 'start' : undefined : undefined
   const rest = at === 'end' ? label.slice(0, label.length - value!.length) : at === 'start' ? label.slice(value!.length) : label
-  return <span className={classes} data-tone={tone} title={title}>
+  return <span className={classes} data-tone={tone} title={title ?? (tooltips ? label : undefined)}>
     {glyph && <Icon name={glyph} />}
     {at === 'start' && <span className="status-pill-value">{value}</span>}
     <span className="status-pill-label">{rest}</span>

@@ -389,6 +389,52 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     expect(h.executeMultiCalls).toHaveLength(0)
   })
 
+  it('puts the caret on the first statement a locked multi-server tab refuses, so Next goes on to the second', async () => {
+    const s1 = sqlConnection(1)
+    const h = createHarness({ connections: [s1] })
+    const doc = h.docs.documents.openMultiQuery({
+      mode: 'same',
+      sql: 'SELECT 1;\nUPDATE dbo.Orders SET Status = 1;\nDELETE dbo.Orders;',
+      targets: [{ targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' }]
+    })
+    h.docs.documents.update(doc.id, { readOnlyLock: true })
+    const statement = (kind: string, startLine: number, readOnlyAllowed: boolean) => ({
+      category: 'dmlUnscoped' as const, kind, startLine, startColumn: 1, endLine: startLine, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed,
+      summary: kind, readOnlyReason: `${kind} is not allowed in Read-Only mode.`
+    })
+    const statements = [statement('SELECT', 1, true), statement('UPDATE', 2, false), statement('DELETE', 3, false)]
+    const setReadOnlyBlocked = vi.fn(), reveal = vi.spyOn(h.docs.documents, 'revealLine').mockReturnValue(true)
+    const deps: MultiExecuteDeps = {
+      ...h.deps, queries: { ...h.deps.queries, setReadOnlyBlocked },
+      api: { ...h.deps.api, classifySafety: async () => ({ ok: true, value: { statements, hasSyntaxErrors: false } as never }) }
+    }
+    expect(await executeMultiTab(doc.id, deps)).toEqual({ status: 'refused', reason: 'readOnlyViolation' })
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(doc.id, 2, h.docs.documents.revision(doc.id), 'sqlserver')
+    expect(setReadOnlyBlocked).toHaveBeenLastCalledWith(doc.id, statements.slice(1), 'UPDATE is not allowed in Read-Only mode.', true)
+    // Text that changed meanwhile, or a query no window draws: the caret stayed, so Next starts at the first.
+    reveal.mockReturnValue(false)
+    await executeMultiTab(doc.id, deps)
+    expect(setReadOnlyBlocked.mock.lastCall![3]).toBe(false)
+    // A user who went on to another query during the check, or to another pane of this one, is not pulled back.
+    reveal.mockReset().mockReturnValue(true)
+    let elsewhere: string | undefined
+    const checked = { ...deps, api: { ...deps.api, classifySafety: async () => {
+      elsewhere ??= h.docs.documents.create('other.sql', 'SELECT 1', 'master').id
+      return { ok: true, value: { statements, hasSyntaxErrors: false } as never } as const
+    } } }
+    expect(await executeMultiTab(doc.id, checked)).toEqual({ status: 'refused', reason: 'readOnlyViolation' })
+    expect(h.docs.documents.active?.id).toBe(elsewhere)
+    h.docs.documents.activate(doc.id)
+    const checks: string[] = []
+    await executeMultiTab(doc.id, {
+      ...deps, queries: { ...deps.queries, followUser: () => { checks.push('follows'); return () => { checks.push('asks'); return false } } },
+      api: { ...deps.api, classifySafety: async request => { checks.push('checks'); return await deps.api.classifySafety!(request) } }
+    })
+    expect(checks).toEqual(['follows', 'checks', 'asks'])
+    expect(reveal).not.toHaveBeenCalled()
+    expect(setReadOnlyBlocked.mock.calls.slice(-2).map(call => call[3])).toEqual([false, false])
+  })
+
   it('maps File-mode read-only violation line numbers using parsed dialect startLines and refuses malformed File mode', async () => {
     const s1 = sqlConnection(1)
     const b1 = bqConnection(1)
@@ -463,7 +509,8 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     expect(promptReq.tabId).toBe(doc.id)
     expect(promptReq.projects.map(p => p.connectionId)).toEqual([b1.id, b2.id])
     expect(promptReq.totalBytes).toBe(19 * GiB)
-    expect(promptReq.totalProjectCount).toBe(4)
+    // The total is the whole run's, which the flagged projects are only part of.
+    expect(promptReq.run).toEqual({ projects: 4, estimated: 4, bytes: 70 * GiB })
     expect(promptReq.projects[1]!.ownThreshold).toBe(true)
     expect(h.dontAskCalls).toEqual([b1.id, b2.id])
 

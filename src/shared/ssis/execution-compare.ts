@@ -1,4 +1,4 @@
-// Pure comparison engine for two SSISDB executions (QOL-22): Header Delta Strip, Parameters & Overrides Diff
+// Pure comparison engine for two SSISDB executions (QOL-22): summary header, Parameters & Overrides Diff
 // (strictly redacting sensitive = 1 parameter values), Task Duration Delta Table & Bars, Data Flow Row-Count Deltas,
 // and Markdown summary formatting. Erasable TypeScript (no enums), shared by renderer views and tests.
 import { parameterObjectTypes, runCountTypes, succeededStatus } from './catalog.ts'
@@ -19,6 +19,8 @@ export type ParameterSourceKind = 'Default' | 'Configured' | 'Set for this run'
 export type CompareChangeKind = 'changed' | 'unchanged' | 'added' | 'removed'
 export type TaskOutcome = 'succeeded' | 'failed' | 'running' | 'notRun' | 'missing'
 export type TaskDeltaClassification = 'regression' | 'improvement' | 'unchanged' | 'added' | 'removed'
+/** How a duration compares; `unknown` where it is not judged. */
+export type DurationDirection = 'regression' | 'improvement' | 'same' | 'unknown'
 export type TaskCompareSort = 'absDelta' | 'executionOrder' | 'regressionFirst' | 'name'
 export type DataFlowDeltaKind = 'increased' | 'decreased' | 'unchanged' | 'added' | 'removed'
 
@@ -48,7 +50,6 @@ export interface ExecutionSideSummary {
   readonly started?: string
   readonly ended?: string
   readonly durationMs?: number
-  readonly durationText: string
   readonly errors: number
   readonly warnings: number
   readonly totalRows: number
@@ -63,7 +64,8 @@ export interface ExecutionCompareHeader {
   readonly durationDeltaMs?: number
   readonly durationDeltaPercent?: number
   readonly durationDeltaText: string
-  readonly durationDirection: 'regression' | 'improvement' | 'same' | 'unknown'
+  /** Slower or faster, only between two runs that finished: a failed run's short time is no improvement. */
+  readonly durationDirection: DurationDirection
   readonly errorDelta: number
   readonly warningDelta: number
   readonly rowDelta: number
@@ -111,6 +113,8 @@ export interface TaskCompareRow {
   readonly rightStatus: TaskOutcome
   readonly statusChanged: boolean
   readonly classification: TaskDeltaClassification
+  /** Slower or faster, only where the task finished on both sides. */
+  readonly durationDirection: DurationDirection
   readonly leftOrder: number
   readonly rightOrder: number
 }
@@ -151,6 +155,9 @@ export interface SsisExecutionComparison {
 }
 
 const completedStatus = 9
+const failedStatus = 4
+/** Whether a run did all its work, so its duration can be judged. */
+const runFinished = (status: number): boolean => status === succeededStatus || status === completedStatus
 
 /**
  * Classifies a signed duration delta using both a relative threshold (>= 5%) and an absolute floor (>= 100 ms),
@@ -159,7 +166,7 @@ const completedStatus = 9
 export function classifyDurationDelta(
   deltaMs: number | undefined,
   deltaPercent: number | undefined
-): 'regression' | 'improvement' | 'same' | 'unknown' {
+): DurationDirection {
   if (deltaMs === undefined || !Number.isFinite(deltaMs)) return 'unknown'
   if (deltaPercent !== undefined && Number.isFinite(deltaPercent)) {
     if (deltaMs >= DURATION_DELTA_MIN_MS && deltaPercent >= DURATION_DELTA_MIN_PERCENT) return 'regression'
@@ -187,35 +194,21 @@ export function executionDurationMs(overview: SsisExecutionOverview): number | u
   return sec === undefined ? undefined : sec * 1000
 }
 
-/** Compact human duration ("420ms", "14.2s", "2m 14s", "1h 04m"). */
+/** A duration as the other execution pages write it ("00:03:08": the whole seconds that passed), with the tenths that passed
+ *  under ten seconds ("00:00:00.4"), where a whole second would hide what the comparison is about. */
 export function formatCompareDuration(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms)) return '—'
-  const safe = Math.max(0, Math.round(ms))
-  if (safe < 1000) return `${safe}ms`
-  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}s`
-  const totalSec = Math.round(safe / 1000)
-  const mins = Math.floor(totalSec / 60)
-  const secs = totalSec % 60
-  if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`
-  const hrs = Math.floor(mins / 60)
-  return `${hrs}h ${String(mins % 60).padStart(2, '0')}m`
+  const tenths = Math.max(0, Math.floor(ms / 100)), whole = durationText(Math.floor(tenths / 10))
+  return tenths < 100 && tenths % 10 ? `${whole}.${tenths % 10}` : whole
 }
 
-/** Signed duration delta string ("+14.2s / +38%", "−3.1s / −12%", "0.0s"). */
+/** Signed duration delta string ("+00:00:14 / +38%", "−00:00:03.1 / −12%", "00:00:00"), of the exact times: two runs of
+ *  00:03:08 may differ by half a second. */
 export function formatSignedDurationDelta(deltaMs: number | undefined, deltaPercent: number | undefined): string {
   if (deltaMs === undefined || !Number.isFinite(deltaMs)) return '—'
-  const abs = Math.abs(Math.round(deltaMs))
-  const sign = deltaMs > 0 ? '+' : deltaMs < 0 ? '−' : ''
-  let span: string
-  if (abs === 0) span = '0.0s'
-  else if (abs < 1000) span = `${sign}${abs}ms`
-  else if (abs < 60_000) span = `${sign}${(abs / 1000).toFixed(1)}s`
-  else {
-    const totalSec = Math.round(abs / 1000)
-    const mins = Math.floor(totalSec / 60)
-    const secs = totalSec % 60
-    span = mins < 60 ? `${sign}${mins}m ${String(secs).padStart(2, '0')}s` : `${sign}${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`
-  }
+  const text = formatCompareDuration(Math.abs(deltaMs))
+  if (Math.abs(deltaMs) < 100) return text
+  const span = `${deltaMs > 0 ? '+' : '−'}${text}`
   if (deltaPercent === undefined || !Number.isFinite(deltaPercent)) return span
   const pct = Math.round(deltaPercent)
   const pctSign = pct > 0 ? '+' : pct < 0 ? '−' : ''
@@ -266,7 +259,6 @@ function summarizeSide(model: SsisExecutionModel): ExecutionSideSummary {
     ...(overview.started ? { started: overview.started } : {}),
     ...(overview.ended ? { ended: overview.ended } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
-    durationText: durationMs !== undefined ? durationText(Math.round(durationMs / 1000)) : '—',
     errors: countByTypes(model, runCountTypes.errors),
     warnings: countByTypes(model, runCountTypes.warnings),
     totalRows
@@ -417,6 +409,13 @@ function taskOutcomeOf(task: SsisExecutionTask | undefined, runOpen: boolean): T
   return 'succeeded'
 }
 
+/** Whether a task's two durations are of the same work: it succeeded on both sides, in runs that finished or that another task
+ *  failed (there, as many times: a loop cut short is quicker). A run stopped or still open may have cut it short. */
+function taskJudged(left: SsisExecutionTask, right: SsisExecutionTask, outcomes: readonly TaskOutcome[], runs: readonly number[]): boolean {
+  if (outcomes.some(outcome => outcome !== 'succeeded')) return false
+  return runs.every(runFinished) || (runs.every(status => runFinished(status) || status === failedStatus) && left.runs === right.runs)
+}
+
 /** Matches executables/tasks between two runs by `executableGuid` (DTSID), then normalized `package_path`, then unambiguous name. */
 export function compareExecutionTasks(
   leftModel: Pick<SsisExecutionModel, 'overview' | 'tasks'> & { readonly tasksTruncated?: boolean },
@@ -545,7 +544,8 @@ export function compareExecutionTasks(
 
     const statusFailed = Boolean(pair.left && pair.right && rightStatus === 'failed' && leftStatus !== 'failed')
     const statusRecovered = Boolean(pair.left && pair.right && leftStatus === 'failed' && rightStatus === 'succeeded')
-    const durationDir = pair.left && pair.right ? classifyDurationDelta(deltaMs, deltaPercent) : 'unknown'
+    const durationDirection = pair.left && pair.right && taskJudged(pair.left, pair.right, [leftStatus, rightStatus], [leftModel.overview.status, rightModel.overview.status])
+      ? classifyDurationDelta(deltaMs, deltaPercent) : 'unknown'
 
     let classification: TaskDeltaClassification
     if (!pair.left) classification = leftTruncated ? 'unchanged' : 'added'
@@ -553,21 +553,21 @@ export function compareExecutionTasks(
     else if (statusFailed) classification = 'regression'
     else if (statusRecovered) classification = 'improvement'
     else {
-      classification = durationDir === 'regression' ? 'regression' : durationDir === 'improvement' ? 'improvement' : 'unchanged'
+      classification = durationDirection === 'regression' ? 'regression' : durationDirection === 'improvement' ? 'improvement' : 'unchanged'
     }
 
     if (classification === 'regression') regressionCount++
     else if (classification === 'improvement') improvementCount++
     if (statusFailed) failedCount++
     else if (classification === 'regression') slowerCount++
-    if (!statusFailed && durationDir === 'improvement') fasterCount++
+    if (durationDirection === 'improvement') fasterCount++
 
     const depth = Math.max(0, sample.path.split('\\').filter(Boolean).length - 1)
     const executableId = pair.right?.executableGuid ?? pair.left?.executableGuid
     const deltaText = !pair.left
-      ? (leftTruncated ? 'Unmatched (baseline truncated)' : 'Only in Right')
+      ? (leftTruncated ? 'Unmatched (baseline truncated)' : 'Only in target')
       : !pair.right
-        ? (rightTruncated ? 'Unmatched (target truncated)' : 'Only in Left')
+        ? (rightTruncated ? 'Unmatched (target truncated)' : 'Only in baseline')
         : formatSignedDurationDelta(deltaMs, deltaPercent)
     return {
       key: `${normalizeId(executableId) || normalizePath(sample.path) || normalizeName(sample.name)}:${idx}`,
@@ -586,6 +586,7 @@ export function compareExecutionTasks(
       rightStatus,
       statusChanged,
       classification,
+      durationDirection,
       leftOrder: pair.leftOrder,
       rightOrder: pair.rightOrder
     }
@@ -744,7 +745,7 @@ export function compareSsisExecutions(leftModel: SsisExecutionModel, rightModel:
   const durationDeltaPercent = durationDeltaMs !== undefined && left.durationMs !== undefined && left.durationMs > 0
     ? Math.round((durationDeltaMs / left.durationMs) * 1000) / 10
     : undefined
-  const durationDirection: ExecutionCompareHeader['durationDirection'] = classifyDurationDelta(durationDeltaMs, durationDeltaPercent)
+  const durationDirection = runFinished(left.status) && runFinished(right.status) ? classifyDurationDelta(durationDeltaMs, durationDeltaPercent) : 'unknown'
 
   const rowDelta = right.totalRows - left.totalRows
   const rowDeltaPercent = left.totalRows > 0
@@ -809,7 +810,7 @@ export function findPreviousSucceededRun(
   runs: readonly SsisPackageRun[],
   currentExecutionId: number
 ): SsisPackageRun | undefined {
-  const isSucceeded = (run: SsisPackageRun) => run.status === succeededStatus || run.status === completedStatus
+  const isSucceeded = (run: SsisPackageRun) => runFinished(run.status)
   const currentIdx = runs.findIndex(run => run.id === currentExecutionId)
   if (currentIdx >= 0) {
     for (let i = currentIdx + 1; i < runs.length; i++) {
@@ -853,8 +854,8 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
   if (header.right.server || header.left.server) {
     lines.push(`- **Server:** ${escInline(header.right.server ?? header.left.server)}`)
   }
-  lines.push(`- **Baseline (#${header.left.id}):** ${escInline(header.left.statusLabel)} · ${formatCompareDuration(header.left.durationMs)}${header.left.environment ? ` · Env: ${escInline(header.left.environment)}` : ''}`)
-  lines.push(`- **Target (#${header.right.id}):** ${escInline(header.right.statusLabel)} · ${formatCompareDuration(header.right.durationMs)}${header.right.environment ? ` · Env: ${escInline(header.right.environment)}` : ''}`)
+  lines.push(`- **Baseline (#${header.left.id}):** ${escInline(header.left.statusLabel)} · ${formatCompareDuration(header.left.durationMs)}${header.left.environment ? ` · Environment: ${escInline(header.left.environment)}` : ''}`)
+  lines.push(`- **Target (#${header.right.id}):** ${escInline(header.right.statusLabel)} · ${formatCompareDuration(header.right.durationMs)}${header.right.environment ? ` · Environment: ${escInline(header.right.environment)}` : ''}`)
   lines.push(`- **Duration Delta:** ${header.durationDeltaText}`)
   if (header.left.totalRows > 0 || header.right.totalRows > 0) {
     lines.push(`- **Total Rows:** ${header.left.totalRows.toLocaleString('en-US')} -> ${header.right.totalRows.toLocaleString('en-US')} (${formatSignedRowDelta(header.rowDelta, header.rowDeltaPercent)})`)

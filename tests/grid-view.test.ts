@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
+import { heldReason } from '../src/renderer/src/results/operations'
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultDescriptor } from '../src/shared/contracts'
-import { gridTarget } from '../src/renderer/src/grid/anchor'
+import { gridAnchor, gridTarget } from '../src/renderer/src/grid/anchor'
 import { GridView } from '../src/renderer/src/grid/GridView'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { GridStats } from '../src/renderer/src/grid/stats'
 import type { GridSelection } from '../src/renderer/src/grid/selection'
 import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
-import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
+import { ResultError, type ResultHandle, type RowWindow, type WindowOptions, type WindowShape } from '../src/renderer/src/results/ResultClient'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 import type { CellCapLimits } from '../src/renderer/src/results/status'
 import { FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
@@ -49,7 +50,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; growColumns?: boolean; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -61,7 +62,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
   })
   /** The reads answered and the frame after them painted. */
@@ -71,6 +72,179 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const cellAt = (row: number, col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="${row + 2}"] > [role="gridcell"][aria-colindex="${col + 2}"]`)
   return { ...made, root, scroller, state, view, frame, key, shown, cellAt, onSelection, onFirstCell, onOpenValue, onSort }
 }
+
+describe('a grid whose rows are what commands act on', () => {
+  it('selects nothing until a row is picked, and the first arrow picks the first row in view', async () => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
+    await grid.frame(); await plain.frame()
+    expect(plain.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
+    expect(grid.view.currentSelection()).toBeUndefined()
+    // A menu from the keyboard opens below the header while no row is picked, then below the picked row's cell.
+    expect(gridAnchor(grid.root)!.contains(grid.shown('[role="columnheader"]')[0]!)).toBe(true)
+    grid.key('ArrowDown')
+    expect(grid.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
+    grid.key('ArrowDown')
+    expect(grid.view.currentSelection()?.active).toEqual({ row: 1, column: 0 })
+    expect(gridAnchor(grid.root)).toBe(grid.cellAt(1, 0))
+    // A filter that leaves the picked row out leaves nothing picked, and reports it.
+    grid.onSelection.mockClear()
+    const next = source(2, 3)
+    grid.view.swap(next.handle, descriptor(next.handle), () => -1)
+    await grid.frame()
+    expect(grid.view.currentSelection()).toBeUndefined()
+    expect(grid.onSelection).toHaveBeenLastCalledWith(undefined)
+    grid.view.dispose(); plain.view.dispose()
+  })
+
+  it("picks no row from a column's header, Ctrl+Space or a menu on the corner, where another grid selects the column or everything", async () => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
+    await grid.frame(); await plain.frame()
+    const press = (on: typeof grid, x: number, y: number, button = 0, shiftKey = false) => {
+      const target = on.scroller, at = { bubbles: true, cancelable: true, button, clientX: x, clientY: y, shiftKey, pointerId: 1 }
+      target.dispatchEvent(new PointerEvent('pointerdown', at)); target.dispatchEvent(new PointerEvent('pointerup', at))
+      return on.view.currentSelection()
+    }
+    const header: [number, number] = [120, 6], cell: [number, number] = [120, 60], corner: [number, number] = [6, 6]
+    expect(press(plain, ...header, 2)?.blocks).toMatchObject([{ kind: 'columns' }])
+    expect(press(grid, ...header, 2)).toBeUndefined()
+    expect(press(grid, ...header)).toBeUndefined()
+    expect(press(grid, ...corner, 2)).toBeUndefined()
+    // The key for a whole column is still the grid's, so nothing else acts on it.
+    const column = (on: typeof grid) => { expect(on.key(' ', { code: 'Space', ctrlKey: true })).toBe(true); return on.view.currentSelection() }
+    expect(column(plain)?.blocks).toMatchObject([{ kind: 'columns' }])
+    expect(column(grid)).toBeUndefined()
+    // The rows picked before stay picked, with or without Shift.
+    const picked = press(grid, ...cell)
+    expect(picked?.active).toBeDefined()
+    expect(press(grid, ...header, 2)).toEqual(picked)
+    expect(press(grid, ...header, 0, true)).toEqual(picked)
+    expect(column(grid)).toEqual(picked)
+    // The corner still picks every row on a press, as Select All does.
+    expect(press(grid, ...corner)).not.toEqual(picked)
+    grid.view.dispose(); plain.view.dispose()
+  })
+
+  it('widens a column when rows come with longer values, never narrows one, and leaves a width the user set', async () => {
+    const grid = mount({ rows: 0, columns: 3, unsized: true, growColumns: true })
+    const show = async (rows: number, chars: number) => {
+      const next = source(rows, 3)
+      vi.mocked(next.handle.measure).mockImplementation(async (_first, count, colStart, colEnd) => ({ rows: count, widths: Uint16Array.from({ length: colEnd - colStart }, () => chars) }))
+      grid.view.swap(next.handle, descriptor(next.handle), row => row)
+      await grid.frame(); await grid.frame()
+      return [...grid.state.widths!]
+    }
+    const narrow = await show(1, 6)
+    grid.state.userSized = new Set([1])
+    const wide = await show(2, 20)
+    expect(wide[0]).toBeGreaterThan(narrow[0]!)
+    expect(wide[1]).toBe(narrow[1])
+    expect(await show(3, 6)).toEqual(wide)
+    // A new revision is measured whatever its number of rows: as many with a longer status, then fewer with a longer name.
+    const longer = await show(3, 30)
+    expect(longer[0]).toBeGreaterThan(wide[0]!)
+    expect(longer[1]).toBe(narrow[1])
+    expect((await show(2, 40))[0]).toBeGreaterThan(longer[0]!)
+    expect(grid.root.hasAttribute('data-grow-columns')).toBe(true)
+    grid.view.dispose()
+  })
+
+  it('widens a column also after a full results port, for a badge before the value, and as the width a filled column keeps', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let width = 900
+    Object.defineProperties(scroller, { clientWidth: { get: () => width }, offsetWidth: { get: () => width }, clientHeight: { value: 300 } })
+    const grid = mount({ rows: 0, columns: 3, unsized: true, growColumns: true, fillColumn: 2, on: { root, scroller }, cellDecorator: (row, column) => row === 1 && column === 1 ? { dotColor: 'red', badgeText: 'PRODUCTION' } : undefined })
+    const show = (rows: number, chars: number, refusals = 0) => {
+      const next = source(rows, 3)
+      vi.mocked(next.handle.measure).mockImplementation(async (_first, count, colStart, colEnd) => {
+        if (refusals-- > 0) throw new ResultError('TOO_MANY_REQUESTS', 'busy')
+        return { rows: count, widths: Uint16Array.from({ length: colEnd - colStart }, () => chars) }
+      })
+      grid.view.swap(next.handle, descriptor(next.handle), row => row)
+      return next
+    }
+    const drawn = async () => { await grid.frame(); await grid.frame(); return [...grid.state.widths!] }
+    show(1, 20)
+    const first = await drawn()
+    // The new row's values are as long, but one has a badge before it.
+    show(2, 20)
+    const badged = await drawn()
+    expect(badged[0]).toBe(first[0])
+    expect(badged[1]).toBeGreaterThan(first[1]!)
+    // Refused once, the longer values are measured again rather than taken as measured.
+    const busy = show(3, 40, 1)
+    expect((await drawn())[0]).toBe(badged[0])
+    await vi.waitFor(async () => expect((await drawn())[0]).toBeGreaterThan(badged[0]!))
+    expect(busy.handle.measure).toHaveBeenCalledTimes(2)
+    // A narrower pane takes the filled column's spare room back, down to what the longer values ask for.
+    width = 200
+    const narrow = await drawn()
+    expect(narrow[2]).toBe(narrow[0])
+    grid.view.dispose(); root.remove()
+  })
+
+  it('keeps the picked row in view while a form takes the lower rows, and goes back to where the list was once it closes', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 300
+    Object.defineProperties(scroller, { clientWidth: { value: 900 }, offsetWidth: { value: 900 }, clientHeight: { get: () => height } })
+    const grid = mount({ rows: 100, columns: 3, pickedRows: true, on: { root, scroller } })
+    const whole = (row: number) => { const top = row * gridLimits.rowHeight - grid.state.virtualTop; return top >= 0 && top + gridLimits.rowHeight <= height - gridLimits.headerHeight }
+    const sized = async (to: number) => { height = to; await grid.frame() }
+    await grid.frame()
+    grid.key('ArrowDown')
+    for (let row = 0; row < 11; row++) grid.key('ArrowDown')
+    await grid.frame()
+    expect(grid.view.currentSelection()?.active.row).toBe(11)
+    const before = grid.state.virtualTop
+    expect(whole(11)).toBe(true)
+    // The form opens, then takes more room as its own list arrives.
+    for (const open of [180, 120]) { await sized(open); expect(whole(11), `${open} px`).toBe(true) }
+    expect(grid.state.virtualTop).toBeGreaterThan(before)
+    await sized(300)
+    expect(grid.state.virtualTop).toBe(before)
+    // A row that stays in view moves nothing, and a list scrolled meanwhile stays where it was scrolled to.
+    grid.key('Home', { ctrlKey: true })
+    await grid.frame()
+    await sized(120)
+    expect(grid.state.virtualTop).toBe(0)
+    await sized(300)
+    for (let row = 0; row < 11; row++) grid.key('ArrowDown')
+    await grid.frame()
+    await sized(120)
+    grid.key('PageDown')
+    await grid.frame()
+    const scrolled = grid.state.virtualTop, picked = grid.view.currentSelection()!.active.row
+    expect(scrolled).toBeGreaterThan(before)
+    await sized(300)
+    expect(grid.state.virtualTop).toBe(scrolled)
+    expect(whole(picked)).toBe(true)
+    grid.view.dispose(); root.remove()
+  })
+
+  it("gives one column the room the others leave, never less than its values ask for, until the user sizes it", async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let width = 900
+    Object.defineProperties(scroller, { clientWidth: { get: () => width }, offsetWidth: { get: () => width }, clientHeight: { value: 300 } })
+    const grid = mount({ rows: 3, columns: 3, widths: [100, 120, 80], fillColumn: 1, on: { root, scroller } })
+    const spacer = () => parseFloat(scroller.querySelector<HTMLElement>('.rg-spacer')!.style.width)
+    await grid.frame()
+    const wide = [...grid.state.widths!]
+    expect([wide[0], wide[2]]).toEqual([100, 80])
+    expect(wide[1]).toBeGreaterThan(600)
+    expect(spacer()).toBe(900)
+    // A narrower pane takes the room back, down to what its values ask for.
+    width = 700
+    await grid.frame()
+    expect(spacer()).toBe(700)
+    width = 200
+    await grid.frame()
+    expect([...grid.state.widths!]).toEqual([100, 120, 80])
+    grid.state.userSized = new Set([1])
+    width = 900
+    await grid.frame()
+    expect([...grid.state.widths!]).toEqual([100, 120, 80])
+    grid.view.dispose(); root.remove()
+  })
+})
 
 describe('the grid\'s seams', () => {
   it('sizes as new only the widths a rebuilt Pivot could not carry (NaN), keeping the rest', () => {
@@ -221,6 +395,20 @@ describe('the grid\'s seams', () => {
     // A menu on a header is for its column alone; one on a row number takes the active cell's column, as before.
     expect(service.targetFor(grid.shown('.rg-ch')[3])!.target).not.toHaveProperty('row')
     expect(service.targetFor(grid.shown('.rg-rn')[5])!.target).toMatchObject({ row: 5, column: 1 })
+    grid.view.dispose()
+  })
+  it('says on every sort button and funnel why it waits while a sort or filter builds the view', async () => {
+    const grid = mount({ rows: 500, columns: 40 })
+    await grid.frame()
+    const titles = (selector: string) => [...new Set(grid.shown(`.rg-ch ${selector}`).map(button => button.title))]
+    const before = [titles('.rg-cs'), titles('.rg-cf')]
+    expect(before).toEqual([['Sort ascending'], ['Filter column values']])
+    grid.view.update({ resultCount: 1, held: heldReason, busy: { column: 1 } })
+    await grid.frame()
+    expect([titles('.rg-cs'), titles('.rg-cf')]).toEqual([[heldReason], [heldReason]])
+    grid.view.update({ resultCount: 1, held: null, busy: null })
+    await grid.frame()
+    expect([titles('.rg-cs'), titles('.rg-cf')]).toEqual(before)
     grid.view.dispose()
   })
   it('marks the first sort key on its column\'s header, and sorts by the header a button is in', async () => {

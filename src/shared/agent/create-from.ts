@@ -31,7 +31,6 @@ export const createFromText = {
   section: 'Changes from source',
   banner: (name: string) => `Copy of ${name}. Steps, flow, notifications and step settings are copied; history is not. Not saved yet.`,
   compare: 'Compare with source',
-  compareHide: 'Hide the comparison',
   compareNone: 'Nothing differs from the source yet.',
   replaceTitle: 'Replace across the copy',
   replaceScope: 'names, commands, file paths and package paths',

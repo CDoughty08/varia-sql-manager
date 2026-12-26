@@ -57,6 +57,8 @@ export const gridLimits = {
   messagesStripLine: 26, messagesStripOpen: 26 + 10 + 62 + 1,
   /** The space between a header's name and its SQL type (.rg-ct's margin). */
   typeGap: 6,
+  /** The space between a header's name and a comparison's key or change mark (.rg-cn's ::before and ::after margins). */
+  headerMarkGap: 4,
   /** Below this width a header's sort button (and funnel) would cover where a click selects the column: they only show a
    *  sorted column's arrow and a filtered column's funnel there, and the grid's menu sorts and filters. */
   sortButtonMinWidth: 64,

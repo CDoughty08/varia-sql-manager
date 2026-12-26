@@ -58,6 +58,7 @@ import type { QueryDocument } from '../src/renderer/src/documents'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import type { editor } from 'monaco-editor'
 import * as monacoApi from 'monaco-editor/editor/editor.api.js'
+import { stylesheetRules } from './fixtures/css-rules'
 import { cpuNow } from './fixtures/cpu-clock'
 
 describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret Picker', () => {
@@ -366,6 +367,30 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     }
   })
 
+  it('FormatProfileWidget names the base profile, shows two lines of a description and one focus outline', () => {
+    const container = document.createElement('div')
+    const fakeEditor = { getPosition: () => null, getContainerDomNode: () => container, addContentWidget: vi.fn(), removeContentWidget: vi.fn(), focus: vi.fn() }
+    const custom = { ...BUILT_IN_FORMAT_PROFILES[0]!, id: 'own', name: 'Own', builtIn: false, extends: 'gone' }
+    const widget = new FormatProfileWidget(fakeEditor as unknown as editor.IStandaloneCodeEditor, {
+      resolution: { dialect: 'tsql', profileId: 'varia-calm', profileName: 'Varia Calm Pro', source: 'global', resolved: resolveProfile('varia-calm', BUILT_IN_FORMAT_PROFILES), connectionKey: null, folderResolution: null },
+      profiles: [...BUILT_IN_FORMAT_PROFILES, custom], hasSelection: false, onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+    })
+    const row = (id: string) => widget.getDomNode().querySelector<HTMLElement>(`[data-profile-id="${id}"]`)!
+    const base = BUILT_IN_FORMAT_PROFILES.find(profile => profile.id === 'varia-calm')!
+    const child = BUILT_IN_FORMAT_PROFILES.find(profile => profile.extends === 'varia-calm' && profile.description)!
+    expect(row(child.id).querySelector('.format-profile-widget-badge')!.textContent).toBe(`extends ${base.name}`)
+    // A base that is no longer there has only its id.
+    expect(row('own').querySelector('.format-profile-widget-badge')!.textContent).toBe('extends gone')
+    expect(row(child.id).querySelector<HTMLElement>('.format-profile-widget-item-desc')!.title).toBe(child.description)
+    expect(widget.getDomNode().querySelector('.format-profile-widget-hint')!.textContent).toMatch(/ · Esc Close$/)
+    const styles = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    expect(styles('.format-profile-widget-item-desc')).toMatchObject({ '-webkit-line-clamp': '2', display: '-webkit-box' })
+    expect(styles('.format-profile-widget-item-desc')).not.toHaveProperty('white-space')
+    // Monaco outlines focused tabindex elements with three classes' weight.
+    expect(styles('.monaco-editor .format-profile-widget .format-profile-widget-list:focus')).toEqual({ outline: 'none' })
+    widget.dispose()
+  })
+
   it('FormatProfileWidget disposes on model change, editor dispose, widget blur, and S Studio shortcut (M4)', async () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -438,6 +463,24 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     w4.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }))
     expect(onOpenStudio).toHaveBeenCalledTimes(1)
     expect(m4.removeContentWidget).toHaveBeenCalledWith(w4)
+
+    // 5. A press outside closes it, and gives the keyboard it held back to the editor, as Escape does
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    for (const held of [true, false]) {
+      const m5 = createEditorMock()
+      const w5 = new FormatProfileWidget(m5.fakeEditor, {
+        resolution, profiles: BUILT_IN_FORMAT_PROFILES, hasSelection: false,
+        onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+      })
+      container.append(w5.getDomNode())
+      w5.afterRender(2)
+      if (!held) elsewhere.focus()
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(m5.removeContentWidget).toHaveBeenCalledWith(w5)
+      expect(m5.fakeEditor.focus).toHaveBeenCalledTimes(held ? 1 : 0)
+      w5.getDomNode().remove()
+    }
+    elsewhere.remove()
     container.remove()
   })
 
@@ -1007,6 +1050,64 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     }
   })
 
+  it('calls the rules of a report what the page calls them', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const prevVaria = window.varia
+    const report = { ...makeFormatResult('').report, conflicts: [{ rule: 'maxLineWidth', message: 'Too narrow.' }], inactiveRules: [{ rule: 'anchorSpacing', reason: 'disabledByDependency' as const }] }
+    ;(window as unknown as { varia: unknown }).varia = { formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;', { report }) })) }
+    try {
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'tsql', onDialectChange: vi.fn(), options: defaultSqlFormatStyleOptions, enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings), baseVersion: 1, profileName: 'Calm Pro', hoveredRule: null
+        }))
+      })
+      const trigger = host.querySelector<HTMLButtonElement>('[data-sql-fmt-report-trigger="true"]')!
+      await vi.waitFor(() => { expect(trigger.textContent).toBe('Report · 2 issues') })
+      await act(async () => { trigger.click() })
+      expect([...document.querySelectorAll('.sql-fmt-report-list li')].map(item => item.textContent)).toEqual(['Max line width: Too narrow.', 'Anchor spacing · disabledByDependency'])
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it.each([
+    ['names the profile', { profileId: 'mine' }, true],
+    ['has rules of its own on top of the profile', { inlineConfig: { name: 'Repo', extends: 'mine', baseVersion: 1, overrides: { indentSize: 2 } } }, true],
+    ['has rules of its own on top of another profile', { inlineConfig: { name: 'Repo', extends: 'varia-calm', baseVersion: 1, overrides: { indentSize: 2 } } }, false],
+    ['is not trusted', { trusted: false, profileId: 'mine' }, false]
+  ] as const)('counts a profile as in use when the active file\'s trusted folder formats with it: the folder %s', async (_, folder, used) => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const prevVaria = window.varia
+    const mine: SqlFormatProfile = { id: 'mine', name: 'Mine', baseVersion: 1, extends: 'varia-calm', overrides: {} }
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;') })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [mine], defaults: defaultScopedDefaults } })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: { found: true, trusted: true, configDir: 'C:\\repo', configPath: 'C:\\repo\\.varia-format.json', folderName: 'repo', ...folder } }))
+      }
+    }
+    try {
+      await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
+      const select = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      await vi.waitFor(() => { expect([...select.options].map(option => option.value)).toContain('mine') })
+      await act(async () => { select.value = 'mine'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+      expect(select.value).toBe('mine')
+      expect([...host.querySelectorAll('.sql-fmt-meta-pill')].some(pill => pill.textContent === 'Not in use')).toBe(!used)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
   it('SqlFormattingStudio enforces per-dialect split disablement, auto-clone split cache migration, and safe profile import (M1, M5)', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -1081,6 +1182,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(imported).toBeDefined()
       expect(imported.id).not.toBe('split-anchor-test')
       expect(imported.extends).toBe('varia-calm')
+      expect(imported.name).toBe('Split Anchor Test (2)')
       expect(customProfiles.some(p => p.id === 'split-anchor-test')).toBe(true)
 
       // 3. Auto-cloning built-in profile migrates T|BQ split cache (M5.2)
@@ -1110,6 +1212,102 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => { await Promise.resolve() })
       const reExpanded = savedProfiles[savedProfiles.length - 1]
       expect(reExpanded.overrides.indentSize).toEqual({ tsql: 3, bq: 2 })
+
+      // 4. Editing the same built-in again makes a second copy with a name of its own, and says no scope uses it yet.
+      const pills = () => [...host.querySelectorAll('.sql-fmt-meta-pill')].map(pill => pill.textContent)
+      const pick = (id: string) => act(async () => {
+        profileSelect.value = id
+        profileSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(pills()).toContain('Not in use')
+      await pick('bigquery-standard')
+      await act(async () => { (host.querySelector('[data-rule="indentSize"] .sql-fmt-split-btn') as HTMLButtonElement).click() })
+      expect(savedProfiles.at(-1)!.name).toBe(reExpanded.name.replace('(Custom)', '(Custom 2)'))
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Duplicate') as HTMLButtonElement).click() })
+      await pick(reExpanded.id)
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Duplicate') as HTMLButtonElement).click() })
+      await pick(reExpanded.id)
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Duplicate') as HTMLButtonElement).click() })
+      expect(savedProfiles.at(-1)!.name).toBe(reExpanded.name + ' Copy 2')
+      const names = customProfiles.map(profile => profile.name)
+      expect(new Set(names).size).toBe(names.length)
+      await pick('varia-calm')
+      expect(pills()).not.toContain('Not in use')
+
+      // 5. A number the rule cannot take is saved as the nearest one it can, and an emptied field keeps its number: both say so.
+      await pick(reExpanded.id)
+      const feedback = () => host.querySelector('.sql-fmt-feedback-text')?.textContent
+      const type = (text: string) => act(async () => {
+        const field = host.querySelector<HTMLInputElement>('input[aria-label="Max line width"]')!
+        field.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        field.blur()
+      })
+      await type('9999')
+      expect(savedProfiles.at(-1)!.overrides.maxLineWidth).toBe(240)
+      expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It is now 240.')
+      await type('120')
+      expect(feedback()).toMatch(/^Saved profile/)
+      await type('')
+      expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It stays at 120.')
+
+      // 6. The rule classes belong to the profile card as switches, apart from the filters.
+      const classes = [...host.querySelectorAll<HTMLInputElement>('[aria-label="Formatting profile bar"] [role="switch"]')]
+      expect(classes.map(item => item.labels![0].textContent)).toEqual(['Layout [L]', 'Casing [C]', 'Normalize [N]', 'Rewrite [R]'])
+      expect(host.querySelector('.sql-fmt-toolbar [role="switch"]')).toBeNull()
+      await act(async () => { classes[1].click() })
+      expect(savedProfiles.at(-1)!.enabledClasses).toMatchObject({ casing: false })
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('keeps the focus on the page when a rule\'s Reset or a default\'s button takes itself away', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    let customProfiles: SqlFormatProfile[] = [{ id: 'mine', name: 'Mine', baseVersion: 1, extends: 'varia-calm', overrides: { maxLineWidth: 77, indentSize: 3 } }]
+    let defaults = { ...defaultScopedDefaults, global: 'mine' } as typeof defaultScopedDefaults
+    const state = () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles, defaults } })
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;') })),
+      formattingProfiles: {
+        listState: async () => state(),
+        saveProfile: async (profile: SqlFormatProfile) => { customProfiles = [...customProfiles.filter(item => item.id !== profile.id), profile]; return state() },
+        setScopedDefault: async (request: { scope: string; dialect?: 'tsql' | 'bigquery'; profileId: string | null }) => {
+          defaults = request.scope === 'global' ? { ...defaults, global: request.profileId } : { ...defaults, dialect: { ...defaults.dialect, [request.dialect!]: request.profileId } }
+          return state()
+        }
+      }
+    }
+    const named = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[aria-label="${name}"]`)!
+    const button = (text: string) => [...host.querySelectorAll('button')].find(item => item.textContent?.trim().startsWith(text))!
+    const press = async (target: HTMLElement) => { await act(async () => { target.focus() }); await act(async () => { target.click() }); return document.activeElement }
+    try {
+      await act(async () => { root.render(createElement(SqlFormattingStudio, { draft: defaultSettings })) })
+      await act(async () => {})
+      // Among the modified rules the row goes with its button.
+      await act(async () => { button('Mod (').click() })
+      const rules = () => [...host.querySelectorAll<HTMLElement>('[data-rule]')]
+      expect(rules()).toHaveLength(2)
+      const kept = rules()[1]
+      expect((await press(rules()[0].querySelector<HTMLElement>('[aria-label^="Reset "]')!))?.closest('[data-rule]')).toBe(kept)
+      expect(rules()).toEqual([kept])
+      expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod ('))
+      await act(async () => { button('Mod (').click() })
+
+      expect(await press(named('Clear global default'))).toBe(named('Global default formatting profile'))
+      const profile = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      await act(async () => { profile.value = 'varia-calm'; profile.dispatchEvent(new Event('change', { bubbles: true })) })
+      const list = host.querySelector<HTMLSelectElement>('[data-rule] select:not(:disabled)')!
+      await act(async () => { list.value = [...list.options].find(option => !option.selected)!.value; list.dispatchEvent(new Event('change', { bubbles: true })) })
+      const promote = button('Set as T-SQL default')
+      expect(await press(promote)).toBe(named('T-SQL default formatting profile'))
+      expect(promote.isConnected).toBe(false)
     } finally {
       await act(async () => { root.unmount() })
       host.remove()
@@ -2428,7 +2626,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       const switches = [...host.querySelectorAll('input[role="switch"]')] as HTMLInputElement[]
       expect(switches.length).toBeGreaterThan(0)
       for (const sw of switches) {
-        expect(sw.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0)
+        expect((sw.getAttribute('aria-label') ?? sw.labels?.[0]?.textContent ?? '').trim()).not.toBe('')
       }
       const ruleRow = host.querySelector('[data-rule="nlAfterSelect"]') as HTMLElement
       await act(async () => { ruleRow.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
@@ -2735,7 +2933,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
 
       // While preview source is T-SQL Sample, last editor run skipped spans must NOT pollute the preview badge or popover (SF4)!
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
-      expect(reportBtn.textContent).toContain('Report · 0')
+      expect(reportBtn.textContent).toBe('Report')
+      expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report')
 
       // Switch preview source to Current Editor SQL -> now last editor run skipped spans ARE counted and surfaced in popover!
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
@@ -2743,6 +2942,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
+      expect(reportBtn.textContent).toBe('Report · 1 issue')
+      expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report · 1 issue')
       await act(async () => { reportBtn.click() })
       expect(document.querySelector('[data-last-run-report="true"]')?.textContent).toContain('unsupportedConstruct')
     } finally {
@@ -3676,14 +3877,14 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
 
-      // Check T-SQL Sample, Custom SQL, and Tab A Current Editor SQL -> ALL stay at Report · 0!
+      // Check T-SQL Sample, Custom SQL, and Tab A Current Editor SQL -> ALL stay at Report, with no issues!
       for (const mode of ['tsqlSample', 'custom', 'currentEditor'] as const) {
         await act(async () => {
           sourceSelect.value = mode
           sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
         })
         await vi.waitFor(() => {
-          expect(reportBtn.textContent).toContain('Report · 0')
+          expect(reportBtn.textContent).toBe('Report')
         })
         expect(host.querySelector('.sql-fmt-feedback-strip')?.textContent ?? '').not.toContain('Syntax error in Tab B')
       }
@@ -4465,11 +4666,11 @@ describe('SqlFormattingService notices', () => {
       noUi.formatSql.mockResolvedValueOnce(rewriting(spanResult('SELECT 1', 43, true)))
       expect((await noUi.svc.formatDocumentDetailed(nEd.editor, undefined)).status).toBe('cancelled')
       expect(n.model.getValue()).toBe('select 1')
-      expect(shown()).toEqual([expect.stringMatching(/lines 43–55.*source left unchanged\.$/), 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'])
+      expect(shown()).toEqual([expect.stringMatching(/lines 43–55.*source left unchanged\.$/), 'SQL formatting canceled: Rewrite confirmation UI is unavailable.'])
       // The statement fixed: the run found nothing to skip, so the warning goes.
       noUi.formatSql.mockResolvedValueOnce(rewriting(makeFormatResult('SELECT 1')))
       expect((await noUi.svc.formatDocumentDetailed(nEd.editor, undefined)).status).toBe('cancelled')
-      expect(shown()).toEqual(['SQL formatting cancelled: Rewrite confirmation UI is unavailable.'])
+      expect(shown()).toEqual(['SQL formatting canceled: Rewrite confirmation UI is unavailable.'])
     } finally {
       noUi.svc.dispose()
       noUi.notifications.dispose()

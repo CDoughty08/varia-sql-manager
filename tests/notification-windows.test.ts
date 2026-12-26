@@ -170,6 +170,18 @@ it('moves focus from a dismissed toast to a neighbouring toast, past the stack h
     dismiss(toastOf('First failed.'))
     expect(document.activeElement).toBe(toastOf('Second failed.'))
     expect(focusFallback).not.toHaveBeenCalled()
+    // An action goes back to the work it is about, past the toasts that stay.
+    const work = document.createElement('button')
+    holder.before(work)
+    act(() => { notifications.notify({ severity: 'info', message: 'Deleted.', actions: [{ label: 'Undo', run: () => {} }] }) })
+    work.focus()
+    const undo = [...toastOf('Deleted.').querySelectorAll('button')].find(button => button.textContent === 'Undo')!
+    undo.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: work }))
+    undo.focus()
+    act(() => undo.click())
+    expect(toastOf('Second failed.')).toBeDefined()
+    expect(document.activeElement).toBe(work)
+    work.remove()
   } finally { stop(); act(() => root.unmount()); notifications.dispose() }
 })
 
@@ -183,4 +195,18 @@ it('returns to the local SQL editor only while its workspace is visible', () => 
   node.removeAttribute('inert')
   focusToastOwner(document, editor)
   expect(editor.focus).toHaveBeenCalledOnce()
+})
+
+it('copies the whole of an error whose sentence is cut on screen', async () => {
+  const notifications = new NotificationService({ timers: manualTimers().timers })
+  const message = `${'The step failed. '.repeat(50)}Completed before the failure: Rename. The rest was rolled back.`
+  notifications.notify({ severity: 'error', message, report: { code: 'SQL_ERROR' } })
+  const copied: string[] = [], host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => { root.render(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications, writeClipboard: async text => { copied.push(text); return { ok: true } } })) })
+  expect(host.querySelector('.toast-message')!.textContent).toHaveLength(notificationLimits.message)
+  await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Copy details')!.click() })
+  expect(copied).toEqual([`Code: SQL_ERROR\nMessage: ${message}`])
+  await act(async () => { root.unmount() })
 })

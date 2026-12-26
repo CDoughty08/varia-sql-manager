@@ -11,6 +11,7 @@ import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actio
 import type { SvgIconId } from '../../../shared/icons.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import { SplitSash } from '../kit/ResizableSplit'
 import {
   clampSplitWidth,
@@ -18,12 +19,13 @@ import {
   saveSplitWidth,
   type SplitBounds
 } from '../kit/resizable-split'
+import TabLabel from '../kit/TabLabel'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import type { Camera } from '../plans/geometry'
 import type { FlowCanvas, FlowCanvasColors, FlowCanvasModel, FlowCanvasNode } from './FlowCanvas'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
-import { LastRunPanel, LiveRunPanel, RunPicker, useFlowRun } from './FlowRunPanel'
+import { LastRunPanel, LiveRunPanel, useFlowRun } from './FlowRunPanel'
 import { flowCamera, setFlowCamera } from './step-models'
 import { jobHistoryCopy } from './JobHistory'
 
@@ -107,6 +109,13 @@ function actionLine(edge: FlowEdge, steps: readonly AgentStepDraft[]): string {
   return edge.action === 3 ? `Go to the next step · ${target.index + 1} ${name}` : `Go to step ${target.index + 1} · ${name}`
 }
 
+/** An element's width as laid out, nothing in a view that is not shown. */
+function laidOutWidth(element: HTMLElement | null): number | undefined {
+  return element?.getBoundingClientRect().width || element?.clientWidth || undefined
+}
+/** Whether the side panel goes under the graph at this width, as the container queries in styles.css have it: the editor needs more room. */
+const isStacked = (width: number | undefined, editing: boolean) => width !== undefined && width <= (editing ? 1040 : 760)
+
 const forcedQuery = '(forced-colors: active)'
 /** Forced colours replace the canvas's colours, so Flow then offers List instead (as the plan viewer offers its outline). */
 export function useForcedColors(): boolean {
@@ -136,7 +145,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const selectedStep = service.selectedStep(state.id)
   const selected = selectedStep ? steps.indexOf(selectedStep) : -1
   const [adding, setAdding] = useState('TSQL')
-  const [zoom, setZoom] = useState(1)
+  const [zoomStore] = useState(() => new ZoomStore())
   const [focused, setFocused] = useState(false)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -258,7 +267,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
           Object.assign(marker.style, { left: `${clientX - box.left}px`, top: `${clientY - box.top}px` })
           void commands.execute(which === 'success' ? 'agentJob.pickStepOnSuccess' : 'agentJob.pickStepOnFailure', { tabId: latest.current.state.id, target: { kind: 'agentStep', tabId: latest.current.state.id, key: step.key }, anchor: marker }, 'toolbar')
         },
-        cameraChanged: camera => { cameraRef.current = camera; released.current.camera = camera; setFlowCamera(latest.current.state.id, camera); place(camera); setZoom(current => current === camera.scale ? current : camera.scale) },
+        cameraChanged: camera => { cameraRef.current = camera; released.current.camera = camera; setFlowCamera(latest.current.state.id, camera); place(camera); zoomStore.set(camera.scale) },
         failed: () => { if (!disposed) setFailed(true) }
       })
     }).catch(() => { if (!disposed) setFailed(true) })
@@ -276,11 +285,11 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     if (canvas.current) canvas.current.reveal(selected); else released.current.reveal = true
   }, [selected])
   useLayoutEffect(() => place(cameraRef.current))
-  // The docked editor narrows the graph, as closing it widens it: the graph is placed again for its new width (Fit when it no longer fits).
-  // Watched on what the layout shows (an editor needs a step), so deleting the last step under the editor places it too.
+  // An editor needs a step, so deleting the last step under it closes it.
   const editing = !!state.stepEditor && !!selectedStep
-  const firstPlace = useRef(true)
-  useEffect(() => { if (firstPlace.current) { firstPlace.current = false; return } canvas.current?.recenter() }, [editing])
+  // Stacked, the editor opens under the graph, below what shows: it scrolls into view, and closing it brings the graph back.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const openEditor = useRef(false)
 
   const [bodyMetrics, setBodyMetrics] = useState<{ readonly inlineWidth: number | undefined; readonly clientWidth: number | undefined }>({
     inlineWidth: undefined,
@@ -292,7 +301,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     const measure = () => {
       const rectWidth = bodyEl.getBoundingClientRect().width
       const clientWidth = bodyEl.clientWidth
-      const inlineWidth = rectWidth > 0 ? rectWidth : (clientWidth > 0 ? clientWidth : undefined)
+      const inlineWidth = laidOutWidth(bodyEl)
       const measuredClient = clientWidth > 0 ? clientWidth : (rectWidth > 0 ? Math.round(rectWidth) : undefined)
       setBodyMetrics(prev => (
         prev.inlineWidth === inlineWidth && prev.clientWidth === measuredClient
@@ -309,12 +318,24 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const [editWidth, setEditWidth] = useState<number>(() => loadSplitWidth(AGENT_FLOW_EDIT_SIDE_KEY, AGENT_FLOW_EDIT_SIDE_BOUNDS))
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
 
-  const stacked = bodyMetrics.inlineWidth !== undefined
-    && (bodyMetrics.inlineWidth <= 760 || (editing && bodyMetrics.inlineWidth <= 1040))
+  const stacked = isStacked(bodyMetrics.inlineWidth, editing)
 
   useEffect(() => {
     setDragWidth(undefined)
   }, [editing, stacked])
+
+  useLayoutEffect(() => {
+    // Measured here: opened with the tab (History's Edit step), the editor is there before the state has a width. A hidden view has none, and waits.
+    const pane = rootRef.current, side = sideRef.current, width = laidOutWidth(bodyRef.current)
+    if (openEditor.current === editing || !pane || !side || width === undefined) return
+    openEditor.current = editing
+    const under = editing && isStacked(width, editing)
+    // The button that opened or closed the editor went with its panel: the focus goes to the editor's first field, or back to the step in the graph.
+    // Opened from the graph, an editor under it scrolls the graph away, so the focus goes along; one beside it leaves the focus in the graph.
+    const doc = pane.ownerDocument, active = doc.activeElement
+    if (active === doc.body || (under && root.current?.contains(active))) (editing ? side.querySelector<HTMLElement>('input:not(:disabled)') : root.current)?.focus({ preventScroll: true })
+    pane.scrollTop = under ? pane.scrollTop + side.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0
+  }, [editing, bodyMetrics.inlineWidth])
 
   const activeSideBounds = editing ? AGENT_FLOW_EDIT_SIDE_BOUNDS : AGENT_FLOW_SIDE_BOUNDS
   const activeSideKey = editing ? AGENT_FLOW_EDIT_SIDE_KEY : AGENT_FLOW_SIDE_KEY
@@ -398,7 +419,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     </span>
     {!run && <p className="field-note">Double-click a step, or press Enter, to edit it here. Right-click it, or press Shift+F10, for its actions. Drag a step’s success or failure port onto a step to go to it.</p>}
   </section>
-  return <div className="agent-flow" data-agent-steps="">
+  return <div className="agent-flow" data-agent-steps="" ref={rootRef}>
     <div className="agent-flow-toolbar" role="toolbar" aria-label="Steps flow" ref={toolbarRef}>
       {switcher}
       <span className="agent-flow-sep" />
@@ -415,21 +436,18 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
         {([['targets', 'Steps'], ['last', 'Run'], ['live', 'Live run']] as const).map(([value, label]) => <button key={value} type="button" role="radio" className="segmented-option" data-show={value}
           aria-checked={shown === value} tabIndex={shown === value ? 0 : -1} disabled={value !== 'targets' && unsaved || value === 'live' && !running}
           title={value !== 'targets' && unsaved ? 'A new job has no runs to draw: save it first.' : value === 'live' && !running ? 'Live run shows while the job runs; it turns on by itself when the job starts.' : undefined}
-          onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && running && <Icon name="play" />}{label}</button>)}
+          onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && <Icon name="play" />}<TabLabel text={label} /></button>)}
       </span>
       <span className="visually-hidden" role="status">{showNotice}</span>
-      {shown === 'last' && <RunPicker state={state} service={service} />}
       <span className="agent-flow-sep" />
-      <button type="button" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined}
+      <button type="button" data-add-step="" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined}
         onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add step</button>
       <select className="property-input agent-flow-type" aria-label="Type of the step to add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
         {service.stepTypes(state.id).map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}
       </select>
       <span className="agent-flow-spacer" />
-      <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={failed} onClick={() => canvas.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
-      <span className="agent-flow-zoom" aria-live="polite">{`${Math.round(zoom * 100)}%`}</span>
-      <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={failed} onClick={() => canvas.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
-      <button type="button" disabled={failed} onClick={() => canvas.current?.fit()}><Icon name="screen-full" />Fit</button>
+      <ZoomControls store={zoomStore} disabled={failed} onZoom={factor => canvas.current?.zoom(factor)}
+        onReset={() => canvas.current?.actualSize()} onFit={() => canvas.current?.fit()} />
     </div>
     <div ref={bodyRef} className="agent-flow-body" data-wide={editing || undefined} style={bodyStyle}>
       <div ref={surface} className="agent-flow-canvas">

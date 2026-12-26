@@ -3,6 +3,7 @@ import type { MenuId } from './menus'
 import type { SettingKey } from '../settings/catalog'
 import { actionCommandEntries, newDatabaseCommandEntries, propertiesCommandEntries, restoreCommandEntries, serverActionCommandEntries, tablePropertiesCommandEntries } from '../actions/catalog.ts'
 import { designerCommandEntries } from '../designer/catalog.ts'
+import { queryOutputWhen } from './scopes.ts'
 import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalog.ts'
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
@@ -204,7 +205,7 @@ export const commandCatalog = {
   },
   // The document tab menu's commands act on the tab it was opened for (`tabId`), otherwise on the active document.
   'file.closeOthers': {
-    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
+    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: 'First open a second query that is not pinned.', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 2, mnemonic: 'b' }]
   },
   'file.closeToRight': {
@@ -212,7 +213,7 @@ export const commandCatalog = {
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 3, mnemonic: 'g' }]
   },
   'file.closeAll': {
-    title: 'Close All', category: 'File', icon: 'close-all', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    title: 'Close All', category: 'File', icon: 'close-all', keywords: ['documents'], precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'window', group: '2_documents', order: 3, title: 'Close All Documents', mnemonic: 'l' }, { menu: 'documentTab.context', group: '2_close', order: 4, mnemonic: 'l' }]
   },
   'file.reopenClosed': {
@@ -245,7 +246,7 @@ export const commandCatalog = {
   },
   // Electron's roles: Chromium edits text fields and the editor's EditContext itself, so these keys are only labels here.
   'edit.cut': {
-    title: 'Cut', category: 'Edit', palette: false, allowInModal: true, role: 'cut', providers: both, workspaces: bothWorkspaces,
+    title: 'Cut', category: 'Edit', icon: 'cut', palette: false, allowInModal: true, role: 'cut', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+x', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 1, mnemonic: 't' }, { menu: 'editor.context', group: '3_clipboard', order: 1, mnemonic: 't' }, { menu: 'input.context', group: '2_clipboard', order: 1, mnemonic: 't' }]
   },
@@ -311,16 +312,16 @@ export const commandCatalog = {
     keybindings: [{ key: 'f6', when: '!activityMonitorFocus' }, { key: 'shift+f6', when: '!activityMonitorFocus' }]
   },
   'layout.save': {
-    title: 'Save Layout…', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'view', group: '1_layout', order: 1, mnemonic: 's' }, { menu: 'window', group: '3_layout', order: 1, title: 'Save Window Layout…', mnemonic: 's' }]
+    title: 'Save Window Layout…', category: 'View', providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '1_layout', order: 1, mnemonic: 's' }, { menu: 'window', group: '3_layout', order: 1, mnemonic: 's' }]
   },
   'layout.load': {
-    title: 'Load Layout…', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'view', group: '1_layout', order: 2, mnemonic: 'l' }, { menu: 'window', group: '3_layout', order: 2, title: 'Load Window Layout…', mnemonic: 'a' }]
+    title: 'Load Window Layout…', category: 'View', providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '1_layout', order: 2, mnemonic: 'l' }, { menu: 'window', group: '3_layout', order: 2, mnemonic: 'a' }]
   },
   'layout.reset': {
-    title: 'Reset Layout', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'view', group: '1_layout', order: 3, mnemonic: 'r' }, { menu: 'window', group: '3_layout', order: 3, title: 'Reset Window Layout', mnemonic: 'r' }]
+    title: 'Reset Window Layout', category: 'View', providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '1_layout', order: 3, mnemonic: 'r' }, { menu: 'window', group: '3_layout', order: 3, mnemonic: 'r' }]
   },
   'query.execute': {
     title: 'Execute', category: 'Query', icon: 'play', keywords: ['run', 'go'], methods: ['query.execute'], providers: both,
@@ -328,7 +329,9 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected || backendReady)',
     unavailableHint: 'Open a query, wait for its running query to finish, and reconnect a lost connection.',
     // The query's bar shows F5 on Execute, so its keys work there too, as in SSMS's SQL Editor toolbar.
-    keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' }],
+    // F5 also runs the query from its output, as in SSMS's results pane.
+    keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' },
+      { key: 'f5', when: queryOutputWhen }],
     menus: [{ menu: 'query', group: '1_execute', order: 1, mnemonic: 'x' }, { menu: 'editor.context', group: '2_execute', order: 1, mnemonic: 'x' }]
   },
   'query.executeStatementAtCaret': {
@@ -345,7 +348,7 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'n' }]
   },
   'query.parse': {
-    title: 'Parse', category: 'Query', icon: 'check', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
+    title: 'Parse', category: 'Query', icon: 'parse', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle SQL Server query to parse its T-SQL syntax.',
     keybindings: [{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }],
@@ -407,7 +410,7 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '1_execute', order: 10, mnemonic: 'r' }]
   },
   'query.commitTransaction': {
-    title: 'Commit Open Transaction', category: 'Query', icon: 'check', keywords: ['transaction', 'commit', 'trancount'],
+    title: 'Commit Open Transaction', category: 'Query', icon: 'git-commit', keywords: ['transaction', 'commit', 'trancount'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction && !activeTabReadOnlyLocked',
     providers: both, methods: ['query.transactionAction'],
     unavailableHint: 'Connect an idle, unlocked query tab with an open transaction to commit it.'
@@ -751,8 +754,8 @@ export const commandCatalog = {
     title: 'Compare With…', category: 'Object Explorer', icon: 'git-compare', keywords: ['compare', 'diff', 'schema', 'object', 'ddl', 'server', 'database'], methods: ['scripting.script'], providers: both,
     precondition: "backendReady && explorerScriptCreate == 'enabled'", unavailableHint: 'Select a scriptable object in Object Explorer to compare.',
     menus: [
-      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost" },
-      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled'" }
+      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost" },
+      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'" }
     ]
   },
   // SSMS's Modify: ALTER to a new query window, for modules and triggers.
@@ -798,7 +801,7 @@ export const commandCatalog = {
     unavailableHint: 'Select a table, view, procedure, function, trigger, synonym, sequence, or type.',
     menus: [{ menu: 'explorer.context', group: '2_script', order: 2, mnemonic: 'd', when: 'explorerNodeDependencies && !explorerServerLost' }]
   },
-  // The Peek card's or the active Peek tab's Refresh: it reads the object again, its script and its top rows included.
+  // The Peek card's or the active Peek tab's Refresh: it reads the object again, its script and its preview rows included.
   'peek.refresh': {
     providerContext: 'own', providers: both,
     title: 'Refresh Peek', category: 'Object Explorer', icon: 'refresh',
@@ -823,7 +826,7 @@ export const commandCatalog = {
     menus: [{ menu: 'explorer.context', group: '1_query', order: 4, mnemonic: 't', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
   },
   'explorer.bigQueryTimeTravelClone': {
-    title: 'Restore / Clone at Time…', category: 'Object Explorer', icon: 'copy', keywords: ['bigquery', 'timetravel', 'clone', 'restore', 'time', 'recover'], providers: ['bigquery'],
+    title: 'Restore / Clone at Time…', category: 'Object Explorer', icon: 'discard', keywords: ['bigquery', 'timetravel', 'clone', 'restore', 'time', 'recover'], providers: ['bigquery'],
     precondition: "backendReady && explorerSelectionKind == 'bqTable' && !documentBusy", unavailableHint: 'Select a BigQuery table in Object Explorer.',
     menus: [{ menu: 'explorer.context', group: '1_query', order: 5, mnemonic: 'l', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
   },
@@ -832,11 +835,11 @@ export const commandCatalog = {
     title: 'Save Results to BigQuery Table…', category: 'BigQuery', icon: 'save-as', keywords: ['bigquery', 'save', 'table', 'copy', 'materialize', 'destination', 'results'],
     methods: ['bigquery.copyToTable'], providers: ['bigquery'],
     precondition: 'backendReady && hasResults', unavailableHint: 'Run a BigQuery query first to save its results to a table.',
-    menus: [{ menu: 'output.tools', group: '6_export', order: 2, title: 'Save Results to BigQuery Table…', mnemonic: 'q' }]
+    menus: [{ menu: 'output.tools', group: '6_export', order: 2, mnemonic: 'q', when: 'outputToolsBigQuery' }]
   },
   // BigQuery's Properties: a table-like object's, routine's or dataset's free metadata in a read-only document tab.
   'explorer.bigQueryProperties': {
-    title: 'BigQuery Properties', category: 'Object Explorer', icon: 'info', keywords: ['bigquery', 'properties', 'details', 'size', 'partitioning', 'clustering', 'routine', 'dataset'], methods: ['bigquery.properties'], providers: ['bigquery'],
+    title: 'BigQuery Properties', category: 'Object Explorer', icon: 'settings-gear', keywords: ['bigquery', 'properties', 'details', 'size', 'partitioning', 'clustering', 'routine', 'dataset'], methods: ['bigquery.properties'], providers: ['bigquery'],
     precondition: 'backendReady && explorerSelectionPeekable',
     unavailableHint: 'Select a BigQuery dataset, table, view, or routine in Object Explorer.',
     menus: [{ menu: 'explorer.context', group: '9_properties', order: 2, title: 'Properties', mnemonic: 'r', when: "(explorerNode == 'bqTable' || explorerNode == 'bqView' || explorerNode == 'bqMaterializedView' || explorerNode == 'bqExternalTable' || explorerNode == 'bqRoutine' || explorerNode == 'bqDataset') && !explorerServerLost" }]
@@ -1004,7 +1007,7 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '2_groups', order: 1, mnemonic: 'i' }, { menu: 'documentTab.context', group: '5_groups', order: 1, title: 'Split Right', mnemonic: 'i' }]
   },
   'editor.splitDown': {
-    title: 'Split Editor Down', category: 'View', keywords: ['group', 'below', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
+    title: 'Split Editor Down', category: 'View', icon: 'split-vertical', keywords: ['group', 'below', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+k mod+\\', native: true, bridge: true }],
     menus: [{ menu: 'window', group: '2_groups', order: 2, mnemonic: 'w' }, { menu: 'documentTab.context', group: '5_groups', order: 2, title: 'Split Down', mnemonic: 'w' }]
   },
@@ -1043,7 +1046,7 @@ export const commandCatalog = {
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 5, title: 'Move into New Window', mnemonic: 'm' }]
   },
   'editor.moveToMainWindow': {
-    title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    title: 'Move Editor Back into Main Window', category: 'View', icon: 'window-return', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
   'editor.activateQueryHint': {
@@ -1137,11 +1140,11 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsText', unavailableHint: openFirst, keybindings: [{ win: 'insert', linux: 'insert', when: 'editorTextFocus' }]
   },
   'edit.find': {
-    title: 'Find', category: 'Edit', icon: 'search', precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    title: 'Find', category: 'Edit', icon: 'search', keywords: ['quick'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'mod+f', native: true }], menus: [{ menu: 'edit.findReplace', group: '1_find', order: 1, title: 'Quick Find', mnemonic: 'q' }]
   },
   'edit.replace': {
-    title: 'Replace', category: 'Edit', icon: 'replace', precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    title: 'Replace', category: 'Edit', icon: 'replace', keywords: ['quick'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
     keybindings: [{ win: 'ctrl+h', linux: 'ctrl+h', mac: 'alt+mod+f', native: true }], menus: [{ menu: 'edit.findReplace', group: '1_find', order: 2, title: 'Quick Replace', mnemonic: 'r' }]
   },
   'edit.toggleLineComment': {
@@ -1408,11 +1411,11 @@ export const commandCatalog = {
   // The monitor's header verbs and keys act on the active monitor. Pause stops collecting (no SQL), as SSMS's does.
   'activity.togglePause': {
     title: 'Pause', category: 'Activity Monitor', icon: 'debug-pause', keywords: ['resume', 'stop', 'live'], toggled: 'activityPaused',
-    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Open the Activity Monitor first (Tools: Activity Monitor), and reconnect it if it has stopped.'
   },
   'activity.refresh': {
     title: 'Refresh Now', category: 'Activity Monitor', icon: 'refresh', keywords: ['sample', 'update'], precondition: 'activeDocumentIsActivityMonitor && !activityPaused',
-    unavailableHint: 'Open the Activity Monitor and resume it first.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
+    unavailableHint: 'Open the Activity Monitor first, and resume or reconnect it if it is paused or stopped.', keybindings: [{ key: 'f5', when: 'activityMonitorFocus' }]
   },
   'activity.setInterval': {
     title: 'Set Refresh Interval…', category: 'Activity Monitor', icon: 'watch', keywords: ['interval', 'seconds', 'sample'], precondition: 'activeDocumentIsActivityMonitor', unavailableHint: openMonitor
@@ -1465,7 +1468,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '0_session', order: 5, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   'activity.viewCachedPlan': {
-    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'file-code', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 6, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
@@ -1476,7 +1479,7 @@ export const commandCatalog = {
   },
   // Deadlock Graph Viewer (QOL-17): live system_health deadlocks and .xdl file viewing on the Pixi canvas.
   'deadlocks.recent': {
-    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'graph',
+    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'deadlock',
     keywords: ['deadlock', 'graph', 'systemhealth', 'xdl', 'xml', 'locks', 'victim', 'activity', 'events'],
     methods: ['deadlocks.list', 'deadlocks.get'],
     precondition: 'backendReady && !documentBusy',
@@ -1487,7 +1490,7 @@ export const commandCatalog = {
     ]
   },
   'deadlocks.openFile': {
-    title: 'Open Deadlock Graph…', category: 'File', icon: 'graph',
+    title: 'Open Deadlock Graph…', category: 'File', icon: 'deadlock',
     keywords: ['deadlock', 'xdl', 'graph', 'open', 'xml', 'victim'],
     precondition: '!documentBusy',
     unavailableHint: 'Wait for the open document task to finish.',
@@ -1604,7 +1607,7 @@ export const commandCatalog = {
   'output.copyRaw': {
     title: 'Copy Raw', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'raw', 'newlines', 'crlf', 'lf', 'tabs', 'whitespace', 'verbatim'],
-    menus: [{ menu: 'output.context', group: '1_copy', order: 3, when: "outputView == 'grid' || outputView == 'live'" }]
+    menus: [{ menu: 'output.copySpecial', group: '0_raw', order: 1, mnemonic: 'r' }]
   },
   'output.copyAsQuotedTsv': {
     title: 'Copy as Quoted TSV (Excel)', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
@@ -1656,9 +1659,9 @@ export const commandCatalog = {
   },
   // Frees the active query's results in the backend; Messages stay.
   'output.closeResults': {
-    title: 'Close Results', category: 'Query', icon: 'close', keywords: ['free', 'memory', 'release', 'clear'], precondition: '!documentBusy', providers: both, methods: ['results.close'],
+    title: 'Close Results', category: 'Query', icon: 'clear-all', keywords: ['free', 'memory', 'release', 'clear'], precondition: '!documentBusy', providers: both, methods: ['results.close'],
     unavailableHint: 'There are no results to close, or the query is still running (for BigQuery, until its job has started).',
-    menus: [{ menu: 'output.context', group: 'z_close', order: 2, mnemonic: 'l', when: "outputView != 'live' && !outputGridBare" }, { menu: 'output.tools', group: 'z_close', order: 1, mnemonic: 'l' }]
+    menus: [{ menu: 'output.context', group: 'z_close', order: 2, mnemonic: 'l', when: "outputView != 'live' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: 'z_close', order: 1, mnemonic: 'l' }]
   },
   // Closes the view the grid shows (ResultsService.removeEntry): a Table closes its group, its Pivot with it; a Pivot or a
   // comparison closes alone.
@@ -1670,11 +1673,11 @@ export const commandCatalog = {
   // The results toolbar's White space choices; each turns the grid's marks off when it is already on (queryResults.grid.whitespace).
   'output.showSpaces': {
     title: 'Show Spaces and Tabs in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'spaces', 'tabs', 'grid'], toggled: 'resultsWhitespaceSpaces', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '4_view', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
+    menus: [{ menu: 'output.viewMenu', group: '1_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
   },
   'output.showAllWhitespace': {
     title: 'Show All White Space in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'crlf', 'nbsp', 'invisible', 'grid'], providers: both, workspaces: bothWorkspaces,
-    toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.context', group: '4_view', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
+    toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.viewMenu', group: '1_text', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "(outputView == 'grid' || outputView == 'live') && !outputGridHeader" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
   },
   // Sorting a grid (results.view): the menu's column, else the active cell's. Sort replaces the grid's sort; Then Sort adds
   // the column as a further key. A header's sort button does the same with a click, and Shift+click (grid.addSortKey).
@@ -1688,11 +1691,11 @@ export const commandCatalog = {
   },
   'output.thenSortAscending': {
     title: 'Then Sort Ascending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '2_sort', order: 3, when: "outputView == 'grid' || outputLiveSortable" }]
+    menus: [{ menu: 'output.thenSort', group: '1_sort', order: 1, mnemonic: 'a', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.thenSortDescending': {
     title: 'Then Sort Descending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'output.context', group: '2_sort', order: 4, when: "outputView == 'grid' || outputLiveSortable" }]
+    menus: [{ menu: 'output.thenSort', group: '1_sort', order: 2, mnemonic: 'd', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.clearSort': {
     title: 'Clear Sort', category: 'Query', keywords: ['order', 'unsort', 'original', 'grid'], palette: false, providers: both, workspaces: bothWorkspaces,
@@ -1704,10 +1707,10 @@ export const commandCatalog = {
   },
   // Column pinning (freeze on left), column visibility toggles, reordering and jump picker (column-layout.ts).
   'output.columnPicker': {
-    title: 'Choose Columns…', category: 'Query', icon: 'search-columns', keywords: ['columns', 'column', 'picker', 'visibility', 'hide', 'show', 'pin', 'freeze', 'reorder', 'jump', 'grid'], providers: both,
+    title: 'Choose Columns…', category: 'Query', icon: 'choose-columns', keywords: ['columns', 'column', 'picker', 'visibility', 'hide', 'show', 'pin', 'freeze', 'reorder', 'jump', 'grid'], providers: both,
     menus: [
-      { menu: 'output.columnsMenu', group: '3_picker', order: 1, title: 'Choose Columns…', mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" },
-      { menu: 'output.tools', group: '2_view', order: 8, title: 'Columns…' }
+      { menu: 'output.columnsMenu', group: '3_picker', order: 1, mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" },
+      { menu: 'output.tools', group: '2_view', order: 8 }
     ]
   },
   'output.pinColumn': {
@@ -1798,11 +1801,11 @@ export const commandCatalog = {
   // The results toolbar's Sort text by choices (queryResults.grid.sortText); each goes back to Value when it is already on.
   'output.sortTextByChars': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Sort Text by Length in Characters', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'len', 'characters', 'text', 'grid'], toggled: 'resultsSortTextChars', menus: [{ menu: 'output.tools', group: '4_text', order: 3, title: 'Sort Text by Characters', mnemonic: 'r' }], providers: both
+    title: 'Sort Text by Length in Characters', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'len', 'characters', 'text', 'grid'], toggled: 'resultsSortTextChars', menus: [{ menu: 'output.tools', group: '4_text', order: 3, mnemonic: 'r' }], providers: both
   },
   'output.sortTextByBytes': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Sort Text by Length in Bytes', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'datalength', 'bytes', 'text', 'binary', 'grid'], toggled: 'resultsSortTextBytes', menus: [{ menu: 'output.tools', group: '4_text', order: 4, title: 'Sort Text by Bytes', mnemonic: 'y' }], providers: both
+    title: 'Sort Text by Length in Bytes', category: 'Query', icon: 'symbol-ruler', keywords: ['sort', 'length', 'datalength', 'bytes', 'text', 'binary', 'grid'], toggled: 'resultsSortTextBytes', menus: [{ menu: 'output.tools', group: '4_text', order: 4, mnemonic: 'y' }], providers: both
   },
   // Highlights (results PR 8): the selected rows of a grid whose result has every row take a colour, kept on each row by its
   // identity (a unique key column, else the whole row) through sorts and re-runs. Highlight Rows uses the last colour
@@ -1812,23 +1815,23 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+shift+h', when: 'outputGridFocus' }]
   },
   'output.highlightYellow': {
-    title: 'Highlight Rows Yellow', category: 'Query', keywords: ['highlight', 'mark', 'color', 'yellow', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Yellow', category: 'Query', icon: 'highlight-yellow', keywords: ['highlight', 'mark', 'color', 'yellow', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 1, title: 'Yellow', mnemonic: 'y', when: "outputView == 'grid'" }]
   },
   'output.highlightGreen': {
-    title: 'Highlight Rows Green', category: 'Query', keywords: ['highlight', 'mark', 'color', 'green', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Green', category: 'Query', icon: 'highlight-green', keywords: ['highlight', 'mark', 'color', 'green', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 2, title: 'Green', mnemonic: 'g', when: "outputView == 'grid'" }]
   },
   'output.highlightBlue': {
-    title: 'Highlight Rows Blue', category: 'Query', keywords: ['highlight', 'mark', 'color', 'blue', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Blue', category: 'Query', icon: 'highlight-blue', keywords: ['highlight', 'mark', 'color', 'blue', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 3, title: 'Blue', mnemonic: 'b', when: "outputView == 'grid'" }]
   },
   'output.highlightPurple': {
-    title: 'Highlight Rows Purple', category: 'Query', keywords: ['highlight', 'mark', 'color', 'purple', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Purple', category: 'Query', icon: 'highlight-purple', keywords: ['highlight', 'mark', 'color', 'purple', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 4, title: 'Purple', mnemonic: 'p', when: "outputView == 'grid'" }]
   },
   'output.highlightRed': {
-    title: 'Highlight Rows Red', category: 'Query', keywords: ['highlight', 'mark', 'color', 'red', 'row', 'grid'], palette: false, providers: both,
+    title: 'Highlight Rows Red', category: 'Query', icon: 'highlight-red', keywords: ['highlight', 'mark', 'color', 'red', 'row', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.highlight', group: '1_colors', order: 5, title: 'Red', mnemonic: 'r', when: "outputView == 'grid'" }]
   },
   'output.clearHighlight': {
@@ -1846,32 +1849,31 @@ export const commandCatalog = {
   },
   // Opens the Compare popover (CompareService) on the grid's Table, else the focused one: another group's Table of the run
   // that shares a column is picked as the old side, the popover can swap them, and Compare adds their diff (results.diff) as
-  // a comparison. Tables only: never a Pivot, a comparison, a plan set or a Peek grid. Every letter of "Compare…" had an access
-  // key in the grid menu, so Copy Column Name takes y and Transpose n, leaving p for it.
+  // a comparison. Tables only: never a Pivot, a comparison, a plan set or a Peek grid. Its access key in the
+  // grid menu is p, so Copy Column Name takes y and Transpose n.
   'output.compare': {
     title: 'Compare Results…', category: 'Query', icon: 'git-compare', keywords: ['diff', 'compare', 'difference', 'changes', 'grid', 'result', 'table', 'pick', 'swap', 'baseline', 'crosstab'], providers: both, methods: ['results.diff'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 9, title: 'Compare…', mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 2, title: 'Compare…', mnemonic: 'c' }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 9, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 2, mnemonic: 'c' }]
   },
   // Pins a complete in-memory result Table as an immutable baseline under the backend's bounded BaselineBudget (max 8, 25% of result memory)
   // so it survives tab re-execution and can be compared from any query tab. Disabled on windowed BigQuery results (REMOTE_RESULT).
   'output.pinBaseline': {
     title: 'Pin as Baseline…', category: 'Query', icon: 'pin', keywords: ['pin', 'baseline', 'snapshot', 'compare', 'diff', 'crosstab', 'grid', 'result', 'table'], providers: both, methods: ['results.pinBaseline'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 10, title: 'Pin as Baseline…', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 3, title: 'Pin as Baseline…' }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 10, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 3 }]
   },
   // Opens the pivot builder on the grid's group (PivotService); Build Pivot there shows the pivot (results.pivot) under
   // the group's Table, in place of the Pivot it had. Offered for a Table or its Pivot, never for a Peek grid.
   'output.pivot': {
     title: 'Pivot Results…', category: 'Query', icon: 'pivot', keywords: ['pivot', 'group', 'aggregate', 'summarize', 'crosstab', 'count', 'sum', 'average', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 11, when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 1, title: 'Pivot…', mnemonic: 'p' }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 1, mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '2_view', order: 1, mnemonic: 'p' }]
   },
   // A group's Pivot is out of date once its Table's filters differ from those its last build read; Update builds it again
   // from its own recipe over the Table as filtered now, replacing it atomically (the old one stays until the new one is
-  // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu under Pivot Results…. That menu
-  // shows more items than its titles have letters, so Update takes 'u' and Pivot Results… is left without an access key
-  // (arrow keys and type-ahead still reach it); every other item keeps the key it had.
+  // built). The Pivot's caption offers it beside its Out of date mark, and the grid menu's Pivot submenu
+  // after Pivot Results…, except on a column's header: alone there it would mostly be a dimmed submenu that cannot open.
   'output.updatePivot': {
     title: 'Update Pivot', category: 'Query', icon: 'refresh', keywords: ['pivot', 'update', 'rebuild', 'refresh', 'outdated', 'stale', 'filters', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 12, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.pivotMenu', group: '1_pivot', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
   },
   // Transposed is a way a grid is drawn, kept with the view and stored nowhere (ResultsService.setOrientation): the result's
   // columns as rows and its first limits.transpose.maxRows rows as columns, following its sort and filters. Transpose
@@ -1885,15 +1887,15 @@ export const commandCatalog = {
   // A windowed BigQuery result of a finished run read into result memory (results.remoteQuery `load`), in place: its grid's
   // strip offers it too, and Stop while it runs.
   'output.loadIntoMemory': {
-    title: 'Load Result into Memory', category: 'Query', icon: 'cloud-download', keywords: ['bigquery', 'windowed', 'load', 'memory', 'remote', 'rows', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
-    menus: [{ menu: 'output.tools', group: '2_view', order: 6, title: 'Load into Memory', mnemonic: 'i' }]
+    title: 'Load into Memory', category: 'Query', icon: 'cloud-download', keywords: ['bigquery', 'windowed', 'load', 'memory', 'remote', 'rows', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
+    menus: [{ menu: 'output.tools', group: '2_view', order: 6, mnemonic: 'i', when: 'outputToolsBigQuery' }]
   },
   // Some rows of a windowed BigQuery result read into a new result in memory (results.remoteQuery `sample`): its first rows,
   // free, or a random sample, billed after its estimate. The dialog asks how many and how. A comparison is never windowed,
   // so its menu leaves it out (and Match Rows By keeps its M).
   'output.loadSample': {
     title: 'Load Sample…', category: 'Query', icon: 'beaker', keywords: ['bigquery', 'windowed', 'sample', 'tablesample', 'random', 'first', 'rows', 'memory', 'remote', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
-    menus: [{ menu: 'output.tools', group: '2_view', order: 7, title: 'Load Sample…', mnemonic: 'm', when: '!resultsGridComparison' }]
+    menus: [{ menu: 'output.tools', group: '2_view', order: 7, mnemonic: 'm', when: 'outputToolsBigQuery && !resultsGridComparison' }]
   },
   'output.transposeSelectedRows': {
     title: 'Transpose Selected Rows', category: 'Query', icon: 'transpose', keywords: ['transpose', 'rotate', 'record', 'selected', 'rows', 'details', 'keep', 'grid'], providers: both,
@@ -1962,12 +1964,12 @@ export const commandCatalog = {
   // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
   'output.previewCell': {
     title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
-    menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.context', group: '1_preview', order: 1, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }]
   },
   'output.toggleCellPreview': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Cell Preview', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
-    toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview' }]
+    title: 'Cell Preview Panel', category: 'Query', icon: 'eye', keywords: ['show', 'preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
+    toggled: 'resultsCellPreview', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 1, mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 1 }]
   },
   'output.closeCellPreview': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
@@ -1976,7 +1978,7 @@ export const commandCatalog = {
   },
   'output.toggleCellPreviewLeft': {
     title: 'Cell Preview: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
-    toggled: 'resultsCellPreviewLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Cell Preview on Left' }]
+    toggled: 'resultsCellPreviewLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 2 }]
   },
   'output.moveCellPreviewLeft': {
     title: 'Cell Preview: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
@@ -1986,11 +1988,11 @@ export const commandCatalog = {
     title: 'Cell Preview: Move to Right', category: 'Query', icon: 'dock-right', keywords: ['preview', 'cell', 'side', 'right', 'dock', 'move'], providers: both, palette: false,
     menus: [{ menu: 'output.preview.context', group: '1_dock', order: 2, title: 'Move to Right', mnemonic: 'm', when: 'resultsCellPreviewLeft' }]
   },
-  // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
+  // The results toolbar's Column Profile and Row Size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile', mnemonic: 'f' }]
+    title: 'Column Profile', category: 'Query', icon: 'graph', keywords: ['show', 'profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 2, mnemonic: 'f', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 3, mnemonic: 'f' }]
   },
   // The column profile's Close button and its menu's Close Column Profile: a plain command, never drawn checked, as the toggle is.
   'output.closeColumnProfile': {
@@ -2003,13 +2005,13 @@ export const commandCatalog = {
   'output.toggleProfileSelectedColumns': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
     title: 'Column Profile: Selected Columns Only', category: 'Query', icon: 'filter', keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek', 'stats'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
+    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
   },
   // Which side of the results the column profile docks on (queryResults.grid.columnProfilePosition): the panel head's Move
   // button runs the toggle, its right-click menu offers the move to the other side, and Pivot stays on the right.
   'output.toggleProfileLeft': {
     title: 'Column Profile: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
-    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 5, title: 'Column Profile on Left' }]
+    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 5 }]
   },
   'output.moveProfileLeft': {
     title: 'Column Profile: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
@@ -2022,8 +2024,8 @@ export const commandCatalog = {
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Results as Tabs', category: 'Query', icon: 'window', keywords: ['tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
-    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 11, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
+    title: 'Results as Tabs', category: 'Query', icon: 'window', keywords: ['show', 'tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
+    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 11, mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, mnemonic: 'b' }]
   },
   // Moving through the Tabs layout without the mouse, from the grid or the editor: the next or previous result or
   // comparison tab (a result's tab shows the view it last showed), the selected result's other view (Table and Pivot), and
@@ -2093,13 +2095,13 @@ export const commandCatalog = {
   },
   'output.toggleRowSize': {
     precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
-    title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
-    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
+    title: 'Row Size', category: 'Query', icon: 'list-flat', keywords: ['show', 'results', 'row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
+    toggled: 'resultsRowSize', menus: [{ menu: 'output.viewMenu', group: '2_show', order: 3, mnemonic: 'z', when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '3_show', order: 6, mnemonic: 'z' }]
   },
   // Exports every in-memory result set of the query run as worksheets in a single native Excel (.xlsx) workbook.
   'output.exportAllExcel': {
     title: 'Export All Results to Excel…', category: 'Query', icon: 'export', keywords: ['export', 'excel', 'xlsx', 'workbook', 'sheets', 'save', 'all', 'results', 'spreadsheet'], providers: both, methods: ['results.export'],
-    menus: [{ menu: 'output.context', group: '3_save', order: 2, title: 'Export All Results to Excel…', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '6_export', order: 1, title: 'Export All Results to Excel…' }]
+    menus: [{ menu: 'output.context', group: '3_save', order: 2, when: "outputView == 'grid' && !outputGridBare && !outputGridHeader" }, { menu: 'output.tools', group: '6_export', order: 1 }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },
@@ -2121,8 +2123,11 @@ export const commandCatalog = {
   // editor stays in the main window. Dragging a panel's tab out of the window does the same; dragging the popout's tab
   // onto the main window, or closing the popout, docks it back.
   'pane.moveToNewWindow': { title: 'Move into New Window', category: 'View', icon: 'window', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 3, mnemonic: 'w', when: "pane != 'editor' && !panePopout" }, { menu: 'explorer.tools', group: '4_dock', order: 3, mnemonic: 'w', when: '!explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
-  'pane.moveToMainWindow': { title: 'Move Back into Main Window', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 4, mnemonic: 'a', when: 'panePopout' }, { menu: 'explorer.tools', group: '4_dock', order: 4, mnemonic: 'w', when: 'explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
-  'pane.close': { title: 'Close', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c' }, { menu: 'explorer.tools', group: '5_close', order: 1, mnemonic: 'c' }], providers: both, workspaces: bothWorkspaces },
+  'pane.moveToMainWindow': { title: 'Move Back into Main Window', category: 'View', icon: 'window-return', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 4, mnemonic: 'a', when: 'panePopout' }, { menu: 'explorer.tools', group: '4_dock', order: 4, mnemonic: 'w', when: 'explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
+  'pane.close': { title: 'Close', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c', when: "pane != 'editor'" }, { menu: 'explorer.tools', group: '5_close', order: 1, mnemonic: 'c' }], providers: both, workspaces: bothWorkspaces },
+  // Closing the editor's panel puts away every open document, so it says so: Close on a document's own tab closes one.
+  'pane.closeEditor': { title: 'Close Query Editor Panel', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c', when: "pane == 'editor'" }], providers: both },
+  'pane.closeSsisEditor': { title: 'Close SSIS Editor Panel', category: 'View', icon: 'close', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c', when: "pane == 'editor'" }] },
   // A panel alone in its dock group hides its tab, as VS Code's single views do; this shows those tabs again for dragging.
   'window.togglePanelTabs': {
     title: 'Toggle Panel Tabs', category: 'View', icon: 'layout', keywords: ['panel', 'tab', 'header', 'dock', 'drag'], toggled: 'panelTabsVisible', providers: both, workspaces: bothWorkspaces,
@@ -2142,7 +2147,7 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Find in Solution', mnemonic: 'f' }]
   },
   'ssisWindow.properties': {
-    title: 'Show Properties', category: 'View', icon: 'settings-gear', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Properties', category: 'View', icon: 'list-flat', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     keybindings: [{ key: 'f4' }, { key: 'alt+enter', when: '!editorFocus && !textInputFocus' }],
     menus: [{ menu: 'window', group: '1_panes', order: 4, title: 'Properties', mnemonic: 'e' }]
   },
@@ -2353,7 +2358,7 @@ export const commandCatalog = {
   },
   'ssisStudio.setStartupProject': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Set as Startup Project', category: 'Integration Services', icon: 'star-full', palette: false,
+    title: 'Set as Startup Project', category: 'Integration Services', icon: 'target', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
     menus: [{ menu: 'ssisExplorer.context', group: '2_startup', order: 1, title: 'Set as Startup Project', mnemonic: 's', when: "ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'" }]
   },
@@ -2435,7 +2440,7 @@ export const commandCatalog = {
   },
   'ssisStudio.renamePackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Rename SSIS Package…', category: 'Integration Services', icon: 'edit', palette: false,
+    title: 'Rename SSIS Package…', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '2_edit', order: 1, title: 'Rename…', mnemonic: 'r', when: "ssisNodeKind == 'package' && ssisPackageHasProject" }]
   },
@@ -2453,7 +2458,7 @@ export const commandCatalog = {
   },
   'ssisStudio.setEntryPointPackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'star-full', palette: false,
+    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'target', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '3_entry', order: 1, title: 'Set as Entry Point', mnemonic: 'e', when: "ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint" }]
   },
@@ -2477,9 +2482,27 @@ export const commandCatalog = {
   },
   'ssisStudio.deleteConnectionManager': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Delete Connection Manager', category: 'Integration Services', icon: 'trash', palette: false,
+    title: 'Delete Connection Manager…', category: 'Integration Services', icon: 'trash', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete', mnemonic: 'd', when: "ssisNodeKind == 'connection'" }]
+    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete…', mnemonic: 'd', when: "ssisNodeKind == 'connection'" }]
+  },
+  'ssisStudio.openScript': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open SSIS Script', category: 'Integration Services', icon: 'ssis-script', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Load a project of this solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_script', order: 1, title: 'Open', mnemonic: 'o', when: "ssisNodeKind == 'script'" }]
+  },
+  'ssisStudio.insertBlueprint': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Insert Blueprint into the Open Package…', category: 'Integration Services', icon: 'insert', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: "Open a package's Control Flow or Data Flow first.",
+    menus: [{ menu: 'ssisExplorer.context', group: '1_blueprint', order: 1, title: 'Insert…', mnemonic: 'i', when: "ssisNodeKind == 'blueprint'" }]
+  },
+  'ssisStudio.deleteBlueprint': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Delete Blueprint…', category: 'Integration Services', icon: 'trash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete…', mnemonic: 'd', when: "ssisNodeKind == 'blueprint'" }]
   },
   'ssisStudio.openProjectParams': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
@@ -2489,7 +2512,7 @@ export const commandCatalog = {
   },
   'ssisStudio.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Properties', category: 'Integration Services', icon: 'list-flat', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 'p', when: "ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'connection'" }]
   },
@@ -2624,7 +2647,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.rename': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Rename SSIS Executable', category: 'Integration Services', icon: 'edit', palette: false,
+    title: 'Rename SSIS Executable', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'f2', when: ssisCanvasKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 1, title: 'Rename', mnemonic: 'r', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
@@ -2707,7 +2730,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.edit': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'edit', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'enter', when: ssisCanvasSurfaceKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
@@ -2720,7 +2743,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Properties', category: 'Integration Services', icon: 'list-flat', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 't', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
   },
@@ -2744,7 +2767,7 @@ export const commandCatalog = {
     keybindings: [{ key: 'shift+f12' }],
     menus: [
       { menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" },
-      { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection'" }
+      { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection' || (ssisNodeKind == 'script' && ssisProjectState != '')" }
     ]
   },
   // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio.md).

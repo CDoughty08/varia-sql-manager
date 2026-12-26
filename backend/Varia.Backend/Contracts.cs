@@ -689,10 +689,10 @@ internal sealed record ObjectSearchHit(ObjectRefDto Object, string Folder, strin
 internal sealed record BigQueryShardsDto(string Prefix, int Count, string First, string Last);
 internal sealed record ViaRefDto(string Schema, string Name, string Folder);
 /// <summary>The best Limit hits of Total; Partial when the search stopped at its budget or candidate cap. Problem: why the
-/// pattern cannot be searched for (no hits then). Cold carries continuation state for tab: searches with on-disk tiers;
+/// pattern cannot be searched for (no hits then), or with TimedOut that a valid one took too long here. Cold carries continuation state for tab: searches with on-disk tiers;
 /// OnDisk names what relevant items remain on disk ("objects", "columns", or "definitions") for Ctrl+Q and Object Explorer's box.</summary>
 internal sealed record ObjectSearchResult(List<ObjectSearchHit> Hits, int Total, bool Partial, long ElapsedMs, ObjectIndexStatus Index, string? Problem = null,
-    ObjectSearchColdState? Cold = null, string? OnDisk = null);
+    ObjectSearchColdState? Cold = null, string? OnDisk = null, bool? TimedOut = null);
 
 /// <summary>scripting.script: one object for Script As (the wizard will send many), a verb of the catalogue, and every
 /// scripting option (src/shared/scripting/schema.ts). Cancellation is a CANCEL frame for the request.</summary>
@@ -2340,8 +2340,9 @@ internal sealed record SsisStudioSavePackageVariablesArgs(
     string PackagePath,
     string? ProjectPath,
     string? ProjectKey,
-    List<SsisStudioVariableWriteDto> Variables);
-internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null);
+    List<SsisStudioVariableWriteDto> Variables,
+    string? BaseSha256 = null);
+internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null, string? DtsId = null);
 internal sealed record SsisStudioVariableDto(
     string Id,
     string DtsId,
@@ -2381,7 +2382,8 @@ internal sealed record SsisStudioPackageVariablesResult(
     List<SsisStudioVariableDto> Variables,
     List<SsisStudioSystemVariableDto> SystemVariables,
     List<SsisStudioParamRefDto> ProjectParameters,
-    List<SsisStudioParamRefDto> PackageParameters);
+    List<SsisStudioParamRefDto> PackageParameters,
+    string? FileSha256 = null);
 
 internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false);
 internal sealed record SsisStudioEvaluateExpressionArgs(
@@ -2392,7 +2394,9 @@ internal sealed record SsisStudioEvaluateExpressionArgs(
     string? ProjectPath = null,
     string? ProjectKey = null,
     string? ScopeId = null,
-    Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null);
+    Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null,
+    bool AllowAssignment = false,
+    List<string>? ParentScopeIds = null);
 internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
 internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
 internal sealed record SsisStudioExprRefDto(
@@ -2434,7 +2438,8 @@ internal sealed record SsisStudioSaveConnectionArgs(
     string? OriginalRelativePath = null,
     string? Description = null,
     bool? ClearPassword = null,
-    string? SecretSlotOwnerId = null);
+    string? SecretSlotOwnerId = null,
+    string? BaseSha256 = null);
 internal sealed record SsisStudioDeleteConnectionArgs(
     string SolutionSessionId,
     string RootPath,
@@ -2488,7 +2493,8 @@ internal sealed record SsisStudioConnectionDetailDto(
     bool HasPassword,
     string SecretSlotOwnerId,
     List<SsisStudioPropertyExpressionDto> PropertyExpressions,
-    string? RelativePath = null);
+    string? RelativePath = null,
+    string? FileSha256 = null);
 internal sealed record SsisStudioListConnectionsResult(List<SsisStudioConnectionDetailDto> Connections);
 internal sealed record SsisStudioSaveConnectionResult(SsisStudioConnectionDetailDto Connection);
 internal sealed record SsisStudioDeleteConnectionResult(bool Deleted);
@@ -2597,7 +2603,8 @@ internal sealed record SsisStudioLoadPackageGraphResult(
     List<SsisStudioExecutableDto> Executables,
     List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
     List<SsisStudioEventHandlerDto> EventHandlers,
-    SsisStudioLayoutSidecarDto Layout);
+    SsisStudioLayoutSidecarDto Layout,
+    string? FileSha256 = null);
 internal sealed record SsisStudioSavePackageGraphArgs(
     string RootPath,
     string PackagePath,
@@ -2608,12 +2615,20 @@ internal sealed record SsisStudioSavePackageGraphArgs(
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    SsisStudioPackagePropertiesDto? PackageProperties = null);
+    SsisStudioPackagePropertiesDto? PackageProperties = null,
+    string? BaseSha256 = null);
 internal sealed record SsisStudioSavePackageGraphResult(
     bool Saved,
     bool LayoutSaved,
     int ExecutableCount,
-    string? ProtectionLevel = null);
+    string? ProtectionLevel = null,
+    string? FileSha256 = null);
+/// <summary>The versions of one open package its editors hold, to compare with the file on disk.</summary>
+internal sealed record SsisStudioPackageFileDto(string RootPath, string PackagePath, List<string> Known);
+internal sealed record SsisStudioCheckPackageFilesArgs(List<SsisStudioPackageFileDto> Files);
+/// <summary><c>State</c> is <c>unchanged</c>, <c>changed</c> (outside Varia), <c>missing</c> or <c>unreadable</c>.</summary>
+internal sealed record SsisStudioPackageFileStateDto(string State, string? FileSha256 = null);
+internal sealed record SsisStudioCheckPackageFilesResult(List<SsisStudioPackageFileStateDto> Files);
 internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
 internal sealed record SsisStudioSavePackageLayoutResult(bool Saved);
 
@@ -2674,20 +2689,23 @@ internal sealed record SsisStudioGetPackagePropertiesResult(
     string PackageName,
     string DtsId,
     string RefId,
-    SsisStudioPackagePropertiesDto Properties);
+    SsisStudioPackagePropertiesDto Properties,
+    string? FileSha256 = null);
 internal sealed record SsisStudioSavePackagePropertiesArgs(
     string RootPath,
     string PackagePath,
     SsisStudioPackagePropertiesDto PackageProperties,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? BaseSha256 = null);
 internal sealed record SsisStudioSavePackagePropertiesResult(
     bool Saved,
     string PackageName,
     string DtsId,
     string RefId,
-    SsisStudioPackagePropertiesDto Properties);
+    SsisStudioPackagePropertiesDto Properties,
+    string? FileSha256 = null);
 internal sealed record SsisStudioReadPackageXmlArgs(
     string RootPath,
     string PackagePath,
@@ -2699,7 +2717,8 @@ internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
     bool CleanGitMode,
-    string PackageXml);
+    string PackageXml,
+    string? FileSha256 = null);
 internal sealed record SsisStudioApplyPackageXmlArgs(
     string RootPath,
     string PackagePath,
@@ -2709,11 +2728,13 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     string? PackageXmlGzipBase64 = null,
     bool? CleanGitMode = null,
     bool AllowUserKeyForLocalHost = false,
-    bool AllowUserKeyForRemoteApp = false);
+    bool AllowUserKeyForRemoteApp = false,
+    string? BaseSha256 = null);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,
-    string ProtectionLevel);
+    string ProtectionLevel,
+    string? FileSha256 = null);
 
 // SSIS Studio Data Flow, Column Lineage & Metadata Refresh contracts (PR 3B)
 internal sealed record SsisStudioDataFlowEndpointDto(
@@ -2883,7 +2904,8 @@ internal sealed record SsisStudioLoadDataFlowResult(
     bool HasCycles,
     List<string> CycleComponentIds,
     SsisStudioCanvasLayoutDto TaskLayout,
-    SsisStudioLayoutSidecarDto Layout);
+    SsisStudioLayoutSidecarDto Layout,
+    string? FileSha256 = null);
 internal sealed record SsisStudioDataFlowColumnEditDto(
     string Name,
     string? LineageId = null,
@@ -2918,7 +2940,8 @@ internal sealed record SsisStudioSaveDataFlowArgs(
     SsisStudioCanvasLayoutDto? TaskLayout = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    string? BaseSha256 = null);
 internal sealed record SsisStudioSaveDataFlowResult(
     bool Saved,
     bool LayoutSaved,

@@ -52,9 +52,11 @@ export interface MultiProjectCostPromptRequest {
   readonly kind: 'multi'
   readonly projects: readonly MultiProjectCostEntry[]
   readonly prices: boolean
+  /** The sum of `projects`' estimates. */
   readonly totalBytes: number
-  /** Total BigQuery targets in the run (may exceed `projects.length` when some targets are below threshold). */
-  readonly totalProjectCount?: number
+  /** Every BigQuery project the run bills, those below their threshold included: how many, how many a dry run estimated,
+   *  and the sum of those estimates. Left out, the run is `projects`. */
+  readonly run?: { readonly projects: number; readonly estimated: number; readonly bytes: number }
   /** The run is a query tab's: Don't ask again offers "in this tab" beside the projects' connections. */
   readonly tabScope?: true
   /** The query tab the run is for: the prompt shows over that query's editor, in its window. */
@@ -417,8 +419,9 @@ export interface MultiCostPromptText {
 
 /** Formatted copy and per-project rows for a multi-project (Cross-Engine) BigQuery cost prompt. */
 export function multiCostPromptText(request: MultiProjectCostPromptRequest): MultiCostPromptText {
-  const { projects, prices, totalBytes, totalProjectCount } = request
+  const { projects, prices, totalBytes } = request
   const count = projects.length
+  const run = request.run ?? { projects: count, estimated: count, bytes: totalBytes }
   const thresholdProjects = projects.filter(entry => entry.prompt.kind === 'threshold')
   const title = count === 1 ? 'Run this query?' : `Run across ${count} BigQuery projects?`
   const sentence = thresholdProjects.length > 0
@@ -451,10 +454,8 @@ export function multiCostPromptText(request: MultiProjectCostPromptRequest): Mul
     }
   })
 
-  const scopeSuffix = totalProjectCount && totalProjectCount > count
-    ? ` (${count} of ${totalProjectCount} BigQuery projects flagged)`
-    : ''
-  const totalText = `Total across ${count} ${count === 1 ? 'project' : 'projects'}${scopeSuffix}: ${figure(totalBytes, prices)}`
+  const billed = run.estimated < run.projects ? `${run.estimated} of ${run.projects} BigQuery projects estimated` : run.projects === 1 ? 'Total' : `All ${run.projects} BigQuery projects`
+  const totalText = `${billed}${run.projects > count ? ` (${count} flagged)` : ''}: ${figure(run.bytes, prices)}`
   const note = 'Estimates from free dry runs.' + (prices ? ' Projects that use reserved capacity are not billed per byte.' : '')
   const projectsScope = thresholdProjects.length === 1 ? `for ${thresholdProjects[0]!.label}` : `for these ${thresholdProjects.length} projects`
   if (thresholdProjects.length && request.tabScope)

@@ -1,5 +1,5 @@
 import type { BigQueryConnectionOptions, BigQueryProject, ProviderConnectionOptions } from '../../shared/contracts'
-import { bigQueryConnectionOptionsSchema, bigQueryLimits, bigQueryProjectSchema, connectionKey } from '../../shared/connections'
+import { bigQueryConnectionOptionsSchema, bigQueryLimits, bigQueryProjectSchema, connectionKey, unlabelled } from '../../shared/connections'
 import { usesKeyFile, type BigQueryAuthenticationMode } from '../../shared/auth'
 import type { ProviderId } from '../../shared/providers'
 import { bigQueryAuthenticationLabels, type BigQueryConnectionProfile } from '../../shared/bigquery-connections'
@@ -83,7 +83,7 @@ export function withoutCostPreferences(options: BigQueryConnectionOptions): BigQ
 /** The entries with the form's settings, as Connect would send them (a field typed into and cleared again is no field). */
 function sameSettings<T extends { readonly options: BigQueryConnectionOptions }>(profiles: readonly T[], options: BigQueryConnectionOptions): T[] {
   let key: string
-  try { key = connectionKey(bigQueryFormOptions(options)) } catch { return [] }
+  try { key = connectionKey(bigQueryFormOptions(unlabelled(options))) } catch { return [] }
   return profiles.filter(profile => { try { return connectionKey(profile.options) === key } catch { return false } })
 }
 /** The saved choice for these settings: false when an entry with them chose "Don't ask again". */

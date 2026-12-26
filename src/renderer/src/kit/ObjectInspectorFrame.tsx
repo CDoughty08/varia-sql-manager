@@ -10,9 +10,11 @@ import { observeResize, requestFrame } from '../core/windows'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
 import { DocumentHeader, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
+import type { ProblemSeverity } from './document-frame'
+import { useHeldFocus } from './held-focus'
 import {
   defaultInspectorVitals, inspectorStripFade, inspectorTabKey, measureStripTabs, offEdgeTabIds,
-  resolveTabShortcutTarget, revealSelectedTab, stepScrollDelta, stripClipState, tabShortcutDigit, tabShortcutLabel,
+  resolveTabShortcutTarget, revealSelectedTab, stepScrollDelta, stripClipState, tabInView, tabShortcutDigit, tabShortcutLabel,
   vitalsLimits, type InspectorSurface
 } from './object-inspector'
 import { useClearFieldHints } from './PropertyField'
@@ -27,6 +29,11 @@ export interface InspectorKpi {
   readonly sub?: string
   readonly title?: string
   readonly ratio?: readonly RatioSegment[]
+  /** The longest value (and `sub`) it usually shows: it keeps room for them, so one that arrives later moves none of the ones after it. Several,
+   *  one a line, where the font decides which is longest. */
+  readonly reserve?: string
+  /** Its value is still being read: a placeholder bar stands in for it. */
+  readonly pending?: boolean
 }
 
 export interface InspectorTab {
@@ -37,8 +44,11 @@ export interface InspectorTab {
   readonly content: ReactNode
   readonly count?: number | string
   readonly countLabel?: string
+  /** Keeps room for a count that is read later, so the tabs after it stay in place. */
+  readonly countRoom?: boolean
   readonly modified?: boolean
-  readonly problem?: boolean
+  /** The worst problem in the tab: a red error, or an amber warning. */
+  readonly problem?: ProblemSeverity
   readonly disabled?: boolean
   /** Keep mounted while inactive (hidden) so uncontrolled inputs such as PasswordField retain their DOM value across tab switches. */
   readonly keepMounted?: boolean
@@ -68,7 +78,7 @@ export interface ObjectInspectorFrameViewProps {
   readonly onVitalsOpenChange?: (open: boolean) => void
   readonly onVitalsWidthChange?: (width: number) => void
   readonly onVitalsWidthReset?: () => void
-  /** FieldHintStrip overlay pinned in a zero-height dock above the Script drawer. */
+  /** Between the content and the Script drawer: a property sheet's FieldHintStrip. */
   readonly hint?: ReactNode
   readonly script?: Omit<ScriptDrawerProps, 'id' | 'open' | 'size' | 'onToggle' | 'onResize'>
   readonly scriptOpen?: boolean
@@ -93,6 +103,11 @@ export interface ObjectInspectorFrameViewProps {
   readonly rootRef?: Ref<HTMLDivElement>
 }
 
+const problemWords: Readonly<Record<ProblemSeverity, { readonly name: string; readonly tooltip: string }>> = {
+  error: { name: 'needs attention', tooltip: 'Needs attention' },
+  warning: { name: 'has a warning', tooltip: 'Has a warning' }
+}
+
 const tabDomId = (frameId: string, tabId: string) => `${frameId}-tab-${tabId}`
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
@@ -109,8 +124,8 @@ function formatTabCount(count: number | string): string {
  * Pure, props-driven unified object inspector shell shared across Peek Card, Peek Tab, SQL Server Properties and
  * BigQuery Properties: composes `DocumentHeader`, optional Full-only Hero KPIs, horizontal overflow-aware tabs
  * (edge fade, `‹`/`›` steppers, `+N ▾` jump menu, wheel scroll, roving focus with Enter/Space selection),
- * single-scroller `flow`/`fill` panes, resizable right Vitals rail (hides below 680 px), zero-height FieldHintStrip
- * overlay, and optional ScriptDrawer.
+ * single-scroller `flow`/`fill` panes, resizable right Vitals rail (hides below 680 px), FieldHintStrip in a place of
+ * its own, and optional ScriptDrawer.
  */
 export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const {
@@ -144,11 +159,15 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       setHasFocus(true)
     }
   }, [])
-  const handleRootFocus = () => {
+  // Saving turns the fields off, or empties a password field by drawing it anew: the focus is back once it can be, else on the section's tab.
+  const heldFocus = useHeldFocus(localRootRef, () => selectedTabButton())
+  const handleRootFocus = (event: FocusEvent<HTMLDivElement>) => {
+    heldFocus.onFocusCapture(event)
     hadFocusRef.current = true
     setHasFocus(true)
   }
   const handleRootBlur = (event: FocusEvent<HTMLDivElement>) => {
+    heldFocus.onBlurCapture(event)
     const next = event.relatedTarget as Node | null
     if (next && event.currentTarget.contains(next)) return
     if (next) hadFocusRef.current = false
@@ -174,6 +193,11 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const [clip, setClip] = useState<{ start: boolean; end: boolean; overflow: boolean }>({ start: false, end: false, overflow: false })
   const [offEdge, setOffEdge] = useState<ReadonlySet<string>>(() => new Set())
   const [menuOpen, setMenuOpen] = useState(false)
+  // Whether the selected tab was in view when the strip was last read: a resize then keeps it there, and leaves a strip the user scrolled away.
+  const selectedInView = useRef(true)
+  // The strip's width when a resize last placed it: at another one, a tab out of view is the resize's doing, not the user's.
+  const placedWidth = useRef<number | undefined>(undefined)
+  const selectedTabButton = () => stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
 
   const focusTabButton = useCallback((tabId: string, preventScroll = false) => {
     const button = stripRef.current?.querySelector<HTMLElement>(`[role="tab"][data-inspector-tab="${CSS.escape(tabId)}"]`)
@@ -185,8 +209,14 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     if (!strip) return
     if (reveal) revealSelectedTab(strip)
     const metrics = { scrollLeft: strip.scrollLeft, clientWidth: strip.clientWidth, scrollWidth: strip.scrollWidth }
-    const nextClip = stripClipState(metrics)
-    const nextOff = offEdgeTabIds(metrics, measureStripTabs(strip))
+    const boxes = measureStripTabs(strip)
+    // Against the whole row: the arrows and +N, once there, narrow the strip, and must leave as soon as the tabs fit without them.
+    const nextClip = stripClipState(metrics, tabBarRef.current?.clientWidth)
+    const nextOff = offEdgeTabIds(metrics, boxes)
+    const selected = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.dataset.inspectorTab
+    const box = boxes.find(item => item.id === selected)
+    // A strip in a hidden document has no width to say; one just resized (by the arrows and +N coming in beside it, too) is placed again first.
+    if (box && metrics.clientWidth > 0 && (reveal || metrics.clientWidth === placedWidth.current)) selectedInView.current = tabInView(metrics, box)
     setClip(prev => prev.start === nextClip.start && prev.end === nextClip.end && prev.overflow === nextClip.overflow ? prev : nextClip)
     setOffEdge(prev => {
       if (prev.size === nextOff.size && [...prev].every(key => nextOff.has(key))) return prev
@@ -195,13 +225,13 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   }, [])
 
   // Include content that affects tab width (title, count, modified, problem) so lazy badge arrival updates overflow.
-  const tabSignature = tabs.map(tab => `${tab.id}\x01${tab.title}\x01${tab.count ?? ''}\x01${tab.modified ? 1 : 0}\x01${tab.problem ? 1 : 0}`).join('\0')
+  const tabSignature = tabs.map(tab => `${tab.id}\x01${tab.title}\x01${tab.count ?? ''}\x01${tab.modified ? 1 : 0}\x01${tab.problem ?? ''}`).join('\0')
   const prevTabRef = useRef<string>(currentId)
   useLayoutEffect(() => {
     const changed = prevTabRef.current !== currentId
     prevTabRef.current = currentId
-    // Reveal instantly when the selected tab changes, never scrolling an already-visible tab.
-    syncStrip(changed)
+    // Reveal instantly when the selected tab changes, or when a count or mark on another one pushes it out, never scrolling an already-visible tab.
+    syncStrip(changed || selectedInView.current)
     if (!changed || !hadFocusRef.current || !currentId) return
     const root = localRootRef.current, doc = root?.ownerDocument, active = doc?.activeElement
     // Switching tabs can unmount the focused control inside the previous panel, dropping focus to body/null.
@@ -211,8 +241,12 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   useEffect(() => {
     const strip = stripRef.current
     if (!hasTabs || !strip) return
+    placedWidth.current = strip.clientWidth
     syncStrip(true)
-    const observer = observeResize(strip, () => syncStrip(false))
+    const observer = observeResize(strip, () => {
+      placedWidth.current = strip.clientWidth
+      syncStrip(selectedInView.current && strip.clientWidth > 0)
+    })
     return () => observer.dispose()
   }, [hasTabs, syncStrip])
 
@@ -349,6 +383,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
 
   const showShortcutCues = surface === 'peek' || (modHeld && hasFocus)
   const hiddenCount = offEdge.size
+  const selectedHidden = offEdge.has(currentId) ? currentTab?.title : undefined
   const narrow = containerWidth !== undefined && containerWidth <= vitalsLimits.narrowHideWidth
   const showVitals = !!vitals && vitalsOpen && !narrow
   const vitalsToggle = vitals && onVitalsOpenChange && !narrow ? (
@@ -371,10 +406,10 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={headerTools} verbs={verbs} />
     {surface === 'full' && kpis.length > 0 && <dl className="inspector-kpi-strip" aria-label="Key metrics">
       {kpis.map(kpi => (
-        <div key={kpi.id} className="inspector-kpi-item" title={kpi.title ?? `${kpi.label}: ${kpi.value}`}>
+        <div key={kpi.id} className="inspector-kpi-item" title={kpi.pending ? undefined : kpi.title ?? `${kpi.label}: ${kpi.value}`}>
           <dt className="inspector-kpi-label">{kpi.label}</dt>
-          <dd className="inspector-kpi-value">
-            <span>{kpi.value}</span>
+          <dd className="inspector-kpi-value" data-reserve={kpi.reserve}>
+            {kpi.pending ? <span className="inspector-kpi-wait"><span className="visually-hidden">Loading…</span>{'\u00a0'}</span> : <span>{kpi.value}</span>}
             {kpi.sub && <span className="inspector-kpi-sub">{kpi.sub}</span>}
             {kpi.ratio && kpi.ratio.length > 0 && <RatioBar mini segments={kpi.ratio} ariaLabel={`${kpi.label}: ${kpi.value}`} />}
           </dd>
@@ -391,21 +426,26 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
             const selected = tab.id === currentId
             const digit = tabShortcutDigit(index, tabs.length)
             const shortcut = digit !== undefined ? tabShortcutLabel(digit, platform) : undefined
-            const tooltip = [tab.title, tab.modified ? 'Modified' : undefined, tab.problem ? 'Needs attention' : undefined, shortcut].filter(Boolean).join(' · ')
-            return <button key={tab.id} type="button" role="tab" className="inspector-tab"
+            const tooltip = [tab.title, tab.modified ? 'Modified' : undefined, tab.problem && problemWords[tab.problem].tooltip, shortcut].filter(Boolean).join(' · ')
+            return <button key={tab.id} type="button" role="tab" className="inspector-tab page-tab"
               id={tabDomId(id, tab.id)} data-inspector-tab={tab.id}
               aria-selected={selected} aria-controls={`${id}-panel`}
               tabIndex={tab.id === rovingId ? 0 : -1} disabled={tab.disabled} title={tooltip}
               onClick={() => { if (!tab.disabled && tab.id !== currentId) onSelectTab(tab.id) }}>
-              {digit !== undefined && <span className="inspector-tab-idx" aria-hidden="true">{digit}</span>}
-              <span className="inspector-tab-label">{tab.title}</span>
-              {tab.count !== undefined && <span className="inspector-tab-count">
+              {/* The key's digit and the problem mark share the tab's trailing padding, so neither moves the tabs as it comes and goes. */}
+              <span className="inspector-tab-mark" data-problem={tab.problem} aria-hidden="true">
+                {digit !== undefined && <span className="inspector-tab-idx">{digit}</span>}
+                {tab.problem && <Icon name={tab.problem} />}
+              </span>
+              <span className="inspector-tab-label tab-label" data-label={tab.title}>{tab.title}</span>
+              {tab.count === undefined && tab.countRoom && <span className="inspector-tab-count" data-room="" aria-hidden="true" />}
+              {tab.count !== undefined && <span className="inspector-tab-count" data-room={tab.countRoom ? '' : undefined}>
                 {tab.countLabel
                   ? <><span aria-hidden="true">{formatTabCount(tab.count)}</span><span className="visually-hidden"> ({tab.countLabel})</span></>
                   : <span>{formatTabCount(tab.count)}</span>}
               </span>}
               {tab.modified && <><span className="inspector-tab-dot" aria-hidden="true" /><span className="visually-hidden"> (modified)</span></>}
-              {tab.problem && <><Icon name="error" /><span className="visually-hidden"> (needs attention)</span></>}
+              {tab.problem && <span className="visually-hidden"> ({problemWords[tab.problem].name})</span>}
             </button>
           })}
         </div>
@@ -420,9 +460,9 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
           <Icon name="chevron-right" />
         </button>
         <button ref={moreButtonRef} type="button" className="inspector-tab-more"
-          aria-haspopup="menu" aria-expanded={menuOpen}
-          aria-label={hiddenCount > 0 ? `More tabs (${formatCount(hiddenCount)} hidden)` : 'All tabs'}
-          title={hiddenCount > 0 ? `All sections (${formatCount(hiddenCount)} hidden)` : 'All sections'}
+          aria-haspopup="menu" aria-expanded={menuOpen} data-holds-selected={selectedHidden !== undefined || undefined}
+          aria-label={hiddenCount > 0 ? `More tabs (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All tabs'}
+          title={hiddenCount > 0 ? `All sections (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All sections'}
           onClick={() => setMenuOpen(open => !open)}>
           <span>{hiddenCount > 0 ? `+${formatCount(hiddenCount)}` : 'All'}</span>
           <Icon name="chevron-down" />
@@ -434,7 +474,6 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
           const selected = tab.id === currentId
           const digit = tabShortcutDigit(index, tabs.length)
           const shortcut = digit !== undefined ? tabShortcutLabel(digit, platform) : undefined
-          const isOff = offEdge.has(tab.id)
           return <button key={tab.id} type="button" role="menuitemradio" className="inspector-tab-menu-item"
             aria-checked={selected} disabled={tab.disabled} onClick={() => chooseFromMenu(tab.id)}>
             <span className="inspector-tab-menu-label">{tab.title}</span>
@@ -444,8 +483,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
                 : <span>{formatTabCount(tab.count)}</span>}
             </span>}
             {tab.modified && <><span className="inspector-tab-dot" aria-hidden="true" /><span className="visually-hidden"> (modified)</span></>}
-            {tab.problem && <><Icon name="error" /><span className="visually-hidden"> (needs attention)</span></>}
-            {isOff && <span className="inspector-tab-menu-off">off-edge</span>}
+            {tab.problem && <span className="inspector-tab-menu-problem" data-problem={tab.problem}><Icon name={tab.problem} /><span className="visually-hidden"> ({problemWords[tab.problem].name})</span></span>}
             {shortcut && <span className="inspector-tab-menu-key">{shortcut}</span>}
           </button>
         })}
@@ -477,7 +515,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       rail={<>
         <div className="inspector-vitals-head">
           <span className="inspector-vitals-title">{vitalsTitle}</span>
-          {onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
+          {/* Peek's own Close is right above it, and the header's toggle hides the rail there. */}
+          {surface === 'full' && onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
             aria-label={`Hide ${vitalsTitle} panel`} title={`Hide ${vitalsTitle}`}
             onClick={() => onVitalsOpenChange(false)}>
             <Icon name="close" />
@@ -496,7 +535,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
         </div>
       })}
     </ResizableSplit>
-    {hint && <div className="inspector-hint-overlay" aria-hidden="true">{hint}</div>}
+    {hint}
     {script && <ScriptDrawer id={id} open={scriptOpen} size={scriptSize} {...script}
       onToggle={onScriptToggle ?? (() => {})} onResize={onScriptResize ?? (() => {})} />}
   </div>

@@ -15,7 +15,7 @@ import { explorerStatics } from './explorer-tree.mjs'
  * - Server Objects › Linked Servers is held until `release()` or a cancel for its request.
  * - AppData › Programmability › Stored Procedures: System Stored Procedures (empty), then `procedures` procedures
  *   (dbo.usp_ShipOrders first), each with an empty Parameters folder, held while `holdParameters` is set.
- * - Peek's Top rows (query.execute with maxRows 10): fail once, then answer ten synthetic W1 rows (the backend's test hooks).
+ * - Peek's Preview Rows (query.execute with maxRows 10): fail once, then answer ten synthetic W1 rows (the backend's test hooks).
  * - The object index (explorer.index, explorer.search) holds dbo.Orders, dbo.usp_ShipOrders, dbo.Orders.trg_Orders, dbo.table1 and
  *   dbo.table2; while `indexLeftOut` is set, a build's status says definitions were left out for memory.
  */
@@ -47,7 +47,7 @@ export function installExplorerStub({ ipcMain }, { statics }) {
     const offset = params.cursor ? Number(params.cursor.split('.')[2].slice(1)) : 0
     if (params.cursor && params.node.folder === 'tables' && stub.holdTablePages) {
       const cancelled = await new Promise(resolve => stub.held.set(params.requestId, resolve))
-      if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+      if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
     }
     if (params.cursor && stub.pageDelayMs) await new Promise(resolve => setTimeout(resolve, stub.pageDelayMs))
     const fixed = params.cursor ? [] : folders(owner, statics.folders[params.node.folder] ?? [])
@@ -99,14 +99,14 @@ export function installExplorerStub({ ipcMain }, { statics }) {
       case 'parameters': {
         if (stub.holdParameters) {
           const cancelled = await new Promise(resolve => { stub.held.set(params.requestId, resolve) })
-          if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+          if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
         }
         return ok({ nodes: [], total: 0, elapsedMs: 1 })
       }
       case 'linkedServers': {
         if (stub.holdLinked) {
           const cancelled = await new Promise(resolve => { stub.held.set(params.requestId, resolve) })
-          if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+          if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
         }
         return ok({ nodes: [object({ kind: 'linkedServer', name: 'REMOTE1' }, 'REMOTE1', 'remote', { hasChildren: false })], total: 1, elapsedMs: 1 })
       }
@@ -229,7 +229,7 @@ export function installExplorerStub({ ipcMain }, { statics }) {
           resultSets: [], discardedResultSets: 0, messages: [{ text: `Executed in ${params.database}`, kind: 'info' }], recordsAffected: -1, elapsedMs: 1, status: 'completed', completedBatches: 1, totalBatches: 1,
           database: params.database, messagesTruncated: false, budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }
         }
-        // Peek's Top rows (one result set of at most 10 rows): the first run fails, so the smoke walks Retry; later ones store ten
+        // Peek's Preview Rows (one result set of at most 10 rows): the first run fails, so the smoke walks Retry; later ones store ten
         // synthetic rows with the backend's test hooks, which the real results grid then reads through the results port.
         if (params.maxResultSets !== 1 || params.maxRows !== 10) return ok(summary)
         if (stub.calls.filter(call => call.method === 'query.execute' && call.params.maxRows === 10).length === 1)

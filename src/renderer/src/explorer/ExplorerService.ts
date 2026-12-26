@@ -3,7 +3,7 @@ import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor,
 import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
 import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
-import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState } from '../../../shared/connection-folders.ts'
+import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState, type GroupedConnections } from '../../../shared/connection-folders.ts'
 import { isPinnableObjectRef, pinObjectPathKey, serverTargetKey, type PinnedExplorerObject, type PinObjectInput } from '../../../shared/explorer/pins.ts'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { explorerNodeProvider, type ProviderContext, type ProviderId } from '../../../shared/providers.ts'
@@ -20,6 +20,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode, ObjectMenuNode } from '../menus/targets'
+import { serverNameParts, type ServerNameParts } from '../../../shared/server-name.ts'
 import type { LiveConnection } from '../services/connections'
 import { ExplorerLoader, type ExplorerLimitValues, type LoaderLimits, type LoadOutcome, type LoadPriority, type LoadTask } from './loader'
 import { emptyRows, flatten, rowIndex, rowKindOf, rowOwner, RowKind, siblingPlan, type NodeError, type NodeNote, type NodeTable, type TreeNode, type VisibleRows } from './tree-model'
@@ -205,8 +206,13 @@ export interface ExplorerTargets {
 }
 /** A node's identity without its connection, as the workspace keeps expanded nodes across runs. */
 export const expansionKey = (ref: ExplorerNodeRef): string => refKey('', ref)
-/** A server whose saved expansion is still being restored: the keys not yet found, and the expanded rows whose children may hold them. */
-interface Restoring { readonly keys: Set<string>; readonly parents: Set<number> }
+/**
+ * An expansion still being restored below a server or a regrouped database: the keys not yet found, the expanded rows whose
+ * children may hold them, and the key of the row to select again (`found` once a page brought it).
+ */
+interface Restoring { readonly keys: Set<string>; readonly parents: Set<number>; select?: string; found?: number }
+/** What a database showed under one arrangement (Group by Schema on or off) when the other took over. */
+interface Place { readonly keys: readonly string[]; readonly select?: string }
 export interface GroupBySchemaSource { get(): boolean; subscribe(listener: () => void): () => void }
 /** Where a database's live runtime state comes from (ExplorerStatusService): a peek at its last sample, and a signal when
  *  the samples change. */
@@ -260,8 +266,8 @@ interface Reconciling {
 /** How far a folder's rows had got when a refresh began: put back if the refresh stops or fails. */
 /** A reconcile still paging is held too: continuing its cursor must go on matching the rows it left waiting. */
 interface HeldPaging { readonly cursor: string | undefined; readonly capped: boolean; readonly total: number | undefined; readonly reconciling: Reconciling | undefined }
-/** What the service remembers about a node beyond what rows show. */
-interface NodeState { pendingMode?: FirstMode; retryMode?: FirstMode; deep?: boolean; budgetExempt?: boolean; loadingTimer?: unknown; held?: HeldPaging; reconciling?: Reconciling }
+/** What the service remembers about a node beyond what rows show; `listing` is a database's: how its rows are arranged, and the place left in the other arrangement. */
+interface NodeState { pendingMode?: FirstMode; retryMode?: FirstMode; deep?: boolean; budgetExempt?: boolean; loadingTimer?: unknown; held?: HeldPaging; reconciling?: Reconciling; listing?: { grouped: boolean; readonly places: Map<boolean, Place> } }
 /** What `reconcile` does besides reloading the node. */
 /** A path from the server down to a node: each ref a child of the one before (the server itself is not a step). */
 export type RevealPath = readonly ExplorerNodeRef[]
@@ -319,13 +325,17 @@ export function serverSublabel(connection: Pick<LiveConnection, 'serverVersion' 
   return connection.productVersion ? `(SQL Server ${connection.productVersion}${connection.login ? ' - ' + connection.login : ''})` : connection.serverVersion ? `(SQL Server ${connection.serverVersion})` : '(SQL Server)'
 }
 const connectionAvailable = (connection: LiveConnection): boolean => !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected')
+/** The name of a server without a custom name, in the parts its row shows apart; undefined for a custom name, which shows as given. */
+const ownServerName = (connection: { readonly displayName?: string; readonly server?: string; readonly options?: { readonly provider?: string } }): ServerNameParts | undefined =>
+  !connection.server || (connection.displayName && connection.displayName !== connection.server) ? undefined
+    : connection.options?.provider === 'bigquery' ? { name: connection.server } : serverNameParts(connection.server)
 /**
- * What the server band's second line shows: host (when an alias is set), major.minor version, and login ("prod-sql-01 · 16.0 · sa"
- * or "16.0 · sa"). A Windows login loses its domain or machine ("CONTOSO\dba" shows as "dba"), which would otherwise fill
+ * What the server band's second line shows: host (when an alias is set, else the domain the first line leaves out), major.minor
+ * version, and login ("prod-sql-01 · 16.0 · sa", "corp.contoso.com · 16.0 · sa" or "16.0 · sa"). A Windows login loses its domain or machine ("CONTOSO\dba" shows as "dba"), which would otherwise fill
  * the narrow pane and look the same on every server; the name and tooltip keep it.
  */
 export function serverBrief(connection: Pick<LiveConnection, 'serverVersion' | 'productVersion' | 'login'> & { readonly displayName?: string; readonly server?: string; readonly options?: { readonly provider?: string } }): string {
-  const host = connection.displayName && connection.server && connection.displayName !== connection.server ? connection.server : undefined
+  const own = ownServerName(connection), host = own ? own.domain : connection.server
   if (connection.options?.provider === 'bigquery') return [host, 'BigQuery', connection.login].filter(Boolean).join(' · ')
   // "16.0.4135.4" from the profile, or "16.00.4135" as SqlClient reports it.
   const [major, minor] = (connection.productVersion || connection.serverVersion).split('.').map(part => /^\d+$/.test(part) ? String(Number(part)) : part)
@@ -405,6 +415,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private status?: DatabaseRuntimeSource
   private longRuns?: AgentLongRunSource
   private jobs?: JobStatusSource
+  /** The row the selection fell back to when the one the user chose left the tree; the user's next choice, even of this same row, clears it. */
+  private fellBackTo?: number
   /** The child `reconcile` selects when a page of its folder brings it. */
   private pendingSelect?: { readonly folder: number; readonly key: string; readonly name: string | undefined }
   /** The node `seek` walks towards, re-tried as each page arrives. */
@@ -433,7 +445,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private groupedByFolder = false
   private readonly windowsClient: boolean
   private readonly targets?: ExplorerTargets
-  /** Per server row, what its saved expansion still has to restore as pages arrive. */
+  /** Per server row, what its saved expansion still has to restore as pages arrive; per database row, what a regrouping has. */
   private readonly restoring = new Map<number, Restoring>()
   /** Rows a page brought that the restore expands once the page is in. */
   private restoreQueue: TreeNode[] = []
@@ -722,6 +734,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const node = this.nodes.get(rowOwner(id))
     if (!node || !this.attached(node)) return
     node.lastUsed = ++this.clock
+    this.fellBackTo = undefined
     const reveal = !!options?.reveal
     const clearMulti = !options?.preserveMultiSelect && (this.multiSelected.length > 0 || this.multiSelectNotice !== undefined)
     if (this.selected === id && !reveal && !clearMulti) return
@@ -1135,18 +1148,15 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!node || !this.attached(node) || node.syntheticKind === 'connectionFolder') return undefined
     return this.folderMemberKeyFor(node.connectionId)
   }
-  /** All Explorer server nodes currently grouped under `folderId`. */
+  /** All Explorer server nodes currently grouped under `folderId`, in the order the folder shows them. */
   folderServerNodes(folderId: string): readonly TreeNode[] {
     const state = this.connectionFolders?.getSnapshot()
     if (!state) return []
-    const result: TreeNode[] = []
-    for (const rootId of this.roots) {
-      const root = this.nodes.get(rootId)
-      if (!root) continue
-      const key = this.folderMemberKeyFor(root.connectionId)
-      if (key && Object.hasOwn(state.assignments, key) && state.assignments[key] === folderId) result.push(root)
-    }
-    return result
+    return this.groupedServers(state).groups.find(group => group.folder.id === folderId)?.items ?? []
+  }
+  private groupedServers(state: ConnectionFoldersState): GroupedConnections<TreeNode> {
+    const servers = this.roots.map(id => this.nodes.get(id)).filter((node): node is TreeNode => !!node)
+    return groupConnectionsByFolder(state, servers, node => this.folderMemberKeyFor(node.connectionId) ?? '')
   }
   /** Metadata required to pin/unpin a live pinnable object row. */
   pinNodeInfo(rowId: number | undefined): { readonly serverKey: string; readonly input: PinObjectInput; readonly pinKey: string } | undefined {
@@ -1601,8 +1611,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       this.topRoots = [...this.roots]
       return
     }
-    const serverNodes = this.roots.map(id => this.nodes.get(id)).filter((node): node is TreeNode => !!node)
-    const grouped = groupConnectionsByFolder(state, serverNodes, node => this.folderMemberKeyFor(node.connectionId) ?? '')
+    const grouped = this.groupedServers(state)
     const keptFolderIds = new Set<string>()
     const nextTopRoots: number[] = []
     for (const { folder, items } of grouped.groups) {
@@ -1903,15 +1912,16 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   }
   /** The server's expanded nodes that show (every ancestor expanded), outermost first, then those a restore has yet to find. */
   private expandedKeys(root: TreeNode): string[] {
-    const keys: string[] = [], queue = [root]
+    return root.expanded ? [expansionKey(root.ref), ...this.expandedBelow(root)] : [...this.restoring.get(root.id)?.keys ?? []]
+  }
+  /** The expanded nodes below `top` that show while it is expanded, outermost first, then those a restore there has yet to find. */
+  private expandedBelow(top: TreeNode): string[] {
+    const keys: string[] = [], queue = [top]
     for (let at = 0; at < queue.length; at++) {
-      const node = queue[at]
-      if (!node.expanded) continue
-      keys.push(expansionKey(node.ref))
-      for (const child of node.children ?? []) if (child.expanded && !child.syntheticKind) queue.push(child)
+      for (const child of queue[at].children ?? []) if (child.expanded && !child.syntheticKind) { keys.push(expansionKey(child.ref)); queue.push(child) }
     }
-    const pending = this.restoring.get(root.id)
-    return pending ? [...keys, ...pending.keys] : keys
+    for (const [id, restoring] of this.restoring) if (this.within(id, top.id)) keys.push(...restoring.keys)
+    return keys
   }
   /**
    * Each server's expanded nodes by target id, for the workspace the session keeps (`withExplorerExpansion`): a connected
@@ -1937,16 +1947,38 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   }
   /** The user took over a server's expansion: its restore expands nothing more, and its pending keys are not saved. */
   private endRestore(rootId: number): void {
-    if (!this.restoring.delete(rootId) && !this.restoreQueue.length) return
+    if (!this.restoring.size && !this.restoreQueue.length) return
+    for (const id of [...this.restoring.keys()]) if (id === rootId || this.rootOf(this.nodes.get(id))?.id === rootId) this.restoring.delete(id)
     this.restoreQueue = this.restoreQueue.filter(node => this.rootOf(node)?.id !== rootId)
   }
   /** A row a page brought: the restore expands it after the page when the saved expansion names it. */
   private restoreChild(parent: TreeNode, node: TreeNode): void {
-    for (const [rootId, restoring] of this.restoring) {
+    let key: string | undefined
+    for (const [topId, restoring] of this.restoring) {
       if (!restoring.parents.has(parent.id)) continue
-      if (restoring.keys.delete(expansionKey(node.ref)) && node.hasChildren) { restoring.parents.add(node.id); this.restoreQueue.push(node) }
-      if (!restoring.keys.size) this.restoring.delete(rootId)
-      return
+      key ??= expansionKey(node.ref)
+      if (restoring.select === key) { restoring.select = undefined; restoring.found = node.id }
+      if (restoring.keys.delete(key) && node.hasChildren) { restoring.parents.add(node.id); this.restoreQueue.push(node) }
+      if (!restoring.keys.size && restoring.select === undefined && restoring.found === undefined) this.restoring.delete(topId)
+    }
+  }
+  /**
+   * Selects again the row a regrouping took away, once its page is in. Only while the selection is where losing a row left
+   * it, on a row above: one that is still there, or that the user has made since (the database itself included), stays.
+   */
+  private reselectRestored(): void {
+    for (const [topId, restoring] of this.restoring) {
+      const { found } = restoring
+      // While a database's later pages are due, the row selected now may be one they are about to remove.
+      if (found === undefined || this.states.get(topId)?.reconciling) continue
+      restoring.found = undefined
+      const node = this.nodes.get(found)
+      if (node && this.attached(node) && this.selected !== undefined && this.selected === this.fellBackTo && this.selected !== found && this.within(found, rowOwner(this.selected)) && this.within(rowOwner(this.selected), topId)) {
+        this.selected = found
+        this.fellBackTo = undefined
+        this.reveals++
+      }
+      if (!restoring.keys.size || !restoring.parents.size) this.restoring.delete(topId)
     }
   }
   private flushRestore(): void {
@@ -1961,18 +1993,19 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         this.restoreLoaded(node)
       }
     }
+    this.reselectRestored()
   }
   /**
    * Forgets nodes a restore waits on that can no longer bring rows: gone from the tree (Group by Schema moved its folders, a
    * refresh dropped it) or collapsed with nothing loading or queued. A restore left waiting on none of its nodes ends.
    */
   private pruneRestores(): void {
-    for (const [rootId, restoring] of this.restoring) {
+    for (const [topId, restoring] of this.restoring) {
       for (const id of restoring.parents) {
         const node = this.nodes.get(id)
         if (!node || !this.attached(node) || (!node.expanded && !this.running.has(id) && !this.restoreQueue.includes(node))) restoring.parents.delete(id)
       }
-      if (!restoring.parents.size) this.restoring.delete(rootId)
+      if (!restoring.parents.size && restoring.found === undefined) this.restoring.delete(topId)
     }
   }
   /**
@@ -1981,9 +2014,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
    * saving them again or expanding a same-named object a later refresh brings.
    */
   private restoreLoaded(node: TreeNode): void {
-    const root = this.rootOf(node), restoring = root && this.restoring.get(root.id)
-    if (!restoring || !restoring.parents.delete(node.id) || restoring.parents.size) return
-    this.restoring.delete(root.id)
+    for (const [topId, restoring] of this.restoring) {
+      if (!restoring.parents.delete(node.id) || restoring.parents.size) continue
+      // A row to select again that has arrived is selected when this page's rows are all in.
+      if (restoring.found === undefined) this.restoring.delete(topId)
+      else restoring.keys.clear()
+    }
   }
 
   private isFolderGroupingActive(): boolean {
@@ -2065,6 +2101,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.lower = label.toLocaleLowerCase()
     node.sublabel = serverSublabel(connection)
     node.brief = serverBrief(connection)
+    node.serverName = ownServerName(connection)
     const facts = [connection.displayName ? connection.server : '', connection.engineEdition !== undefined && (cloudEngineEditions as readonly number[]).includes(connection.engineEdition) ? 'Only databases can be browsed on this edition.' : '']
     node.detail = facts.filter(Boolean).join(' · ') || undefined
     node.rev++
@@ -2078,7 +2115,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
 
   private removeRoot(connectionId: string, rootId: number): void {
     this.abortWhere(task => task.connectionId === connectionId)
-    this.restoring.delete(rootId)
+    this.endRestore(rootId)
     const targetId = this.nodes.get(rootId)?.targetId
     if (targetId) { this.remembered.delete(targetId); this.removedTargets.add(targetId) }
     const filters = this.filters.get(connectionId)
@@ -2097,7 +2134,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private markLost(root: TreeNode): void {
     // A row lost already (a reconnect under a new handle) has nothing showing: what it showed before stays remembered.
     if (root.targetId && !root.lost) this.remembered.set(root.targetId, this.expandedKeys(root))
-    this.restoring.delete(root.id)
+    this.endRestore(root.id)
     // An expand on this server ends: its aborted load never settles, and the reconnect's own expand is not the user's.
     if (this.opened && this.within(this.opened.id, root.id)) this.opened = undefined
     this.abortWhere(task => task.connectionId === root.connectionId)
@@ -2250,18 +2287,42 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   /**
    * Group by Schema turned on or off: every database that has listed its children lists them again, deeply, behind the
    * user's own loads, so its folders and schema rows follow the setting; a collapsed one does when next expanded. A folder
-   * that moved is a different node, so its children and expansion go; its filter stays with its ref, for when it is back.
+   * that moved is a different node, so its children and expansion go; its filter stays with its ref, for when it is back,
+   * and what was open and selected is kept for the setting's return (`regrouped`).
    */
   private groupingChanged(): void {
     const grouped = !!this.grouping?.get()
     if (grouped === this.grouped) return
     this.grouped = grouped
     for (const node of [...this.nodes.values()]) {
-      if (node.kind === 'database' && node.children !== undefined && !node.lost && this.attached(node)) this.reconcileNode(node, { deep: true }, 'background')
+      if (node.kind !== 'database' || node.children === undefined || node.lost || !this.attached(node)) continue
+      const listing = this.states.get(node.id)?.listing
+      // Rows a switch back overtook are still the other arrangement's: they say nothing about the one being left.
+      if (listing && listing.grouped !== grouped) {
+        const selected = this.selected === undefined ? undefined : this.nodes.get(rowOwner(this.selected))
+        listing.places.set(listing.grouped, { keys: this.expandedBelow(node), ...(selected && selected !== node && this.within(selected.id, node.id) ? { select: expansionKey(selected.ref) } : {}) })
+      }
+      // A collapsed database lists when the user next expands it, too late to move the selection.
+      const place = node.expanded ? undefined : listing?.places.get(grouped)
+      if (place?.select !== undefined) listing!.places.set(grouped, { keys: place.keys })
+      this.reconcileNode(node, { deep: true }, 'background')
     }
     this.announce(grouped ? 'Objects grouped by schema' : 'Objects no longer grouped by schema')
     this.updateContext()
     this.invalidate()
+  }
+  /**
+   * A database's first page is in: when it lists the other arrangement than before, the place left there is restored as a
+   * reconnect restores a server's, row by row as the pages below arrive.
+   */
+  private regrouped(node: TreeNode, grouped: boolean): void {
+    const state = this.state(node), before = state.listing
+    if (!before) { state.listing = { grouped, places: new Map() }; return }
+    const place = before.places.get(grouped)
+    before.places.delete(grouped)
+    if (before.grouped === grouped) return
+    before.grouped = grouped
+    if (place && (place.keys.length || place.select !== undefined)) this.restoring.set(node.id, { keys: new Set(place.keys), parents: new Set([node.id]), ...(place.select !== undefined ? { select: place.select } : {}) })
   }
   private loadFirst(node: TreeNode, mode: FirstMode, priority: LoadPriority, deep = false): void {
     const previous = this.running.get(node.id)
@@ -2316,6 +2377,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (outcome.ok && !outcome.result.error) {
       if (root?.connectionError) { root.connectionError = undefined; root.rev++ }
       const { nodes, total } = outcome.result
+      if (node.kind === 'database' && running.mode !== 'more') this.regrouped(node, running.task.params.groupBySchema === true)
       if (running.mode === 'more') this.appendPage(node, nodes, outcome.result.cursor)
       else if (running.mode === 'reconcile') this.reconcileFirst(node, nodes, outcome.result.cursor, total, running.deep)
       else this.firstPage(node, nodes, outcome.result.cursor, total)
@@ -2492,7 +2554,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       if (rows.length >= this.limits.folderCap) { truncated = true; break }
       const old = this.takeMatch(reconciling, node, wire)
       const child = old ?? this.createChild(node, wire)
-      if (old) { reused.push(old); this.updateChild(old, wire) } else created++
+      if (old) {
+        reused.push(old)
+        this.updateChild(old, wire)
+        // createChild matches a new row against a restore; one that was there all along (Programmability) is matched here.
+        if (this.restoring.size) this.restoreChild(node, old)
+      } else created++
       rows.push(child)
       if (select && !selected && wire.ref.type === 'object' && wire.ref.object.name === select.name && refKey(node.connectionId, wire.ref) === select.key) selected = child
     }
@@ -2969,7 +3036,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (listed && node.children) node.children = node.children.length === children.length ? [] : node.children.filter(child => !child.detached)
     this.addDescendants(node, -removed)
     const selected = this.selected === undefined ? undefined : this.nodes.get(rowOwner(this.selected))
-    if (selected && !this.attached(selected) && this.within(selected.id, node.id)) this.selected = node.id
+    if (selected && !this.attached(selected) && this.within(selected.id, node.id)) this.selected = this.fellBackTo = node.id
     this.graveyard.push({ list: children, next: 0 })
     this.sweep()
   }
