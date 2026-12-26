@@ -195,6 +195,16 @@ describe('a run', () => {
     const missing = { ...expected, phases: [{ systems: ['linux'], commands: [{ name: 'one', run: ['no-such-program-of-varia'] }] }] }
     expect(await run(missing, { answer })).toMatchObject({ green: false, states: { one: 'wrong' } })
   })
+  // Linux ends a command like this when memory runs out. On Windows there are no signals, and it ends with exit code 1.
+  it.skipIf(process.platform === 'win32')('is red if a signal ends a command, also one that is expected to fail or has written its cases', async () => {
+    const killed = "process.kill(process.pid, 'SIGKILL')"
+    const result = await run(minimal(), { scripts: { one: killed } })
+    expect(result).toMatchObject({ green: false, states: { one: 'wrong' } })
+    expect(result.text).toContain('was ended by SIGKILL')
+    const expected = minimal({ expectedToFail: [{ command: 'one', systems: ['linux'], heading: 'Why' }] })
+    expect(await run(expected, { answer, scripts: { one: killed } })).toMatchObject({ green: false, states: { one: 'wrong' } })
+    expect(await run(listed, { answer, scripts: { one: cases({ good: true, bad: false }, killed) } })).toMatchObject({ green: false, states: { one: 'wrong' } })
+  })
   it('goes on after a command that Windows refuses to start', async () => {
     const json = { phases: [{ systems: ['linux'], commands: [{ name: 'one', run: ['./one.cmd'] }, command('two')] }] }
     expect(await run(json, { scripts: { two: '' } })).toMatchObject({ green: false, states: { one: 'wrong', two: 'passed' } })
