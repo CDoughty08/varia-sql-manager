@@ -18,7 +18,9 @@ import { jobActivityTabName } from '../src/shared/agent/jobs'
 import { agentOverviewTabName } from '../src/shared/agent/overview'
 import { tabNameParts } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { queryStoreTitle } from '../src/renderer/src/query-store/QueryStoreService'
+import { jobHistoryTabName } from '../src/shared/bigquery/history-catalog'
 import { commandDescriptor } from '../src/shared/commands/catalog'
+import { operationsTabName } from '../src/shared/ssis/operations'
 import { computed, selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 
@@ -192,6 +194,8 @@ describe('tabs', () => {
     expect(tabNameParts({ kind: 'agentLogViewer', name: logViewerTabName('server-b') })).toEqual(['Log File Viewer', ' - server-b'])
     expect(tabNameParts({ kind: 'agentSchedules', name: agentSchedulesTabName('server-b') })).toEqual(['Schedules', ' - server-b'])
     expect(tabNameParts({ kind: 'agentOperators', name: agentOperatorsTabName('server-b') })).toEqual(['Operators and Notifications', ' - server-b'])
+    expect(tabNameParts({ kind: 'ssisOperations', name: operationsTabName('server-b') })).toEqual(['Operations', ' - server-b'])
+    expect(tabNameParts({ kind: 'bigQueryJobs', name: jobHistoryTabName('my-project') })).toEqual(['Job History', ' - my-project'])
     // Any other document, and a name with nothing after the page, is one text.
     expect([tabNameParts({ name: 'orders - old.sql' }), tabNameParts({ kind: 'deadlocks', name: 'Mine' })]).toEqual([undefined, undefined])
     expect(declared('.tab-name[data-page-first]', 'display')).toBe('flex')

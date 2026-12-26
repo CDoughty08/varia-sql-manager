@@ -37,10 +37,12 @@
 - **Wrong server in the status bar:** While you worked on a query in its own window, the main window's status bar showed that query's server. It now shows the server of the query in the main window.
 - **Closing many unsaved queries:** You now get one list and check the queries to save, instead of a question for each. Cancel keeps everything open.
 - **Panel sizes:** Side panels keep their size when you close, reopen or move them, including after a restart.
-- **Too many tabs to fit:** A count at the end of the strip lists the hidden tabs and marks the ones that are running, read-only or unsaved. You can also drop a tab at the end of any strip, and Escape cancels a drag.
-- **Tab names:** Names no longer jump on the first run. Disconnected tabs keep their environment and connection name. Inactive tabs are less faded: the default for Inactive tab opacity is now 90% instead of 74%. SSIS Studio now uses the tab style you chose in Options.
+- **Too many tabs to fit:** A count at the end of the strip lists the hidden tabs and marks the ones that are running, read-only or unsaved.
+- **Dragging tabs:** You can drop a tab at the end of any strip, and Escape cancels the drag.
+- **Tab names:** Names no longer jump on the first run. Disconnected tabs keep their environment and connection name.
+- **Tab style:** Inactive tabs are less faded: the default for Inactive tab opacity is now 90% instead of 74%. SSIS Studio now uses the tab style you chose in Options.
 - **Title and status bars:** Items no longer slide around when you switch workspaces, run a query or get a notification. At high zoom, the less important ones are hidden instead of making the page scroll.
-- **Notifications:** The bell is always there, and has a badge while notifications are hidden. Notifications also stay clear of open panels.
+- **Notifications:** The bell is always there, and has a badge while notifications are hidden. Notifications no longer cover the memory and IntelliSense popups.
 - **Running queries behind SSIS Studio:** The SQL Workbench tab shows when a query is running, and a dot once it finishes.
 - **Window layouts:** Load Window Layout opens on your saved layouts, and Save opens on the name.
 
@@ -48,7 +50,8 @@
 
 - **Connect cleared a saved connection's labels:** Typing the server and sign-in of a saved connection now fills in its name, color, environment and read-only setting. A saved BigQuery project also brings its location and byte limit.
 - **Reconnect All left pages dead:** Activity Monitor, Query Store, Properties, Recent Deadlocks and others now work again after reconnecting. Comparisons of two objects or two jobs, and the SSIS tabs you opened from a job step, still have to be reopened.
-- **A green dot while still connecting:** Servers show a gray ring until they are connected. An ordinary disconnect is no longer reported as a backend restart.
+- **A green dot while still connecting:** Servers show a gray ring until they are connected.
+- **Disconnecting looked like a crash:** After an ordinary disconnect, the next run said the backend had restarted.
 - **Disconnecting a folder:** You get one question listing every server and its query tabs. Disconnect and Close Query Tabs now also closes tabs whose query it had to cancel.
 - **Connect window:** The fields no longer move as you type or as lists load. Old errors go away, and an invalid Advanced value is explained whichever tab you are on.
 
@@ -69,8 +72,8 @@
 - **Wrong size for binary values:** Cell Preview counted the hex text. It now shows the stored bytes.
 - **Slow Cell Preview:** Very long values now open without a pause.
 - **Switching to a tab with results:** You can type in the query sooner.
-- **Column widths:** Running a query again keeps its widths if the columns are the same.
-- **Results toolbar:** It stays put during a rerun and while you search, and the outcome and row count stay visible in a narrow pane.
+- **Column headers jumped on every rerun:** They now start at the last run's widths if the columns are the same. Widths you set yourself still reset.
+- **Results toolbar:** It stays put during a rerun and while you search, and a narrow pane still shows how the run ended.
 - **Side panels:** One click opens or closes them, even in a narrow pane, and closing one puts you back in the grid. Column Profile opens on the column you were in.
 - **White space and Sort text by menus:** They can be used from the keyboard.
 - **Cell Preview:** Find no longer covers its own matches, and when Pretty is unavailable, its tooltip says why.
@@ -113,7 +116,8 @@
 - **"Select a session first" with a session selected:** Details, Kill Process and the plan commands sometimes answered this in Activity Monitor when a new sample arrived.
 - **Stopped monitors looked alive:** They now show when they were last updated, and commands that can't work are turned off with a reason.
 - **Charts:** Axes use exact values in a single unit, and tooltips no longer cover the line.
-- **Query Store layout:** You can drag the dividers, and the tab names its server and database. The question before Remove Plan, or before any plan change in Production, now opens at the button with Cancel focused.
+- **Query Store layout:** You can drag the dividers, and the tab names its server and database.
+- **Query Store plan changes:** The question before Remove Plan, or before any plan change in Production, now opens at the button with Cancel focused.
 - **Capture Buffer Pool Snapshot:** It asks in a dialog, because its buttons could end up out of view.
 
 #### SQL Server Agent
@@ -123,6 +127,7 @@
 - **Missing SQL Server Agent menu items:** New › Alert and New › Operator on the SQL Server Agent node never appeared, and neither did Add Recommended Alerts on the Alerts folder. They do now. New › Alert needs SQL Server on Windows.
 - **Fleet Job Activity Monitor:** It has the same toolbar, menu and names as Job Activity Monitor. Change Owner, Attach Schedule and Change Category open Job Activity Monitor for that server. In Options, Max active servers is now Servers read at once, and Poll interval is Refresh every.
 - **Schedules tabs looked the same:** With two servers open, both tabs just said Schedules. The tab now names its server, and so does Operators and Notifications.
+- **Grayed-out job menu:** Right-clicking a job sometimes opened a menu with almost every action disabled. This also happened in BigQuery Job History.
 - **Selecting every job by accident:** Right-clicking a column header or pressing Ctrl+Space no longer does this in the job monitors.
 - **Deleting a step:** You can undo it, and pressing Enter again no longer deletes the next one.
 - **Focus after saving:** You stay where you were in the job.
@@ -146,7 +151,7 @@
 - **Critical path:** On very long runs it covered only the first tasks. It now covers the whole run.
 - **Wrong types in Data Viewers:** Column headers showed the wrong data types. They now show the types the package uses.
 - **Portability warnings for the wrong target:** The badge, rating and list all use the execution target you picked, so a package that is ready no longer shows blockers.
-- **More editors:** Expression, File System, Send Mail and Execute Package tasks now show their own settings, as do components such as Aggregate, Sort and Merge Join. If some settings can't be changed in Varia, the editor says so.
+- **Missing task and component settings:** The property grid now lists the settings of Expression, File System, Send Mail and Execute Package tasks, and of components such as Sort and Merge Join. If some settings can't be changed in Varia, the editor says so.
 - **First character lost:** Typing right after an editor window opened dropped the first letter.
 - **Send Mail and File System in the .NET runner:** Send Mail left out attachments and priority, and a File System task that sets file attributes failed. All three now work.
 - **Testing connections:** After you trusted a folder, its connections still said testing was blocked. You can now test them right away.

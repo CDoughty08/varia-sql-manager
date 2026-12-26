@@ -43,8 +43,8 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
-const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators']
-/** The tab name of a server's monitoring or Agent page as its page and what the page is on ("Query Store", " - AppData · server"); undefined for any other name. */
+const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs']
+/** The tab name of a server's own page (monitoring, Agent, Operations, Job History) as its page and what the page is on ("Query Store", " - AppData · server"); undefined for any other name. */
 export function tabNameParts(tab: Pick<QueryTab, 'kind' | 'name'>): readonly [page: string, on: string] | undefined {
   const at = pageFirstKinds.includes(tab.kind) ? tab.name.indexOf(' - ') : -1
   return at > 0 ? [tab.name.slice(0, at), tab.name.slice(at)] : undefined
