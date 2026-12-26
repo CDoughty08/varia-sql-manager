@@ -834,9 +834,9 @@ Creating or updating a job on a Production server needs a confirmation.
 ### Schedules document
 
 Manage Schedules (the Jobs folder's menu and the palette) and New › Schedule… on the Agent node open one document per
-connection ("Schedules - server"), in place of SSMS's Manage Schedules dialog. The header counts the schedules. It has a `Grid | Timeline`
-switch, All, Unused and Disabled views, and a filter that matches schedule names, job names (sysadmin, whose read has
-the links) and when schedules run.
+connection ("Schedules - server"), in place of SSMS's Manage Schedules dialog. The header counts the schedules. It has a
+`Grid | Timeline` switch, All, Unused and Disabled views, and a filter that matches schedule names, job names (sysadmin,
+whose read has the links) and when schedules run.
 
 - **Grid**: name, when, an Enabled switch that saves at once, the Jobs count, **Used by** (the first job and how many
   more, with a **Shared** tag where more than one job uses it; all of them in its tooltip and for screen readers; below
