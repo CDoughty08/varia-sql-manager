@@ -131,7 +131,14 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
     expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
-    expect(Number(value('.rs-caption-toggle[data-named]', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
+    // A name and a filter's words can end in an ellipsis, so they give way before the facts, which are whole or not there.
+    for (const selector of ['.rs-caption-toggle[data-named]', '.rs-filters']) expect(Number(value(selector, 'flex')?.split(' ')[1]), selector).toBeGreaterThanOrEqual(1e6)
+    expect(['.rs-caption-facts', '.rt-facts'].map(selector => value(selector, 'flex'))).toEqual(['1 1 auto', '1 1 auto'])
+    // Each filter keeps its Remove button and a letter or two, and all of them together no more than half the row.
+    expect([value('.rs-filters', 'min-width'), value('.rs-filter', 'min-width')]).toEqual([
+      'calc-size(max-content, min(size, var(--rs-filter-places) * 12ch, 50%))', 'calc-size(max-content, min(size, 11ch))'])
+    // Beside the tabs the count stays against Save when the column count is left out.
+    expect(value('.rt-inline-right .rt-facts', 'justify-content')).toBe('flex-end')
   })
   it('never cuts a result\'s row count: a fact without room wraps below the one line drawn, the first one too', () => {
     const rules = stylesheetRules()

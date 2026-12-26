@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { nextFrame } from '../core/frame'
 import { observeResize } from '../core/windows'
@@ -256,7 +256,8 @@ export const entryTotalBatches = (tab: Pick<TabResults, 'totalBatches' | 'multi'
 export function FilterChips({ tabId, entry, name, sort, refocus }: { tabId: string; entry: ResultSetEntry; name: string; sort?: GridSort; refocus(): void }) {
   const { results } = useWorkbench()
   if (!sort || sort.filters.length === 0) return null
-  return <span className="rs-filters" role="group" aria-label={`Filters of ${name}`}>
+  const places = sort.filters.length + (sort.filters.length > 1 ? 1 : 0)
+  return <span className="rs-filters" role="group" aria-label={`Filters of ${name}`} style={{ '--rs-filter-places': places } as CSSProperties}>
     {sort.filters.map((item, at) => <span key={at} className="rs-filter" title={item.label}>
       <Icon name="filter" /><span className="rs-filter-text">{item.label}</span>
       <button type="button" className="icon-button rs-filter-remove" aria-label={`Remove filter ${item.label}`} title="Remove filter" onClick={() => { if (at === sort.filters.length - 1) refocus(); results.removeFilter(tabId, entry.key, at) }}><Icon name="close" /></button>

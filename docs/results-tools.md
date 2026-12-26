@@ -608,7 +608,8 @@ A [named result](#named-results) shows its name wherever an unnamed one says "Re
   (docs/themes/metrics.md) with an ellipsis; such a caption's name gives way before its facts. A comparison's tab is not
   capped: its sides are shortened in the middle instead. Tooltips keep the whole name.
 - The facts of a result (its rows, columns and batch) are drawn whole or left out, the last first, so a cut row count never
-  reads as another number. Their tooltip has them all.
+  reads as another number. Their tooltip has them all. Filter chips shorten before a fact is left out, until each shows only a
+  letter or two.
 - Two results of one name keep it, with numbers in lists, tooltips and accessible names ("Totals · Result 2"); things named
   after one add the number: "Pivot of Totals (Result 5)", "Differences: Totals (Result 2) → Orders".
 - A Pivot's or comparison's title is fixed when made.

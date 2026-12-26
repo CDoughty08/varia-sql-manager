@@ -83,6 +83,8 @@ describe('the parts of the interface', () => {
     return words.replace(/\s+/g, ' ').trim()
   }
 
+  const backsOut = /^(?:Cancel|Close|Back|Go back|Keep Editing)+$/
+
   it('ends every group of actions with the button that backs out, after every one that acts', () => {
     let groups = 0
     const wrong = sources.filter(({ file }) => file.endsWith('.tsx')).flatMap(source => {
@@ -90,7 +92,7 @@ describe('the parts of the interface', () => {
       visit(source.program, node => {
         if (node.type !== 'JSXElement' && node.type !== 'JSXFragment') return
         const places = (node.children as Node[]).map(buttonsOf).filter(buttons => buttons.length)
-        const leaves = (buttons: readonly Node[]) => buttons.every(button => /^(?:Cancel|Close|Back|Go back|Keep Editing)+$/.test(label(button)))
+        const leaves = (buttons: readonly Node[]) => buttons.every(button => backsOut.test(label(button)))
         const leave = places.findIndex(leaves)
         if (leave < 0 || places.length < 2) return
         groups++
@@ -99,6 +101,27 @@ describe('the parts of the interface', () => {
       return found
     })
     expect(groups).toBeGreaterThan(30)
+    expect(wrong).toEqual([])
+  })
+
+  it('ends a document header\'s verbs, and any other list of actions drawn as buttons, the same way', () => {
+    let groups = 0
+    const property = (item: Node, name: string) => (item.properties as Node[]).find(value => value.type === 'Property' && (value.key as { readonly name?: string }).name === name)?.value as Node | undefined
+    // What a button does tells an action from a choice in a list to pick from, which may start on Cancel.
+    const labelled = (item: Node | null) => item?.type === 'ObjectExpression' && ['command', 'run', 'answer'].some(name => property(item, name)) ? property(item, 'label') : undefined
+    const wrong = sources.flatMap(source => {
+      const found: string[] = []
+      visit(source.program, node => {
+        if (node.type !== 'ArrayExpression') return
+        const items = node.elements as (Node | null)[], leaves = items.map(item => { const words = labelled(item); return !!words && backsOut.test(wordsOf(words) ?? '') })
+        const leave = leaves.indexOf(true)
+        if (leave < 0 || items.length < 2) return
+        groups++
+        if (leaves.includes(false, leave)) found.push(at(source, items[leave]!.start))
+      })
+      return found
+    })
+    expect(groups).toBeGreaterThan(3)
     expect(wrong).toEqual([])
   })
 

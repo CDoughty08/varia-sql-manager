@@ -13,6 +13,9 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
 import { agentOperatorsTabName } from '../src/shared/actions/agent-operator'
 import { agentSchedulesTabName } from '../src/shared/actions/agent-schedule'
+import { logViewerTabName } from '../src/shared/agent/history'
+import { jobActivityTabName } from '../src/shared/agent/jobs'
+import { agentOverviewTabName } from '../src/shared/agent/overview'
 import { tabNameParts } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { queryStoreTitle } from '../src/renderer/src/query-store/QueryStoreService'
 import { commandDescriptor } from '../src/shared/commands/catalog'
@@ -184,6 +187,9 @@ describe('tabs', () => {
   it('of a server\'s page shorten the page\'s words before the server', () => {
     expect(tabNameParts({ kind: 'queryStore', name: queryStoreTitle('server-b', 'AppData') })).toEqual(['Query Store', ' - AppData · server-b'])
     expect(tabNameParts({ kind: 'activityMonitor', name: 'Activity Monitor - a - b' })).toEqual(['Activity Monitor', ' - a - b'])
+    expect(tabNameParts({ kind: 'agentOverview', name: agentOverviewTabName('server-b') })).toEqual(['Agent Overview', ' - server-b'])
+    expect(tabNameParts({ kind: 'agentJobActivity', name: jobActivityTabName('server-b') })).toEqual(['Job Activity Monitor', ' - server-b'])
+    expect(tabNameParts({ kind: 'agentLogViewer', name: logViewerTabName('server-b') })).toEqual(['Log File Viewer', ' - server-b'])
     expect(tabNameParts({ kind: 'agentSchedules', name: agentSchedulesTabName('server-b') })).toEqual(['Schedules', ' - server-b'])
     expect(tabNameParts({ kind: 'agentOperators', name: agentOperatorsTabName('server-b') })).toEqual(['Operators and Notifications', ' - server-b'])
     // Any other document, and a name with nothing after the page, is one text.
