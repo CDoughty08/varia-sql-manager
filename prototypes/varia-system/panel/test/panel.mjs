@@ -191,6 +191,15 @@ await runCases({
     await savedAs({ GiveUp: { mode: 'code', text: '' } })
   }),
 
+  'fast typing in a code box loses nothing': () => using('labels', {}, async ({ page, hands: { reach } }) => {
+    await reach('textbox', 'Template')
+    // On a slow machine the next key comes before React has drawn the last one. Its work waits in messages.
+    await page.evaluate(() => { const { postMessage } = MessagePort.prototype; MessagePort.prototype.postMessage = function (...message) { setTimeout(() => postMessage.apply(this, message), 30) } })
+    const text = 'limit * 2 + pages / 3'
+    await page.keyboard.type(text, { delay: 10 })
+    await savedAs({ Template: fixed(text) })
+  }),
+
   'every control has a role and a name': () => using('labels', {}, async ({ page, hands: { reach, press, find } }) => {
     await names(page, 'in the new panel')
     await reach('combobox', 'Printer')

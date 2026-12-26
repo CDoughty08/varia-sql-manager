@@ -1,5 +1,6 @@
 // The editor of the app, small enough for a row. Tab leaves it, so nobody is caught in it.
 import { useEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import { typeScale } from '../../../../../../src/shared/theme/metrics'
 import { editorFontFamily } from '../../../../../../src/renderer/src/fonts'
@@ -25,7 +26,8 @@ export default function CodeBox({ value, language, label, lines, describedBy, ma
       folding: false, glyphMargin: false, lineDecorationsWidth: 6, overviewRulerLanes: 0, scrollBeyondLastLine: false, renderLineHighlight: 'none', contextmenu: false, wordWrap: 'on', padding: { top: 3, bottom: 3 },
       fontSize: typeScale.md.size, lineHeight: typeScale.md.line, fontFamily: editorFontFamily, scrollbar: { alwaysConsumeMouseWheel: false, verticalScrollbarSize: 8 }, fixedOverflowWidgets: true, quickSuggestions: false
     })
-    made.onDidChangeModelContent(() => { if (!setting.current) change.current?.(made.getValue()) })
+    // Drawn at once. Otherwise the next key can come first, and then the older text would be put back over it.
+    made.onDidChangeModelContent(() => { if (!setting.current) flushSync(() => change.current?.(made.getValue())) })
     editor.current = made
     return () => { made.getModel()?.dispose(); made.dispose() }
   }, []) // eslint-disable-line
