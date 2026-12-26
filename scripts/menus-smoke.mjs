@@ -687,7 +687,9 @@ try {
   expect(below.y).toBeLessThanOrEqual(caret.y + caret.height + 30)
   expect(Math.abs(below.x - caret.x)).toBeLessThanOrEqual(30)
   await page.mouse.move(5, 80)
-  await memoryIndicator(page).hover()
+  // By position: on a 768 px high display the menu itself covers the indicator, which hover() would wait out.
+  const indicator = await memoryIndicator(page).boundingBox()
+  await page.mouse.move(indicator.x + indicator.width / 2, indicator.y + indicator.height / 2)
   await expect(memoryBreakdown(page)).toBeHidden()
   await expect(editorMenu).toBeVisible()
   await page.keyboard.press('Escape')
