@@ -55,7 +55,8 @@ void Compile()
     if (errors.Count > 0) return;
 
     var parse = new CSharpParseOptions(LanguageVersion.Latest);
-    SyntaxTree[] trees = [.. request.Sources.Select(file => CSharpSyntaxTree.ParseText(SourceText.From(File.ReadAllText(file), Encoding.UTF8), parse, Path.GetFullPath(file)))];
+    // From the bytes, not from a string: a debugger compares their hash with the file before it stops in it.
+    SyntaxTree[] trees = [.. request.Sources.Select(file => CSharpSyntaxTree.ParseText(SourceOf(file), parse, Path.GetFullPath(file)))];
     var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, allowUnsafe: true, nullableContextOptions: NullableContextOptions.Enable,
         optimizationLevel: request.Debug ? OptimizationLevel.Debug : OptimizationLevel.Release);
     Compilation compilation = CSharpCompilation.Create(request.Name, trees, references.Values.Select(reference => MetadataReference.CreateFromFile(reference.Path)), options);
@@ -96,6 +97,12 @@ void Compile()
 }
 
 void Report(IEnumerable<Diagnostic> messages) => errors.AddRange(messages.Select(message => message.ToString()));
+
+static SourceText SourceOf(string file)
+{
+    using FileStream stream = File.OpenRead(file);
+    return SourceText.From(stream, Encoding.UTF8, SourceHashAlgorithm.Sha256);
+}
 
 static string Name(string file) => Path.GetFileNameWithoutExtension(file);
 

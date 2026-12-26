@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Varia.Proof.Extensions;
 using Varia.Proof.Shared;
@@ -173,6 +175,16 @@ async Task CasesAsync()
     {
         CompileResult result = await CompileTextAsync("Wrong", "class Wrong\n{\n    int x = \"text\";\n}");
         Expect(!result.Succeeded && !result.Died && result.Errors is [var error] && error.Contains("Wrong.cs(3,13): error CS0029"), string.Join("; ", result.Errors));
+        return null;
+    });
+
+    await CaseAsync("the symbols name the source file and its hash, as a debugger needs", async () =>
+    {
+        string folder = Folder(await CompileAsync("Peek")), source = Path.GetFullPath(Path.Combine(here, "samples", "Peek.cs"));
+        using MetadataReaderProvider symbols = MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.Combine(folder, "Peek.pdb")));
+        MetadataReader reader = symbols.GetMetadataReader();
+        Document document = reader.Documents.Select(reader.GetDocument).Single(document => reader.GetString(document.Name) == source);
+        Expect(reader.GetBlobBytes(document.Hash).SequenceEqual(SHA256.HashData(File.ReadAllBytes(source))), "the hash is not that of the file");
         return null;
     });
 
