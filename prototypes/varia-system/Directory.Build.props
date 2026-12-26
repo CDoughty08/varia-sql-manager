@@ -1,0 +1,14 @@
+<Project>
+  <!-- The build settings of every proof. MSBuild takes the nearest file with this name, so those of backend/ do not apply. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- A new advisory, or a feed that does not answer, must not turn an old proof red. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+    <!-- No central package list: each project names exact versions, such as Version="[7.1.2]". -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
