@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -38,6 +39,12 @@ describe('the proof workflow', () => {
       expect(job('plan')).toContain(`phase${phase}: \${{ steps.plan.outputs.phase${phase} }}`)
     }
   })
+  it('lets nothing between the runner and the job hide a failure', () => {
+    const step = yaml.slice(yaml.indexOf('- name: Run the proof\n'), yaml.indexOf('- name: Keep the files'))
+    expect(step).toMatch(/\n {10}\$\{display\[@\]\+"\$\{display\[@\]\}"\} node prototypes\/varia-system\/run\.mjs "\$PROOF" --phase "\$PHASE" --workflow\n *$/)
+    expect(step).not.toMatch(/\n {8}if:/)
+    expect(yaml).not.toMatch(/continue-on-error|\|\| *(true|:)|set \+e/)
+  })
   it('gives a job only the files of its own proof', () => {
     expect(yaml).toContain('pattern: varia-proof_${{ matrix.proof }}_*\n')
     expect(yaml).toContain('name: varia-proof_${{ matrix.proof }}_${{ matrix.phase }}_${{ matrix.system }}\n')
@@ -53,7 +60,7 @@ describe('proof.json', () => {
     const phase = { systems: ['linux'], commands: [command('one')] }
     expect(() => readProof('p', { phases: Array.from({ length: 5 }, (_, i) => ({ ...phase, commands: [command(`c${i}`)] })) })).toThrow('phases has 5 phases, but the workflow has room for 4')
     expect(() => readProof('p', minimal({ minutes: 301 }))).toThrow(`minutes is 301, but a job may run 1 to ${maxMinutes} minutes`)
-    for (const minutes of [0, 1.5, '30']) expect(() => readProof('p', minimal({ minutes })), String(minutes)).toThrow(/a job may run/)
+    for (const minutes of [0, 1.5, '30', null]) expect(() => readProof('p', minimal({ minutes })), String(minutes)).toThrow(/a job may run/)
     expect(readProof('p', minimal({ minutes: 300 })).minutes).toBe(300)
     expect(readProof('p', minimal()).minutes).toBe(30)
   })
@@ -61,6 +68,9 @@ describe('proof.json', () => {
     const refused = (json: Json, message: RegExp) => expect(() => readProof('p', json, { exists: (name: string) => name === 'other' })).toThrow(message)
     refused(minimal({ expectedToFial: [] }), /unknown key "expectedToFial"/)
     refused({}, /at least one phase/)
+    refused(minimal({ sample: 'true' }), /sample must be true or false/)
+    refused(minimal({ nodePackages: 1 }), /nodePackages must be true or false/)
+    refused({ phases: [{ systems: ['mac', 'mac'], commands: [command('one')] }] }, /has "mac" twice/)
     refused(minimal({ uses: ['missing'] }), /"missing", which is not another proof/)
     refused(minimal({ expectedToFail: [{ command: 'two', systems: ['linux'], heading: 'H' }] }), /"two", which no phase has/)
     refused(minimal({ expectedToFail: [{ command: 'one', case: 'a', systems: ['linux'], heading: 'H' }] }), /does not have writesCases/)
@@ -123,7 +133,7 @@ describe('the parts of a result', () => {
   })
   it('refuses a file of cases that says nothing', () => {
     expect(readCases('[{"name":"a","passed":true}]').cases).toHaveLength(1)
-    for (const text of [undefined, '', '{}', '[]', '[{"name":"a"}]', '[{"name":"a","passed":"yes"}]', '[{"name":"a","passed":true},{"name":"a","passed":false}]']) expect(readCases(text).problem, String(text)).toBeTruthy()
+    for (const text of [undefined, '', '{}', '[]', '[{"name":"a"}]', '[{"name":"a","passed":"yes"}]', '[{"name":"a","passed":true,"detail":3}]', '[{"name":"a","passed":true},{"name":"a","passed":false}]']) expect(readCases(text).problem, String(text)).toBeTruthy()
   })
   it('reads the headings of an answer and whether something is written under them', () => {
     const filled = (text: string) => Object.fromEntries(answerHeadings(text).map((heading: { text: string; filled: boolean }) => [heading.text, heading.filled]))
@@ -179,6 +189,16 @@ describe('a run', () => {
     const missing = { ...expected, phases: [{ systems: ['linux'], commands: [{ name: 'one', run: ['no-such-program-of-varia'] }] }] }
     expect(await run(missing, { answer })).toMatchObject({ green: false, states: { one: 'wrong' } })
   })
+  it('goes on after a command that Windows refuses to start', async () => {
+    const json = { phases: [{ systems: ['linux'], commands: [{ name: 'one', run: ['./one.cmd'] }, command('two')] }] }
+    expect(await run(json, { scripts: { two: '' } })).toMatchObject({ green: false, states: { one: 'wrong', two: 'passed' } })
+  })
+  it('hands over something from every job of the workflow, so that a second attempt replaces the first', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'varia-proofs-out-'))
+    temporary.push(out)
+    expect((await run(minimal(), { scripts: { one: '' }, phase: 1, workflow: true, out })).green).toBe(true)
+    expect(existsSync(join(out, '1', 'linux.ran'))).toBe(true)
+  })
   it('hands files to later phases, and names what it leaves out on one computer', async () => {
     const json = {
       phases: [
@@ -223,11 +243,11 @@ describe('a run', () => {
   })
   it('never prints a password, and shows the values of the own server only to a run by hand', async () => {
     const json = minimal({ byHand: [{ command: 'hand', needs: 'a server', heading: 'Why' }], phases: [{ systems: ['linux'], commands: [command('one'), command('hand')] }] })
-    const scripts = { one: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}]`)', hand: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}] ${env.VARIA_TEST_SQL_SERVER}`)' }
-    const env = { ...process.env, VARIA_TEST_SQL_PASSWORD: 'my-own-password', VARIA_TEST_SQL_SERVER: 'my-server' }
+    const scripts = { one: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}]`)', hand: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}] ${env.VARIA_TEST_SQL_SERVER} ${env.VARIA_TEST_ENTRA_SP_SECRET}`)' }
+    const env = { ...process.env, VARIA_TEST_SQL_PASSWORD: 'my-own-password', VARIA_TEST_SQL_SERVER: 'my-server', VARIA_TEST_ENTRA_SP_SECRET: 'my-own-secret' }
     expect((await run(json, { answer, scripts, env })).text).toContain('[undefined]')
     const { text } = await run(json, { answer, scripts, env, byHand: true })
-    expect(text).toContain('[***] my-server')
+    expect(text).toContain('[***] my-server ***')
     expect(text).not.toContain('my-own-password')
   })
 })
@@ -240,6 +260,25 @@ describe('the sample', () => {
     expect(hello.containers).toHaveLength(2)
     expect(hello.expectedToFail).toHaveLength(1)
     expect(hello.byHand).toHaveLength(1)
+  })
+  it('ignores what a proof of another branch left behind, but not a proof without proof.json', () => {
+    const root = mkdtempSync(join(tmpdir(), 'varia-proofs-'))
+    temporary.push(root)
+    execFileSync('git', ['init', '--quiet'], { cwd: root })
+    mkdirSync(join(root, 'left', 'obj'), { recursive: true })
+    writeFileSync(join(root, 'left', 'obj', 'a.json'), '')
+    expect(loadProofs(root).size).toBe(0)
+    execFileSync('git', ['add', 'left'], { cwd: root })
+    expect(() => loadProofs(root)).toThrow(/left\/proof\.json is missing/)
+  })
+  it('also runs through a link to the folder', () => {
+    const root = mkdtempSync(join(tmpdir(), 'varia-proofs-'))
+    temporary.push(root)
+    symlinkSync(process.cwd(), join(root, 'link'), 'junction')
+    const { status, stderr } = spawnSync(process.execPath, [join(root, 'link', 'prototypes/varia-system/run.mjs'), 'no-such-proof'], { encoding: 'utf8' })
+    rmSync(join(root, 'link'))
+    expect(stderr).toContain('There is no proof "no-such-proof"')
+    expect(status).toBe(2)
   })
   it('refuses arguments that mean nothing', async () => {
     for (const args of [[], ['hello', 'x'], ['hello', '--phase', '0'], ['hello', '--workflow'], ['hello', '--what']]) await expect(main(args), args.join(' ')).rejects.toThrow(/Usage/)

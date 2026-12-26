@@ -3,7 +3,7 @@
 // behaves the same there as on one computer.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -56,13 +56,15 @@ export function readProof(name, json, { exists = () => true } = {}) {
     const named = value === undefined && fallback ? fallback : texts(value, where)
     if (!named.length) wrong(`${where} must name at least one of ${systems.join(', ')}`)
     for (const system of named) if (!systems.includes(system)) wrong(`${where} names "${system}", which is none of ${systems.join(', ')}`)
+    unique(named, where)
     return named
   }
   const unique = (names, where) => { for (const item of new Set(names.filter((item, index) => names.indexOf(item) !== index))) wrong(`${where} has "${item}" twice`) }
 
   if (!nameRule.test(name)) wrong('the folder of a proof is named with small letters, digits and single hyphens')
   const proof = object(json, 'proof.json', ['sample', 'uses', 'nodePackages', 'minutes', 'containers', 'phases', 'expectedToFail', 'byHand'])
-  const minutes = proof.minutes ?? defaultMinutes
+  const sample = flag(proof.sample, 'sample'), nodePackages = flag(proof.nodePackages, 'nodePackages')
+  const minutes = proof.minutes === undefined ? defaultMinutes : proof.minutes
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > maxMinutes) wrong(`minutes is ${JSON.stringify(minutes)}, but a job may run 1 to ${maxMinutes} minutes`)
   const uses = texts(proof.uses, 'uses')
   for (const used of uses) if (used === name || !nameRule.test(used) || !exists(used)) wrong(`uses names "${used}", which is not another proof`)
@@ -153,7 +155,7 @@ export function readProof(name, json, { exists = () => true } = {}) {
     if (byHand.some(hand => key(hand) === key(entry) || hand.command === entry.command && hand.case === undefined)) wrong(`"${label(entry.command, entry.case)}" is by hand, so it cannot also be expected to fail`)
   }
   if (problems.length) throw new Refused(`${name}/proof.json cannot be used:\n${problems.map(problem => `  - ${problem}`).join('\n')}`)
-  return { name, sample: flag(proof.sample, 'sample'), uses, nodePackages: flag(proof.nodePackages, 'nodePackages'), minutes, containers, phases, expectedToFail, byHand }
+  return { name, sample, uses, nodePackages, minutes, containers, phases, expectedToFail, byHand }
 }
 
 function label(command, name) {
@@ -226,7 +228,9 @@ export function planJobs(names, proofs) {
 
 export function loadProofs(root = folder) {
   const names = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
-  return new Map(names.map(name => [name, loadProof(name, root)]))
+  // A folder without proof.json is refused, unless Git tracks nothing in it: the build output of a proof that another branch has.
+  const tracked = name => execFileSync('git', ['ls-files', '--', name], { cwd: root, encoding: 'utf8' }) !== ''
+  return new Map(names.filter(name => existsSync(join(root, name, 'proof.json')) || tracked(name)).map(name => [name, loadProof(name, root)]))
 }
 
 function plan({ env, print }) {
@@ -305,11 +309,11 @@ async function startContainers(containers, { network, password, print }) {
   return started
 }
 
-/** Removes every container on the network of this run, so also those that a command of the proof started itself. */
-function removeContainers(network) {
+/** Removes the containers of this run, also one that was cut off the network, and those that a command added to it. */
+function removeContainers(network, names) {
   const quiet = args => spawnSync('docker', args, { encoding: 'utf8' })
   const left = quiet(['ps', '--all', '--quiet', '--filter', `network=${network}`]).stdout?.split(/\s+/).filter(Boolean) ?? []
-  if (left.length) quiet(['rm', '--force', '--volumes', ...left])
+  quiet(['rm', '--force', '--volumes', ...names.map(name => `${network}-${name}`), ...left])
   quiet(['network', 'rm', network])
 }
 
@@ -320,7 +324,9 @@ export const redactor = secrets => text => secrets.filter(Boolean).reduce((clean
 /** Runs a command, prints what it says line by line, and returns its exit code, or why it did not start. */
 function runCommand([program, ...args], { cwd, env, print }) {
   return new Promise(done => {
-    const child = spawn(program === 'node' ? process.execPath : program, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    let child
+    // Windows refuses a .cmd file by throwing, and not through the error event.
+    try { child = spawn(program === 'node' ? process.execPath : program, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }) } catch (error) { done({ problem: `did not start: ${error.message}` }); return }
     for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream, crlfDelay: Infinity }).on('line', line => print(`    ${line}`))
     child.once('error', error => done({ problem: `did not start: ${error.message}` }))
     child.once('close', (code, signal) => done(code === null ? { problem: `was ended by ${signal}` } : { code }))
@@ -334,6 +340,7 @@ export function readCases(text) {
   try { cases = JSON.parse(text) } catch { return { problem: 'wrote its cases, but not as JSON' } }
   if (!Array.isArray(cases) || !cases.length) return { problem: 'wrote no cases' }
   if (cases.some(item => typeof item?.name !== 'string' || !item.name.trim() || typeof item.passed !== 'boolean')) return { problem: 'wrote a case without a name or without passed as true or false' }
+  if (cases.some(item => item.detail !== undefined && item.detail !== null && typeof item.detail !== 'string')) return { problem: 'wrote a case with a detail that is not text' }
   const names = cases.map(item => item.name)
   const twice = names.find((name, index) => names.indexOf(name) !== index)
   return twice ? { problem: `wrote the case "${twice}" twice` } : { cases }
@@ -374,7 +381,7 @@ export async function runProof(name, { root = folder, work = join(repository, 'a
 
   // Letters and digits only, so that it means the same in a connection string, a shell and an address. SQL Server wants three kinds of characters.
   const password = `Vp1${randomBytes(20).toString('hex')}`
-  const clean = redactor([password, outer.VARIA_TEST_SQL_PASSWORD])
+  const clean = redactor([password, ...Object.keys(outer).filter(key => /^VARIA_TEST_.*(PASSWORD|SECRET|TOKEN)/i.test(key)).map(key => outer[key])])
   const print = text => { for (const line of clean(text).split('\n')) write(line) }
   const base = Object.fromEntries(Object.entries(outer).filter(([key]) => !/^VARIA_PROOF_/i.test(key) && (byHand || !/^VARIA_TEST_/i.test(key))))
   // Build servers of .NET would stay behind and keep the output of the command open, which then never ends.
@@ -408,10 +415,13 @@ export async function runProof(name, { root = folder, work = join(repository, 'a
     const made = join(out, String(number), system)
     if (!byHand) rmSync(made, { recursive: true, force: true })
     if (here.length) mkdirSync(made, { recursive: true })
+    // So every job hands over something, and when it runs again, that replaces the files of its first attempt.
+    if (workflow) { mkdirSync(join(out, String(number)), { recursive: true }); writeFileSync(join(out, String(number), `${system}.ran`), '') }
 
     const needed = proof.containers.filter(container => here.some(command => command.containers.includes(container.name)))
     const network = `varia-proof-${name}-${randomBytes(4).toString('hex')}`
-    const stop = signal => { removeContainers(network); process.exit(signal === 'SIGINT' ? 130 : 143) }
+    const remove = () => removeContainers(network, needed.map(container => container.name))
+    const stop = signal => { remove(); process.exit(signal === 'SIGINT' ? 130 : 143) }
     let started = [], noContainers
     try {
       if (needed.length && !containersHere(system)) noContainers = { state: workflow ? 'wrong' : 'left out', reason: 'needs containers, and Docker does not run here' }
@@ -442,7 +452,7 @@ export async function runProof(name, { root = folder, work = join(repository, 'a
         report(...judge(proof, command, system, byHand, result))
       }
     } finally {
-      if (needed.length && noContainers?.state !== 'left out') removeContainers(network)
+      if (needed.length && noContainers?.state !== 'left out') remove()
       process.off('SIGINT', stop).off('SIGTERM', stop)
     }
   }
@@ -473,7 +483,8 @@ export async function main(args, { env = process.env, print = console.log } = {}
   return green ? 0 : 1
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+// The real path, because the folder may have been opened through a link. Doing nothing would look like green.
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { process.exitCode = await main(process.argv.slice(2)) } catch (error) {
     if (!(error instanceof Refused)) throw error
     console.error(error.message)

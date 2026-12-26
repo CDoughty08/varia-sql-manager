@@ -19,7 +19,7 @@ Only the time under [By hand: timing](#by-hand-timing). It decides nothing.
 
 - By hand: Intel Core Ultra 9 285K, 64 GB memory, NVMe SSD, Windows 11 Pro build 26300
 - In the workflow: GitHub's `windows-latest`, `ubuntu-24.04` and `macos-latest`
-- Node.js 24, .NET SDK 11.0.100, Electron 45.3.2, Microsoft.Data.SqlClient 7.1.2, SQL Server 2022 in containers
+- Node.js 24, .NET SDK 11.0.1xx, Electron 45.3.2, Microsoft.Data.SqlClient 7.1.2, SQL Server 2022 in containers
 
 ## Run it again
 
@@ -28,7 +28,8 @@ need files from another system, so all of it runs only in the workflow, on a PR 
 
 ## Not tried
 
-A fourth phase, and a command that starts containers itself.
+A fourth phase, `uses`, a start command for a container, a command that starts or stops containers itself, and a case by
+hand inside a command that also runs in the workflow.
 
 ## What would change in the design
 

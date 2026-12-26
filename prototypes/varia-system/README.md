@@ -24,7 +24,7 @@ then.
   a question for the owner.
 - The logs and the files of a run are public. Never print or hand over anything private.
 
-[hello](hello/) is a sample that uses everything on this page. Start from a copy of it.
+[hello](hello/) is a sample of most of this page. Start from a copy of it. Its `ANSWER.md` says what it does not show.
 
 ## Run a proof
 
@@ -39,7 +39,7 @@ Docker. What cannot run on this computer is printed as *not run here* and does n
 that did run ended as expected.
 
 A PR that changes a proof runs it on GitHub, on every system it names, together with the proofs that use it. A change to
-`run.mjs`, to the build settings or to the workflow runs them all. There, a missing file or container is an error. GitHub
+`run.mjs` or to the build settings runs them all. There, a missing file or container is an error. GitHub
 cancels a job for the Mac that finds no machine within 15 minutes: run it again.
 
 ## proof.json
@@ -75,7 +75,8 @@ a shell, and `node` is the Node that runs `run.mjs`. It ends every program that 
 ```
 
 A command that writes cases writes them all, and ends with exit code 0 also when a case failed. Any other exit code, no
-file, or a case that is listed in `proof.json` and missing in the file makes the result red.
+file, or a case that is missing there although `expectedToFail` lists it makes the result red. A missing case of `byHand`
+does so only with `--by-hand`.
 
 | Variable | Value |
 | --- | --- |
