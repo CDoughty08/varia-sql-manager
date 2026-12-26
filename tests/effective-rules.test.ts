@@ -100,6 +100,25 @@ describe('effective rules', () => {
     const own = effectiveRules('win32', file([...freed, { command: 'query.execute', key: 'f5', scope: 'resultsGrid' }]))
     expect([own.problems, own.userRules.length]).toEqual([[], 1])
   })
+  it('keep an F5 saved before the Fleet monitor had one, which could not name it', () => {
+    const removals = (['ssis.refreshOperations', 'agent.refreshJobs', 'bigquery.refreshJobs', 'ssis.refreshProperties', 'peek.refresh'] as const).map(command => ({ command, key: 'f5', remove: true as const }))
+    const own = { command: 'view.toggleResultsPane', key: 'f5' } as const
+    const fleetHasF5 = (rules: readonly ResolvedRule[]) => rules.some(rule => rule.command === 'agent.refreshFleetJobs' && rule.chords[0] === 'f5')
+    for (const platform of platforms) {
+      const { rules, userRules, problems } = effectiveRules(platform, file([...removals, own]))
+      expect(problems, platform).toEqual([])
+      expect(userRules.map(rule => rule.command), platform).toEqual(['view.toggleResultsPane'])
+      expect([dispatch(rules, 'f5', editor, platform), dispatch(rules, 'f5', grid, platform)], platform).toEqual(['query.execute', 'view.toggleResultsPane'])
+      expect(fleetHasF5(rules), platform).toBe(false)
+      expect(findConflicts(rules, platform).every(conflict => conflict.kind === 'shadow'), platform).toBe(true)
+      // Without a shortcut that needs the key, the monitor keeps its own.
+      expect(fleetHasF5(effectiveRules(platform, file(removals)).rules), platform).toBe(true)
+      expect(fleetHasF5(effectiveRules(platform, file([...removals, { ...own, scope: 'queryEditor' }])).rules), platform).toBe(true)
+      // The older monitor's F5 is back: the shortcut conflicts, and neither monitor gives way.
+      const restored = effectiveRules(platform, file([...removals.filter(removal => removal.command !== 'agent.refreshJobs'), own]))
+      expect([restored.problems.map(problem => problem.code), fleetHasF5(restored.rules)], platform).toEqual([['conflict'], true])
+    }
+  })
   it('apply a removal without a platform where its default exists, and stay quiet where it does not', () => {
     const user = file([{ command: 'file.close', key: 'ctrl+f4', remove: true }])
     expect(effectiveRules('win32', user).removed.map(rule => rule.chords[0])).toEqual(['ctrl+f4'])

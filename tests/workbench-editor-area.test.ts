@@ -694,6 +694,29 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       expect(focused).toEqual([])
     })
 
+    it('leaves the keyboard where it is when a split above, below or beside it closes with its last tab', async () => {
+      const { press, text, focused, editorGroups, controller, store } = await mounted()
+      vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+      const split = async (to: 'down' | 'right') => {
+        if (!store.getSnapshot().documents.some(doc => doc.id === 'b')) await act(async () => { store.set({ documents: [makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx')], activeId: 'a' }) })
+        await act(async () => { editorGroups.split('a', to) })
+        const { api } = controller.paneFor(undefined)!
+        expect(api.groups).toHaveLength(2)
+        text('a').focus()
+        focused.length = 0
+        return api
+      }
+      for (const to of ['down', 'right'] as const) {
+        const api = await split(to)
+        await press('b')
+        expect([api.groups.length, document.activeElement === text('a'), focused], to).toEqual([1, true, []])
+      }
+      // The other tab goes to a window of its own: the keyboard waits here for the user's return.
+      const api = await split('down')
+      await act(async () => { editorGroups.popOut('b') })
+      expect([api.groups.length, document.activeElement === text('a')]).toEqual([1, true])
+    })
+
     it('hands the keyboard from the closed document to the one shown next', async () => {
       const { press, text, focused } = await mounted()
       text('a').focus()

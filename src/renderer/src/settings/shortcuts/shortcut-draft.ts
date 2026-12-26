@@ -2,7 +2,7 @@
 // restore, reset, import) as a new `ShortcutFile`. Nothing here saves; OK in Options does (`commitOptions`).
 import { commandDescriptor, commandIds, type Category, type CommandId } from '../../../../shared/commands/catalog'
 import { validateShortcut, type ShortcutVerdict } from '../../../../shared/commands/conflicts'
-import { effectiveRules, type EffectiveShortcuts } from '../../../../shared/commands/effective'
+import { effectiveRules, olderDefaults, type EffectiveShortcuts } from '../../../../shared/commands/effective'
 import { defaultRules, keybindingLabel, KeySpecError, parseKeySpec, splitChord, type KeybindingLabel, type Platform, type ResolvedRule } from '../../../../shared/commands/keybindings'
 import type { ScopeId, ScopeKind } from '../../../../shared/commands/scopes'
 import { bindingApplies, removesRule, shortcutFileSchema, shortcutFileText, shortcutLimits, type ShortcutBinding, type ShortcutFile } from '../../../../shared/commands/shortcut-schema'
@@ -135,16 +135,25 @@ export function removeRule(file: ShortcutFile, rule: ResolvedRule, platform: Pla
   if (removalIndex(file, rule, platform) >= 0) return file
   return withBindings(file, [...file.bindings, { command: rule.command, ...storedKey(rule.chords, platform), ...removalScope(rule, platform), remove: true }])
 }
+/** `file` with `command`'s defaults in force: one that gives way to a shortcut of the user's (`olderDefaults`) comes back with the older command's. */
+function withOlder(file: ShortcutFile, command: CommandId, platform: Platform): ShortcutFile {
+  const older = olderDefaults[command]
+  if (!older) return file
+  const { rules, removed } = effectiveRules(platform, file)
+  const same = (a: ResolvedRule, b: ResolvedRule) => a.command === b.command && sameChords(a.chords, b.chords)
+  const waiting = defaultRules(platform).filter(rule => rule.command === command && ![...rules, ...removed].some(other => same(other, rule)))
+  return waiting.reduce((next, rule) => withBindings(next, next.bindings.filter(binding => !removes(binding, { ...rule, command: older }, platform))), file)
+}
 /** A removed default back: its removal entries are dropped. One that took the key in every scope stays for the other scopes. */
 export function restoreRule(file: ShortcutFile, rule: ResolvedRule, platform: Platform): ShortcutFile {
   if (removalIndex(file, rule, platform) < 0) return file
   const scope = ruleScope(rule)
   const others = new Set(effectiveRules(platform, file).removed.filter(other => other.command === rule.command && sameChords(other.chords, rule.chords) && ruleScope(other) !== scope).map(ruleScope))
-  return withBindings(file, file.bindings.flatMap((binding): ShortcutBinding[] => {
+  return withOlder(withBindings(file, file.bindings.flatMap((binding): ShortcutBinding[] => {
     if (!removes(binding, rule, platform)) return [binding]
     const { remove: _remove, ...entry } = binding
     return binding.scope === undefined ? [...others].map(other => ({ ...entry, scope: other, remove: true })) : []
-  }))
+  })), rule.command, platform)
 }
 /** A row's Reset: the user's addition behind it is dropped, or the default it removed comes back. */
 export function resetRow(file: ShortcutFile, row: BindingRow, platform: Platform): ShortcutFile {
@@ -152,7 +161,7 @@ export function resetRow(file: ShortcutFile, row: BindingRow, platform: Platform
 }
 /** Reset command: every entry of `command` that applies on `platform` is dropped. */
 export function resetCommand(file: ShortcutFile, command: CommandId, platform: Platform): ShortcutFile {
-  return withBindings(file, file.bindings.filter(binding => binding.command !== command || !bindingApplies(binding, platform)))
+  return withOlder(withBindings(file, file.bindings.filter(binding => binding.command !== command || !bindingApplies(binding, platform))), command, platform)
 }
 /** What Reset All would drop on `platform`, and what it keeps for other platforms. */
 export function resetAllCounts(file: ShortcutFile, platform: Platform): { readonly here: number; readonly elsewhere: number; readonly gestures: number } {
@@ -327,7 +336,7 @@ export function importSummary(draft: ShortcutFile, incoming: ShortcutFile, platf
     const chords = parses(binding.key, platform)
     if (!chords) continue
     if (binding.remove) {
-      const known = [...effective.rules, ...effective.removed].some(rule => removesRule(binding, chords, rule))
+      const known = [...effective.rules, ...effective.removed, ...defaultRules(platform)].some(rule => removesRule(binding, chords, rule))
       if (shortcutLock(binding.command, platform) || !known) ignored++
       continue
     }

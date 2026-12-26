@@ -90,6 +90,19 @@ describe('Shortcuts draft', () => {
     expect(scopes(assignShortcut(emptyShortcutFile, 'file.new', chords('f5'), 'queryEditor', 'win32', conflicts))).toEqual(['Query Output'])
     expect(scopes(mergeImport(emptyShortcutFile, file([{ command: 'file.new', key: 'f5', scope: 'queryEditor' }]), 'win32'))).toEqual(['Query Output'])
   })
+  it('gives the Fleet monitor its F5 back when asked, though a shortcut of the user\'s holds the key', () => {
+    const taken = assignShortcut(emptyShortcutFile, 'view.toggleResultsPane', chords('f5'), 'global', 'win32', verdictFor(emptyShortcutFile, 'view.toggleResultsPane', chords('f5'), 'global', 'win32').conflicts)
+    const [fleet] = rowOf(taken, 'agent.refreshFleetJobs').bindings
+    expect(fleet.source).toBe('removed')
+    for (const next of [restoreRule(taken, fleet.rule, 'win32'), resetCommand(taken, 'agent.refreshFleetJobs', 'win32')]) {
+      expect(rowOf(next, 'agent.refreshFleetJobs').bindings.map(binding => binding.source)).toEqual(['default'])
+      expect(rowOf(next, 'view.toggleResultsPane').problem).toBe(true)
+    }
+    // A file from before that default: its removal is not one to ignore on import, and the row has none to restore.
+    const older = file(taken.bindings.filter(binding => binding.command !== 'agent.refreshFleetJobs'))
+    expect(rowOf(older, 'agent.refreshFleetJobs')).toMatchObject({ bindings: [], changed: false })
+    expect(importSummary(older, taken, 'win32')).toMatchObject({ added: 1, ignored: 0 })
+  })
   it('reassigns a conflicting key by removing it from the other command, or offers a narrower scope', () => {
     const verdict = verdictFor(emptyShortcutFile, 'file.saveAs', chords('ctrl+u'), 'global', 'win32')
     expect(verdict.verdict).toBe('conflict')

@@ -26,7 +26,7 @@
 ### Fixes
 
 - **Saving an SSIS package could overwrite someone else's changes:** If another program had changed the file, Varia replaced it without a word. It now asks whether to overwrite, reload or cancel, and checks open packages when you come back to the window.
-- **Agent commands could reach the wrong job:** When a filter hid the selected job, or it was deleted on the server, the selection could move to another one. Now it is cleared, and nothing is selected until you pick it.
+- **Agent commands could reach the wrong job:** When a filter hid the selected job, or it was deleted on the server, the selection could move to another one. Now the selection is cleared, and stays empty until you pick a job.
 - **Missing fields in two SSIS dialogs:** The variables in Clone Environment and the property overrides in Execute Package had collapsed and could not be seen. Both are back.
 - **SSIS Data Viewers dropped rows:** Batches with thousands of narrow rows were lost. They are now shown, and if rows ever can't be, the viewer and its exports say how many are missing.
 
@@ -37,7 +37,7 @@
 - **Closing many unsaved queries:** You now get one list and check the queries to save, instead of a question for each. Cancel keeps everything open.
 - **Panel sizes:** Side panels keep their size when you close, reopen or move them, including after a restart.
 - **Too many tabs to fit:** A count at the end of the strip lists the hidden tabs and marks the ones that are running, read-only or unsaved. You can also drop a tab at the end of any strip, and Escape cancels a drag.
-- **Tab names:** Names no longer jump on the first run. Disconnected tabs keep their environment and connection name, and inactive names are easier to read. SSIS Studio now uses the tab style you chose in Options.
+- **Tab names:** Names no longer jump on the first run. Disconnected tabs keep their environment and connection name. Inactive tabs are less faded: the default for Inactive tab opacity is now 90% instead of 74%. SSIS Studio now uses the tab style you chose in Options.
 - **Title and status bars:** Items no longer slide around when you switch workspaces, run a query or get a notification. At high zoom, the less important ones are hidden instead of making the page scroll.
 - **Notifications:** The bell is always there, and has a badge while notifications are hidden. Notifications also stay clear of open panels.
 - **Running queries behind SSIS Studio:** The SQL Workbench tab shows when a query is running, and a dot once it finishes.
@@ -58,7 +58,7 @@
 - **Run time included the wait for your answer:** The clock now starts when the query is sent, not while a safety or cost question is open.
 - **Query bar buttons moved:** Selecting text, running, turning on a plan and opening a transaction no longer push them sideways. In narrow windows, server and database names are the last to be shortened.
 - **Read-only tabs:** Next blocked statement now says which statement you are on and how many there are.
-- **IntelliSense status:** An error in your SQL no longer turns it red. A query without a connection no longer has a green dot.
+- **Status bar colors:** An error in your SQL no longer turns the IntelliSense status red, and a query without a connection no longer shows a green dot.
 - **Hovers and function help:** Function help near the top of the editor covered Execute, so it now opens below the line. Ctrl-hover (⌘ on macOS) showed two cards and now shows one.
 
 #### Results and output
@@ -123,14 +123,14 @@
 - **Selecting every job by accident:** Right-clicking a column header or pressing Ctrl+Space no longer does this in the job monitors.
 - **Deleting a step:** You can undo it, and pressing Enter again no longer deletes the next one.
 - **Focus after saving:** You stay where you were in the job.
-- **Long errors:** Save results are shown in a notification. Copy details gives you the full text.
+- **Long errors when saving:** They used to push the page down. They are now shown in a notification, and Copy details gives you the full text.
 - **Flow view:** The step editor opens where you can see it, and the mouse wheel scrolls the page.
 - **Required fields:** New jobs, alerts and operators no longer open with errors for fields you haven't reached.
 
 #### SSIS Catalog
 
 - **Failed runs counted as faster:** Comparing two executions now calls a duration faster or slower only if both runs finished that work.
-- **All Executions opened the wrong run:** A double-click now opens the run you clicked.
+- **Double-click in All Executions:** The first click moved the list, so the second one missed the run. It now opens the run you clicked.
 - **Older run and Newer run:** The current run stays on the page, dimmed, until the next one loads.
 - **Old counts labeled Now:** After a disconnect, counts are dimmed and show their time.
 - **Execute Package:** The header says how many values are missing and takes you to them.
@@ -140,21 +140,22 @@
 #### SSIS Studio
 
 - **Stopped runs lost their numbers:** They keep their real row counts and times, and say so when totals are partial.
-- **Critical path:** It now covers the whole run.
+- **Critical path:** On very long runs it covered only the first tasks. It now covers the whole run.
 - **Portability warnings for the wrong target:** The badge, rating and list all use the execution target you picked, so a package that is ready no longer shows blockers.
 - **More editors:** Expression, File System, Send Mail and Execute Package tasks now show their own settings, as do components such as Aggregate, Sort and Merge Join. If some settings can't be changed in Varia, the editor says so.
 - **First character lost:** Typing right after an editor window opened dropped the first letter.
 - **Send Mail and File System in the .NET runner:** Send Mail left out attachments and priority, and a File System task that sets file attributes failed. All three now work.
-- **Testing connections:** You can test one as soon as you trust the folder. After a wrong project password, just type again.
+- **Testing connections:** After you trusted a folder, its connections still said testing was blocked. You can now test them right away.
+- **Wrong project password:** The Unlock dialog stopped taking keys after a wrong password. You can now type the right one straight away.
 - **Panels showing another package:** Variables follows the active tab unless it has unsaved edits. Properties and Column Lineage name their package if it isn't the one in front.
 - **Blank Semantic Diff:** It no longer goes blank when you switch tabs.
 - **Watching a run:** Package tabs show a spinner, and the output is grouped by task. The output pane no longer covers the running task when it opens.
 - **Run bar:** Its buttons no longer move or disappear when a run starts or pauses.
-- **Dropping one item on another:** The new item goes to the nearest free spot. Containers expand and collapse in place.
+- **Things moving on the diagram:** Dropping an item on another one pushed the old one away, and collapsing a container moved its arrow out from under the pointer. The arrow and the item underneath now stay where they are.
 - **Connection names:** Properties shows the connection's name instead of its ID.
 - **Expression Editor:** It lists your variables wherever you open it from, and accepts assignments.
 - **Small windows:** Save, Toolbox, Add Variable and More actions stay on screen.
-- **Start page:** It said the .NET SDK and SSIS runtime were ready without checking.
+- **Start page:** It said the .NET SDK and SSIS runtime were ready without checking. It now says they weren't checked.
 
 #### Google BigQuery
 
@@ -183,7 +184,7 @@
 - **Focus and high contrast:** The focus ring looks the same everywhere. With a Windows contrast theme, you can now see which tabs, buttons and rows are selected.
 - **Comparison colors:** Added and removed lines use the same green and red in text and result comparisons, and themes can change them.
 - **Search boxes:** They all look alike and have a clear button. Escape clears the text, and a second Escape closes the dialog or menu.
-- **Things moving on their own:** We went through every page and dialog for content that shifted when a message appeared, a list loaded or you clicked something, and fixed what we found.
+- **Things moving on their own:** In many places, buttons and rows shifted when a message appeared or a list finished loading. We fixed the ones we found.
 - **Smaller visual fixes:** Cut-off text, uneven spacing, mismatched icons and colors, inconsistent date formats and missing borders have been cleaned up throughout. Labels now use US spelling, such as Canceled and color.
 
 ## [0.13.1] - 2026-12-17
