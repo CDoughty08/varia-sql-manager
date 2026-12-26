@@ -13,6 +13,9 @@ issues.
 
 - **Stage 0 answers questions.** Each proof has its own folder and its own written answer. S0-23 collects them, and only
   the owner passes the gate. If a part fails, the design changes. The gate does not.
+- **Stage 0 needs only Claude's review.** The owner decided that a PR of stage 0 does not wait for Codex and Gemini. They
+  join with stage 1a. Everything else that the guide asks before a merge stays, such as green CI and the owner's word on
+  `.github/` and packages. S0-23 still ends only with the owner's pass.
 - **A proof that fails is still finished work.** If a line about the result cannot be met, the task is done when its
   answer says change or drop, shows the case that fails, and names the sentence of the design. The failing case is listed
   in `proof.json` as expected to fail (S0-02). The workflow is then green, so the PR can be merged. It turns red if
@@ -20,10 +23,10 @@ issues.
   server of yours, your own verdict. The workflow prints those as not run here and does not count them. On one computer
   the same goes for the parts of another system. Their result stands in `ANSWER.md`. Nobody bends a test to get a keep.
 - **A gate task is finished only by the owner's written pass.** The PRs of S0-23 and S1-88 stay drafts, and their cards
-  stay in Blocked, until the owner has written on the PR that the gate is passed. The order is: the three models review
-  the draft, each started by the owner with `Review PR <number>`. When nothing above low is open, the owner passes the
-  gate and names the commit. Then the PR is marked ready and merged. If it changes after the pass in more than wording,
-  the owner is asked again. So nothing after a gate becomes Ready before that.
+  stay in Blocked, until the owner has written on the PR that the gate is passed. The order is: first the draft is
+  reviewed, S0-23 by Claude and S1-88 by all three models, each started with `Review PR <number>`. When nothing above
+  low is open, the owner passes the gate and names the commit. Then the PR is marked ready and merged. If it changes
+  after the pass in more than wording, the owner is asked again. So nothing after a gate becomes Ready before that.
 - **1a starts with a thin slice.** S1-33 runs a graph with two SQL steps without a screen. S1-38 does it from the canvas.
   After that every task widens something that already runs.
 - **Contracts come first and are small:** S1-06, S1-13, S1-07, S1-08, S1-09. S1-07 brings a stand-in engine, so that
@@ -143,10 +146,6 @@ sessions look after that:
 
 | Point | Cards that wait for it |
 | --- | --- |
-| P7 | S0-19 |
-| P8 | S0-14 |
-| P9 | S0-05 |
-| P10 | S0-23 |
 | P11 | S1-17, S1-38 |
 | P12 | S1-03, S1-11, S1-82 |
 | P14 | S1-04, S1-47 |
@@ -173,7 +172,6 @@ sessions look after that:
 | P36 | S1-37 |
 | P37 | S1-48 |
 | P39 | S1-87 |
-| P40 | S0-06 |
 | P41 | S1-64 |
 | P42 | S1-10 |
 | P43 | S1-38, S1-63 |
@@ -181,8 +179,8 @@ sessions look after that:
 | P45 | S1-48 |
 
 S0-02 also waits until you have merged the design (PR 1070), and S1-01 until you have passed the gate. With (a) or (b) of
-P45, S1-48 also waits until the PR that changes the gate is merged. P13 and P34 are agreed on the PR of S1-03. P1 to P6
-and P38 are answered, so they hold up no card.
+P45, S1-48 also waits until the PR that changes the gate is merged. P13 and P34 are agreed on the PR of S1-03. P1 to P10,
+P38 and P40 are answered, so they hold up no card.
 
 ### Stage 0
 
@@ -436,10 +434,10 @@ until the task named there.
 | P4 | What counts as a real Mac | (a) The Mac of GitHub's CI is enough. (b) CI, plus one try on a Mac that you or someone you trust sits at. (c) Only a Mac with a person. | (b) for S0-20 and S0-04, (a) for the rest. For S0-20 it must be a Mac with Apple silicon (M1 or newer). If you have no Mac, say so, and the answer page says what was not tried. | **Answered:** (a). The owner has no Mac, so this also goes for S1-12 and S1-47 |
 | P5 | When are the parts without a gate point good enough | The row names a Function editor, a debugger, file merge and a password from a Mac, but the gate has no point for them. Speed has only "written down", and the canvas point has no word on speed. (a) Use the lines suggested here. (b) Set your own. | (a). Function: you can draw one with a loop and a branch by mouse and by keyboard, and the C# compiles and gives the right result. Debugger: it stops at a node and at a C# line, shows values, and goes on. Merge: right or an honest question in all nine cases. Mac: both sides read each other's passwords in every check. Speed: "change" if the extension is more than 10% slower than built in. Canvas: the sentence of the design, a 500-step graph pans without dropping frames, on one PC that you pick and without a tolerance. | **Answered:** (a) |
 | P6 | Which databases and failovers for permission to commit | Versions: (a) SQL Server 2022 and 2025 and the newest PostgreSQL, (b) every version. Failover: (a) the main server is killed and a copy takes over, both with a complete copy and with one that is behind, (b) only a planned one. PostgreSQL: (a) as a target of loads, (b) also as Rune's own store. | (a) each time. A copy that is behind is the case that can go wrong. The store on PostgreSQL comes in stage 3a. While the copies run, also read the restore marker, because the design says that this is untested. | **Answered:** (a) each time |
-| P7 | The three tasks for the panel, and who judges | Task 1: from an empty step, pick connection and table and add rows. Task 2: map one column by hand and settle an identity column. Task 3 cannot be a merge with a key, because the OLE DB destination of SSIS Studio cannot merge. So task 3 is (a) a merge anyway, compared with the work that SSIS needs instead, a staging table and an Execute SQL step, (b) another task that both can do: in a finished step, turn the table lock on and change the batch size, (c) a merge, judged alone. Or name your own three. | (b), because it compares the same work. The merge is then tried in the new panel without a comparison. Time and steps are counted in both panels, and you say which is clearer. | before S0-19 |
-| P8 | Where the 2 seconds count | (a) Your Windows PC. (b) A CI machine. (c) Every system. | (a) with a graph the size of load-orders (three single steps, two Data Flows with six row steps, ten expressions), and the numbers of the CI machines written beside it. | before S0-14 |
-| P9 | What is "each kind of edit" | (a) This list: change a setting, add, delete, rename, connect, disconnect, move in and out, wrap, unwrap, copy and paste, change a note, change a parameter or variable, undo and redo of each. (b) A shorter one. | (a). | before S0-05 |
-| P10 | Do proofs that 1a does not use hold it up | S0-06, S0-07, S0-20, S0-21, S0-22 are first needed in stages 2, 3a and 3b. (a) 1a waits for all of stage 0, as the design says. (b) 1a may start when the points of the gate have passed. The session that records this answer then takes the five out of what S0-23 depends on. S0-04 and S0-05 stay there, for the gate points Canvas and Files. S0-23 says "not finished" for each of the five that is still open. Each of them fills in its own row when it is merged later. | (a). They run beside the others, so the wait should be short. The plan is written this way. | before S0-23 |
+| P7 | The three tasks for the panel, and who judges | Task 1: from an empty step, pick connection and table and add rows. Task 2: map one column by hand and settle an identity column. Task 3 cannot be a merge with a key, because the OLE DB destination of SSIS Studio cannot merge. So task 3 is (a) a merge anyway, compared with the work that SSIS needs instead, a staging table and an Execute SQL step, (b) another task that both can do: in a finished step, turn the table lock on and change the batch size, (c) a merge, judged alone. Or name your own three. | (b), because it compares the same work. The merge is then tried in the new panel without a comparison. Time and steps are counted in both panels, and you say which is clearer. | **Answered:** (b) |
+| P8 | Where the 2 seconds count | (a) Your Windows PC. (b) A CI machine. (c) Every system. | (a) with a graph the size of load-orders (three single steps, two Data Flows with six row steps, ten expressions), and the numbers of the CI machines written beside it. | **Answered:** (a) |
+| P9 | What is "each kind of edit" | (a) This list: change a setting, add, delete, rename, connect, disconnect, move in and out, wrap, unwrap, copy and paste, change a note, change a parameter or variable, undo and redo of each. (b) A shorter one. | (a). | **Answered:** (a) |
+| P10 | Do proofs that 1a does not use hold it up | S0-06, S0-07, S0-20, S0-21, S0-22 are first needed in stages 2, 3a and 3b. (a) 1a waits for all of stage 0, as the design says. (b) 1a may start when the points of the gate have passed. The session that records this answer then takes the five out of what S0-23 depends on. S0-04 and S0-05 stay there, for the gate points Canvas and Files. S0-23 says "not finished" for each of the five that is still open. Each of them fills in its own row when it is merged later. | (a). They run beside the others, so the wait should be short. The plan is written this way. | **Answered:** (a) |
 | P11 | May one graph run twice at the same time on a laptop | (a) Yes, after a question. (b) No. (c) Yes, silently. | (a). One at a time is a rule of jobs, and a laptop has none. | before S1-17 |
 | P12 | Which load-orders 1a builds | (a) The one in the file format page, with Derive and Split instead of its Blueprint and Function, no mail and no loop. Sequence, For each, Catch and Finally are shown by the other gate graphs. (b) The one of the mock, with loops over regions and parts. Also: its save step says "run again", which fails if the first try had arrived. | (a), and let the save step use its own check, as the executions page describes: if the value is the new one, the load arrived. | before S1-03 |
 | P13 | The words of the graph file | No page lists them all, and pages and mock differ. Missing are words for the error port, "only reads", "run again from its start", the wait between tries, the cleanup time of a lane, the wait for permission and an optional column. Also open: the name of the file with saved columns, and whether rune.lock is written now. | S1-03 proposes the full list, and you agree on its PR. rune.lock waits until a project uses something from outside (stage 2). | on the PR of S1-03 |
@@ -469,7 +467,7 @@ until the task named there.
 | P37 | The worker's own list on a laptop | The page says that a worker keeps executions and permissions on its disk for 30 days, also on a laptop. It is read after a server was restored. (a) Write it from 1a on. (b) Write it with the first server, in 3a. | (b), because nothing reads it before. It departs from a sentence of the design, so it is yours to decide. | before S1-48 |
 | P38 | A task that turns out too large | (a) Its builder makes the second issue along the cut that the task names, with the same dependencies, and lets the tasks that waited for the first wait for both. (b) The builder writes the text of the second issue in a comment, and you make it. | (a) if a cut is named in the task, otherwise (b). The guide says nothing about it, so it needs your word. | **Answered:** (a) if a cut is named in the task, otherwise (b) |
 | P39 | The guide for Rune Engine while its setting is off | (a) It shows only when the setting is on. (b) Always. | (a). | before S1-87 |
-| P40 | The nine cases for merging files | The design counts nine, but no page lists them. (a) The nine that S0-06 names. (b) Your list. | (a). | before S0-06 |
+| P40 | The nine cases for merging files | The design counts nine, but no page lists them. (a) The nine that S0-06 names. (b) Your list. | (a). | **Answered:** (a) |
 | P41 | Last success and last failure on a laptop | The page keeps them for each job, and a laptop has no jobs. (a) For each graph. (b) Not at all. | (a). | before S1-64 |
 | P42 | Test files of the KDL 2 project | (a) Not in the repository. We write our own samples and run the official ones once outside it. (b) Copy them, once you have agreed to their license. | (a). Nobody has checked that license. | before S1-10 |
 | P43 | Which text does Run use on your own computer | A graph or a SQL file can have changes that are not saved. The design lets you run unsaved work on a development server, but no page says it for your own computer. (a) What is on the screen, saved or not. The history keeps exactly the text that ran. (b) The saved files, with a question to save first. The same question for Try with 200 rows. | (a) for both, so that you always see the rows of what is in front of you, and Run and Try agree. | before S1-38 and S1-63 |
