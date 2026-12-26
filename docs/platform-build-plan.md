@@ -13,9 +13,9 @@ issues.
 
 - **Stage 0 answers questions.** Each proof has its own folder and its own written answer. S0-23 collects them, and only
   the owner passes the gate. If a part fails, the design changes. The gate does not.
-- **Stage 0 needs only Claude's review.** The owner decided that a PR of stage 0 is merged once `signoff/claude` is
-  `success`, with nothing above low open. Codex and Gemini join with stage 1a. For
-  S0-23, Claude reviews the draft, and it still ends only with the owner's pass.
+- **Stage 0 needs only Claude's review.** The owner decided that a PR of stage 0 does not wait for Codex and Gemini. They
+  join with stage 1a. Everything else that the guide asks before a merge stays, such as green CI and the owner's word on
+  `.github/` and packages. S0-23 still ends only with the owner's pass.
 - **A proof that fails is still finished work.** If a line about the result cannot be met, the task is done when its
   answer says change or drop, shows the case that fails, and names the sentence of the design. The failing case is listed
   in `proof.json` as expected to fail (S0-02). The workflow is then green, so the PR can be merged. It turns red if
@@ -23,10 +23,10 @@ issues.
   server of yours, your own verdict. The workflow prints those as not run here and does not count them. On one computer
   the same goes for the parts of another system. Their result stands in `ANSWER.md`. Nobody bends a test to get a keep.
 - **A gate task is finished only by the owner's written pass.** The PRs of S0-23 and S1-88 stay drafts, and their cards
-  stay in Blocked, until the owner has written on the PR that the gate is passed. The order is: the three models review
-  the draft, each started by the owner with `Review PR <number>`. When nothing above low is open, the owner passes the
-  gate and names the commit. Then the PR is marked ready and merged. If it changes after the pass in more than wording,
-  the owner is asked again. So nothing after a gate becomes Ready before that.
+  stay in Blocked, until the owner has written on the PR that the gate is passed. The order is: first the draft is
+  reviewed, S0-23 by Claude and S1-88 by all three models, each started with `Review PR <number>`. When nothing above
+  low is open, the owner passes the gate and names the commit. Then the PR is marked ready and merged. If it changes
+  after the pass in more than wording, the owner is asked again. So nothing after a gate becomes Ready before that.
 - **1a starts with a thin slice.** S1-33 runs a graph with two SQL steps without a screen. S1-38 does it from the canvas.
   After that every task widens something that already runs.
 - **Contracts come first and are small:** S1-06, S1-13, S1-07, S1-08, S1-09. S1-07 brings a stand-in engine, so that
