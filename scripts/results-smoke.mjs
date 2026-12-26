@@ -2789,8 +2789,8 @@ try {
   console.log('Results checks: the Filter submenu filters by selected values, NULL, a range and duplicates; the caption counts the rows and removes and clears filters.')
   // A named result's caption: its filter's words give way before its name, and its number before its row count.
   await run('-- varia-fake: sets=W1*100 names=Orders%20by%20region')
-  await settled()
   const named = namedResultGrid(page, 'Orders by region', 1), namedToggle = resultToggle(page, 'Orders by region, Result 1')
+  await expect(cell(0, 1, named)).toBeVisible()
   await cell(0, 1, named).click()
   await cell(0, 1, named).click({ button: 'right' })
   await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
