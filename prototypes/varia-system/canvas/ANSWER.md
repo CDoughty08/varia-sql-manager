@@ -48,7 +48,8 @@ Runs that count, both sessions together. Times in ms: middle / slowest 1% / long
 | 1,000 | zoom | 9 | 16.7 / 17.1 / 18.0 | 0 | 16.7 / 17.2 / 33.5 | 21 | 7 | 5.6 |
 
 How it grows: the middle work of a frame in the pan is 0.6 ms for 100 steps, 1.2 ms for 500 and 2.1 ms for 1,000. Opening
-takes about 0.07, 0.1 and 0.15 seconds, from the start of the page's code to the first picture. Zooming 1,000 steps lost a
+takes about 0.07, 0.1 and 0.15 seconds, from the start of the page's code to the first picture, on
+which some names may still be missing. Zooming 1,000 steps lost a
 frame in 7 of 9 runs, which is often enough to suspect the canvas there.
 
 **Texts come late in a zoom.** A frame makes at most 24 new texts. When a zoom gets close enough to show the texts of
@@ -57,7 +58,8 @@ none was ever missing, because they are made before they come into view.
 
 ### When a run counts
 
-This rule was set before the first run, and it does not look at frame times. A run does not count, and is made again up to
+This rule was set before the first run of 10 seconds, after short tries in a small window. It does not look at frame
+times. A run does not count, and is made again up to
 four times, if other programs used more than 25% of the processor in the two seconds before it or during it, or more than
 50% in one second of it, or if the window was not in front all the time, or the screen was locked.
 

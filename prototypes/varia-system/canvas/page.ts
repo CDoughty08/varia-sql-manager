@@ -38,7 +38,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-zoom]')
 document.querySelector('[data-fit]')!.addEventListener('click', () => { canvas.fit() })
 root.focus()
 
-/** Ready when the first picture is complete, texts included. `opened` is the time that took from the start of the page's code. */
+/** Ready with the first picture. Texts may still follow. `opened` is the time that took from the start of the page's code. */
 const opened = (async () => {
   while (!canvas.ready || !canvas.stats.draws) { if (document.documentElement.dataset.state === 'failed') throw new Error('No WebGL.'); await idle(1) }
   return performance.now() - start
