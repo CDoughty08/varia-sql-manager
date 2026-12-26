@@ -11,7 +11,7 @@ switch (args[0])
     case "arithmetic":
         double sum = 0.1 + 0.2;
         Case("0.1 + 0.2 is 0.3 as decimal", 0.1m + 0.2m == 0.3m);
-        Case("0.1 + 0.2 is 0.3 as double", Math.Abs(sum - 0.3) < 1e-9, $"it is {sum:R}");
+        Case("0.1 + 0.2 is 0.3 as double", sum == 0.3, $"it is {sum:R}");
         break;
     case "databases":
         string first = await EditionAsync($"{Variable("VARIA_PROOF_FIRST_HOST")},{Variable("VARIA_PROOF_FIRST_PORT_1433")}", Variable("VARIA_PROOF_FIRST_USER"), Variable("VARIA_PROOF_FIRST_PASSWORD"));

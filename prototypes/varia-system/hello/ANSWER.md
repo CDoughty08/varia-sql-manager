@@ -40,6 +40,5 @@ Nothing.
 `double` stores 0.1, 0.2 and 0.3 as the nearest binary fractions, so the sum is 0.30000000000000004. This is how the type
 works on every system. With `decimal` the same sum is exact.
 
-## By hand: timing
+## By hand
 
-SHA-256 of 256 MB took 66 ms in the middle of nine rounds and 71 ms at the longest, on the PC named above.
