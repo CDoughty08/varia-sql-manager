@@ -57,6 +57,7 @@ export class GraphCanvas {
   private readonly names = new Map<string, { readonly plate: Graphics; readonly text: Text }>()
   private readonly widths = new Map<string, number>()
   private lastScale = 0
+  private copy?: CanvasRenderingContext2D
   private settle?: ReturnType<typeof setTimeout>
   private drag?: { readonly id: number; x: number; y: number }
   /** For the timing: how often it drew, how long the processor worked on the last frame, and how many texts that frame lacked. */
@@ -134,14 +135,16 @@ export class GraphCanvas {
     const box = this.scene.byId.get(id), { x, y, scale } = this.camera
     return box && { x: x + box.x * scale, y: y + box.y * scale, width: box.width * scale, height: box.height * scale }
   }
-  /** Draws now and reads back what stands on the screen in this rectangle, four bytes per point from the bottom line up. */
-  pixels(area: Rect): { readonly width: number; readonly height: number; readonly data: Uint8Array } {
+  /** Draws now and reads back what stands on the screen in this rectangle, four bytes per point. */
+  pixels(area: Rect): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray } {
     this.draw()
-    const app = this.host.app!, gl = (app.renderer as unknown as { gl: WebGL2RenderingContext }).gl, by = app.renderer.resolution
-    const width = Math.max(1, Math.round(area.width * by)), height = Math.max(1, Math.round(area.height * by)), data = new Uint8Array(width * height * 4)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.readPixels(Math.round(area.x * by), Math.round((this.host.height - area.y - area.height) * by), width, height, gl.RGBA, gl.UNSIGNED_BYTE, data)
-    return { width, height, data }
+    const { canvas, renderer: { resolution } } = this.host.app!
+    const width = Math.max(1, Math.round(area.width * resolution)), height = Math.max(1, Math.round(area.height * resolution))
+    // Through a second canvas, because Pixi draws without WebGL where a computer has none.
+    this.copy ??= this.host.ownerDocument.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+    this.copy.canvas.width = width; this.copy.canvas.height = height
+    this.copy.drawImage(canvas, -Math.round(area.x * resolution), -Math.round(area.y * resolution))
+    return { width, height, data: this.copy.getImageData(0, 0, width, height).data }
   }
 
   // --- The picture, drawn once per scene ---

@@ -1,11 +1,12 @@
 // Looks at the picture itself, so that a step only counts as drawn if its colours really are where it should be.
 import { colors, tones } from './colors.ts'
 import type { GraphCanvas } from './GraphCanvas.ts'
+import { fit, union } from '../../../src/renderer/src/plans/geometry.ts'
 import { stepTypes, type GraphIndex, type Step } from './model.ts'
 import { idle } from './timing.ts'
 
 const rgb = (hex: string) => [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16))
-const near = (data: Uint8Array, at: number, color: readonly number[], by: number) => color.every((value, index) => Math.abs(data[at + index]! - value) <= by)
+const near = (data: Uint8ClampedArray, at: number, color: readonly number[], by: number) => color.every((value, index) => Math.abs(data[at + index]! - value) <= by)
 
 /** Waits until every text that belongs in the view is there. */
 async function textsReady(canvas: GraphCanvas): Promise<void> {
@@ -49,19 +50,22 @@ export async function allStepsAreDrawn(canvas: GraphCanvas, index: GraphIndex): 
 
 interface Side { readonly steps: string[]; readonly wires: string[]; readonly places: Map<string, string>; readonly pictures: Map<string, string> }
 
-/** Shows a Data Flow in place and full size at 100 %, and returns what was drawn of it on both. */
+/** Shows a Data Flow in place and full size, and returns what was drawn of it on both. */
 export async function sameInBoth(canvas: GraphCanvas, index: GraphIndex, id: string): Promise<{ steps: string[]; wires: string[]; differences: string[] }> {
   const inside = new Set(index.children(id).map(node => node.id)), touching = new Set(index.graph.wires.filter(wire => inside.has(wire.from) || inside.has(wire.to)).map(wire => wire.id))
   const side = async (): Promise<Side> => {
-    const first = canvas.current.byId.get(index.children(id)[0]!.id)!
-    canvas.setCamera({ scale: 1, x: 200 - first.x, y: 200 - first.y })
-    await textsReady(canvas)
+    const { byId, wires: all } = canvas.current, { width, height } = canvas.size, boxes = [...inside].map(step => byId.get(step)!), first = boxes[0]!
+    canvas.setCamera(fit(union([...boxes, ...all.filter(item => touching.has(item.wire.id))]), width, height))
     const drawn = canvas.drawn(), steps = drawn.steps.filter(step => canvas.shownRoot === id || inside.has(step)), wires = drawn.wires.filter(wire => canvas.shownRoot === id || touching.has(wire))
+    // Places are whole multiples of 4, so at these sizes nothing falls between two points of the screen.
+    const across = union(boxes), scale = [1, 0.75].find(size => across.width * size + 40 < width && across.height * size + 40 < height) ?? 0.5
+    canvas.setCamera({ scale, x: 20 - across.x * scale, y: 20 - across.y * scale })
+    await textsReady(canvas)
     const places = new Map(steps.map(step => { const box = canvas.screen(step)!; return [step, `${box.x},${box.y},${box.width},${box.height}`] }))
     // A wire inside has the same corners on both. One that comes from outside starts elsewhere, and only its presence counts.
     for (const { wire, points } of canvas.current.wires) if (inside.has(wire.from) && inside.has(wire.to)) places.set(wire.id, points.map(point => `${point.x - first.x},${point.y - first.y}`).join(' '))
     // The corners are left out, because what is behind them differs.
-    const pictures = new Map(steps.map(step => { const box = canvas.screen(step)!; return [step, canvas.pixels({ x: box.x + 7, y: box.y + 7, width: box.width - 14, height: box.height - 14 }).data.join()] }))
+    const pictures = new Map(steps.map(step => { const box = canvas.screen(step)!; return [step, canvas.pixels({ x: box.x + 6, y: box.y + 6, width: box.width - 12, height: box.height - 12 }).data.join()] }))
     return { steps: steps.toSorted(), wires: wires.toSorted(), places, pictures }
   }
   canvas.open(undefined)

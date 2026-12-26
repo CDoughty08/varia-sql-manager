@@ -31,8 +31,8 @@ export async function checkPage({ open }) {
 
   // The same way in and out for a person: double-click on the header, Esc, Enter, Esc.
   const flow = both.find(item => item.id.startsWith('price-and-load')).id
-  const target = await run(`const flow = ${JSON.stringify(flow)}, box = canvas.current.byId.get(flow); canvas.setCamera({ scale: 0.8, x: 300 - box.x * 0.8, y: 200 - box.y * 0.8 }); await frames(3)
-    const at = canvas.screen(flow), main = document.querySelector('main').getBoundingClientRect(); return { x: Math.round(main.x + at.x + at.width - 40), y: Math.round(main.y + at.y + 10), camera: canvas.view }`)
+  const target = await run(`const flow = ${JSON.stringify(flow)}, box = canvas.current.byId.get(flow); canvas.setCamera({ scale: 0.8, x: 200 - box.x * 0.8, y: 200 - box.y * 0.8 }); await frames(3)
+    const at = canvas.screen(flow), main = document.querySelector('main').getBoundingClientRect(); return { x: Math.round(main.x + at.x + 150), y: Math.round(main.y + at.y + 10), camera: canvas.view }`)
   await shot('in-place')
   const press = (count, { x, y } = target) => { for (const type of ['mouseDown', 'mouseUp']) page.sendInputEvent({ type, x, y, button: 'left', clickCount: count }) }
   const key = keyCode => { page.sendInputEvent({ type: 'keyDown', keyCode }); page.sendInputEvent({ type: 'keyUp', keyCode }) }
