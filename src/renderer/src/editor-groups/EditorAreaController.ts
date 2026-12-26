@@ -11,7 +11,7 @@ import type { EditorStatusService } from '../services/editor-status'
 import { captureMultiWindowLayout, hydratePendingPopoutPane, pendingPopoutGroups, placeDocumentsInPane } from './editor-layout-serialization'
 import { EditorPopoutCoordinator, type PaneRuntime, type PopoutWorkbench } from './EditorPopoutCoordinator'
 import { groupColumns, groupMinimumWidth, groupsOf } from './layout-bounds'
-import { addOptions, bindPopoutWindowDrag, chooseFocusedTabs, followFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
+import { addOptions, bindPopoutWindowDrag, chooseFocusedTabs, followFocus, keepFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
 import type { EditorPopoutRecord, EditorPopoutWindowActions, TabDocumentAdapter, TabDocumentItem } from './tab-document-host'
 
 export type EditorAreaWorkbench = PopoutWorkbench & Pick<Workbench, 'gestures'>
@@ -300,9 +300,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     this.reconciling = true
     try {
       for (const pane of this.panes.values()) {
-        for (const panel of [...pane.api.panels]) {
-          if (!open.has(panel.id) || this.popoutCoordinator.ownerOf(panel.id) !== pane.windowId) pane.api.removePanel(panel)
-        }
+        const gone = pane.api.panels.filter(panel => !open.has(panel.id) || this.popoutCoordinator.ownerOf(panel.id) !== pane.windowId)
+        if (gone.length) keepFocus(pane.root, () => { for (const panel of gone) pane.api.removePanel(panel) })
         for (const doc of list) {
           if (this.popoutCoordinator.ownerOf(doc.id) !== pane.windowId) continue
           const panel = pane.api.getPanel(doc.id)

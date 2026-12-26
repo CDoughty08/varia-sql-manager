@@ -161,7 +161,7 @@ Last Query, or results while focus is in the results pane):
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
-  A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, and closing the shown
+  A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, also when that closes a split (`keepFocus`), and closing the shown
   document while typing in it passes it to the next one. When the last document closes that way, **New query** has it, or in
   SSIS Studio **Solution Overview** (**Open Solution / Project** with no solution open).
   A middle-click on a tab closes it the same way, unsaved prompt included; **Tools › Options › Environment › Shortcuts › Mouse** can ask

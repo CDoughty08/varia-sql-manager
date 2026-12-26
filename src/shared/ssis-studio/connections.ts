@@ -91,10 +91,13 @@ export interface SsisConnectionManagerView {
 }
 
 /** The connection a task refers to by id, name or reference path; null for none, or one that is not in the list. */
-export function connectionByReference<T extends Pick<SsisConnectionManagerView, 'id' | 'dtsId' | 'name'>>(reference: string, connections: readonly T[]): T | null {
+export function connectionByReference<T extends Pick<SsisConnectionManagerView, 'id' | 'dtsId' | 'name' | 'scope'>>(reference: string, connections: readonly T[]): T | null {
   const wanted = reference.trim().toLowerCase().replace(/:external$/, '')
   if (!wanted) return null
-  return connections.find(c => [c.dtsId, c.name, c.id, `Package.ConnectionManagers[${c.name}]`, `Project.ConnectionManagers[${c.name}]`].some(name => name.toLowerCase() === wanted)) ?? null
+  const named = (names: (c: T) => readonly string[]) => connections.find(c => names(c).some(name => name.toLowerCase() === wanted))
+  const path = (c: T, scope: SsisConnectionScope) => `${scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
+  // A project and a package connection may share a name, so what names only one of them goes first.
+  return named(c => [c.dtsId, c.id, path(c, c.scope)]) ?? named(c => [c.name, path(c, 'package'), path(c, 'project')]) ?? null
 }
 
 export interface SsisSaveConnectionManagerInput {

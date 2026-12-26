@@ -1340,7 +1340,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-strip-more { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: flex-end; width: var(--tab-count-width, 40px); }
 .tab-strip-more > button { display: flex; align-items: center; justify-content: center; height: var(--varia-control); min-width: 32px; padding: 0 2px 0 4px; color: var(--varia-documentTabs-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .tab-strip-more > button:hover { color: var(--varia-foreground); }
-.tab-strip-more .codicon { font-size: var(--varia-glyph-sm); }
+/* The button's chevron alone: the list it opens is beside it, and its icons keep the size they have in their tabs. */
+.tab-strip-count > .codicon { font-size: var(--varia-glyph-sm); }
 .query-shelf-feedback { position: absolute; right: 8px; z-index: 4; max-width: calc(100% - 16px); padding: 6px 10px; border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-xs); pointer-events: none; }
 /* Decoration yields in narrow splits; the environment and SID still have their own row. */
 @container (width < 176px) {
@@ -1470,7 +1471,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A monitoring page's tab: the page's words, which its icon says too, give way before the server it is on. */
+/* The tab of a server's own page: the page's words, which its icon says too, give way before the server it is on. */
 .tab-name[data-page-first] { display: flex; }
 .tab-name[data-page-first] > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .tab-name[data-page-first] > span:first-child { flex-shrink: 1e6; min-width: 3ch; }
@@ -2132,8 +2133,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-panel-overlay .cell-preview-body, .results-panel-overlay .profile-cards, .results-panel-overlay .pivot-body, .results-panel-overlay .empty-state { min-height: 72px; }
 .results-panel-overlay .profile-head { gap: 2px; }
 .results-panel-overlay .profile-head > .profile-title { margin-right: 6px; }
-/* The fixed title gives way before what the panel is about, and goes where little more than that would fit. */
-.profile-head > .profile-title { flex: 0 1e5 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The fixed title gives way before what the panel is about, down to a few letters, and goes where little more than that would fit. */
+.profile-head > .profile-title { flex: 0 1e5 auto; min-width: calc-size(max-content, min(size, 9ch)); overflow: hidden; text-overflow: ellipsis; }
 .profile-head > .icon-button { flex-shrink: 0; }
 :is(.profile-head, .cell-preview-actions) .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .results-panel-overlay > .profile-panel > .profile-sash { display: none; }
@@ -2219,12 +2220,28 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rs-item[data-collapsed] .rs-caption { border-bottom-color: transparent; }
 .rs-caption-toggle { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; height: 22px; padding: 0 6px 0 0; border-radius: var(--varia-radius-sm); color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
 /* A name the query gave (a #Name marker, or a Pivot or comparison of a named result) gives way and ends in an ellipsis;
-   the toggle's tooltip and its grid's accessible name have it whole. An unnamed result's name never gives way, as before. */
-.rs-caption-toggle[data-named] { flex: 0 1 auto; min-width: 0; max-width: 60%; }
+   the toggle's tooltip and its grid's accessible name have it whole. It gives way before the facts, down to a few letters:
+   losing a fraction of a pixel to it would drop a whole fact. An unnamed result's name never gives way, as before. */
+.rs-caption-toggle[data-named] { flex: 0 1e6 auto; min-width: calc-size(max-content, min(size, 10ch)); max-width: 60%; }
 .rs-caption-toggle > .codicon { flex: none; }
 .rs-caption-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.rs-caption-facts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.rs-caption-batch { flex-shrink: 0; }
+/* A result's facts, in its caption or beside its tab, are whole or not there: a cut row count would read as another number.
+   A fact without room wraps below the one line drawn, the last first; the empty item before them lets the first wrap too.
+   A named result's number leads them, but the row count matters more: without room for both (--rs-lead-length: their
+   characters, a little under 1ch each) the number takes none. */
+.result-facts { display: flex; flex-wrap: wrap; height: var(--varia-line-xs); min-width: 0; overflow: hidden; line-height: var(--varia-line-xs); white-space: pre; font-variant-numeric: tabular-nums; }
+.result-facts::before { content: ''; height: var(--varia-line-xs); }
+.result-number { flex: none; max-width: calc((100% - var(--rs-lead-length) * 0.9ch - var(--varia-space-2)) * 999); overflow: hidden; }
+/* A row's facts and filters are cut off together when it has no room for them, so they never push the buttons after them
+   (Update, Save, Close) out of the row. */
+.result-about { display: flex; flex: 1 1 auto; align-items: center; min-width: 0; overflow: hidden; }
+/* The gap to what follows belongs to the last fact drawn, so without any fact there is none. */
+.result-about > .result-facts:not(:last-child) > span { margin-right: var(--varia-space-2); }
+.result-about > .result-facts:not(:last-child) > span + span { margin-left: calc(-1 * var(--varia-space-2)); }
+.rs-filters + .rs-caption-batch > span { margin-left: var(--varia-space-2); }
+.rs-caption-facts { flex: 1 1 auto; }
+/* The last fact, so the first left out: it gives way after the filters' words and before the other facts. */
+.rs-caption-batch { flex: 0 1e6 auto; }
 .rs-caption-save, .rs-caption-close { flex-shrink: 0; }
 /* An out-of-date Pivot: a warning chip and Update beside it; while it is built again, the state and Cancel. */
 .rs-caption-stale { display: inline-flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
@@ -2233,9 +2250,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rs-caption-state:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .rs-caption-action { display: inline-flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); color: var(--varia-foreground); }
 .rs-caption-action:focus-visible { outline-offset: -2px; }
-/* A filtered result's filters (results PR 4), after its facts: each its words and a Remove button; they give way to the name. */
-.rs-filters { display: flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
-.rs-filter { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; height: 20px; padding: 0 0 0 var(--varia-space-2); border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
+/* A filtered result's filters (results PR 4), after its facts: each its words and a Remove button. Their words can end
+   in an ellipsis and the facts cannot, so they give way first, down to a letter or two each (--rs-filter-places: the filters,
+   and Clear filters after several). That is the width they start from, growing into free room, so that a named result's
+   name gives way after them. Past that they leave the facts room for the row count (--rs-rows-length: its characters) if
+   half the row holds it, and the last ones are cut off, never the first; otherwise they take the whole row. The grid's
+   menu clears them too. */
+.rs-filters { --rs-rows-room: calc(var(--rs-rows-length) * 0.9ch + var(--varia-space-2)); --rs-filters-least: calc(var(--rs-filter-places) * 12ch); display: flex; flex: 1e6 1e6 auto; align-items: center; gap: var(--varia-space-1); width: calc-size(max-content, min(size, var(--rs-filters-least))); min-width: calc-size(max-content, min(size, 100%, max(min(var(--rs-filters-least), 100% - var(--rs-rows-room)), (var(--rs-rows-room) - max(100% - min(size, var(--rs-filters-least)), min(50%, 100% - 11ch))) * 999))); max-width: max-content; overflow: hidden; }
+.rs-filter { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: calc-size(max-content, min(size, 11ch)); height: 20px; padding: 0 0 0 var(--varia-space-2); border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .rs-filter-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rs-filter-remove { flex-shrink: 0; height: 18px; border-radius: var(--varia-radius-pill); color: inherit; }
 .rs-filters-clear { flex-shrink: 0; height: 20px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); color: var(--varia-foreground); text-decoration: underline; }
@@ -2273,7 +2295,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .rt-root[data-compact] .rt-overflow { margin: 0 0 3px 4px; }
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
-.rt-inline-right .rt-facts { flex: 0 1 auto; min-width: 0; }
+/* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
+.rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
 .rt-overflow:hover { background: var(--varia-toolbar-hoverBackground); }
 .rt-overflow[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); transition: none; }
 .rt-overflow:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -2305,7 +2328,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* An out-of-date Pivot's view tab. */
 .rt-dot { display: inline-block; width: 6px; height: 6px; margin-left: var(--varia-space-1); border-radius: 50%; background: var(--varia-warningForeground); vertical-align: middle; }
 .rt-view-label { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
-.rt-facts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.rt-facts { flex: 1 1 auto; }
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
 .rt-close:hover:not(:disabled) { opacity: 1; }
@@ -2317,6 +2340,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-root[data-fold="one"] > .rt-views { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; border-bottom-color: var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .rt-root[data-fold="one"] > .rt-panel { grid-column: 1 / -1; grid-row: 2; }
 .rt-root[data-fold="one"] .rt-facts { display: none; }
+/* This row is as wide as what it holds, so the filters ask for their whole width. */
+.rt-root[data-fold="one"] .rs-filters { --rs-rows-room: 0px; width: auto; }
 .rt-root[data-fold="none"] > .rt-results, .rt-root[data-fold="none"] > .rt-views { display: none; }
 @media (forced-colors: active) {
   .rt-tab[data-selected], .rt-view[data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }

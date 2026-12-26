@@ -1869,8 +1869,7 @@ export default function DataFlowView({
       const result = await ssisStudio.refreshMetadata({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId,
-        // The saved package may have the task under another RefId, but its components have their own names there.
-        componentId: packageDirtyRef.current && prevComp && prevComp.id === prevComp.refId ? prevComp.name : refreshTargetCompId,
+        componentId: refreshTargetCompId,
         ...(refreshConnectionId ? { connectionId: refreshConnectionId } : {}),
         ...(refreshSqlCommand.trim() ? { sqlCommand: refreshSqlCommand.trim() } : {}),
         ...(refreshTableName.trim() ? { tableName: refreshTableName.trim() } : {}),

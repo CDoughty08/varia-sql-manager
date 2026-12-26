@@ -1381,7 +1381,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   own editor); an added rule outranks Monaco's defaults, so its clause steps aside for each Monaco widget that takes Escape
   (`monacoEscapeContextKeys`, pinned by `tests/monaco-keybindings.test.ts`). User shortcuts reach the
   renderer only through `ShortcutsService` (`src/renderer/src/core/ShortcutsService.ts`), which hands `effectiveRules`
-  to `KeybindingService.setRules` and the file's gestures to `GestureService.setModifiers`; the Shortcuts page records
+  to `KeybindingService.setRules` and the file's gestures to `GestureService.setModifiers`. A new default whose key an older command already had in the same
+  places goes in `olderDefaults` (`effective.ts`), so a shortcut the user saved on that key before still works. The Shortcuts page records
   keys only through `KeybindingService.capture`. Peek's Ctrl state, and the column profile's (`ProfilePeekService`), comes from
   `KeybindingService`'s `keyDown`, `keyUp` and `blur` hooks (`PeekService.keyDown`), never a listener of its own; its cursor is CSS (`data-peek-armed`). Monaco's defaults (the modules `start.tsx` imports, all platforms) are
   generated into `src/shared/commands/monaco-keys.generated.ts` by `tests/fixtures/monaco-runtime.ts`.

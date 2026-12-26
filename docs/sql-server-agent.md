@@ -834,9 +834,9 @@ Creating or updating a job on a Production server needs a confirmation.
 ### Schedules document
 
 Manage Schedules (the Jobs folder's menu and the palette) and New › Schedule… on the Agent node open one document per
-connection, in place of SSMS's Manage Schedules dialog. The header counts the schedules. It has a `Grid | Timeline`
-switch, All, Unused and Disabled views, and a filter that matches schedule names, job names (sysadmin, whose read has
-the links) and when schedules run.
+connection ("Schedules - server"), in place of SSMS's Manage Schedules dialog. The header counts the schedules. It has a
+`Grid | Timeline` switch, All, Unused and Disabled views, and a filter that matches schedule names, job names (sysadmin,
+whose read has the links) and when schedules run.
 
 - **Grid**: name, when, an Enabled switch that saves at once, the Jobs count, **Used by** (the first job and how many
   more, with a **Shared** tag where more than one job uses it; all of them in its tooltip and for screen readers; below
@@ -955,8 +955,9 @@ alerts or jobs notify offers Reassign to (`sp_delete_operator @reassign_to_opera
 
 #### Operators and notifications
 
-**Operators and Notifications…** (the Alerts and Operators folders' menus or the palette) has two tabs, read-only when
-there are more notifications than it reads at once.
+**Operators and Notifications…** (the Alerts and Operators folders' menus or the palette) opens one document per
+connection ("Operators and Notifications - server"). It has two tabs, read-only when there are more notifications than it
+reads at once.
 
 - **Alerts Matrix**: one row per alert, one column per operator, each cell cycling none, E-mail, E-mail and Pager,
   Pager. Save sends one `agentAlert` save per changed alert, in turn, and says how many saved if one is refused. The

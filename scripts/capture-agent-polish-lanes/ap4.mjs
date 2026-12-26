@@ -62,7 +62,7 @@ export async function captureAp4(outDir, profile, { captureMatrix, launchMainApp
     await page.keyboard.press('F1')
     await page.keyboard.type('Manage Schedules')
     await quickInputRows(page).filter({ hasText: 'Manage Schedules' }).first().click()
-    await expect(documentTab(page, 'Schedules')).toHaveAttribute('aria-selected', 'true')
+    await expect(documentTab(page, 'Schedules - server-a')).toHaveAttribute('aria-selected', 'true')
     const schedulesFrame = documentFrame(page, 'Schedules')
     const scheduleGrid = schedulesFrame.getByRole('table', { name: 'Schedules', exact: true })
     await scheduleGrid.getByRole('button', { name: 'Nightly 02:30', exact: true }).click()

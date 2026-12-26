@@ -22,6 +22,8 @@ describe('shared control styles', () => {
     expect(value('.cell-preview-lang', 'width')).toBe('112px')
     expect([value('.profile-line', 'height'), value('.profile-line', 'flex-shrink'), value('.profile-line', 'white-space')]).toEqual(['24px', '0', 'nowrap'])
     expect([value('.profile-head > .profile-title', 'flex'), value('.profile-facts', 'flex')]).toEqual(['0 1e5 auto', '1 1 auto'])
+    // Never to nothing, which would leave its gap before a long result name.
+    expect([value('.profile-head > .profile-title', 'min-width'), value('.profile-head > .profile-title', 'text-overflow')]).toEqual(['calc-size(max-content, min(size, 9ch))', 'ellipsis'])
     expect(value('.results-panel-overlay .profile-head > .profile-title', 'margin-right')).toBe('6px')
     // Below these widths the title goes, so the facts beside it have the room.
     expect(rules.filter(({ at }) => at.some(rule => rule.startsWith('@container profile-head'))).map(({ at, selector, declarations }) => [at.join(), selector, ...declarations.map(item => `${item.property}: ${item.value}`)])).toEqual([
@@ -314,6 +316,12 @@ describe('shared control styles', () => {
     const narrow = (selector: string) => rules.filter(rule => rule.at.some(at => at.includes('width < 140px')) && rule.selector === selector).flatMap(rule => rule.declarations)
     expect(narrow('.query-tab:not([data-pinned]) .tab-pin')).toEqual([expect.objectContaining({ property: 'display', value: 'none' })])
     expect(narrow('.query-tab .tab-select')).toEqual([expect.objectContaining({ property: 'padding-inline', value: '6px var(--varia-space-0)' })])
+  })
+
+  it('lines up the names in the list of hidden tabs: its icons keep one size, whichever button opened it', () => {
+    // The list is drawn inside .tab-strip-more, so a glyph size for everything in there makes a codicon narrower than a drawn icon.
+    expect(value('.tab-strip-count > .codicon', 'font-size')).toBe('var(--varia-glyph-sm)')
+    expect(rules.filter(rule => /\.tab-strip-more\b.*(codicon|icon)|\.query-shelf-overflow\b.*(codicon|tab-icon)/.test(rule.selector) && rule.declarations.some(item => /^(font-size|width|flex)$/.test(item.property))).map(rule => rule.selector)).toEqual([])
   })
 
   it('gives a query in the list of hidden tabs the icon its tab has: the tint of its language, and what the icon options and forced colors make of it', () => {

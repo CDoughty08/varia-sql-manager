@@ -7,7 +7,7 @@
 // Failures are values in the snapshot; nothing throws into React.
 import { actionLimits } from '../../../shared/actions/catalog.ts'
 import {
-  agentSchedulesTabName, momentOfText, ownsSchedule, rebaseScheduleFields, scheduleDraftSave, scheduleFieldsOf, scheduleSaveProblems, type AgentScheduleJob, type AgentScheduleJobChange, type AgentScheduleRecord,
+  agentSchedulesTabName, agentSchedulesTitle, momentOfText, ownsSchedule, rebaseScheduleFields, scheduleDraftSave, scheduleFieldsOf, scheduleSaveProblems, type AgentScheduleJob, type AgentScheduleJobChange, type AgentScheduleRecord,
   type AgentScheduleSave, type AgentSchedulesModel
 } from '../../../shared/actions/agent-schedule.ts'
 import type { ActionError, ActionExecuteResult } from '../../../shared/actions/schema.ts'
@@ -254,9 +254,10 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
       } else this.pendingNames.delete(existing.id)
       return existing.id
     }
-    const document = this.options.documents.openCustom('agentSchedules', agentSchedulesTabName, connection.id, 'msdb')
+    const server = connection.displayName || connection.server
+    const document = this.options.documents.openCustom('agentSchedules', agentSchedulesTabName(server), connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
-    this.put({ id: document.id, server: connection.displayName || connection.server, phase: 'loading', view: 'all', filter: '', drafts: {}, revision: 0 })
+    this.put({ id: document.id, server, phase: 'loading', view: 'all', filter: '', drafts: {}, revision: 0 })
     if (create) this.newSchedule(document.id)
     else if (scheduleName) { this.pendingNames.set(document.id, { name: scheduleName, input: windows.inputRevision }); this.options.documents.focusActive() }
     void this.describe(document.id)
@@ -792,7 +793,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const view: SchedulesView = extra['view'] === 'unused' || extra['view'] === 'disabled' ? extra['view'] : 'all'
     const filter = typeof extra['filter'] === 'string' ? extra['filter'].slice(0, 256) : ''
     const selected = typeof extra['selected'] === 'string' && (extra['selected'] === newScheduleKey || extra['selected'] in drafts || model.schedules.some(record => String(record.id) === extra['selected'])) ? extra['selected'] : undefined
-    const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName, kept.database ?? 'msdb', kept.targetId)
+    const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName(value.server), kept.database ?? 'msdb', kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({ id: document.id, server: value.server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true })
     this.options.documents.setDirty(document.id, true)
@@ -868,7 +869,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     }))
   }
   /** What a notification about the list, or an error that names no schedule, is named for. */
-  private noticeName(id: string): string { return `${agentSchedulesTabName} on ${this.get(id)?.server ?? ''}` }
+  private noticeName(id: string): string { return `${agentSchedulesTitle} on ${this.get(id)?.server ?? ''}` }
   private put(state: SchedulesState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   live(id: string): boolean {

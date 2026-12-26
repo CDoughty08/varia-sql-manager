@@ -335,10 +335,16 @@ describe('the Schedules document', () => {
     expect(visibleSchedules(model, 'all', 'backup').map(item => item.id)).toEqual([3])
     expect(visibleSchedules(model, 'all', 'unused').map(item => item.id)).toEqual([2])
   })
+  it('names each tab after its server, as the operators grid does, so two servers\' pages are told apart', () => {
+    const { connect, schedules, operatorsDocuments, documents } = schedulesWorkbench()
+    connect(connectionInfo('c2'))
+    const ids = ['c1', 'c2'].flatMap(connection => [schedules.open(connection), operatorsDocuments.open(connection, { kind: 'agent' })])
+    expect(ids.map(id => documents.get(id)?.name)).toEqual(['Schedules - c1.example', 'Operators and Notifications - c1.example', 'Schedules - c2.example', 'Operators and Notifications - c2.example'])
+  })
   it('opens one tab per connection, saves the selected schedule under its guard with job changes, and reads again', async () => {
     const { schedules, documents, executes, setModel, notifications } = schedulesWorkbench()
     const id = schedules.open('c1')
-    expect(documents.active).toMatchObject({ id, kind: 'agentSchedules', name: 'Schedules', connectionId: 'c1' })
+    expect(documents.active).toMatchObject({ id, kind: 'agentSchedules', name: 'Schedules - c1.example', connectionId: 'c1' })
     await settled()
     expect(schedules.get(id)).toMatchObject({ phase: 'ready' })
     expect(schedules.open('c1')).toBe(id)

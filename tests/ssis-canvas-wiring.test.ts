@@ -526,11 +526,11 @@ describe('what the designers pass on', () => {
     expectUnderTask()
     expect(onSidecarLayoutUpdated).toHaveBeenLastCalledWith(liveRef, layout.dataFlows[liveRef], false)
 
-    // A metadata refresh reads the saved package too: it is asked by a name that one has, and its answer goes under the task as well.
+    // A metadata refresh reads the saved package too, where the backend finds the component by its id; its answer goes under the task as well.
     act(() => engine.options.dataFlow!.onSelectComponents(new Set([ids[0]!])))
     await press('Refresh Metadata')
     await press('Run Metadata Refresh')
-    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
+    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: ids[0] }))
     expect(planSchemaPropagation.mock.lastCall![0]).toMatchObject({ refreshedComponentId: ids[0], components: ids.map(refId => ({ refId })) })
     expectUnderTask()
 
@@ -565,7 +565,7 @@ describe('what the designers pass on', () => {
     expect(engine.items[0]!.id).toBe('Package\\Seq\\Again\\Source')
     refreshMetadata.mockClear()
     await press('Run Metadata Refresh')
-    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
+    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Package\\Seq\\Again\\Source' }))
   })
 
   it('opens an empty Data Flow in a view of its own, not in that of the one shown before', async () => {

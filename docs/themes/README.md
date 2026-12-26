@@ -287,8 +287,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   `body`, text links are `link-button`, and a list whose rows stay in view is `kit/ListBox.tsx`: Chromium draws the
   selection of a native `select` with several rows in its own blue.
 - Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
-  `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions the
-  button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
+  `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions, a
+  document header's too, the button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
   it `data-autofocus` where a popover should start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
 - End every selector in a class, attribute or tag. The browser tests a rule that ends in `*`, `:first-child`, `:not(…)` or an
   `:is(…)` with several alternatives against every element at each change of the page, so split the list, or name the tags in

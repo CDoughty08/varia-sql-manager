@@ -618,6 +618,13 @@ describe('named results in the stack', () => {
     expect(facts[1]).not.toMatch(/Result/)
     expect(facts[2]).toMatch(/^Result 3 · /)
     expect(facts[3]).not.toMatch(/Result/)
+    // Each fact is an item of its own, which is drawn whole or not at all; the tooltip has them all.
+    const first = all('.rs-caption-facts')[0]
+    expect(first.title).toBe(facts[0])
+    expect([...first.children].map(item => item.textContent)).toEqual(['Result 1 · ', '10,000 rows', expect.stringMatching(/^ · \d+ columns?$/)])
+    // The number gives way to the row count: it knows how long both are.
+    expect(first.querySelector<HTMLElement>('.result-number')!.style.getPropertyValue('--rs-lead-length')).toBe(String('Result 1 · 10,000 rows'.length))
+    expect(all('.rs-caption-facts')[1].querySelector('.result-number')).toBeNull()
     // The whole name and the number are in the toggle's tooltip, as the name may end in an ellipsis; a named result's Pivot
     // has its name there, and an unnamed result none.
     const toggles = all<HTMLButtonElement>('.rs-caption-toggle')
@@ -629,6 +636,15 @@ describe('named results in the stack', () => {
     expect(all('.rs-caption-close').map(button => button.getAttribute('aria-label'))[0]).toBe(`Close ${long}, Result 1`)
     // The name reaches the DOM as text, never as markup.
     expect(all('.rs-caption-name')[0].children).toHaveLength(0)
+  })
+  it('keep the batch in the tooltips, as a caption without room leaves it out first', () => {
+    const { results, draw, all } = fixture()
+    results.begin('t1', 'q2')
+    void results.finish('t1', 'q2', { summary: summaryOf([descriptor(21, { index: 0, batchNumber: 1, name: 'Totals' }), descriptor(22, { index: 1, batchNumber: 3 })], { completedBatches: 3, totalBatches: 3 }) })
+    draw()
+    expect(all('.rs-caption-batch').map(element => element.textContent)).toEqual(['Batch 1 of 3', 'Batch 3 of 3'])
+    expect(all('.rs-caption-facts').map(element => element.title)).toEqual(all('.rs-caption-facts').map((element, at) => `${element.textContent} · Batch ${at ? 3 : 1} of 3`))
+    expect(all('.rs-caption-toggle').map(element => element.title)).toEqual(['Totals · Result 1 · Batch 1 of 3', 'Batch 3 of 3'])
   })
   it('name the splitters of two results of one name with their numbers', () => {
     const { draw, splitters } = fixture(['Totals', undefined, 'Totals'])

@@ -111,6 +111,20 @@ describe('settings of tasks without an editor', () => {
     expect(offered('SendMail', 'SmtpConnection')).toEqual(['(None)', 'Mail'])
   })
 
+  it('tells a project connection from the package connection of the same name', () => {
+    const both = (['package', 'project'] as const).map(scope => ({ id: `cm-${scope}`, dtsId: `{${scope}}`, name: 'DW', kind: 'file', scope })) as unknown as NonNullable<Parameters<typeof buildExecutablePropertyDescriptors>[1]>
+    const shown = (path: string, connections: typeof both) => {
+      const source = buildExecutablePropertyDescriptors(task('FileSystem', `<DTS:ObjectData ${dts}><FileSystemData TaskSourcePath="${path}" /></DTS:ObjectData>`), connections).find(item => item.label === 'Source')!
+      return source.options!.find(option => option.value === source.value)!.label
+    }
+    for (const connections of [both, [...both].reverse()]) {
+      expect(shown('Project.ConnectionManagers[DW]', connections)).toBe('DW (Project)')
+      expect(shown('Package.ConnectionManagers[DW]', connections)).toBe('DW (Package)')
+    }
+    // Where only the other scope has the name, that one is still shown.
+    expect(shown('Project.ConnectionManagers[DW]', [both[0]!])).toBe('DW')
+  })
+
   it('starts the settings of a task that has none yet, and writes nothing for a default', () => {
     const fresh = task('ExpressionTask')
     expect(rows(fresh)).toEqual({ Expression: '' })
