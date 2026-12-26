@@ -61,6 +61,7 @@ Everything except `phases` can be left out. An unknown key is refused.
 
 A phase has `systems` (`windows`, `linux`, `mac`), `commands`, and `inputs`: the files of earlier phases that it needs, each
 as `<phase>/<system>/<file>`. It starts when the phase before has ended on all its systems, also if something failed there.
+At least one of its commands runs on each of its systems.
 
 A command has a `name` and `run`, a list with the program and its arguments. It starts in the folder of the proof, without
 a shell, and `node` is the Node that runs `run.mjs`. It ends every program that it started. It can also have:
@@ -115,12 +116,15 @@ An honest *change* or *drop* has a case that fails. List it with its `command`, 
 case), its `systems`, and the `heading` in `ANSWER.md` that explains it. The result is green if exactly these cases fail,
 and red if one of them passes or its heading is missing or empty.
 
+Use `writesCases` for a command that has such a case. Without it only the exit code counts, so the command also *fails as
+expected* when it does not compile, has a typing mistake or cannot find a file. With it, all of these make the result red.
+
 ### By hand
 
 Some results need `a quiet PC`, `a restart`, `a server` or `a person`. List them with that as `needs`, and the `heading` in
 `ANSWER.md` that has the result. The result is red without it. An entry with only a `command` keeps that command out of
 normal runs. With a `command` and a `case`, the command runs, but this case counts only with `--by-hand`. With only a
-`case`, it is something that a person does or decides.
+`case`, it is something that a person does or decides, and no command writes a case with that name.
 
 `--by-hand` passes on `VARIA_TEST_SQL_SERVER` and the other `VARIA_TEST_` values of your computer, for a server of your
-own. Normal runs do not see them.
+own. Normal runs do not see them. `run.mjs` refuses `--by-hand` if no command of the proof is marked as by hand.

@@ -109,6 +109,8 @@ export function readProof(name, json, { exists = () => true } = {}) {
       return { name: command.name, run, systems: own, containers: needed, writesCases: flag(command.writesCases, `writesCases of ${place}`) }
     })
     if (!commands.length) wrong(`${where} needs at least one command`)
+    // Its job would be green without having tried anything.
+    else for (const system of phaseSystems) if (systems.includes(system) && !commands.some(command => command.systems.includes(system))) wrong(`${where} names ${system}, where none of its commands runs`)
     return { systems: phaseSystems, inputs: texts(phase.inputs, `inputs of ${where}`), commands }
   })
   phases.forEach((phase, index) => {
@@ -148,11 +150,11 @@ export function readProof(name, json, { exists = () => true } = {}) {
     if (!isText(entry.heading)) wrong(`${where} needs the heading in ANSWER.md that has its result`)
     return { command: entry.command, case: entry.case, needs: entry.needs, heading: entry.heading }
   })
-  const key = entry => JSON.stringify([entry.command, entry.case])
   unique(byHand.map(entry => label(entry.command, entry.case)), 'byHand')
   unique(expectedToFail.flatMap(entry => entry.systems.map(system => `${label(entry.command, entry.case)} on ${system}`)), 'expectedToFail')
   for (const entry of expectedToFail) {
-    if (byHand.some(hand => key(hand) === key(entry) || hand.command === entry.command && hand.case === undefined)) wrong(`"${label(entry.command, entry.case)}" is by hand, so it cannot also be expected to fail`)
+    // An entry by hand may leave out the command, or the case if it means all of the command.
+    if (byHand.some(hand => (hand.command === undefined || hand.command === entry.command) && (hand.case === undefined || hand.case === entry.case))) wrong(`"${label(entry.command, entry.case)}" is by hand, so it cannot also be expected to fail`)
   }
   if (problems.length) throw new Refused(`${name}/proof.json cannot be used:\n${problems.map(problem => `  - ${problem}`).join('\n')}`)
   return { name, sample, uses, nodePackages, minutes, containers, phases, expectedToFail, byHand }
@@ -379,7 +381,8 @@ export function judge(proof, command, system, byHand, { code, problem, cases }) 
   for (const outcome of outcomes) {
     const listed = expected.some(entry => entry.case === outcome.name)
     if (!byHand && hand.some(entry => entry.case === outcome.name)) continue
-    if (listed && outcome.passed) add('wrong', outcome.name, 'passed, but proof.json lists it as expected to fail')
+    if (outcome.name !== undefined && proof.byHand.some(entry => entry.command === undefined && entry.case === outcome.name)) add('wrong', outcome.name, 'is by hand in proof.json, which does not name this command for it')
+    else if (listed && outcome.passed) add('wrong', outcome.name, 'passed, but proof.json lists it as expected to fail')
     else add(outcome.passed ? 'passed' : listed ? 'expected' : 'failed', outcome.name, outcome.detail)
   }
   if (cases) for (const entry of byHand ? [...expected, ...hand] : expected) if (!cases.some(item => item.name === entry.case)) add('wrong', entry.case, 'is in proof.json, but the command did not write it')
@@ -394,6 +397,9 @@ export async function runProof(name, { root = folder, work = join(repository, 'a
   if (!system) throw new Refused(`A proof runs on ${systems.join(', ')}, not on ${process.platform}.`)
   const proof = loadProof(name, root)
   if (only !== undefined && !proof.phases[only - 1]) throw new Refused(`${name} has ${proof.phases.length} phases, so there is no phase ${only}.`)
+  if (byHand && !proof.phases.some((phase, index) => (only === undefined || only === index + 1) && phase.commands.some(command => proof.byHand.some(entry => entry.command === command.name)))) {
+    throw new Refused(`${name} has nothing to run by hand${only === undefined ? '' : ` in phase ${only}`}: byHand in its proof.json names no command${only === undefined ? '' : ' of it'}.`)
+  }
   if (proof.nodePackages && !existsSync(join(repository, 'node_modules', 'electron'))) throw new Refused(`${name} needs the Node packages of the repository. Run npm ci first.`)
 
   // Letters and digits only, so that it means the same in a connection string, a shell and an address. SQL Server wants three kinds of characters.

@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 // @ts-expect-error The runner is plain JavaScript.
-import { answerHeadings, changedProofs, containerArguments, containerVariables, loadProofs, main, maxMinutes, maxPhases, planJobs, readCases, readProof, redactor, runProof } from '../prototypes/varia-system/run.mjs'
+import { answerHeadings, changedProofs, containerArguments, containerVariables, currentSystem, loadProofs, main, maxMinutes, maxPhases, planJobs, readCases, readProof, redactor, runProof } from '../prototypes/varia-system/run.mjs'
 
 // The proofs of the Varia system (prototypes/varia-system/README.md) must cost other pull requests nothing, and must never
 // hide a failure.
@@ -76,6 +76,8 @@ describe('proof.json', () => {
     refused(minimal({ expectedToFail: [{ command: 'one', case: 'a', systems: ['linux'], heading: 'H' }] }), /does not have writesCases/)
     refused(minimal({ byHand: [{ command: 'one', needs: 'luck', heading: 'H' }] }), /must be one of: a quiet PC, a restart, a server, a person/)
     refused(minimal({ byHand: [{ command: 'one', needs: 'a person', heading: 'H' }], expectedToFail: [{ command: 'one', systems: ['linux'], heading: 'H' }] }), /cannot also be expected to fail/)
+    refused({ phases: [{ systems: ['linux'], commands: [command('one', { writesCases: true })] }], byHand: [{ case: 'x', needs: 'a person', heading: 'H' }], expectedToFail: [{ command: 'one', case: 'x', systems: ['linux'], heading: 'H' }] }, /"one: x" is by hand, so it cannot also be expected to fail/)
+    refused({ phases: [{ systems: ['linux', 'mac'], commands: [command('one', { systems: ['mac'] })] }] }, /phase 1 names linux, where none of its commands runs/)
     const linux = (more: Json) => ({ phases: [{ systems: ['linux'], commands: [command('one', more)] }] })
     refused({ ...linux({}), expectedToFail: [{ command: 'one', systems: ['mac'], heading: 'H' }] }, /names mac, where the command "one" does not run/)
     refused(linux({ containers: ['db'] }), /"db", which containers does not name/)
@@ -270,6 +272,18 @@ describe('a run', () => {
     expect(without.green).toBe(false)
     expect(without.text).toContain('ANSWER.md has nothing under heading "Verdict", the result of the case by hand "verdict"')
   })
+  it('is red if a command writes a case that is by hand without naming the command', async () => {
+    const json = { phases: [{ systems: ['linux'], commands: [command('one', { writesCases: true })] }], byHand: [{ case: 'x', needs: 'a person', heading: 'Why' }] }
+    expect(await run(json, { answer, scripts: { one: cases({ x: true }) } })).toMatchObject({ green: false, states: { 'one: x': 'wrong', x: 'left out' } })
+    expect(await run(json, { answer, scripts: { one: cases({ y: true }) } })).toMatchObject({ green: true, states: { 'one: y': 'passed', x: 'left out' } })
+  })
+  it('refuses --by-hand where no command is by hand', async () => {
+    const phases = [{ systems: ['linux'], commands: [command('one')] }, { systems: ['linux'], commands: [command('two')] }]
+    await expect(run({ phases, byHand: [{ case: 'verdict', needs: 'a person', heading: 'Why' }] }, { answer, byHand: true })).rejects.toThrow('p has nothing to run by hand: byHand')
+    const second = { phases, byHand: [{ command: 'two', needs: 'a person', heading: 'Why' }] }
+    await expect(run(second, { answer, byHand: true, phase: 1 })).rejects.toThrow('p has nothing to run by hand in phase 1: byHand')
+    expect(await run(second, { answer, byHand: true, phase: 2, scripts: { two: '' } })).toMatchObject({ green: true, states: { two: 'passed' } })
+  })
   it('never prints a password, and shows the values of the own server only to a run by hand', async () => {
     const json = minimal({ byHand: [{ command: 'hand', needs: 'a server', heading: 'Why' }], phases: [{ systems: ['linux'], commands: [command('one'), command('hand')] }] })
     const scripts = { one: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}]`)', hand: 'console.log(`[${env.VARIA_TEST_SQL_PASSWORD}] ${env.VARIA_TEST_SQL_SERVER} ${env.VARIA_TEST_ENTRA_SP_SECRET}`)' }
@@ -278,6 +292,74 @@ describe('a run', () => {
     const { text } = await run(json, { answer, scripts, env, byHand: true })
     expect(text).toContain('[***] my-server ***')
     expect(text).not.toContain('my-own-password')
+  })
+})
+
+// The workflow sees only the exit code of this process and the lists of jobs it writes. So start it as the workflow does, in
+// a small repository with a copy of the runner and proofs of its own.
+describe('the runner as a process', () => {
+  const start = (proofs: Record<string, { json: Json; scripts: Record<string, string> }>) => {
+    const root = mkdtempSync(join(tmpdir(), 'varia-proofs-repository-'))
+    temporary.push(root)
+    mkdirSync(join(root, 'scripts'))
+    for (const path of ['scripts/ci-docker.mjs', 'scripts/ci-scope.mjs']) copyFileSync(path, join(root, path))
+    const folder = join(root, 'prototypes/varia-system')
+    mkdirSync(folder, { recursive: true })
+    copyFileSync('prototypes/varia-system/run.mjs', join(folder, 'run.mjs'))
+    for (const [name, { json, scripts }] of Object.entries(proofs)) {
+      mkdirSync(join(folder, name))
+      writeFileSync(join(folder, name, 'proof.json'), JSON.stringify(json))
+      for (const [script, code] of Object.entries(scripts)) writeFileSync(join(folder, name, `${script}.mjs`), code)
+    }
+    const node = (args: string[], env: Record<string, string> = {}) => {
+      const { status, stdout, stderr } = spawnSync(process.execPath, ['prototypes/varia-system/run.mjs', ...args], { cwd: root, env: { ...process.env, ...env }, encoding: 'utf8' })
+      return { status, text: stdout + stderr }
+    }
+    return { root, folder, node }
+  }
+
+  it('ends with exit code 0 only if the proof is green', () => {
+    const { node } = start({ good: { json: minimal(), scripts: { one: '' } }, bad: { json: minimal(), scripts: { one: 'process.exitCode = 3' } } })
+    for (const workflow of [[], ['--phase', '1', '--workflow']]) {
+      expect(node(['good', ...workflow])).toMatchObject({ status: 0, text: expect.stringContaining('good is green: 1 passed') })
+      expect(node(['bad', ...workflow])).toMatchObject({ status: 1, text: expect.stringContaining('bad is RED: 0 passed, 0 failed as expected, 1 failed') })
+    }
+  })
+  it('hands files over through the folders that the workflow names', () => {
+    const phases = [{ systems: [currentSystem], commands: [command('make')] }, { systems: [currentSystem], inputs: [`1/${currentSystem}/f`], commands: [command('read')] }]
+    const scripts = { make: "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.VARIA_PROOF_OUT + '/f', 'x')", read: `import { readFileSync } from 'node:fs'\nreadFileSync(process.env.VARIA_PROOF_FILES + '/1/${currentSystem}/f')` }
+    const { root, node } = start({ p: { json: { phases }, scripts } })
+    const [, into] = /\n {10}path: (\S+)\n {10}merge-multiple: true\n/.exec(yaml)!, [, from] = /\n {10}path: (\S+)\n {10}if-no-files-found:/.exec(yaml)!
+    expect(node(['p', '--phase', '1', '--workflow']).status).toBe(0)
+    expect(node(['p', '--phase', '2', '--workflow'])).toMatchObject({ status: 1, text: expect.stringContaining('missing 1/') })
+    rmSync(join(root, into), { recursive: true, force: true })
+    renameSync(join(root, from), join(root, into))
+    expect(node(['p', '--phase', '2', '--workflow'])).toMatchObject({ status: 0, text: expect.stringContaining('p is green: 1 passed') })
+  })
+  it('plans the jobs of the changed proofs, of all of them when it cannot tell, and fails without the history', () => {
+    const { root, folder, node } = start({ a: { json: minimal(), scripts: {} }, b: { json: minimal({ uses: ['a'] }), scripts: {} }, c: { json: minimal(), scripts: {} } })
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' }).trim()
+    const commit = () => { git('add', '--all'); git('commit', '--quiet', '--message', 'x'); return git('rev-parse', 'HEAD') }
+    const event = join(root, '.git', 'event.json'), output = join(root, '.git', 'output')
+    const plan = (base: string, head: string, name = 'pull_request') => {
+      writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }))
+      writeFileSync(output, '')
+      const { status } = node(['--plan'], { GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output })
+      return { status, phases: readFileSync(output, 'utf8').split('\n').filter(Boolean).map(line => { const [, key, value] = /^(\w+)=(.*)$/.exec(line)!; return [key, JSON.parse(value).map((item: { proof: string; system: string }) => `${item.proof} ${item.system}`)] }) }
+    }
+    const jobs = (...names: string[]) => [['phase1', names.flatMap(name => ['windows', 'linux', 'mac'].map(system => `${name} ${system}`))], ['phase2', []], ['phase3', []], ['phase4', []]]
+    git('init', '--quiet')
+    const first = commit()
+    writeFileSync(join(folder, 'a', 'one.mjs'), '// changed')
+    const second = commit()
+    writeFileSync(join(folder, 'README.md'), 'changed')
+    const third = commit()
+    expect(plan(first, third)).toEqual({ status: 0, phases: jobs('a', 'b') })
+    expect(plan(second, third)).toEqual({ status: 0, phases: jobs() })
+    expect(plan(first, third, 'workflow_dispatch')).toEqual({ status: 0, phases: jobs('a', 'b', 'c') })
+    const lost = plan('1'.repeat(40), third)
+    expect(lost.status).not.toBe(0)
+    expect(lost.phases).toEqual([])
   })
 })
 
