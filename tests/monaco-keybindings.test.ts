@@ -241,10 +241,13 @@ describe('Monaco runtime keybinding rules', () => {
   const editor = { editorFocus: true, editorTextFocus: true, textInputFocus: true }
 
   it('draws the workbench\'s icons without an editor: Monaco writes their glyph rules only for its first one', async () => {
+    // Its own Monaco, since another test's editor may have written the rules of the shared one already.
+    vi.resetModules()
     const { drawMonacoIcons } = await import('../src/renderer/src/core/monaco-icons')
+    const before = new Set(document.querySelectorAll('style.monaco-colors'))
     drawMonacoIcons()
     drawMonacoIcons()
-    const rules = document.querySelectorAll('style.monaco-colors')
+    const rules = [...document.querySelectorAll('style.monaco-colors')].filter(rule => !before.has(rule))
     expect(rules).toHaveLength(1)
     expect(rules[0].textContent).toMatch(/\.codicon-close:before\s*{\s*content:/)
   })

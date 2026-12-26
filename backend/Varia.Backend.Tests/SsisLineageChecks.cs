@@ -861,6 +861,46 @@ internal static class SsisLineageChecks
                 && exactRefresh.DataFlow.Components.Single(c => c.Id == "10").Columns.All(c => c.Name != "Target20Col"),
                 "Exact DtsId/Id matching targeted component 20 on {TASK-B} without mutating colliding component 10");
 
+            // The designer's ids carry the name its task has there, saved or not, and keep the name a component was saved under.
+            var renamedPath = Path.Combine(tempDir, "RenamedTask.dtsx");
+            await File.WriteAllTextAsync(renamedPath, """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="RenamedTask" DTS:ProtectionLevel="0">
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\Load" DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Load" DTS:DTSID="{TASK-R}">
+                      <DTS:ObjectData>
+                        <pipeline version="1">
+                          <components>
+                            <component refId="Package\Load\A" name="C" componentClassID="Microsoft.OLEDBSource">
+                              <outputs><output refId="Package\Load\A.Outputs[Out]" name="Out" /></outputs>
+                            </component>
+                            <component refId="Package\Load\C" name="A" componentClassID="Microsoft.OLEDBSource">
+                              <outputs><output refId="Package\Load\C.Outputs[Out]" name="Out" /></outputs>
+                            </component>
+                          </components>
+                        </pipeline>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """);
+            foreach (var (asked, found) in new[] { (@"Package\Load\C", @"Package\Load\C"), (@"Package\Renamed\C", @"Package\Load\C"), (@"Package\Seq\Load\A", @"Package\Load\A"), ("A", @"Package\Load\C") })
+            {
+                var refreshed = await svc.RefreshMetadataAsync(
+                    new SsisStudioRefreshMetadataArgs(
+                        RootPath: tempDir,
+                        PackagePath: renamedPath,
+                        TaskId: "{TASK-R}",
+                        Trusted: true,
+                        ComponentId: asked,
+                        PersistToDisk: false,
+                        HostRefreshedColumns: [new SsisStudioDataFlowColumnEditDto("Fresh", DataType: "i8")]),
+                    CancellationToken.None);
+                check(refreshed.Ok && refreshed.ComponentId == found
+                    && refreshed.DataFlow!.Components.Where(c => c.Columns.Any(column => column.Name == "Fresh")).Select(c => c.Id).SequenceEqual([found]),
+                    $"Metadata Refresh of {asked} reads the component saved as {found}");
+            }
+
             // Medium #9: Structured describer does NOT misinterpret "__TABLE__|..." in sqlCommand as a table!
             var literalSqlRes = await svc.RefreshMetadataAsync(
                 new SsisStudioRefreshMetadataArgs(

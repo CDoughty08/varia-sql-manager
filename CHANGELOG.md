@@ -10,11 +10,11 @@
 ### Changes to everyday use
 
 - **F5 works from the output:** F5 now runs the query when the results, messages or plan have the focus, as in SSMS. If you assigned F5 to something else there, your shortcut wins. To get the old behavior back, remove the Query Output shortcut in Options.
-- **Select All selects the query:** Ctrl+A (⌘A on macOS) used to select labels across the window if the focus was outside the editor. It now selects the active query. In release notes and other read-only text, it selects that text.
+- **Select All selects the query:** Ctrl+A (⌘A on macOS) used to select labels across the window if the focus was outside the editor. If the focus is on a tab, a bar around the query or nothing at all, it now selects the active query. In release notes and other read-only text, it selects that text.
 - **Middle-click closes a tab:** You are still asked about unsaved changes. If you close tabs by accident, set a modifier key in the Mouse view of Tools › Options › Environment › Shortcuts.
 - **Close All But This keeps pinned queries:** It used to close them too.
 - **Results commands were renamed and moved:** The toolbar, menus and command palette now use the same names: Cell Preview Panel, Column Profile, Row Size, Pivot Results, Compare Results, Choose Columns and Results as Tabs. In the grid's menu, Copy Raw is under Copy Special, the display switches are under View, and the pivot commands are under Pivot.
-- **Shorter column header menu:** Commands for a cell or the whole result, such as Export All Results to Excel, are no longer on the header. Right-click a cell to find them. All but Preview Cell are also in More results tools.
+- **Shorter column header menu:** Commands for a cell or the whole result, such as Export All Results to Excel, are no longer on the header. Right-click a cell to find them. Most are also in More results tools.
 - **Single and double click in SSIS Studio:** In Solution Explorer, a click selects an item and shows its properties. Double-click or press Enter to open it. In the Data Flow Toolbox, a double-click adds the component.
 - **A few more confirmations:** Varia now asks before you trust an SSIS folder, delete a blueprint, reset a stored sensitive parameter value, or reload an Agent job, alert, operator, proxy or credential with unsaved changes. Double-clicking Clear History no longer skips its question.
 - **Button order:** The main button comes first and Cancel last in every dialog. If you close an SSIS editor or Options with unsaved changes, Keep Editing has the focus.
@@ -39,7 +39,7 @@
 - **Too many tabs to fit:** A count at the end of the strip lists the hidden tabs and marks the ones that are running, read-only or unsaved. You can also drop a tab at the end of any strip, and Escape cancels a drag.
 - **Tab names:** Names no longer jump on the first run. Disconnected tabs keep their environment and connection name, and inactive names are easier to read. SSIS Studio now uses the tab style you chose in Options.
 - **Title and status bars:** Items no longer slide around when you switch workspaces, run a query or get a notification. At high zoom, the less important ones are hidden instead of making the page scroll.
-- **Notifications:** The bell is always there, with a badge if you have unread ones. Notifications also stay clear of open panels.
+- **Notifications:** The bell is always there, and has a badge while notifications are hidden. Notifications also stay clear of open panels.
 - **Running queries behind SSIS Studio:** The SQL Workbench tab shows when a query is running, and a dot once it finishes.
 - **Window layouts:** Load Window Layout opens on your saved layouts, and Save opens on the name.
 
@@ -90,7 +90,7 @@
 - **Script warnings disappeared too soon:** If a script may be missing something, the warning stays until you dismiss it.
 - **Search Objects:** Results say which server they came from, and a column shows its table. An invalid regular expression is reported once instead of several times.
 - **Clicks on the arrow or indent:** Right-clicking a row's arrow opens the menu for that row, and clicking its indent selects it.
-- **Rename in place:** F2 renames an object in the tree.
+- **Rename box:** Renaming a table hid its schema and moved the name. The schema now stays in front of the box.
 - **The tree moved under the pointer:** This happened when you searched, lost a connection or picked servers for a multi-server query.
 - **Filter Settings:** It says which date is missing and marks the field.
 
@@ -111,7 +111,7 @@
 - **"Select a session first" with a session selected:** Details, Kill Process and the plan commands sometimes answered this in Activity Monitor when a new sample arrived.
 - **Stopped monitors looked alive:** They now show when they were last updated, and commands that can't work are turned off with a reason.
 - **Charts:** Axes use exact values in a single unit, and tooltips no longer cover the line.
-- **Query Store layout:** You can drag the dividers, and the tab names its server and database. In Production, removing or changing a plan asks first with Cancel focused.
+- **Query Store layout:** You can drag the dividers, and the tab names its server and database. The question before Remove Plan, or before any plan change in Production, now opens at the button with Cancel focused.
 - **Capture Buffer Pool Snapshot:** It asks in a dialog, because its buttons could end up out of view.
 
 #### SQL Server Agent
@@ -169,11 +169,11 @@
 
 #### Options, palette and help
 
-- **Command palette ran the wrong command:** Clicking an unavailable command moved the list, so a second click could hit another one. It now stays put and says why the command is unavailable. Recent commands come first.
+- **Command palette ran the wrong command:** Clicking an unavailable command moved the list, so a second click could hit another one. It now stays put and says why the command is unavailable. Commands you can run are listed before the ones you can't.
 - **Arrow keys in lists:** They work as soon as you open a job monitor, Query Store or a similar page. You used to have to click first.
 - **Invalid settings:** Options tells you what is allowed when you leave the field.
 - **SQL Formatting profiles:** Editing a built-in profile twice no longer leaves two with the same name.
-- **Options pages:** They open at the top, the controls line up from page to page, and Enter saves and closes everywhere.
+- **Options pages:** They open at the top, and the controls line up from page to page. Enter in a text box now saves and closes on the Object Explorer and Editor Tab pages too.
 - **Getting Started:** Text sizes are more sensible, and settings mentioned in the text are links.
 - **Menu check marks:** A check mark now always means something is on. Parse had one and now has its own icon.
 
