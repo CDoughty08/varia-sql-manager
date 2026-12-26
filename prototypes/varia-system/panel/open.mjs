@@ -8,7 +8,7 @@ import { build, connectionText, here, launch, makeProject, refresh, steps, tool,
 const usage = `Usage: node prototypes/varia-system/panel/open.mjs [options]
   --server <name>     the SQL Server of the connection "warehouse" (localhost)
   --database <name>   its database (master)
-  --scratch           make a scratch database with a few tables there, and drop it when the window is closed
+  --scratch           make a scratch database with two tables there, and drop it when the window is closed
   --step <name>       ${Object.keys(steps).join(', ')} (write)
   --new               start with an empty step instead of the one from last time
   --without           leave the compiled extension out, as if it were not installed

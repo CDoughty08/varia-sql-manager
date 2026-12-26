@@ -11,7 +11,7 @@ On Windows, with Node.js 24, the .NET 11 SDK and a SQL Server on the same comput
 node prototypes/varia-system/panel/open.mjs --scratch --new
 ```
 
-It installs the Node packages if they are missing, builds, makes a scratch database with three tables, and opens the
+It installs the Node packages if they are missing, builds, makes a scratch database with two tables, and opens the
 panel with an empty step. When you close the window, it drops the database. The connection is called `warehouse`.
 
 | Option | What it does |

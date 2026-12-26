@@ -65,6 +65,8 @@ offers** lacks four that the write panel needs:
 | A connection of the project. The list comes from Varia and not from the extension, and only one kind fits | Connection |
 | Some of the columns, in an order. The design has *a column* and a *column list*, which is a grid that describes columns | Key columns |
 
+*Plain fields* may be meant to hold *yes or no*, and a number with a range (batch size). The list does not say so.
+
 The same section would also have to say:
 
 - **What else is data.** The example cannot say these: a setting that must be filled only while it is shown (the key), a
