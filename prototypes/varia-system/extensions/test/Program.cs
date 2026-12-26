@@ -72,8 +72,9 @@ async Task CasesAsync()
             File.Copy(file, Path.Combine(folder, "lib", Path.GetFileName(file)));
         }
         await File.WriteAllTextAsync(Path.Combine(folder, Manifest.FileName), JsonSerializer.Serialize(new Manifest("Script", [], ["Varia.Proof.Shared"])));
-        try { return $"no error: {RunScript(Load(folder), Load(connectorFolder))}"; }
+        try { RunScript(Load(folder), Load(connectorFolder)); }
         catch (InvalidCastException error) { return Expect(error.Message.Contains("Samples.Connector"), error.Message); }
+        throw new CaseFailed("the cast worked");
     });
     await CaseAsync("an extension that lacks the one it builds on is refused", async () =>
     {
@@ -82,10 +83,26 @@ async Task CasesAsync()
         catch (InvalidOperationException error) { return Same("Script needs Connector, which was not given.", error.Message); }
         throw new CaseFailed("it was loaded");
     });
+    await CaseAsync("an extension builds on one that builds on another", async () =>
+    {
+        string scriptFolder = Folder(await CompileAsync("Script", first, [connectorFolder]));
+        CompileResult incomplete = await CompileAsync("Top", buildsOn: [scriptFolder]);
+        Same("Script builds on Connector, so Top must name Connector too.", string.Join("; ", incomplete.Errors));
+        string topFolder = Folder(await CompileAsync("Top", buildsOn: [scriptFolder, connectorFolder]));
+        Extension connector = Load(connectorFolder), script = Load(scriptFolder, connector);
+        return Same("Top: Hello Ada, Hello Ada (1.0.0.0)", Run(Load(topFolder, script), "Ada"));
+    });
+    await CaseAsync("an extension cannot build on two that bring different copies of a library", async () =>
+    {
+        string other = Folder(await CompileAsync("SecondWords", second));
+        CompileResult result = await CompileAsync("Script", buildsOn: [connectorFolder, other]);
+        Expect(!result.Succeeded && !result.Died, "it was compiled");
+        return Same("Connector and SecondWords bring different copies of Varia.Proof.Words. Script cannot build on both.", string.Join("; ", result.Errors));
+    });
     await CaseAsync("an extension does not see what else the program has loaded", async () =>
     {
         Extension peek = Load(Folder(await CompileAsync("Peek")));
-        // What .NET has is visible, so the first answer does not come from a name that no extension could find.
+        // What .NET has is visible, so the second answer does not come from a name that no extension could find.
         Same("visible", Run(peek, typeof(JsonDocument).AssemblyQualifiedName!));
         return Same("hidden", Run(peek, typeof(Extension).AssemblyQualifiedName!));
     });
