@@ -1,0 +1,160 @@
+// A panel drawn from a description. It knows kinds of controls, and nothing about any step.
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import Icon from '../../../../../../src/renderer/src/Icon'
+import PropertyField, { fieldAria, FieldHints, FieldHintStrip } from '../../../../../../src/renderer/src/kit/PropertyField'
+import Segmented, { segmentedMaximum } from '../../../../../../src/renderer/src/kit/Segmented'
+import Switch from '../../../../../../src/renderer/src/kit/Switch'
+import type { IconId } from '../../../../../../src/shared/icons'
+import type { Answer, Context, DraftOf, Fixed, Mapping, Page, Saved, Setting, Step, TargetColumn, Written } from '../../description'
+import CodeBox from './CodeBox'
+import ColumnPicker from './ColumnPicker'
+import Combo, { listOf, type Source } from './Combo'
+import { useHistory } from './history'
+import Mapper, { type AskState } from './Mapper'
+import ModeButton from './ModeButton'
+import { answerKey, asCode, columnsOf, describedFor, draftOf, errorOf, isShown, mappedBy, valueOf, variableNow, type DescribedBy, type Facts } from './model'
+import TextView from './TextView'
+
+let questions = 0
+/** Asks the extension. A question that nobody waits for any more is taken back. */
+async function ask<T>(method: string, draft: DraftOf, signal: AbortSignal, search?: { readonly text: string; readonly after?: string }): Promise<Answer<T>> {
+  const id = ++questions, cancel = () => window.panel.cancel(id)
+  signal.addEventListener('abort', cancel)
+  try { return await window.panel.ask<T>({ id, method, draft, search }) } finally { signal.removeEventListener('abort', cancel) }
+}
+
+type Filter = 'all' | 'open' | 'errors'
+const fieldOf = (setting: string) => document.querySelector<HTMLElement>(`[data-field="${CSS.escape(`setting-${setting}`)}"]`)
+const focusable = 'input, [role="radio"][tabindex="0"], [role="gridcell"][tabindex="0"], [role="textbox"], textarea, button'
+
+export default function Panel({ step, saved, context }: { readonly step: Step; readonly saved: Saved | null; readonly context: Context }) {
+  const history = useHistory(saved?.values ?? {}), { values } = history
+  const [answers, setAnswers] = useState<DescribedBy>(() => Object.fromEntries(step.settings.flatMap(setting => { const known = saved?.described[setting.id]; return known ? [[answerKey(setting, known.for), known]] : [] })))
+  const [asking, setAsking] = useState<Readonly<Record<string, AskState>>>({})
+  const [filter, setFilter] = useState<Filter>('all'), kept = useRef(new Set<string>())
+  const facts: Facts = useMemo(() => ({ step, values, context, answers }), [step, values, context, answers]), latest = useRef(facts)
+  latest.current = facts
+  // Each stay in a field is one typing. The number goes into the history.
+  const stay = useRef(0), before = useRef(new Map<string, Written>())
+  /** The field with typing in it that has not been left yet. Only that makes leaving a field a change. */
+  const touched = useRef<string>(undefined)
+
+  useEffect(() => {
+    const described = Object.fromEntries(step.settings.flatMap(setting => { const asked = describedFor(setting, step, values), known = asked === undefined ? undefined : answers[answerKey(setting, asked)]; return known ? [[setting.id, known]] : [] }))
+    window.panel.save({ step: step.id, values, described })
+  }, [step, values, answers])
+
+  const describe = useCallback(async (setting: Setting, again: boolean) => {
+    const now = latest.current, asked = describedFor(setting, step, now.values)
+    if (!setting.describe || asked === undefined) return
+    const key = answerKey(setting, asked)
+    if (!again && now.answers[key]) return
+    setAsking(all => ({ ...all, [key]: { busy: true } }))
+    const answer = await ask<{ items: readonly TargetColumn[]; missing?: string | null }>(setting.describe.method, draftOf(now), new AbortController().signal)
+    if (answer.ok) setAnswers(all => ({ ...all, [key]: { for: asked, items: answer.result.items } }))
+    setAsking(all => ({ ...all, [key]: answer.ok ? {} : { failed: answer } }))
+  }, [step])
+  /** A new value is settled. Columns that depend on it are read, as when somebody connects. */
+  const settled = (id: string) => setTimeout(() => { for (const setting of step.settings) if (setting.describe?.reads.includes(id)) void describe(setting, false) })
+
+  const shown = step.settings.filter(setting => isShown(setting, step, values))
+  const errors = new Map(shown.flatMap(setting => { const error = errorOf(setting, facts); return error ? [[setting.id, error]] : [] }))
+  const open = shown.filter(setting => valueOf(setting, values).mode !== 'fixed')
+  // A row that was listed stays until the filter changes, so it does not vanish under the hands of whoever repairs it.
+  for (const setting of filter === 'errors' ? shown.filter(item => errors.has(item.id)) : filter === 'open' ? open : []) kept.current.add(setting.id)
+  const listed = filter === 'all' ? shown : shown.filter(setting => kept.current.has(setting.id))
+
+  useEffect(() => {
+    if (!history.last) return
+    const field = fieldOf(history.last.setting)
+    if (field && !field.contains(document.activeElement)) (field.querySelector<HTMLElement>(focusable) ?? field).focus()
+  }, [history.last])
+  const keyDown = (event: KeyboardEvent) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+    const key = event.key.toLowerCase(), undo = key === 'z' && !event.shiftKey, redo = key === 'y' || key === 'z' && event.shiftKey
+    if (!undo && !redo) return
+    event.preventDefault(); event.stopPropagation()
+    if (undo) history.undo(); else history.redo()
+  }
+
+  const control = (setting: Setting, now: Written, aria: object): ReactNode => {
+    const id = `setting-${setting.id}`, type = (written: Written) => history.set(setting.id, written, `${setting.id} ${stay.current}`), pick = (value: Fixed) => { history.set(setting.id, { mode: 'fixed', value }); settled(setting.id) }
+    if (now.mode === 'code') return <CodeBox key="code" value={now.text} language="csharp" label={`${setting.label}, C#`} lines={2} describedBy={(aria as { 'aria-describedby'?: string })['aria-describedby']} onChange={text => type({ mode: 'code', text })} />
+    if (now.mode === 'variable') {
+      return <Combo key="variable" id={id} value={now.text} label={`Variables for ${setting.label}`} aria={aria} placeholder="Name of a variable" onType={text => type({ mode: 'variable', text })} onPick={item => history.set(setting.id, { mode: 'variable', text: item.value })}
+        source={listOf(context.variables.filter(item => item.type === setting.type || item.type === 'int' && setting.type === 'long').map(item => ({ value: item.name, detail: variableNow(item.name, context) })))} />
+    }
+    const { value } = now, text = value as string
+    const typed = (next: string) => { touched.current = setting.id; type({ mode: 'fixed', value: next }) }
+    const combo = (source: Source, placeholder?: string) => <Combo key="fixed" id={id} value={text} label={setting.label} aria={aria} placeholder={placeholder} source={source} onType={typed}
+      onPick={item => { typed(item.value) }} onDone={how => { if (how !== 'escape') settled(setting.id) }} />
+    switch (setting.control) {
+      case 'switch': return <Switch id={id} checked={value as boolean} onChange={pick} states={{ on: 'Yes', off: 'No' }} {...aria} />
+      case 'choice': return setting.choices!.length <= segmentedMaximum ? <Segmented id={id} labelledBy={`${id}-label`} segments={setting.choices!} value={text} onChange={pick} {...aria} />
+        : <select id={id} className="property-input" value={text} onChange={event => pick(event.target.value)} {...aria}>{setting.choices!.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
+      case 'connection': return combo(listOf(context.connections.filter(item => item.kind === setting.kind).map(item => ({ value: item.name }))), 'Pick a connection of the project')
+      case 'picker': return combo(async (search, after, signal) => {
+        const answer = await ask<Page>(setting.list!, draftOf(latest.current), signal, { text: search, after })
+        return answer.ok && answer.result.missing ? { ok: true, result: { ...answer.result, missing: step.settings.find(item => item.id === answer.result.missing)?.label ?? answer.result.missing } } : answer
+      }, 'Pick from the list, or type')
+      case 'code': return <CodeBox key="fixed" value={text} language={setting.language ?? 'plaintext'} label={setting.label} lines={6} describedBy={(aria as { 'aria-describedby'?: string })['aria-describedby']} onChange={typed} />
+      case 'columns': {
+        const map = step.settings.find(item => item.id === setting.columnsOf?.map), rows = map ? mappedBy(map, facts).filter(row => !row.closed) : []
+        return <ColumnPicker id={id} label={setting.label} chosen={value as readonly string[]} offered={rows.map(row => ({ value: row.name, detail: row.column?.type }))} aria={aria} onChange={pick} />
+      }
+      case 'mapper': {
+        const asked = describedFor(setting, step, values), waits = asked === undefined ? setting.describe?.reads.map(item => step.settings.find(other => other.id === item)!).find(item => { const other = valueOf(item, values); return other.mode !== 'fixed' || other.value === '' }) : undefined
+        return <Mapper id={id} label={setting.label} rows={mappedBy(setting, facts)} mapping={value as Mapping} incoming={context.incoming} known={columnsOf(setting, facts) !== undefined} waitsFor={waits && (valueOf(waits, values).mode === 'fixed' ? waits.label : `a fixed ${waits.label}`)}
+          state={asked === undefined ? {} : asking[answerKey(setting, asked)] ?? {}} aria={aria} onChange={pick} onRefresh={() => void describe(setting, true)} />
+      }
+      default: return <input id={id} className="property-input" type="text" inputMode={setting.control === 'number' ? 'numeric' : undefined} spellCheck={false} maxLength={4000} value={text} onChange={event => typed(event.target.value)} onBlur={() => { if (touched.current === setting.id) { touched.current = undefined; settled(setting.id) } }} {...aria} />
+    }
+  }
+
+  const changeMode = (setting: Setting, now: Written, mode: Written['mode']) => {
+    if (now.mode === 'fixed') before.current.set(setting.id, now)
+    const earlier = before.current.get(setting.id)
+    history.set(setting.id, mode === 'fixed' ? earlier ?? { mode, value: valueOf(setting, {}).mode === 'fixed' ? (valueOf(setting, {}) as { value: Fixed }).value : '' }
+      : { mode, text: mode === 'variable' ? '' : now.mode === 'fixed' ? asCode(setting, now.value) : now.text })
+    // Whoever changes this wants to fill it in next.
+    requestAnimationFrame(() => fieldOf(setting.id)?.querySelector<HTMLElement>(focusable)?.focus())
+  }
+
+  const row = (setting: Setting) => {
+    const id = `setting-${setting.id}`, now = valueOf(setting, values), error = errors.get(setting.id)
+    const picked = now.mode === 'fixed' && setting.choices?.find(item => item.value === now.value)?.help
+    const value = now.mode === 'variable' && !error ? `now ${variableNow(now.text, context)}` : now.mode === 'code' && !error ? 'worked out just before the step starts' : undefined
+    const note = value ?? ([picked, setting.fixed && `Always fixed. ${setting.fixed}`].filter(Boolean).join(' ') || undefined)
+    const group = now.mode === 'fixed' && (setting.control === 'choice' && setting.choices!.length <= segmentedMaximum || setting.control === 'mapper') || now.mode === 'code' || setting.control === 'code'
+    return <div key={setting.id} className="panel-row" data-wide={now.mode !== 'fixed' ? undefined : setting.control === 'mapper' || setting.control === 'code' || undefined}>
+      <PropertyField id={id} label={setting.label} labelFor={!group} description={setting.help} note={note} error={error}>
+        {control(setting, now, fieldAria(id, { description: setting.help, note, error }))}
+        {!setting.fixed && <ModeButton label={setting.label} mode={now.mode} onChange={mode => changeMode(setting, now, mode)} />}
+      </PropertyField>
+    </div>
+  }
+  const draft = useMemo(() => draftOf(facts), [facts]), askView = useCallback((method: string, of: DraftOf, signal: AbortSignal) => ask<{ text: string; unknown: readonly string[] }>(method, of, signal), [])
+  const changedLabel = history.last && step.settings.find(item => item.id === history.last?.setting)?.label
+
+  return <FieldHints><main className="panel" aria-label={step.name} onKeyDownCapture={keyDown} onFocusCapture={() => { stay.current++ }}>
+    <header>
+      <h1>{step.icon && <Icon name={step.icon as IconId} />}{step.name}</h1>
+      {step.help && <p>{step.help}</p>}
+      <div className="panel-bar">
+        <span id="filter-label" className="unseen">Settings to show</span>
+        <Segmented id="filter" labelledBy="filter-label" value={filter} onChange={next => { kept.current = new Set(); setFilter(next as Filter) }} segments={[{ value: 'all', label: 'All' }, { value: 'open', label: `Not fixed (${open.length})` }, { value: 'errors', label: `Errors (${errors.size})` }]} />
+        <span className="panel-undo">
+          <button type="button" className="icon-button" aria-label="Undo" title="Undo (Ctrl+Z)" aria-disabled={!history.canUndo || undefined} onClick={history.undo}><Icon name="discard" /></button>
+          <button type="button" className="icon-button" aria-label="Redo" title="Redo (Ctrl+Y)" aria-disabled={!history.canRedo || undefined} onClick={history.redo}><Icon name="redo" /></button>
+        </span>
+        <span className="unseen" role="status" key={history.last?.count}>{history.last && `${history.last.did}: ${changedLabel}`}</span>
+      </div>
+    </header>
+    <div className="panel-rows">
+      {listed.map((setting, index) => <Fragment key={setting.id}>{setting.section && setting.section !== listed[index - 1]?.section && <h2>{setting.section}</h2>}{row(setting)}</Fragment>)}
+      {!listed.length && <p className="mapper-note">{filter === 'errors' ? 'No errors.' : 'Every setting is fixed.'}</p>}
+      {step.views.map(view => <TextView key={view.method} view={view} draft={draft} ask={askView} />)}
+    </div>
+    <FieldHintStrip />
+  </main></FieldHints>
+}

@@ -1,0 +1,26 @@
+{
+  "nodePackages": true,
+  "minutes": 30,
+  "containers": [
+    {
+      "name": "sql",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "2048" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa",
+      "testSql": true
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "build", "run": ["node", "build.mjs"] },
+        { "name": "description", "run": ["node", "test/reader.mjs"], "writesCases": true },
+        { "name": "panel", "run": ["node", "test/panel.mjs"], "writesCases": true },
+        { "name": "database", "run": ["node", "test/live.mjs"], "systems": ["linux"], "containers": ["sql"], "writesCases": true }
+      ]
+    }
+  ]
+}

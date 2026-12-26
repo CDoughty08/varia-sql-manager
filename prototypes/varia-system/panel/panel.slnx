@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="extensions/parcels/Parcels.csproj" />
+  <Project Path="extensions/sql-server/SqlServer.csproj" />
+  <Project Path="extensions/tripwire/Tripwire.csproj" />
+  <Project Path="host/Host.csproj" />
+  <Project Path="reader/Reader.csproj" />
+  <Project Path="scratch/Scratch.csproj" />
+  <Project Path="sdk/Panel.Sdk.csproj" />
+</Solution>

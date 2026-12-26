@@ -1,0 +1,144 @@
+{
+  "format": 1,
+  "extension": "SqlServer",
+  "steps": [
+    {
+      "id": "SqlServer.WriteToSqlServer",
+      "name": "Write to SQL Server",
+      "icon": "table",
+      "help": "Loads the incoming rows into one table.",
+      "settings": [
+        {
+          "id": "Target",
+          "label": "Connection",
+          "help": "The server and the database to write to.",
+          "section": "What",
+          "control": "connection",
+          "type": "Connection",
+          "needed": true,
+          "kind": "sql-server"
+        },
+        {
+          "id": "Table",
+          "label": "Table",
+          "help": "The table that gets the rows. Pick it from the list, or type schema.table.",
+          "section": "What",
+          "control": "picker",
+          "type": "string",
+          "needed": true,
+          "list": "Tables"
+        },
+        {
+          "id": "Mode",
+          "label": "How to load",
+          "help": "What happens to the rows that are already in the table.",
+          "section": "What",
+          "control": "choice",
+          "type": "LoadMode",
+          "default": "Add",
+          "fixed": "It decides which settings you see.",
+          "choices": [
+            {
+              "value": "Add",
+              "label": "Add",
+              "help": "Inserts the rows. Running it again adds them again."
+            },
+            {
+              "value": "Merge",
+              "label": "Merge",
+              "help": "Updates the row with the same key and inserts the rest. It deletes nothing."
+            },
+            {
+              "value": "Replace",
+              "label": "Replace",
+              "help": "Empties the table and loads it, in one transaction. If the load fails, the old rows are still there."
+            }
+          ]
+        },
+        {
+          "id": "Key",
+          "label": "Key columns",
+          "help": "Rows with the same values in these columns are the same row.",
+          "section": "What",
+          "control": "columns",
+          "type": "string[]",
+          "needed": true,
+          "showIf": {
+            "setting": "Mode",
+            "values": [
+              "Merge"
+            ]
+          },
+          "columnsOf": {
+            "map": "Map",
+            "onlyFilled": true
+          }
+        },
+        {
+          "id": "Identity",
+          "label": "Identity column",
+          "help": "Where the numbers of an identity column come from. Without such a column this changes nothing.",
+          "section": "Columns",
+          "control": "choice",
+          "type": "IdentityValues",
+          "default": "FromTable",
+          "choices": [
+            {
+              "value": "FromTable",
+              "label": "The table numbers the rows"
+            },
+            {
+              "value": "Keep",
+              "label": "Keep the incoming numbers"
+            }
+          ]
+        },
+        {
+          "id": "Map",
+          "label": "Column mapping",
+          "help": "Columns are matched by name unless you map them.",
+          "section": "Columns",
+          "control": "mapper",
+          "type": "ColumnMap",
+          "describe": {
+            "method": "FindColumns",
+            "reads": [
+              "Target",
+              "Table"
+            ]
+          }
+        },
+        {
+          "id": "BatchSize",
+          "label": "Batch size",
+          "help": "How many rows are sent at a time.",
+          "section": "How",
+          "control": "number",
+          "type": "int",
+          "default": 5000,
+          "range": [
+            1,
+            1000000
+          ]
+        },
+        {
+          "id": "LockTable",
+          "label": "Lock the whole table",
+          "help": "Faster for a large load into an empty table. Nobody else can write to it until the load has ended.",
+          "section": "How",
+          "control": "switch",
+          "type": "bool",
+          "default": false
+        }
+      ],
+      "views": [
+        {
+          "method": "Sql",
+          "name": "Exact SQL",
+          "language": "sql",
+          "help": "What is sent to the server with these settings. Nothing runs when you look at it."
+        }
+      ]
+    }
+  ]
+}

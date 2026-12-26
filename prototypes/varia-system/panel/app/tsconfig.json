@@ -1,0 +1,4 @@
+{
+  "extends": "../../../../tsconfig.json",
+  "include": ["description.ts", "page", "../../../../src/renderer/src/env.d.ts"]
+}

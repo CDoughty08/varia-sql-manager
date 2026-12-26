@@ -1,0 +1,31 @@
+// Undo and redo for the whole panel. Typing in one field counts as one change until the field is left.
+import { useCallback, useReducer } from 'react'
+import type { Values, Written } from '../../description'
+
+interface Change { readonly setting: string; readonly before: Values; readonly typing?: string }
+interface State { readonly values: Values; readonly past: readonly Change[]; readonly future: readonly { readonly setting: string; readonly after: Values }[]; readonly last?: { readonly setting: string; readonly did: 'Undone' | 'Redone'; readonly count: number } }
+type Action = { readonly do: 'set'; readonly setting: string; readonly written: Written; readonly typing?: string } | { readonly do: 'undo' | 'redo' }
+
+function next(state: State, action: Action): State {
+  const { values, past, future } = state, count = (state.last?.count ?? 0) + 1
+  if (action.do === 'set') {
+    const { setting, written, typing } = action, change = past.at(-1)
+    const same = typing !== undefined && change?.typing === typing && change.setting === setting
+    return { values: { ...values, [setting]: written }, past: same ? past : [...past.slice(-199), { setting, before: values, typing }], future: [], last: undefined }
+  }
+  if (action.do === 'undo') {
+    const change = past.at(-1)
+    return change ? { values: change.before, past: past.slice(0, -1), future: [...future, { setting: change.setting, after: values }], last: { setting: change.setting, did: 'Undone', count } } : state
+  }
+  const change = future.at(-1)
+  return change ? { values: change.after, past: [...past, { setting: change.setting, before: values }], future: future.slice(0, -1), last: { setting: change.setting, did: 'Redone', count } } : state
+}
+
+export function useHistory(start: Values) {
+  const [state, dispatch] = useReducer(next, { values: start, past: [], future: [] })
+  return {
+    values: state.values, last: state.last, canUndo: state.past.length > 0, canRedo: state.future.length > 0,
+    set: useCallback((setting: string, written: Written, typing?: string) => dispatch({ do: 'set', setting, written, typing }), []),
+    undo: useCallback(() => dispatch({ do: 'undo' }), []), redo: useCallback(() => dispatch({ do: 'redo' }), [])
+  }
+}

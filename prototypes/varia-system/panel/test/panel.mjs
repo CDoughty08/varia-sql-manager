@@ -1,0 +1,219 @@
+// The panel on every system, without a database: a made-up step, an extension that is not there, one that leaves a mark
+// when its code runs, one that hangs, and a server that does not answer.
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
+import { connectionText, makeProject, savedStep, steps, work } from '../project.mjs'
+import { check, runCases, same, until } from './cases.mjs'
+import { openPanel, withoutName } from './keyboard.mjs'
+
+const folder = join(work, 'test'), fixed = value => ({ mode: 'fixed', value })
+async function using(step, { connections = {}, more, prepare } = {}, run) {
+  makeProject(folder, connections)
+  prepare?.()
+  const panel = await openPanel(folder, step, connections, more)
+  try { await run(panel) } finally { await panel.close() }
+  same(panel.problems, [])
+}
+const saved = () => existsSync(join(folder, 'step.json')) ? savedStep(folder).values : undefined
+const savedAs = async wanted => { try { await until('the saved step', () => { try { same(saved(), wanted); return true } catch { return false } }, 5) } catch { same(saved(), wanted) } }
+
+/** Every setting of the made-up step, filled with the keyboard. */
+async function fillLabels({ hands: { reach, press, type, retype, find } }) {
+  await reach('combobox', 'Printer')
+  await press('ArrowDown')
+  await find('option', /^Printer 001/).waitFor()
+  // The second page comes when the first one ends.
+  for (let row = 0; row < 101; row++) await press('ArrowDown')
+  await find('option', /^Printer 101/).waitFor()
+  await until('the first row of the second page', async () => await find('option', /^Printer 101/).getAttribute('data-active') === 'true')
+  await press('ArrowDown', 'Enter')
+
+  await reach('combobox', 'Paper')
+  await type('R')
+  await reach('switch', 'Cut after each label')
+  await press('Space')
+  await reach('textbox', 'Greeting')
+  await retype('Takk')
+  await reach('textbox', 'Template')
+  await type('[1]')
+
+  await reach('button', 'Refresh the columns of What is printed where')
+  await press('Enter')
+  await reach('gridcell', /^Name: filled by Name, by name/)
+  await press('ArrowDown', 'Enter')
+  await type('Reg')
+  await find('option', /^Region/).waitFor()
+  await press('ArrowDown', 'Enter')
+  await until('the focus back in the grid', () => find('gridcell', /^Street: filled by Region, by hand/).evaluate(element => element === document.activeElement))
+
+  await reach('combobox', 'Sort by')
+  await press('ArrowDown')
+  await find('option', /^Name/).waitFor()
+  await press('ArrowDown', 'Enter')
+
+  await reach('button', 'Give up after: Fixed')
+  await press('Enter')
+  await press('ArrowDown', 'ArrowDown', 'Enter')
+  // The code box has the focus at once.
+  await until('the focus in the code box', () => find('textbox', 'Give up after, C#').evaluate(element => element === document.activeElement))
+  await press('ControlOrMeta+a')
+  await type('limit * 2')
+  await reach('textbox', 'Copies')
+  await retype('3')
+}
+const filled = {
+  Printer: fixed('Printer 102'), Paper: fixed('Roll'), Cut: fixed(false), Greeting: fixed('Takk'), Template: fixed('[1]'), Places: fixed({ Street: 'Region' }), SortBy: fixed(['Name']),
+  GiveUp: { mode: 'code', text: 'limit * 2' }, Copies: fixed('3')
+}
+const names = async (page, where) => { const { count, bad } = await withoutName(page); check(count > 5, `Only ${count} controls were found ${where}.`); same([where, ...bad], [where]) }
+
+await runCases({
+  'a made-up step is filled with the keyboard only': () => using('labels', {}, async panel => { await fillLabels(panel); await savedAs(filled) }),
+
+  'every change is undone and redone with the keyboard': () => using('labels', {}, async panel => {
+    await fillLabels(panel)
+    await savedAs(filled)
+    const { press, find } = panel.hands, undo = find('button', 'Undo'), redo = find('button', 'Redo')
+    let changes = 0
+    for (; await undo.getAttribute('aria-disabled') !== 'true'; changes++) { check(changes < 50, 'Undo never came to an end.'); await press('ControlOrMeta+z') }
+    await savedAs({})
+    // One for each setting, and one more for the change to C#.
+    same(changes, 10)
+    while (await redo.getAttribute('aria-disabled') !== 'true') await press('ControlOrMeta+y')
+    await savedAs(filled)
+  }),
+
+  'every control has a role and a name': () => using('labels', {}, async ({ page, hands: { reach, press, find } }) => {
+    await names(page, 'in the new panel')
+    await reach('combobox', 'Printer')
+    await press('ArrowDown')
+    await find('option', /^Printer 001/).waitFor()
+    await names(page, 'with an open list')
+    await press('Escape')
+    await page.keyboard.type('broken')
+    await page.getByRole('main').getByRole('alert').waitFor()
+    await names(page, 'with a list that failed')
+    await reach('button', 'Try again')
+    await press('Escape')
+    await reach('button', 'Paper: Fixed')
+    await press('Enter')
+    await find('menuitemradio', /^Variable/).waitFor()
+    await names(page, 'with an open menu')
+    await press('ArrowDown', 'Enter')
+    await reach('button', 'Refresh the columns of What is printed where')
+    await press('Enter')
+    await reach('gridcell', /^Name: /)
+    await press('ArrowDown', 'Enter')
+    await find('combobox', 'Column that fills Street').waitFor()
+    await names(page, 'in the column mapper')
+    await press('Escape')
+    await reach('button', 'What the printer gets')
+    await press('Enter')
+    await find('textbox', 'What the printer gets').waitFor()
+    await names(page, 'with everything open')
+  }),
+  'the check for names finds a control without one': () => using('labels', {}, async ({ page }) => {
+    await page.evaluate(() => document.querySelector('main').append(document.createElement('button')))
+    const { bad } = await withoutName(page)
+    check(bad.length === 1 && bad[0].startsWith('button'), `It found: ${bad.join(', ') || 'nothing'}`)
+  }),
+
+  'without its extension the panel opens with all values, and only lists say so': () => {
+    const values = {
+      Target: fixed('warehouse'), Table: fixed('dbo.Orders'), Mode: fixed('Merge'), Key: fixed(['OrderNo']), Identity: { mode: 'variable', text: 'howToNumber' }, Map: fixed({ OrderNo: 'order_no' }), BatchSize: { mode: 'code', text: 'isNight ? 50000 : 5000' }, LockTable: fixed(true)
+    }
+    const described = { Map: { for: '["warehouse","dbo.Orders"]', items: [{ name: 'OrderNo', type: 'nvarchar(20)' }, { name: 'Amount', type: 'decimal(12,2)' }, { name: 'Note', type: 'nvarchar(40)', whenEmpty: 'NULL' }] } }
+    return using('write', {
+      connections: { warehouse: 'nothing' },
+      prepare: () => { rmSync(join(folder, 'extensions'), { recursive: true }); writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.write, values, described })) }
+    }, async ({ page, hands: { find, reach, press }, starts }) => {
+      same(await find('combobox', 'Connection').inputValue(), 'warehouse')
+      same(await find('combobox', 'Table').inputValue(), 'dbo.Orders')
+      check(await find('radio', 'Merge').isChecked(), 'Merge is not chosen.')
+      check(await find('button', 'Remove OrderNo from Key columns').isVisible(), 'The key is not there.')
+      same(await find('combobox', 'Identity column').inputValue(), 'howToNumber')
+      check(await find('gridcell', /^OrderNo: filled by order_no, by hand/).isVisible() && await find('gridcell', /^Amount: filled by amount, by name/).isVisible() && await find('gridcell', /^Note: empty, gets NULL/).isVisible(), 'The columns are not there.')
+      check((await page.locator('.code-box').innerText()).replaceAll('\u00a0', ' ').includes('isNight ? 50000 : 5000'), 'The C# is not there.')
+      check(await find('switch', 'Lock the whole table').isChecked(), 'The switch is not on.')
+      const message = page.getByText('The extension is not installed here', { exact: false })
+      same(await message.count(), 0)
+      await reach('button', 'Refresh the columns of Column mapping')
+      await press('Enter')
+      await page.getByText('These are the columns as they were last read.', { exact: false }).waitFor()
+      await reach('button', 'Exact SQL')
+      await press('Enter')
+      await until('the view to say so', async () => await message.count() === 2)
+      await press('Enter')
+      await reach('combobox', 'Table')
+      await press('ArrowDown')
+      const list = page.locator('.combo-popup').getByText('The extension is not installed here', { exact: false })
+      await list.waitFor()
+      check((await list.innerText()).includes('You can type the value.'), 'The list does not say what to do.')
+      await page.keyboard.press('ControlOrMeta+a')
+      await page.keyboard.type('dbo.Other')
+      await savedAs({ ...values, Table: fixed('dbo.Other') })
+      same(await starts(), 0)
+    })
+  },
+
+  'opening a panel runs no code of its extension, and opening a list does': () => using('watched', {}, async ({ page, hands: { reach, press, find }, starts }) => {
+    const mark = join(folder, 'extensions/Tripwire/Tripwire.dll.ran')
+    // Everything is looked at once, and the filters are used too.
+    for (let stop = 0; stop < 25; stop++) await press('Tab')
+    await reach('radio', 'All')
+    await press('ArrowRight', 'ArrowRight', 'Home')
+    await reach('button', 'Name: Fixed')
+    await press('Enter', 'Escape')
+    same([await starts(), existsSync(mark)], [0, false])
+    await reach('combobox', 'Name')
+    await press('ArrowDown')
+    await find('option', 'one').waitFor()
+    same([await starts(), existsSync(mark)], [1, true])
+    await page.keyboard.press('Escape')
+  }),
+
+  'an extension that hangs is stopped, and the panel stays usable': () => using('watched', { more: { seconds: 3 } }, async ({ page, hands: { reach, press, type, find }, starts }) => {
+    await reach('combobox', 'Slow list')
+    await press('ArrowDown')
+    await until('the process', async () => await starts() === 1)
+    await type('by hand')
+    await page.getByRole('main').getByRole('alert').waitFor()
+    check((await page.getByRole('main').getByRole('alert').innerText()).includes('did not answer within 3 seconds and was stopped'), 'It does not say what happened.')
+    await press('Escape')
+    await savedAs({ Slow: fixed('by hand') })
+    await reach('combobox', 'Name')
+    await press('ArrowDown')
+    await find('option', 'two').waitFor()
+    await press('ArrowDown', 'ArrowDown', 'Enter')
+    await savedAs({ Slow: fixed('by hand'), Name: fixed('two') })
+    same(await starts(), 2)
+  }),
+
+  'a server that does not answer shows an error at the list, and the panel stays usable': async () => {
+    // It takes the call and then says nothing.
+    const sockets = new Set(), silent = createServer(socket => { sockets.add(socket); socket.on('error', () => {}) })
+    await new Promise(done => silent.listen(0, '127.0.0.1', done))
+    const connections = { warehouse: connectionText({ server: `tcp:127.0.0.1,${silent.address().port}`, database: 'master', user: 'nobody', password: 'nothing' }) }
+    try {
+      await using('write', { connections }, async ({ page, hands: { reach, press, retype, type } }) => {
+        // Nothing here has made an editor, which the icons once needed.
+        check(await page.evaluate(() => getComputedStyle(document.querySelector('.codicon'), '::before').content) !== 'none', 'The icons are not drawn.')
+        await reach('combobox', 'Connection')
+        await type('warehouse')
+        await reach('combobox', 'Table')
+        await press('ArrowDown')
+        await until('the call', () => sockets.size > 0)
+        await page.getByText('Loading', { exact: true }).waitFor()
+        await reach('textbox', 'Batch size')
+        await retype('750')
+        await savedAs({ Target: fixed('warehouse'), BatchSize: fixed('750') })
+        await reach('combobox', 'Table', 'Shift+Tab')
+        await press('ArrowDown')
+        await page.locator('.combo-popup').getByRole('alert').waitFor({ timeout: 30_000 })
+        await type('dbo.Orders')
+        await savedAs({ Target: fixed('warehouse'), BatchSize: fixed('750'), Table: fixed('dbo.Orders') })
+      })
+    } finally { for (const socket of sockets) socket.destroy(); silent.close() }
+  }
+})
